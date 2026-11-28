@@ -87,12 +87,14 @@ tests and `omni-tests` run in CI.
   first restore or upload and never awaited by downloads. A `401`/`403` or an invalid probe is
   `Insufficient` (skip uploads), not unknown. The client parses `X-Omni-Principal-Id` and
   `X-Omni-Scope` into `ValidateAccessResult`.
-- **Msgpack rules.** New fields are appended at the end of `RemoteCacheConfiguration`, each
-  `serde(default)`, never `skip_serializing_if` (the file is a positional array). The back-compat
-  test decodes bytes made by a struct of the old shape, through the sync `get_remote_caching_config`
-  that `omni_context` uses; old YAML loads and a misspelled field still fails. Downgrade: an older
-  omni rejects the new YAML (`deny_unknown_fields`), so the undo is to re-run setup or remove the
-  new fields.
+- **Msgpack rules.** The file is a `RemoteCacheConfigurationFile` enum tagged with
+  `version: "1.0.0"`, serialized for MessagePack as a named map so the tag can sit beside the
+  fields. New payload fields are appended at the end of `RemoteCacheConfiguration`, each
+  `serde(default)`, never `skip_serializing_if`. Legacy untagged positional-array files are read as
+  version one; an unknown version is refused. The back-compat test decodes both tagged and legacy
+  bytes through the sync `get_remote_caching_config` that `omni_context` uses; old YAML loads and a
+  misspelled field still fails. Downgrade: an older omni rejects the tagged YAML or MessagePack
+  (`deny_unknown_fields` or the expected positional shape), so the undo is to re-run setup.
 - **Both build sites** of `EnabledRemoteConfig` (`cache_store_provider.rs` and `omni_context`
   `create_cache_store`) and the existing `hybrid` tests (`push: true`, plus a separate push-off
   test) are updated.

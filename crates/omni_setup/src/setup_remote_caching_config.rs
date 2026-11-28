@@ -7,7 +7,8 @@ use std::{path::Path, sync::Arc};
 use derive_new::new;
 use keyring_core::api::CredentialStore;
 use omni_configurations::{
-    RemoteCacheConfiguration, RemoteCacheSettings, RemoteTarget, ScopeConfig,
+    RemoteCacheConfiguration, RemoteCacheConfigurationFile,
+    RemoteCacheSettings, RemoteTarget, ScopeConfig,
 };
 use omni_remote_cache_client::{
     RemoteAccessArgs, RemoteCacheClient, RemoteCacheClientError,
@@ -154,18 +155,15 @@ pub async fn setup_remote_caching_config_async<TClient: RemoteCacheClient>(
         )
         .await?;
     } else {
-        omni_file_data_serde::write_async(
-            remote_config_path,
-            &remote_config,
-            sys,
-        )
-        .await
-        .map_err(|source| {
-            SetupRemoteCachingConfigErrorInner::ConfigEncodeFailed {
-                path: remote_config_path.to_path_buf(),
-                source,
-            }
-        })?;
+        let document = RemoteCacheConfigurationFile::new(remote_config);
+        omni_file_data_serde::write_async(remote_config_path, &document, sys)
+            .await
+            .map_err(|source| {
+                SetupRemoteCachingConfigErrorInner::ConfigEncodeFailed {
+                    path: remote_config_path.to_path_buf(),
+                    source,
+                }
+            })?;
     }
 
     Ok(())
@@ -183,10 +181,9 @@ pub(crate) async fn write_encrypted_config(
     let secret_key = get_secret_key(&service, &user, store)?;
     let salt = env!("OMNI_SECRET_SALT", "remote-cache")?;
     let derived_key = derive_key_from_seed(&secret_key, salt.as_bytes());
-    let encrypted = crypto::encrypt(
-        rmp_serde::to_vec(config)?.as_slice(),
-        &derived_key[..],
-    )?;
+    let document = RemoteCacheConfigurationFile::new(config.clone());
+    let encrypted =
+        crypto::encrypt(document.to_msgpack()?.as_slice(), &derived_key[..])?;
     sys.fs_write_async(path, &encrypted)
         .await
         .map_err(|source| {

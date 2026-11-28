@@ -273,6 +273,82 @@ pub struct RemoteCacheConfiguration {
     pub trusted_keys: Option<Vec<String>>,
 }
 
+/// The on-disk remote-cache configuration document.
+///
+/// The `version` tag selects the payload so a future format can be added
+/// without older binaries guessing. Files written before the tag existed are
+/// still read as `1.0.0` by [`RemoteCacheConfigurationFile::from_slice`] and
+/// [`RemoteCacheConfigurationFile::from_msgpack`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "version", rename_all = "kebab-case")]
+pub enum RemoteCacheConfigurationFile {
+    #[serde(rename = "1.0.0")]
+    V1_0_0(RemoteCacheConfiguration),
+}
+
+impl RemoteCacheConfigurationFile {
+    /// The only version this build writes.
+    pub const CURRENT: &'static str = "1.0.0";
+
+    pub fn new(config: RemoteCacheConfiguration) -> Self {
+        Self::V1_0_0(config)
+    }
+
+    pub fn version(&self) -> &'static str {
+        match self {
+            Self::V1_0_0(_) => Self::CURRENT,
+        }
+    }
+
+    pub fn into_current(self) -> RemoteCacheConfiguration {
+        match self {
+            Self::V1_0_0(config) => config,
+        }
+    }
+
+    /// Decode a tagged document, falling back to the untagged payload written
+    /// before the version tag existed. A well-formed document with an unknown
+    /// version is not a legacy document and fails with the tagged error.
+    pub fn from_slice(
+        bytes: &[u8],
+        format: omni_file_data_serde::Format,
+    ) -> Result<Self, omni_file_data_serde::Error> {
+        match omni_file_data_serde::from_slice::<Self>(bytes, format) {
+            Ok(file) => Ok(file),
+            Err(tagged) => {
+                match omni_file_data_serde::from_slice::<RemoteCacheConfiguration>(
+                    bytes, format,
+                ) {
+                    Ok(config) => Ok(Self::V1_0_0(config)),
+                    Err(_) => Err(tagged),
+                }
+            }
+        }
+    }
+
+    /// MessagePack uses named maps so the `version` tag can sit beside the
+    /// fields; a positional array cannot carry an internally tagged enum.
+    pub fn to_msgpack(&self) -> Result<Vec<u8>, rmp_serde::encode::Error> {
+        rmp_serde::to_vec_named(self)
+    }
+
+    /// Decode tagged named MessagePack, falling back to the positional payload
+    /// written before the version tag existed.
+    pub fn from_msgpack(
+        bytes: &[u8],
+    ) -> Result<Self, rmp_serde::decode::Error> {
+        match rmp_serde::from_slice::<Self>(bytes) {
+            Ok(file) => Ok(file),
+            Err(tagged) => {
+                match rmp_serde::from_slice::<RemoteCacheConfiguration>(bytes) {
+                    Ok(config) => Ok(Self::V1_0_0(config)),
+                    Err(_) => Err(tagged),
+                }
+            }
+        }
+    }
+}
+
 impl RemoteCacheConfiguration {
     pub fn settings(&self) -> RemoteCacheSettings {
         RemoteCacheSettings {
@@ -291,7 +367,19 @@ impl RemoteCacheConfiguration {
         path: impl Into<&'a Path>,
         sys: &(impl FsReadAsync + Send + Sync),
     ) -> Result<Self, LoadConfigError> {
-        utils::fs::load_config_async(path, sys).await
+        let path = path.into();
+        let format = omni_file_data_serde::ext_to_format(
+            path.extension().unwrap_or_default(),
+        )
+        .map_err(|e| utils::fs::file_data_failed(path, e))?;
+        let content = sys
+            .fs_read_async(path)
+            .await
+            .map_err(|e| utils::fs::read_failed(path, e))?;
+
+        RemoteCacheConfigurationFile::from_slice(&content, format)
+            .map(RemoteCacheConfigurationFile::into_current)
+            .map_err(|e| utils::fs::file_data_failed(path, e))
     }
 
     #[allow(clippy::result_large_err)]
@@ -299,7 +387,18 @@ impl RemoteCacheConfiguration {
         path: impl Into<&'a Path>,
         sys: &(impl FsRead + Send + Sync),
     ) -> Result<Self, LoadConfigError> {
-        utils::fs::load_config(path, sys)
+        let path = path.into();
+        let format = omni_file_data_serde::ext_to_format(
+            path.extension().unwrap_or_default(),
+        )
+        .map_err(|e| utils::fs::file_data_failed(path, e))?;
+        let content = sys
+            .fs_read(path)
+            .map_err(|e| utils::fs::read_failed(path, e))?;
+
+        RemoteCacheConfigurationFile::from_slice(&content, format)
+            .map(RemoteCacheConfigurationFile::into_current)
+            .map_err(|e| utils::fs::file_data_failed(path, e))
     }
 }
 
@@ -417,6 +516,128 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<RemoteCacheConfiguration>(&json).unwrap(),
             config
+        );
+    }
+
+    fn versioned_config() -> RemoteCacheConfiguration {
+        RemoteCacheConfiguration {
+            api_key: "k".into(),
+            api_base_url: "http://h".into(),
+            tenant_code: "t".into(),
+            organization_code: "o".into(),
+            workspace_code: "w".into(),
+            environment_code: None,
+            push: true,
+            target: RemoteTarget::Shared,
+            scope: ScopeConfig::Literal("pr-1".into()),
+            max_artifact_size: Some(1024),
+            signing_key: None,
+            verify: None,
+            trusted_keys: None,
+        }
+    }
+
+    #[test]
+    fn the_versioned_file_carries_the_tag_and_round_trips() {
+        let config = versioned_config();
+        let file = RemoteCacheConfigurationFile::new(config.clone());
+        assert_eq!(file.version(), "1.0.0");
+
+        let json = serde_json::to_string(&file).unwrap();
+        assert!(json.contains(r#""version":"1.0.0""#), "{json}");
+        let back = RemoteCacheConfigurationFile::from_slice(
+            json.as_bytes(),
+            omni_file_data_serde::Format::Json,
+        )
+        .unwrap();
+        assert_eq!(back.into_current(), config);
+
+        let yaml = omni_file_data_serde::to_vec(
+            &file,
+            omni_file_data_serde::Format::Yaml,
+        )
+        .unwrap();
+        let back = RemoteCacheConfigurationFile::from_slice(
+            &yaml,
+            omni_file_data_serde::Format::Yaml,
+        )
+        .unwrap();
+        assert_eq!(back.into_current(), config);
+    }
+
+    #[test]
+    fn legacy_untagged_json_and_msgpack_load_as_version_one() {
+        let config = versioned_config();
+        let json = serde_json::to_string(&config).unwrap();
+        assert!(!json.contains("\"version\""));
+        let file = RemoteCacheConfigurationFile::from_slice(
+            json.as_bytes(),
+            omni_file_data_serde::Format::Json,
+        )
+        .unwrap();
+        assert_eq!(file.version(), "1.0.0");
+        assert_eq!(file.into_current(), config);
+
+        let msgpack = rmp_serde::to_vec(&config).unwrap();
+        let file =
+            RemoteCacheConfigurationFile::from_msgpack(&msgpack).unwrap();
+        assert_eq!(file.version(), "1.0.0");
+        assert_eq!(file.into_current(), config);
+    }
+
+    #[test]
+    fn tagged_msgpack_uses_a_named_map_and_round_trips() {
+        let config = versioned_config();
+        let bytes = RemoteCacheConfigurationFile::new(config.clone())
+            .to_msgpack()
+            .unwrap();
+        let file = RemoteCacheConfigurationFile::from_msgpack(&bytes).unwrap();
+        assert_eq!(file.version(), "1.0.0");
+        assert_eq!(file.into_current(), config);
+    }
+
+    #[test]
+    fn load_reads_tagged_and_legacy_plain_yaml() {
+        use system_traits::{FsCreateDirAll as _, FsWrite, impls::InMemorySys};
+
+        let sys = InMemorySys::default();
+        let dir = Path::new("/cache");
+        sys.fs_create_dir_all(dir).unwrap();
+        let path = dir.join("remote-cache.omni.yaml");
+        let config = versioned_config();
+
+        let tagged = omni_file_data_serde::to_vec(
+            &RemoteCacheConfigurationFile::new(config.clone()),
+            omni_file_data_serde::Format::Yaml,
+        )
+        .unwrap();
+        sys.fs_write(&path, &tagged).unwrap();
+        assert_eq!(
+            RemoteCacheConfiguration::load(path.as_path(), &sys).unwrap(),
+            config
+        );
+
+        let legacy = omni_file_data_serde::to_vec(
+            &config,
+            omni_file_data_serde::Format::Yaml,
+        )
+        .unwrap();
+        sys.fs_write(&path, &legacy).unwrap();
+        assert_eq!(
+            RemoteCacheConfiguration::load(path.as_path(), &sys).unwrap(),
+            config
+        );
+    }
+
+    #[test]
+    fn an_unknown_version_is_not_accepted_as_legacy() {
+        let json = r#"{"version":"2.0.0","api_key":"k","api_base_url":"http://h","tenant_code":"t","organization_code":"o","workspace_code":"w"}"#;
+        assert!(
+            RemoteCacheConfigurationFile::from_slice(
+                json.as_bytes(),
+                omni_file_data_serde::Format::Json,
+            )
+            .is_err()
         );
     }
 
