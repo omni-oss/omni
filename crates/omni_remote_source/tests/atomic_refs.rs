@@ -417,11 +417,72 @@ async fn cancelled_publication_keeps_the_install_leases_until_the_batch_finishes
         [("main".into(), "p1".into())]
     );
 
-    // The published reference now protects it as well.
+    // The published reference now protects it as well. Prune checks in-use
+    // before referenced, so seeing `skipped_referenced` rather than
+    // `skipped_in_use` proves the publication leases were released.
     let report = peer.prune_store_report(&filter, false).await.unwrap();
     assert_eq!(report.skipped_referenced.len(), 1, "{report:?}");
     assert!(report.removed.is_empty());
     assert!(mat.root.exists());
+}
+
+#[tokio::test]
+async fn holding_wrappers_publish_and_protect() {
+    let dir = tempfile::tempdir().unwrap();
+    let sys = FaultSys::default();
+    let mut drivers = DriverRegistry::default();
+    drivers.register(Arc::new(CountingDriver::default()));
+    let manager = RemoteSourceManager::with_drivers(
+        config(dir.path()),
+        sys.clone(),
+        drivers,
+    )
+    .await
+    .unwrap();
+    let source = reference("main", "p1").source;
+    let leases = LeaseSet::new();
+    manager.materialize_into(&source, &leases).await.unwrap();
+
+    let refs = [reference("main", "p1")];
+    manager
+        .record_refs_holding("generator", &refs, &leases)
+        .await
+        .unwrap();
+    manager
+        .update_refs_holding("tool", RefUpdate::ReplaceComplete, &refs, &leases)
+        .await
+        .unwrap();
+    assert_eq!(
+        read_refs(dir.path(), "generator"),
+        [("main".into(), "p1".into())]
+    );
+    assert_eq!(
+        read_refs(dir.path(), "tool"),
+        [("main".into(), "p1".into())]
+    );
+    drop(leases);
+
+    let mut peer_drivers = DriverRegistry::default();
+    peer_drivers.register(Arc::new(CountingDriver::default()));
+    let peer = RemoteSourceManager::with_drivers(
+        config(dir.path()),
+        sys.clone(),
+        peer_drivers,
+    )
+    .await
+    .unwrap();
+    let report = peer
+        .prune_store_report(
+            &StorePruneFilter {
+                larger_than: Some(1),
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.skipped_referenced.len(), 1, "{report:?}");
+    assert!(report.removed.is_empty(), "{report:?}");
 }
 
 #[derive(Default)]

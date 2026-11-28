@@ -30,7 +30,9 @@ sets are errors in either mode, never an excuse to discard old references.
 Reference updates share the workspace advisory lock with pin reconciliation. The
 production callers pass the run's `LeaseSet` through the `*_holding` variants, which
 move a clone into the owned publisher so the checkout stays leased until the batch
-finishes even if the caller is cancelled.
+finishes even if the caller is cancelled. The non-holding
+`record_refs`/`update_refs`/`update_ref_sets` wrappers are compatibility helpers with
+no publication lease: a new production caller must use a `*_holding` variant.
 Refs and lockfiles publish with `omni_utils::atomic_file::write`: exclusive-create
 staging in the destination directory, flush/sync, close, replacement rename.
 Reference publishers own the advisory guard through commit, including after
