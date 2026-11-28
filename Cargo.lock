@@ -5861,6 +5861,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "junction"
+version = "1.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8cfc352a66ba903c23239ef51e809508b6fc2b0f90e3476ac7a9ff47e863ae95"
+dependencies = [
+ "scopeguard",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "kasuari"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7768,15 +7778,20 @@ dependencies = [
 name = "omni_lockfile"
 version = "0.2.0"
 dependencies = [
+ "blake3",
  "derive-new",
  "eyre",
  "maps",
  "omni_file_data_serde",
+ "omni_migration",
  "omni_utils",
  "parking_lot 0.13.0",
  "serde",
+ "serde_json",
  "strum 0.28.0",
+ "sys_traits",
  "system_traits",
+ "tempfile",
  "test-log",
  "thiserror 2.0.21",
  "tokio 1.54.1",
@@ -7869,6 +7884,7 @@ dependencies = [
  "criterion",
  "serde",
  "serde_json",
+ "system_traits",
  "tempfile",
  "thiserror 2.0.21",
 ]
@@ -11406,8 +11422,11 @@ version = "0.1.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c7a35f11f9773f11930a7d1e6276766f1577400ee2530b7f0cf3844c2dcbf12b"
 dependencies = [
+ "junction",
+ "libc",
  "parking_lot 0.12.5",
  "sys_traits_macros",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

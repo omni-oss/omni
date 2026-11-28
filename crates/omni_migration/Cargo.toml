@@ -11,6 +11,7 @@ description = "Storage-agnostic planner and runner for pre-v1 store migrations (
 [dependencies]
 blake3 = { workspace = true }
 thiserror = { workspace = true }
+system_traits = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }

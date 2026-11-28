@@ -176,6 +176,7 @@ omni_config_types = { path = "crates/omni_config_types" }
 log = { version = "^0.4.35", features = ["kv", "kv_serde", "kv_std"] }
 omni_git_utils = { path = "crates/omni_git_utils" }
 omni_lockfile = { path = "crates/omni_lockfile" }
+omni_migration = { path = "crates/omni_migration" }
 omni_remote_source = { path = "crates/omni_remote_source" }
 bridge_rpc_services = { path = "crates/bridge_rpc_services" }
 bridge_rpc_utils = { path = "crates/bridge_rpc_utils" }

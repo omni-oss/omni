@@ -3,6 +3,7 @@
 pub mod error;
 mod lockfile;
 pub mod lockfile_data;
+pub mod migration;
 mod sys;
 
 pub use lockfile_data as data;

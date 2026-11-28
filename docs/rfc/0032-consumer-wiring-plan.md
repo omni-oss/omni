@@ -278,8 +278,8 @@ cargo test -p omni_generator
 
 | Item | Status |
 | --- | --- |
-| Plan | Ready for Step 1 |
-| Step 1: `MigrationSys` + lockfile | Not started |
+| Plan | Ready |
+| Step 1: `MigrationSys` + lockfile | In review |
 | Step 2: refs + registration | Not started |
 | Step 3: store `VERSION` | Not started |
 | Step 4: projection ledger | Not started |
