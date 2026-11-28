@@ -15,7 +15,7 @@ use omni_migration::{
     StepOutcome, StoreId, Version, open_lock,
 };
 use serde_json::Value;
-use system_traits::{FsFileLock, FsRead};
+use system_traits::{FsFileLock, FsRead, FsReadAsync};
 
 use crate::lockfile_data::LockfileData;
 
@@ -218,10 +218,14 @@ pub fn read_stamp(sys: &impl FsRead, path: &Path) -> Result<Stamp, Error> {
         }
         Err(error) => return Err(Error::from(error)),
     };
-    let value: Value = serde_json::from_slice(&bytes)
+    let format = omni_file_data_serde::ext_to_format(
+        path.extension().unwrap_or_default(),
+    )
+    .map_err(|error| Error::MalformedDocument(error.to_string()))?;
+    let value: Value = omni_file_data_serde::from_slice(&bytes, format)
         .map_err(|error| Error::MalformedDocument(error.to_string()))?;
     let version = lockfile_version(&value)?;
-    let _: LockfileData = serde_json::from_value(value)
+    let _: LockfileData = omni_file_data_serde::from_slice(&bytes, format)
         .map_err(|error| Error::MalformedDocument(error.to_string()))?;
     Ok(Stamp {
         store: store_id(path),
@@ -234,20 +238,34 @@ pub fn read_stamp(sys: &impl FsRead, path: &Path) -> Result<Stamp, Error> {
 fn check_chain(sys: &impl FsRead, path: &Path) -> Result<(), Error> {
     let chain_path = sidecar_path(path, CHAIN_SUFFIX);
     match sys.fs_read(&chain_path) {
-        Ok(bytes) => {
-            let text = std::str::from_utf8(&bytes)
-                .map_err(|_| Error::MalformedChain)?;
-            if text.trim() == CHAIN.as_str() {
-                Ok(())
-            } else {
-                Err(Error::ChainMismatch)
-            }
-        }
+        Ok(bytes) => validate_chain_bytes(&bytes),
         // Existing stores were written before the chain sidecar existed. They
         // are the legacy source-pins chain until the next normal save records
         // the sidecar.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(Error::from(error)),
+    }
+}
+
+/// Ordinary async loaders use the same read-only chain check as observation.
+pub async fn check_chain_async(
+    sys: &(impl FsReadAsync + Sync),
+    path: &Path,
+) -> Result<(), Error> {
+    let chain_path = sidecar_path(path, CHAIN_SUFFIX);
+    match sys.fs_read_async(&chain_path).await {
+        Ok(bytes) => validate_chain_bytes(&bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(Error::from(error)),
+    }
+}
+
+fn validate_chain_bytes(bytes: &[u8]) -> Result<(), Error> {
+    let text = std::str::from_utf8(bytes).map_err(|_| Error::MalformedChain)?;
+    if text.trim() == CHAIN.as_str() {
+        Ok(())
+    } else {
+        Err(Error::ChainMismatch)
     }
 }
 

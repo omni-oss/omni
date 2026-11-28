@@ -42,9 +42,24 @@ impl<F: FsFileLock> MigrationGuard<F> {
     pub fn try_acquire_exclusive(mut file: F) -> io::Result<Option<Self>> {
         match file.fs_file_try_lock(FsFileLockMode::Exclusive) {
             Ok(()) => Ok(Some(Self { file })),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+            Err(error) if is_contention(&error) => Ok(None),
             Err(error) => Err(error),
         }
+    }
+}
+
+/// Windows returns `ERROR_LOCK_VIOLATION` (33) for a contended `LockFileEx`;
+/// Rust does not map that to `WouldBlock` in this toolchain. Keep other
+/// platform errors unchanged.
+fn is_contention(error: &io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        error.kind() == io::ErrorKind::WouldBlock
+            || error.raw_os_error() == Some(33)
+    }
+    #[cfg(not(windows))]
+    {
+        error.kind() == io::ErrorKind::WouldBlock
     }
 }
 
@@ -68,4 +83,27 @@ where
     options.write = true;
     options.create = true;
     sys.fs_open(path, &options)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn would_block_is_contention() {
+        assert!(is_contention(&io::Error::from(io::ErrorKind::WouldBlock)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_lock_violation_is_contention() {
+        assert!(is_contention(&io::Error::from_raw_os_error(33)));
+    }
+
+    #[test]
+    fn other_errors_are_not_contention() {
+        assert!(!is_contention(&io::Error::from(
+            io::ErrorKind::PermissionDenied
+        )));
+    }
 }

@@ -36,6 +36,10 @@ impl Lockfile {
                 .into());
             }
 
+            crate::migration::check_chain_async(sys, file.as_path())
+                .await
+                .map_err(|error| Error::custom(error.to_string()))?;
+
             let data = omni_file_data_serde::read_async::<LockfileData, _, _>(
                 &file, sys,
             )
@@ -295,6 +299,27 @@ mod tests {
             from_slice(json(&original).as_bytes(), Format::Json).unwrap();
         assert_eq!(json(&back), json(&original));
         assert!(json(&original).contains("1.0.0"));
+    }
+
+    #[tokio::test]
+    async fn a_foreign_chain_sidecar_blocks_an_ordinary_load() {
+        use system_traits::{FsCreateDirAll as _, FsWrite, impls::InMemorySys};
+
+        let sys = InMemorySys::default();
+        sys.fs_create_dir_all("/ws").unwrap();
+        sys.fs_write("/ws/lock.json", br#"{"version":"1.0.0","sources":{}}"#)
+            .unwrap();
+        sys.fs_write("/ws/lock.json.chain", b"source-refs\n")
+            .unwrap();
+
+        let error =
+            match Lockfile::load(std::path::Path::new("/ws/lock.json"), &sys)
+                .await
+            {
+                Ok(_) => panic!("a foreign chain must not load"),
+                Err(error) => error,
+            };
+        assert!(error.to_string().contains("different chain"), "{error}");
     }
 
     #[tokio::test]

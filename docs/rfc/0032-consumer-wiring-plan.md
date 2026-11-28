@@ -1,6 +1,6 @@
 # RFC 0032 consumer wiring plan
 
-**Status:** Maintainer decisions recorded 2026-11-29; Step 1 is ready to start. The wiring steps are not started. The remote-cache config version tag was approved and has landed ahead of wiring; see [Landed ahead of wiring](#landed-ahead-of-wiring). This plan otherwise wires existing stores onto the `omni_migration` contract. It does **not** add a migration, bump a persisted version, or change a persisted format beyond the additive chain marker described below.
+**Status:** Maintainer decisions recorded 2026-11-29. Step 1, the lockfile migration module and dependency, is in review; the remaining wiring steps have not started. The remote-cache config version tag was approved and has landed ahead of wiring; see [Landed ahead of wiring](#landed-ahead-of-wiring). This plan otherwise wires existing stores onto the `omni_migration` contract. It does **not** add a migration, bump a persisted version, or change a persisted format beyond the additive chain marker described below.
 **Readers:** The maintainer approving the wiring work, and the implementer and reviewer of each slice.
 **Parent:** [RFC 0032: pre-v1 migration infrastructure](0032-pre-v1-migration-infrastructure.md).
 
