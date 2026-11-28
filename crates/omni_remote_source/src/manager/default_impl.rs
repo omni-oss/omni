@@ -433,7 +433,21 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
         id: &str,
         refs: &[RemoteSourceRef],
     ) -> Result<(), Error> {
-        self.update_refs(id, RefUpdate::ReplaceComplete, refs).await
+        self.record_refs_holding(id, refs, &LeaseSet::new()).await
+    }
+
+    /// Like [`record_refs`](Self::record_refs), but keeps `leases` alive until
+    /// the publication finishes. Production callers pass the run's
+    /// [`LeaseSet`], so a cancelled caller cannot release the checkouts while
+    /// the owned batch is still writing.
+    pub async fn record_refs_holding(
+        &self,
+        id: &str,
+        refs: &[RemoteSourceRef],
+        leases: &LeaseSet,
+    ) -> Result<(), Error> {
+        self.update_refs_holding(id, RefUpdate::ReplaceComplete, refs, leases)
+            .await
     }
 
     /// Atomically update one subsystem's references under the workspace lock.
@@ -448,7 +462,20 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
         mode: RefUpdate,
         refs: &[RemoteSourceRef],
     ) -> Result<(), Error> {
-        self.update_ref_sets(&[RefSetUpdate { id, mode, refs }])
+        self.update_refs_holding(id, mode, refs, &LeaseSet::new())
+            .await
+    }
+
+    /// Like [`update_refs`](Self::update_refs), but keeps `leases` alive until
+    /// the publication finishes.
+    pub async fn update_refs_holding(
+        &self,
+        id: &str,
+        mode: RefUpdate,
+        refs: &[RemoteSourceRef],
+        leases: &LeaseSet,
+    ) -> Result<(), Error> {
+        self.update_ref_sets_holding(&[RefSetUpdate { id, mode, refs }], leases)
             .await
     }
 
@@ -459,7 +486,10 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
     /// leave every old set unchanged. After renaming starts, failure can leave a
     /// prefix replaced: each file is complete, and re-running install converges.
     /// The workspace lock covers preparation, staging and all renames, including
-    /// after cancellation of the waiting caller.
+    /// after cancellation of the waiting caller. This wrapper gives the caller's
+    /// leases the live-caller guarantee; use
+    /// [`update_ref_sets_holding`](Self::update_ref_sets_holding) to keep them
+    /// held by the owned publisher after cancellation.
     ///
     /// The batch also publishes this workspace's registration in the store (see
     /// [`crate::registration`]), first, when the store exists and is a layout
@@ -467,6 +497,19 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
     pub async fn update_ref_sets(
         &self,
         updates: &[RefSetUpdate<'_>],
+    ) -> Result<(), Error> {
+        self.update_ref_sets_holding(updates, &LeaseSet::new())
+            .await
+    }
+
+    /// Like [`update_ref_sets`](Self::update_ref_sets), but moves a clone of
+    /// `leases` into the owned publisher, so the checkouts stay leased until
+    /// `write_batch` completes even when the caller is cancelled. Production
+    /// callers pass the run's [`LeaseSet`].
+    pub async fn update_ref_sets_holding(
+        &self,
+        updates: &[RefSetUpdate<'_>],
+        leases: &LeaseSet,
     ) -> Result<(), Error> {
         let mut ids = HashSet::new();
         for update in updates {
@@ -499,8 +542,12 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
         }
         self.sys.fs_create_dir_all_async(&refs_dir).await?;
         let sys = self.sys.clone();
+        let publication_leases = leases.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
+            // Keep the run's leases held until the batch finishes, even if the
+            // caller that created them was cancelled.
+            let _publication_leases = publication_leases;
             let files: Vec<_> = files
                 .iter()
                 .map(|(path, bytes)| (path.as_path(), bytes.as_slice()))

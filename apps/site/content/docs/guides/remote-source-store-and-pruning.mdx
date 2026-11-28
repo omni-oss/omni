@@ -65,9 +65,9 @@ unmounted drive looks the same as a move and its checkouts become prunable. A
 workspace whose files another machine cannot see (a container, WSL or CI runner
 sharing the store) cannot protect its checkouts from there either.
 
-An interrupted install can still publish its references after the command or request
-is cancelled: the publication batch is owned, not the caller's leases. A prune in that
-window can remove a referenced checkout, which is refetched the next time it is used.
+If an install's command or request is cancelled while its reference batch is
+publishing, the batch keeps the checkout leases until it finishes, so a concurrent
+prune cannot delete a checkout the batch is about to reference.
 
 Omni prunes only cooperating processes: `rm -rf` and an older omni that does not
 read registrations can still delete a referenced checkout. Keep omni versions

@@ -366,7 +366,7 @@ where
             refs,
         })
         .collect();
-    manager.update_ref_sets(&updates).await?;
+    manager.update_ref_sets_holding(&updates, &leases).await?;
     drop(leases);
     manager.reconcile_pins().await?;
 

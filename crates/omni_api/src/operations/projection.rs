@@ -445,10 +445,11 @@ where
     // subset, so it leaves the recorded set untouched to avoid under-retaining.
     if full_sync {
         remote
-            .update_refs(
+            .update_refs_holding(
                 "projection",
                 omni_remote_source::refs::RefUpdate::ReplaceComplete,
                 &all_git,
+                &leases,
             )
             .await?;
     }

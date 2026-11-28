@@ -611,10 +611,11 @@ where
     }
 
     remote_sources
-        .update_refs(
+        .update_refs_holding(
             "generator",
             omni_remote_source::refs::RefUpdate::ReplaceComplete,
             &refs,
+            &leases,
         )
         .await?;
     remote_sources.persist_pins().await?;
