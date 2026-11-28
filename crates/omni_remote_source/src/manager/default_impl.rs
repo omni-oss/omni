@@ -427,7 +427,9 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
     /// `refs/<id>.json`, sorted so the file has stable diffs. These files are
     /// the garbage-collection roots unioned by [`reconcile_pins`](Self::reconcile_pins).
     /// Compatibility wrapper for `update_refs(..., RefUpdate::ReplaceComplete, ...)`;
-    /// new callers should state the update mode explicitly.
+    /// new callers should state the update mode explicitly. It holds no lease:
+    /// production code that holds a [`LeaseSet`] must use
+    /// [`record_refs_holding`](Self::record_refs_holding).
     pub async fn record_refs(
         &self,
         id: &str,
@@ -455,7 +457,9 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
     /// Both modes reject corrupt or unreadable existing sets. IDs and pins must
     /// be safe path segments. Updates never modify a sibling subsystem. Once
     /// publication starts, cancellation may still commit the complete update;
-    /// the publisher keeps the workspace lock until it finishes.
+    /// the publisher keeps the workspace lock until it finishes. This wrapper
+    /// holds no lease: production code that holds a [`LeaseSet`] must use
+    /// [`update_refs_holding`](Self::update_refs_holding).
     pub async fn update_refs(
         &self,
         id: &str,
@@ -486,10 +490,10 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
     /// leave every old set unchanged. After renaming starts, failure can leave a
     /// prefix replaced: each file is complete, and re-running install converges.
     /// The workspace lock covers preparation, staging and all renames, including
-    /// after cancellation of the waiting caller. This wrapper gives the caller's
-    /// leases the live-caller guarantee; use
-    /// [`update_ref_sets_holding`](Self::update_ref_sets_holding) to keep them
-    /// held by the owned publisher after cancellation.
+    /// after cancellation of the waiting caller. This wrapper holds no leases of
+    /// its own; a caller that holds a [`LeaseSet`] must use
+    /// [`update_ref_sets_holding`](Self::update_ref_sets_holding), which keeps
+    /// those leases alive through the owned publisher.
     ///
     /// The batch also publishes this workspace's registration in the store (see
     /// [`crate::registration`]), first, when the store exists and is a layout
