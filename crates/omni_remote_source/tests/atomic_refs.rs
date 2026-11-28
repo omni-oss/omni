@@ -16,7 +16,10 @@ use omni_lockfile::Lockfile;
 use omni_remote_source::{
     RemoteSource, RemoteSourceRef,
     driver::{DriverContext, DriverRegistry, SourceDriver, SourceSpec},
-    manager::{RemoteSourceManager, config::RemoteSourceConfig},
+    lease::LeaseSet,
+    manager::{
+        RemoteSourceManager, StorePruneFilter, config::RemoteSourceConfig,
+    },
     refs::{RefSetData, RefSetUpdate, RefUpdate},
 };
 use omni_utils::lock::LockGuard;
@@ -334,6 +337,91 @@ async fn cancelled_batch_retains_lock_until_all_files_are_published() {
         assert_eq!(read_refs(dir.path(), id), [("new".into(), "p1".into())]);
     }
     assert_no_staging(&dir.path().join("refs"));
+}
+
+/// A caller cancelled while its reference batch is paused must not release the
+/// install leases: the owned publisher holds a clone until the batch finishes,
+/// so a concurrent prune cannot delete the checkout and publish a dangling
+/// reference.
+#[tokio::test]
+async fn cancelled_publication_keeps_the_install_leases_until_the_batch_finishes()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let sys = FaultSys::default();
+    let mut drivers = DriverRegistry::default();
+    drivers.register(Arc::new(CountingDriver::default()));
+    let manager = RemoteSourceManager::with_drivers(
+        config(dir.path()),
+        sys.clone(),
+        drivers,
+    )
+    .await
+    .unwrap();
+    let source = reference("main", "p1").source;
+    let leases = LeaseSet::new();
+    let mat = manager.materialize_into(&source, &leases).await.unwrap();
+
+    let mut peer_drivers = DriverRegistry::default();
+    peer_drivers.register(Arc::new(CountingDriver::default()));
+    let peer = RemoteSourceManager::with_drivers(
+        config(dir.path()),
+        sys.clone(),
+        peer_drivers,
+    )
+    .await
+    .unwrap();
+
+    sys.fault.store(PAUSE_RENAME, Ordering::SeqCst);
+    let task = tokio::spawn(async move {
+        let refs = [reference("main", "p1")];
+        manager
+            .update_ref_sets_holding(
+                &[RefSetUpdate {
+                    id: "generator",
+                    mode: RefUpdate::ReplaceComplete,
+                    refs: &refs,
+                }],
+                &leases,
+            )
+            .await
+    });
+    timeout(WAIT, sys.entered.notified()).await.unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+
+    // The caller's set dropped with its task; the publisher's clone still
+    // holds the checkout's lease.
+    let filter = StorePruneFilter {
+        larger_than: Some(1),
+        ..Default::default()
+    };
+    let report = peer.prune_store_report(&filter, false).await.unwrap();
+    assert_eq!(report.skipped_in_use.len(), 1, "{report:?}");
+    assert!(report.removed.is_empty(), "{report:?}");
+    assert!(mat.root.exists(), "the publication lost its lease");
+
+    // Let the batch finish; the advisory lock is held until it does.
+    {
+        let (mutex, ready) = &*sys.release;
+        *mutex.lock().unwrap() = true;
+        ready.notify_all();
+    }
+    let lockpath = dir.path().join("lock.json.lock");
+    let guard = timeout(WAIT, LockGuard::acquire_exclusive(lockpath))
+        .await
+        .unwrap()
+        .unwrap();
+    drop(guard);
+    assert_eq!(
+        read_refs(dir.path(), "generator"),
+        [("main".into(), "p1".into())]
+    );
+
+    // The published reference now protects it as well.
+    let report = peer.prune_store_report(&filter, false).await.unwrap();
+    assert_eq!(report.skipped_referenced.len(), 1, "{report:?}");
+    assert!(report.removed.is_empty());
+    assert!(mat.root.exists());
 }
 
 #[derive(Default)]
