@@ -4,6 +4,7 @@ pub mod error;
 pub mod git;
 pub mod lease;
 pub mod manager;
+pub mod migration;
 mod protection;
 pub mod refs;
 pub mod registration;

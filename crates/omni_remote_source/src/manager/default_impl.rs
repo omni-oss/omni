@@ -533,16 +533,26 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
         let guard =
             LockGuard::acquire_exclusive(self.advisory_lock_path()).await?;
         let refs_dir = self.refs_dir();
-        let mut files = Vec::with_capacity(updates.len() + 1);
+        let mut files = Vec::with_capacity(updates.len() * 2 + 2);
         // First in the batch, so a crash part-way can leave a registration with
         // no references (harmless) but never references with no registration.
-        files.extend(self.prepare_registration().await?);
+        if let Some((path, bytes)) = self.prepare_registration().await? {
+            files.push((path.clone(), bytes));
+            files.push((
+                crate::migration::chain_path(&path),
+                crate::migration::registration_chain_bytes().to_vec(),
+            ));
+        }
         for update in updates {
             let path = refs_dir.join(format!("{}.json", update.id));
             let bytes = self
                 .prepare_ref_set(&path, update.mode, update.refs)
                 .await?;
-            files.push((path, bytes));
+            files.push((path.clone(), bytes));
+            files.push((
+                crate::migration::chain_path(&path),
+                crate::migration::ref_set_chain_bytes().to_vec(),
+            ));
         }
         self.sys.fs_create_dir_all_async(&refs_dir).await?;
         let sys = self.sys.clone();
@@ -650,6 +660,13 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
         mode: RefUpdate,
         refs: &[RemoteSourceRef],
     ) -> Result<Vec<u8>, Error> {
+        crate::migration::check_chain_async(
+            &self.sys,
+            path,
+            crate::migration::REFS_CHAIN,
+        )
+        .await
+        .map_err(|error| Error::custom(error.to_string()))?;
         // Only NotFound is empty; permission/read/parse failures must never
         // silently reset an existing set to a partial additive update.
         let existing = match self.sys.fs_read_async(path).await {
@@ -719,6 +736,13 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
                     continue;
                 }
 
+                crate::migration::check_chain_async(
+                    &self.sys,
+                    &entry,
+                    crate::migration::REFS_CHAIN,
+                )
+                .await
+                .map_err(|error| Error::custom(error.to_string()))?;
                 let data: RefSetData =
                     omni_file_data_serde::read_async(&entry, &self.sys).await?;
                 let RefSetData::V1_0_0(v1) = data;

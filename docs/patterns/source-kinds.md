@@ -76,5 +76,8 @@ first file of the same `write_batch`, so a crash cannot leave references without
 registration. It is skipped, with the references still written, when the store has
 no `VERSION` marker or is a newer layout. When registration is attempted, a lockfile
 path that is not valid UTF-8 fails the update before any reference file is written,
-because a lossy registration would point at the wrong directory. Prune reads registrations and never deletes them
-(`protection.rs`); the follow-up `workspaces list/forget` command does not exist yet.
+because a lossy registration would point at the wrong directory. The batch also
+writes a machine-local `.chain` sidecar beside each reference set and registration;
+a missing sidecar reads as the legacy chain. Prune reads registrations and never
+deletes them (`protection.rs`); the follow-up `workspaces list/forget` command does
+not exist yet.

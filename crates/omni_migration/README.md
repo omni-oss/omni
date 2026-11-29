@@ -1,6 +1,6 @@
 # omni_migration
 
-Storage-agnostic planner and runner for pre-v1 store migrations, from [RFC 0032](../../docs/rfc/0032-pre-v1-migration-infrastructure.md). The workspace source lockfile now implements the observation adapter in [`omni_lockfile`](../omni_lockfile/src/migration.rs); it defines no transition and runs no migration. It is not production-ready; see the RFC for what is and is not proven.
+Storage-agnostic planner and runner for pre-v1 store migrations, from [RFC 0032](../../docs/rfc/0032-pre-v1-migration-infrastructure.md). The workspace source lockfile, reference sets and workspace registrations now implement observation adapters in [`omni_lockfile`](../omni_lockfile/src/migration.rs) and [`omni_remote_source`](../omni_remote_source/src/migration.rs); they define no transition and run no migration. It is not production-ready; see the RFC for what is and is not proven.
 
 `src/` is the contract: chain validation and digest, the sealed `Plan` and planner, `Policy`, backend capability checks, the zero-work `gate_access`, the `execute` runner with its adapter traits, and the synchronous `MigrationSys`/guard surface production adapters use. The contract itself has no async runtime or Omni dependency; `MigrationSys` is a thin bundle of synchronous `system_traits` filesystem operations.
 
