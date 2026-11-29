@@ -16,7 +16,11 @@ system_traits = { workspace = true, features = [
 ] }
 dir_walker = { workspace = true }
 omni_hasher = { workspace = true }
+omni_migration = { workspace = true }
 omni_notice = { workspace = true }
+omni_utils = { workspace = true }
+blake3 = { workspace = true }
+sys_traits = { workspace = true, features = ["libc", "winapi"] }
 omni_codes = { workspace = true }
 omni_diagnostic = { workspace = true }
 omni_types = { workspace = true }
@@ -27,13 +31,16 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 schemars = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true }
 eyre = { workspace = true }
 strum = { workspace = true }
 derive-new = { workspace = true }
 
 [dev-dependencies]
+async-trait = { workspace = true }
 omni_test_capabilities = { workspace = true }
 tempfile = { workspace = true }
+system_traits = { workspace = true, features = ["real-sync"] }
 tokio = { workspace = true, features = [
     "macros",
     "rt",

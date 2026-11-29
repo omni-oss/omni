@@ -60,9 +60,10 @@ failures instead of hiding them; `prune_store` returns only what was removed. Un
 `--unused` it also skips checkouts a live workspace registration (or the pruning
 workspace's own refs) names, reporting them as `skipped_referenced`; age and size
 filters still include referenced checkouts.
-Plain `materialize` takes no lease. Lock order is remote lock, then lease, and the
-workspace advisory lock is never held while waiting on either. Leases bind
-cooperating omni processes only. Design: `docs/rfc/0024-tiered-project-discovery-plugins/implementation/features/F08.1-lease-gc-reference-protocol.md`.
+Plain `materialize` takes no lease. Lock order within a checkout is remote lock,
+then lease; the store guard is outermost (see below), and the workspace advisory
+lock is never held while waiting on either. Leases bind cooperating omni processes
+only. Design: `docs/rfc/0024-tiered-project-discovery-plugins/implementation/features/F08.1-lease-gc-reference-protocol.md`.
 
 An operation that reads checkouts (generator or tool run, projection sync) must
 hold a `LeaseSet` for its whole duration: `manager.materialize_into(&source, &leases)`
@@ -81,3 +82,59 @@ writes a machine-local `.chain` sidecar beside each reference set and registrati
 a missing sidecar reads as the legacy chain. Prune reads registrations and never
 deletes them (`protection.rs`); the follow-up `workspaces list/forget` command does
 not exist yet.
+
+## Store layout marker and guard
+
+`<store>/VERSION` is a plain decimal integer. `1` is the layout this omni reads and
+writes. RFC 0032 observes it as chain `source-store`, `Version(1)`, catalog
+`0x0032_0004`, with a revision that hashes only the marker bytes. The revision is
+therefore the observed marker-content revision, not a digest of `trees/`, `raw/`,
+`leases/` or `workspaces/`; observation never walks the store. A non-integer marker
+is `MalformedVersion` and a marker above `1` is `UnknownVersion`; both are refused
+without a write. A well-formed `0` is below the chain: the layout guard still
+accepts it as before and observation honestly reports `Version(0)`. A missing
+marker is `MissingVersion`: read-only operations treat it as an acceptable legacy
+store, and an ordinary writer creates it. Observation never creates anything, not
+even the lock file.
+
+Every write into `trees/`, `raw/`, `leases/`, `workspaces/` or `VERSION` holds
+`<store>/.store.lock` shared for the whole write and through publication. A
+migration session (`StoreVersionStore` in `src/migration.rs`) holds the same file
+exclusively. The name is fixed and lives at the store root, outside every content
+segment, so all writers and any future migration contend on one file; it is never
+unlinked. Ordinary reads take no guard, and a per-file read never takes a migration
+lock.
+
+Writers that join the guard: materialization (raw cache, tree, `.used`, lease,
+including the lock-free fast path), the reference/registration batch when it writes
+a registration, the layout initializer that publishes `VERSION`, and a real prune
+(pending sweep and every checkout removal; the shared guard covers the whole sweep).
+A dry run and a prune with no store directory write nothing and take no guard. A
+registration prepares and locks the store before taking the workspace advisory lock
+so the guards nest in one direction. Lockfile saves (`persist_pins`,
+`reconcile_pins`) write only the workspace lockfile, which is outside the store, so
+they take the advisory lock but no store guard: they cannot change store content.
+
+Lock order, outermost first:
+
+1. `<store>/.store.lock` (shared writer, exclusive migration)
+2. workspace advisory lock `<lockfile>.lock`
+3. per-remote lock `locks/<kind>/<slug>.lock`
+4. lease `leases/<kind>/<slug>/<pin>.lease`
+5. `.layout.lock` (marker initialization)
+
+The order is acyclic because:
+
+- Nothing takes the store guard after holding another store lock or the advisory
+  lock.
+- The advisory lock and a remote lock/lease never overlap: the reference batch takes
+  the advisory lock and no store checkout lock, while materialize and prune take the
+  remote lock and lease and no advisory lock. So the advisory lock is never held
+  while waiting on a remote lock or lease.
+- `.layout.lock` is taken only after the store guard and, on the materialization
+  path, after the remote lock; it is released before the lease is taken. The layout
+  initializer re-acquires the store guard shared, which is compatible with the
+  caller's shared guard.
+- A migration session holds only the store guard, so it cannot form a cycle with the
+  per-remote, lease, advisory or layout locks. It waits for writers to finish, and
+  writers never wait for it while holding another lock.

@@ -4,6 +4,7 @@ mod engine;
 mod error;
 mod guardrails;
 mod ledger;
+pub mod migration;
 mod preflight;
 mod routing;
 mod scan;
