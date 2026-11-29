@@ -42,8 +42,6 @@ Run the command without dependencies. Not compatible with --with-dependents
 
 - **Default:** `false`
 
-- **Possible values:** `true`, `false`
-
 ### `-w`, `--with-dependents`
 
 Also run the dependents of the selected tasks, directly or through other tasks. Only dependents whose task name is one of the requested task names are added; a differently named task is walked through but not added. Filters such as --project, --dir, --meta and --scm-affected choose the starting tasks only. Not compatible with --ignore-deps
@@ -51,8 +49,6 @@ Also run the dependents of the selected tasks, directly or through other tasks. 
 - **Required:** No
 
 - **Default:** `false`
-
-- **Possible values:** `true`, `false`
 
 ### `-o`, `--on-failure`
 
@@ -72,8 +68,6 @@ Don't save the execution result to the cache
 
 - **Default:** `false`
 
-- **Possible values:** `true`, `false`
-
 ### `--no-remote-cache`
 
 Don't read from or write to the remote cache for any task
@@ -81,8 +75,6 @@ Don't read from or write to the remote cache for any task
 - **Required:** No
 
 - **Default:** `false`
-
-- **Possible values:** `true`, `false`
 
 ### `-f`, `--force`
 
@@ -150,8 +142,6 @@ Don't execute the task, just print the command to be executed
 
 - **Default:** `false`
 
-- **Possible values:** `true`, `false`
-
 ### `--result`
 
 Output the results of the execution to the specified file
@@ -189,8 +179,6 @@ Retry policy: COUNT[,strategy][,key=value...], e.g. 3,exponential,base=500ms,max
 Disable retries
 
 - **Required:** No
-
-- **Possible values:** `true`, `false`
 
 ### `--scm-affected`, `affected`
 
