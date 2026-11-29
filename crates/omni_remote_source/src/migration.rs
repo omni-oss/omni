@@ -1,10 +1,11 @@
-//! RFC 0032 observation adapters for the workspace reference sets and the
-//! source-store workspace registrations.
+//! RFC 0032 observation adapters for the workspace reference sets, the
+//! source-store workspace registrations and the store-root `VERSION` marker.
 //!
-//! Both documents keep their current `1.0.0` format. This module only makes
-//! them observable by the shared migration contract: it maps the version tag,
-//! computes a content revision, checks the additive chain sidecar, and exposes
-//! a zero-step catalog. No transition is defined and no document is rewritten.
+//! The documents keep their current `1.0.0` format and the marker keeps its
+//! integer layout. This module only makes them observable by the shared
+//! migration contract: it maps each version token, computes a content
+//! revision, checks the additive chain sidecar for the documents, and exposes
+//! a zero-step catalog. No transition is defined and no file is rewritten.
 
 use std::path::{Path, PathBuf};
 
@@ -25,13 +26,31 @@ pub const REFS_CHAIN: ChainName = ChainName::new("source-refs");
 /// Chain name for the workspace registrations in the shared store.
 pub const REGISTRATION_CHAIN: ChainName = ChainName::new("source-registration");
 
+/// Chain name for the store-root layout marker.
+pub const STORE_CHAIN: ChainName = ChainName::new("source-store");
+
 /// Catalog identity for the reference-set chain.
 pub const REFS_CATALOG: CatalogId = CatalogId(0x0032_0002);
 
 /// Catalog identity for the registration chain.
 pub const REGISTRATION_CATALOG: CatalogId = CatalogId(0x0032_0003);
 
-/// The only version either document currently writes.
+/// Catalog identity for the store-layout chain. It must not collide with the
+/// lockfile (`0x0032_0001`) or either document chain above.
+pub const STORE_CATALOG: CatalogId = CatalogId(0x0032_0004);
+
+/// The marker file at the store root.
+pub const STORE_VERSION_FILE: &str = "VERSION";
+
+/// The store-wide advisory lock file at the store root.
+///
+/// It sits beside `VERSION` and `.layout.lock`, outside every content segment,
+/// so one fixed name covers the whole store. Writers hold it shared; a
+/// migration session holds it exclusively. The file is never removed: unlinking
+/// a lock lets two holders lock different files at the same path.
+pub const STORE_LOCK_FILE: &str = ".store.lock";
+
+/// The only version these stores currently write.
 pub const CURRENT: Version = Version(1);
 
 /// Suffix of the sidecar that records the chain name.
@@ -285,6 +304,236 @@ where
     fn apply(&mut self, _step: AuthorizedStep<NoStep>) -> StepOutcome {
         StepOutcome::NotCommitted(Error::MissingStep)
     }
+}
+
+/// `<store>/VERSION`: the marker whose integer names the store layout.
+pub fn store_version_path(store_root: &Path) -> PathBuf {
+    store_root.join(STORE_VERSION_FILE)
+}
+
+/// `<store>/.store.lock`: the store-wide writer/migration guard.
+pub fn store_lock_path(store_root: &Path) -> PathBuf {
+    store_root.join(STORE_LOCK_FILE)
+}
+
+/// The zero-step catalog for the store-root marker.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StoreVersionCatalog;
+
+impl StoreVersionCatalog {
+    pub fn new() -> Self {
+        Self
+    }
+
+    fn binding(&self) -> ChainBinding {
+        store_chain().binding(STORE_CHAIN)
+    }
+
+    fn backend(&self) -> BackendSupport {
+        // The marker is replaced with `atomic_file::write`, which stages and
+        // renames but does not sync the parent directory.
+        BackendSupport {
+            durable: false,
+            atomic_publish: true,
+        }
+    }
+}
+
+fn store_chain() -> Chain<'static, NoStep> {
+    Chain::new(CURRENT, &[]).expect("the static store-layout chain is valid")
+}
+
+impl Catalog<NoStep> for StoreVersionCatalog {
+    fn id(&self) -> CatalogId {
+        STORE_CATALOG
+    }
+
+    fn binding(&self) -> ChainBinding {
+        self.binding()
+    }
+
+    fn backend(&self) -> BackendSupport {
+        self.backend()
+    }
+
+    fn capabilities(&self, _step: Step<NoStep>) -> Option<StepCapabilities> {
+        None
+    }
+}
+
+/// The store-root `VERSION` marker as a migration store.
+pub struct StoreVersionStore<S> {
+    sys: S,
+    store_root: PathBuf,
+}
+
+impl<S> StoreVersionStore<S> {
+    pub fn new(sys: S, store_root: impl Into<PathBuf>) -> Self {
+        Self {
+            sys,
+            store_root: store_root.into(),
+        }
+    }
+
+    pub fn store_root(&self) -> &Path {
+        &self.store_root
+    }
+
+    /// The lock every writer joins shared and a session holds exclusively.
+    pub fn lock_path(&self) -> PathBuf {
+        store_lock_path(&self.store_root)
+    }
+}
+
+impl<S: FsRead> StoreVersionStore<S> {
+    /// Observe without taking the guard. The marker is one small file, and a
+    /// single read is a coherent snapshot. A missing marker is
+    /// `MissingVersion`; observation never creates it.
+    pub fn observe(&self) -> Result<Stamp, Error> {
+        read_store_stamp(&self.sys, &self.store_root)
+    }
+}
+
+impl<S: FsRead> Catalog<NoStep> for StoreVersionStore<S> {
+    fn id(&self) -> CatalogId {
+        STORE_CATALOG
+    }
+
+    fn binding(&self) -> ChainBinding {
+        StoreVersionCatalog.binding()
+    }
+
+    fn backend(&self) -> BackendSupport {
+        StoreVersionCatalog.backend()
+    }
+
+    fn capabilities(&self, _step: Step<NoStep>) -> Option<StepCapabilities> {
+        None
+    }
+}
+
+impl<S> MigrationStore<NoStep> for StoreVersionStore<S>
+where
+    S: omni_migration::MigrationSys,
+    <S as system_traits::BaseFsOpen>::File: FsFileLock,
+{
+    type Session<'a>
+        = StoreVersionSession<'a, S>
+    where
+        Self: 'a;
+
+    fn begin_migration(&self) -> Result<Self::Session<'_>, Error> {
+        let file = open_lock(&self.sys, &self.lock_path())?;
+        let guard = MigrationGuard::acquire_exclusive(file)?;
+        Ok(StoreVersionSession {
+            store: self,
+            _guard: guard,
+        })
+    }
+}
+
+/// A guarded session for the store-root marker.
+pub struct StoreVersionSession<'a, S>
+where
+    S: omni_migration::MigrationSys,
+    <S as system_traits::BaseFsOpen>::File: FsFileLock,
+{
+    store: &'a StoreVersionStore<S>,
+    _guard: MigrationGuard<<S as system_traits::BaseFsOpen>::File>,
+}
+
+impl<S> Catalog<NoStep> for StoreVersionSession<'_, S>
+where
+    S: omni_migration::MigrationSys,
+    <S as system_traits::BaseFsOpen>::File: FsFileLock,
+{
+    fn id(&self) -> CatalogId {
+        STORE_CATALOG
+    }
+
+    fn binding(&self) -> ChainBinding {
+        StoreVersionCatalog.binding()
+    }
+
+    fn backend(&self) -> BackendSupport {
+        StoreVersionCatalog.backend()
+    }
+
+    fn capabilities(&self, _step: Step<NoStep>) -> Option<StepCapabilities> {
+        None
+    }
+}
+
+impl<S> MigrationSession<NoStep> for StoreVersionSession<'_, S>
+where
+    S: omni_migration::MigrationSys,
+    <S as system_traits::BaseFsOpen>::File: FsFileLock,
+{
+    fn observe(&self) -> Result<GuardedObservation, Error> {
+        Ok(GuardedObservation::Ready(self.store.observe()?))
+    }
+
+    fn probe(&self) -> BackendSupport {
+        StoreVersionCatalog.backend()
+    }
+
+    fn apply(&mut self, _step: AuthorizedStep<NoStep>) -> StepOutcome {
+        StepOutcome::NotCommitted(Error::MissingStep)
+    }
+}
+
+/// Read the root `VERSION` marker into a migration stamp.
+///
+/// A missing marker is `MissingVersion`: read-only access treats that as an
+/// acceptable legacy store, and ordinary writers create the marker, but
+/// observation never writes. The revision hashes only the marker bytes, so it
+/// is the observed marker-content revision, not a digest of the store.
+pub fn read_store_stamp(
+    sys: &impl FsRead,
+    store_root: &Path,
+) -> Result<Stamp, Error> {
+    let bytes = match sys.fs_read(store_version_path(store_root)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Error::MissingVersion);
+        }
+        Err(error) => return Err(Error::from(error)),
+    };
+    store_stamp(store_root, &bytes)
+}
+
+/// Ordinary async accessors use the same parsing as the sync adapter.
+pub(crate) async fn observe_store_async(
+    sys: &(impl FsReadAsync + Sync),
+    store_root: &Path,
+) -> Result<Stamp, Error> {
+    let bytes = match sys.fs_read_async(store_version_path(store_root)).await {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Error::MissingVersion);
+        }
+        Err(error) => return Err(Error::from(error)),
+    };
+    store_stamp(store_root, &bytes)
+}
+
+fn store_stamp(store_root: &Path, bytes: &[u8]) -> Result<Stamp, Error> {
+    let text =
+        std::str::from_utf8(bytes).map_err(|_| Error::MalformedVersion)?;
+    let found: u32 =
+        text.trim().parse().map_err(|_| Error::MalformedVersion)?;
+    if found > CURRENT.0 {
+        return Err(Error::UnknownVersion(Version(found)));
+    }
+    // Only `1` is current. A well-formed `0` is below this chain, but the
+    // existing layout guard accepts it, so it is observed honestly as
+    // `Version(0)` and any plan against this chain refuses it.
+    Ok(Stamp {
+        store: store_id(store_root),
+        chain: STORE_CHAIN,
+        revision: Revision(revision(bytes)),
+        version: Version(found),
+    })
 }
 
 /// Read and validate a document into a migration stamp.
@@ -582,5 +831,131 @@ mod tests {
         let lockfile = SourceLockfileStore::new(RealSys, &lock_path);
         assert_eq!(lockfile.observe().unwrap_err(), Error::ChainMismatch);
         assert_ne!(LOCKFILE_CHAIN, REFS_CHAIN);
+    }
+
+    fn write_store_marker(store: &Path, body: &str) -> PathBuf {
+        std::fs::create_dir_all(store).unwrap();
+        let path = store.join(STORE_VERSION_FILE);
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    fn root_entries(store: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(store)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_store_marker_observes_as_version_one_without_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_root = dir.path().join("store");
+        let marker = write_store_marker(&store_root, "1\n");
+        let before = std::fs::read(&marker).unwrap();
+        let modified = std::fs::metadata(&marker).unwrap().modified().unwrap();
+        let entries = root_entries(&store_root);
+
+        let stamp = StoreVersionStore::new(RealSys, &store_root)
+            .observe()
+            .unwrap();
+
+        assert_eq!(stamp.version, CURRENT);
+        assert_eq!(stamp.chain, STORE_CHAIN);
+        assert_eq!(std::fs::read(&marker).unwrap(), before);
+        assert_eq!(
+            std::fs::metadata(&marker).unwrap().modified().unwrap(),
+            modified
+        );
+        assert_eq!(root_entries(&store_root), entries);
+        assert!(!store_lock_path(&store_root).exists());
+    }
+
+    #[test]
+    fn a_store_session_observes_under_the_store_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_root = dir.path().join("store");
+        let marker = write_store_marker(&store_root, "1\n");
+        let before = std::fs::read(&marker).unwrap();
+        let store = StoreVersionStore::new(RealSys, &store_root);
+
+        let session = store.begin_migration().unwrap();
+
+        assert_eq!(
+            session.observe().unwrap(),
+            GuardedObservation::Ready(store.observe().unwrap())
+        );
+        assert_eq!(std::fs::read(&marker).unwrap(), before);
+        assert!(store_lock_path(&store_root).is_file());
+    }
+
+    #[test]
+    fn a_missing_store_marker_is_missing_and_creates_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_root = dir.path().join("store");
+        let store = StoreVersionStore::new(RealSys, &store_root);
+
+        assert_eq!(store.observe().unwrap_err(), Error::MissingVersion);
+
+        assert!(!store_root.exists(), "observation created the store root");
+    }
+
+    #[test]
+    fn a_malformed_store_marker_is_refused_without_a_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_root = dir.path().join("store");
+        let marker = write_store_marker(&store_root, "one\n");
+        let before = std::fs::read(&marker).unwrap();
+
+        assert_eq!(
+            StoreVersionStore::new(RealSys, &store_root)
+                .observe()
+                .unwrap_err(),
+            Error::MalformedVersion
+        );
+        assert_eq!(std::fs::read(&marker).unwrap(), before);
+    }
+
+    #[test]
+    fn a_newer_store_marker_is_unknown_not_malformed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_root = dir.path().join("store");
+        write_store_marker(&store_root, "2\n");
+
+        assert_eq!(
+            StoreVersionStore::new(RealSys, &store_root)
+                .observe()
+                .unwrap_err(),
+            Error::UnknownVersion(Version(2))
+        );
+    }
+
+    #[test]
+    fn a_changed_store_marker_changes_the_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_root = dir.path().join("store");
+        let marker = write_store_marker(&store_root, "0\n");
+        let first = StoreVersionStore::new(RealSys, &store_root)
+            .observe()
+            .unwrap();
+        std::fs::write(&marker, "1\n").unwrap();
+        let second = StoreVersionStore::new(RealSys, &store_root)
+            .observe()
+            .unwrap();
+        assert_eq!(second.version, CURRENT);
+        assert_ne!(first.revision, second.revision);
+    }
+
+    #[test]
+    fn the_store_catalog_and_chain_are_distinct() {
+        let catalog = StoreVersionCatalog::new();
+        assert_eq!(catalog.id(), STORE_CATALOG);
+        assert_eq!(catalog.binding().name, STORE_CHAIN);
+        for other in [REFS_CHAIN, REGISTRATION_CHAIN] {
+            assert_ne!(STORE_CHAIN, other);
+        }
+        assert_eq!(STORE_CATALOG, CatalogId(0x0032_0004));
     }
 }

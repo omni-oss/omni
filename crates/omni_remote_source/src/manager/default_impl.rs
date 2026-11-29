@@ -37,10 +37,9 @@ use system_traits::{FileType, FsMetadataValue as _};
 
 const RAW_SEGMENT: &str = "raw";
 const TREES_SEGMENT: &str = "trees";
-const LAYOUT_VERSION_FILE: &str = "VERSION";
 /// The store layout this omni reads and writes: per-kind raw caches under
 /// `raw/`, plain trees under `trees/`, locks under `locks/`.
-const LAYOUT_VERSION: u32 = 1;
+const LAYOUT_VERSION: u32 = crate::migration::CURRENT.0;
 const LOCKS_SEGMENT: &str = "locks";
 
 /// `<pin>.used`, the sibling marker whose mtime is a checkout's last use.
@@ -331,12 +330,16 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
             check_pin(kind, spec, pin)?;
         }
 
+        // Refuse a layout this omni cannot interpret before creating anything,
+        // then join the store-wide writer guard for the whole materialization:
+        // the raw cache, tree, `.used` marker and lease all live in the store.
+        self.check_layout_readonly().await?;
+        let _store_guard =
+            LockGuard::acquire_shared(self.store_lock_path()).await?;
+
         // Fast path: a locked pin whose tree is complete needs no lock and no
         // network.
         if let Some(pin) = &locked {
-            // Even the lock-free path must not touch a layout it cannot
-            // interpret: leases are written into the store.
-            self.check_layout_readonly().await?;
             let tree = self.tree_dir(kind, &slug, pin);
             // Lease first, then check: a prune that already won the exclusive
             // lease has deleted the tree (seen as incomplete below), and one
@@ -530,19 +533,25 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
         if updates.is_empty() {
             return Ok(());
         }
-        let guard =
-            LockGuard::acquire_exclusive(self.advisory_lock_path()).await?;
         let refs_dir = self.refs_dir();
         let mut files = Vec::with_capacity(updates.len() * 2 + 2);
+        // Resolve the registration first: it writes into `workspaces/`, so its
+        // store guard is outermost and stays with the batch through the write.
+        // Then take the workspace advisory lock. The order is store guard, then
+        // advisory; no path takes them the other way around.
         // First in the batch, so a crash part-way can leave a registration with
         // no references (harmless) but never references with no registration.
-        if let Some((path, bytes)) = self.prepare_registration().await? {
+        let mut store_guard = None;
+        if let Some((path, bytes, guard)) = self.prepare_registration().await? {
+            store_guard = Some(guard);
             files.push((path.clone(), bytes));
             files.push((
                 crate::migration::chain_path(&path),
                 crate::migration::registration_chain_bytes().to_vec(),
             ));
         }
+        let guard =
+            LockGuard::acquire_exclusive(self.advisory_lock_path()).await?;
         for update in updates {
             let path = refs_dir.join(format!("{}.json", update.id));
             let bytes = self
@@ -558,6 +567,7 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
         let sys = self.sys.clone();
         let publication_leases = leases.clone();
         tokio::task::spawn_blocking(move || {
+            let _store_guard = store_guard;
             let _guard = guard;
             // Keep the run's leases held until the batch finishes, even if the
             // caller that created them was cancelled.
@@ -573,37 +583,29 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
         Ok(())
     }
 
-    /// The registration to publish with a reference batch, or `None` when the
-    /// store has nothing to protect (no `VERSION` marker, so no checkout was
-    /// ever published) or is a newer layout this omni must not write to. Any
-    /// other trouble reading the marker is an error, as it would be for
-    /// `materialize`. The registration directory and the lockfile's parent are
-    /// created only when a registration is written.
+    /// The registration to publish with a reference batch, plus the shared
+    /// store guard that keeps it safe, or `None` when the store has nothing to
+    /// protect (no `VERSION` marker, so no checkout was ever published) or is a
+    /// newer layout this omni must not write to. Any other trouble reading the
+    /// marker is an error, as it would be for `materialize`. The registration
+    /// directory and the lockfile's parent are created only when a registration
+    /// is written.
+    ///
+    /// The guard is acquired after the first observation and the marker is
+    /// observed again under it, so a migration that ran in between cannot leave
+    /// this batch writing into a layout it does not understand. The caller moves
+    /// the guard into the publication task and holds it through the write.
+    #[allow(clippy::type_complexity)]
     async fn prepare_registration(
         &self,
-    ) -> Result<Option<(PathBuf, Vec<u8>)>, Error> {
-        let marker = self.store_root_path.join(LAYOUT_VERSION_FILE);
-        match self.sys.fs_read_to_string_async(&marker).await {
-            Ok(text) => match text.trim().parse::<u32>() {
-                Ok(found) if found > LAYOUT_VERSION => {
-                    tracing::warn!(
-                        "not registering this workspace: the store at {} uses layout {found}, newer than this omni supports ({LAYOUT_VERSION})",
-                        self.store_root_path.display()
-                    );
-                    return Ok(None);
-                }
-                Ok(_) => {}
-                Err(_) => {
-                    return Err(Error::custom(format!(
-                        "unrecognized store layout marker in {}",
-                        marker.display()
-                    )));
-                }
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(None);
-            }
-            Err(error) => return Err(error.into()),
+    ) -> Result<Option<(PathBuf, Vec<u8>, LockGuard)>, Error> {
+        if !self.registration_layout_writable().await? {
+            return Ok(None);
+        }
+        let store_guard =
+            LockGuard::acquire_shared(self.store_lock_path()).await?;
+        if !self.registration_layout_writable().await? {
+            return Ok(None);
         }
         self.ensure_lockfile_parent().await?;
         let Some(lockfile_path) = self.normalized_lockfile_path().await? else {
@@ -625,7 +627,39 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
         if let Some(parent) = file.parent() {
             self.sys.fs_create_dir_all_async(parent).await?;
         }
-        Ok(Some((file, bytes)))
+        Ok(Some((file, bytes, store_guard)))
+    }
+
+    /// Whether the store layout accepts a registration write: `false` for a
+    /// missing marker (never published) or a newer layout (warn and skip), an
+    /// error for a marker this omni cannot read.
+    async fn registration_layout_writable(&self) -> Result<bool, Error> {
+        match crate::migration::observe_store_async(
+            &self.sys,
+            &self.store_root_path,
+        )
+        .await
+        {
+            Ok(_) => Ok(true),
+            Err(omni_migration::Error::MissingVersion) => Ok(false),
+            Err(omni_migration::Error::UnknownVersion(
+                omni_migration::Version(found),
+            )) => {
+                tracing::warn!(
+                    "not registering this workspace: the store at {} uses layout {found}, newer than this omni supports ({LAYOUT_VERSION})",
+                    self.store_root_path.display()
+                );
+                Ok(false)
+            }
+            Err(omni_migration::Error::MalformedVersion) => {
+                Err(Error::custom(format!(
+                    "unrecognized store layout marker in {}",
+                    crate::migration::store_version_path(&self.store_root_path)
+                        .display()
+                )))
+            }
+            Err(error) => Err(Error::custom(error.to_string())),
+        }
     }
 
     /// The lockfile path a registration is keyed on: its parent directory made
@@ -891,58 +925,74 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
     }
 
     async fn layout(&self, create: bool) -> Result<(), Error> {
-        let path = self.store_root_path.join(LAYOUT_VERSION_FILE);
-        match self.sys.fs_read_to_string_async(&path).await {
-            Ok(text) => self.validate_layout_marker(&path, &text),
-            Err(error)
-                if create && error.kind() == std::io::ErrorKind::NotFound =>
-            {
-                self.initialize_layout(path).await
+        match crate::migration::observe_store_async(
+            &self.sys,
+            &self.store_root_path,
+        )
+        .await
+        {
+            Ok(_) => Ok(()),
+            Err(omni_migration::Error::MissingVersion) if create => {
+                self.initialize_layout().await
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Ok(())
-            }
-            Err(error) => Err(error.into()),
+            // Read-only operations treat a markerless legacy store as
+            // acceptable; only a writer creates the marker.
+            Err(omni_migration::Error::MissingVersion) => Ok(()),
+            Err(error) => Err(self.layout_error(error)),
         }
     }
 
-    fn validate_layout_marker(
-        &self,
-        path: &Path,
-        text: &str,
-    ) -> Result<(), Error> {
-        match text.trim().parse::<u32>() {
-            Ok(found) if found > LAYOUT_VERSION => Err(Error::custom(format!(
+    /// Map the shared adapter's observation error onto the user-facing layout
+    /// message this manager has always reported.
+    fn layout_error(&self, error: omni_migration::Error) -> Error {
+        match error {
+            omni_migration::Error::UnknownVersion(omni_migration::Version(
+                found,
+            )) => Error::custom(format!(
                 "the remote-source store at {} uses layout {found}, newer than this omni supports ({LAYOUT_VERSION}); upgrade omni or choose another store with --sources-dir",
                 self.store_root_path.display()
-            ))),
-            Ok(_) => Ok(()),
-            Err(_) => Err(Error::custom(format!(
+            )),
+            omni_migration::Error::MalformedVersion => Error::custom(format!(
                 "unrecognized store layout marker in {}",
-                path.display()
-            ))),
+                crate::migration::store_version_path(&self.store_root_path)
+                    .display()
+            )),
+            other => Error::custom(other.to_string()),
         }
     }
 
-    async fn initialize_layout(&self, path: PathBuf) -> Result<(), Error> {
-        // Different remotes have different locks, but share this marker. Recheck
-        // under a short-lived store initialization lock so a late initializer
-        // cannot replace a marker a peer has already published (or downgrade it).
-        // This lock is never held while acquiring a remote lock.
+    async fn initialize_layout(&self) -> Result<(), Error> {
+        // Different remotes have different locks, but share this marker and
+        // now the store guard. The store guard is outermost: a migration must
+        // not start while the marker is created. The caller may already hold
+        // it shared (materialization does); shared locks are compatible.
+        let store_guard =
+            LockGuard::acquire_shared(self.store_lock_path()).await?;
+        // Recheck under a short-lived store initialization lock so a late
+        // initializer cannot replace a marker a peer has already published (or
+        // downgrade it). This lock is never held while acquiring a remote lock;
+        // it is always acquired after the store guard.
         let guard = LockGuard::acquire_exclusive(
             self.store_root_path.join(".layout.lock"),
         )
         .await?;
-        match self.sys.fs_read_to_string_async(&path).await {
-            Ok(text) => return self.validate_layout_marker(&path, &text),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+        match crate::migration::observe_store_async(
+            &self.sys,
+            &self.store_root_path,
+        )
+        .await
+        {
+            Ok(_) => return Ok(()),
+            Err(omni_migration::Error::MissingVersion) => {}
+            Err(error) => return Err(self.layout_error(error)),
         }
         self.sys
             .fs_create_dir_all_async(&self.store_root_path)
             .await?;
+        let path = crate::migration::store_version_path(&self.store_root_path);
         let sys = self.sys.clone();
         tokio::task::spawn_blocking(move || {
+            let _store_guard = store_guard;
             let _guard = guard;
             // A lock-free layout reader must see either no marker or the
             // complete marker, never the direct writer's truncate/write window.
@@ -959,7 +1009,8 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
 
     /// Record that a checkout was just used, for age-based pruning. The marker
     /// is a sibling `<commit>.used` file whose mtime is the last use. Failing to
-    /// write it only makes the checkout look older than it is.
+    /// write it only makes the checkout look older than it is. Callers hold the
+    /// store writer guard; this method never takes a lock of its own.
     async fn mark_used(&self, pin_dir: &Path) {
         let marker = used_marker(pin_dir);
         if let Err(error) = self.sys.fs_write_async(&marker, b"").await {
@@ -1050,6 +1101,12 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
             Some(parent) => parent.join(omni_constants::REFS_SEGMENT),
             None => PathBuf::from(omni_constants::REFS_SEGMENT),
         }
+    }
+
+    /// `<store>/.store.lock`: the guard every writer takes shared and a
+    /// migration session takes exclusively.
+    fn store_lock_path(&self) -> PathBuf {
+        crate::migration::store_lock_path(&self.store_root_path)
     }
 
     fn advisory_lock_path(&self) -> PathBuf {
@@ -1397,7 +1454,9 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
     /// refetched the next time it is used.
     ///
     /// Once an entry's removal starts it finishes while still holding the remote
-    /// lock and lease, even if the caller is cancelled.
+    /// lock and lease, even if the caller is cancelled. The store-wide writer
+    /// guard is held shared for the whole real sweep, so a migration waits until
+    /// the prune finishes and cannot interleave a removal.
     ///
     /// The sweep of abandoned `.pending` leftovers is store-wide and ignores
     /// the filter; a failure of the sweep is logged and does not stop pruning.
@@ -1413,6 +1472,17 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
         // Before the pending sweep, which deletes: an older omni must not
         // delete from a layout it cannot interpret.
         self.check_layout_readonly().await?;
+        // A real prune deletes from the store, so join the store-wide writer
+        // guard for the whole sweep (pending reclaim and every entry) and keep
+        // it until the last removal finishes. A dry run writes nothing and a
+        // missing store has nothing to delete, so neither takes the guard.
+        let _store_guard = if !dry_run
+            && self.sys.fs_is_dir_no_err_async(&self.store_root_path).await
+        {
+            Some(LockGuard::acquire_shared(self.store_lock_path()).await?)
+        } else {
+            None
+        };
         let now = SystemTime::now();
         let reclaimed_pending = match reclaim(
             &self.store_root_path,
@@ -1541,7 +1611,9 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
     }
 
     /// Remove one entry. `Referenced` and `InUse` leave it in place; `Failed`
-    /// reports a registry read that could not be trusted.
+    /// reports a registry read that could not be trusted. The caller holds the
+    /// store-wide writer guard; this method takes only the remote lock, then the
+    /// lease.
     async fn prune_entry(
         &self,
         entry: &StoreEntry,
