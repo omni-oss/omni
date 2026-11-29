@@ -10,6 +10,9 @@ pub use omni_containment_configurations::{
 };
 pub use omni_experimental_features::ExperimentalFeatures;
 use omni_glob_config::GlobConfig;
+use omni_plugin_configurations::{
+    PluginSourceConfiguration, validate_plugin_sources,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use system_traits::{FsRead, FsReadAsync};
@@ -65,6 +68,14 @@ pub struct WorkspaceConfiguration {
     /// manifest, registering into all three subsystems at once.
     #[serde(default, deserialize_with = "validate_pack_sources")]
     pub packs: Vec<PackSourceConfiguration>,
+
+    /// Registered plugins. Each entry is a compiled `builtin` plugin or an
+    /// external `local`/`git` source selected in this workspace. Listed entries
+    /// are enabled by default; a disabled entry is not fetched, loaded or
+    /// executed and reserves no effective id. Empty by default, so a workspace
+    /// that enables no plugin is unchanged.
+    #[serde(default, deserialize_with = "validate_plugin_sources")]
+    pub plugins: Vec<PluginSourceConfiguration>,
 
     #[serde(default)]
     pub env: WorkspaceEnvConfiguration,

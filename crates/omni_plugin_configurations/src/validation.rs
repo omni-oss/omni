@@ -1,0 +1,368 @@
+//! Source-free static validation for plugin activation entries and manifests.
+//!
+//! Everything here operates on already-parsed values: no source is read, no
+//! manifest is fetched. That keeps a disabled entry's structural errors
+//! reportable without materializing anything.
+
+use std::borrow::Borrow;
+
+use maps::{Map, OrderedMap};
+use omni_source_configurations::SourceConfig;
+use serde_validate::{StaticValidator, declare_static_validator};
+
+use crate::{
+    entry::PluginSourceConfiguration,
+    manifest::{ParticipationMode, PluginHook, PluginManifest},
+};
+
+/// A source-independent manifest declaration error.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+pub struct ManifestValidationError {
+    message: String,
+}
+
+impl ManifestValidationError {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+/// The segment grammar shared by canonical plugin names and consumer aliases:
+/// one optional `@scope/` segment plus one name segment, each drawn from
+/// `[A-Za-z0-9._-]+`.
+fn valid_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// Whether `value` is a valid plugin name or explicit consumer id.
+///
+/// `::` is reserved for system-composed parent/child hierarchies, so neither
+/// form accepts it. NUL, whitespace and empty segments are rejected by the
+/// segment grammar.
+pub(crate) fn is_valid_plugin_name(value: &str) -> bool {
+    match value.strip_prefix('@') {
+        Some(rest) => {
+            let mut parts = rest.split('/');
+            matches!(
+                (parts.next(), parts.next(), parts.next()),
+                (Some(scope), Some(name), None)
+                    if valid_segment(scope) && valid_segment(name)
+            )
+        }
+        None => valid_segment(value),
+    }
+}
+
+fn is_valid_capability_name(value: &str) -> bool {
+    valid_segment(value)
+}
+
+fn validate_artifact_relative(
+    value: &str,
+    field: &str,
+) -> Result<(), ManifestValidationError> {
+    if value.is_empty() {
+        return Err(ManifestValidationError::new(format!(
+            "plugin manifest `{field}` must not be empty"
+        )));
+    }
+    if value.contains('\0') {
+        return Err(ManifestValidationError::new(format!(
+            "plugin manifest `{field}` must not contain NUL"
+        )));
+    }
+    let bytes = value.as_bytes();
+    if value.starts_with('/')
+        || value.starts_with('\\')
+        || (bytes.len() >= 2
+            && bytes[1] == b':'
+            && (bytes[0] as char).is_ascii_alphabetic())
+    {
+        return Err(ManifestValidationError::new(format!(
+            "plugin manifest `{field}` must be artifact-relative, not absolute: `{value}`"
+        )));
+    }
+    if value.split(['/', '\\']).any(|part| part == "..") {
+        return Err(ManifestValidationError::new(format!(
+            "plugin manifest `{field}` must not escape the artifact directory: `{value}`"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_marker(marker: &str) -> Result<(), ManifestValidationError> {
+    let invalid = marker.is_empty()
+        || marker == "."
+        || marker == ".."
+        || marker.contains('\0')
+        || marker.contains(['/', '\\', '*', '?', '[', ']', '{', '}']);
+    if invalid {
+        return Err(ManifestValidationError::new(format!(
+            "plugin manifest discovery marker must be a literal filename: `{marker}`"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_rooted_input(
+    input: &str,
+    side: &str,
+) -> Result<(), ManifestValidationError> {
+    let rooted = input
+        .strip_prefix("@project/")
+        .or_else(|| input.strip_prefix("@workspace/"));
+    match rooted {
+        Some(rest) if !rest.is_empty() => Ok(()),
+        _ => Err(ManifestValidationError::new(format!(
+            "plugin manifest discovery inputs `{side}` entry must be rooted at \
+             `@project/` or `@workspace/`: `{input}`"
+        ))),
+    }
+}
+
+/// Validates the static declarations of a manifest.
+pub(crate) fn validate_manifest_declarations(
+    manifest: &PluginManifest,
+) -> Result<(), ManifestValidationError> {
+    if !is_valid_plugin_name(&manifest.name) {
+        return Err(ManifestValidationError::new(format!(
+            "invalid plugin name `{}`: use the `@scope/name` convention with \
+             `[A-Za-z0-9._-]` segments; `::` is reserved",
+            manifest.name
+        )));
+    }
+    if manifest.version.trim().is_empty() {
+        return Err(ManifestValidationError::new(
+            "plugin manifest `version` must not be empty",
+        ));
+    }
+    if manifest.protocol.trim().is_empty() {
+        return Err(ManifestValidationError::new(
+            "plugin manifest `protocol` must not be empty",
+        ));
+    }
+    validate_artifact_relative(&manifest.entry, "entry")?;
+
+    for (slot, dependency) in &manifest.inference_dependencies {
+        if slot.trim().is_empty() {
+            return Err(ManifestValidationError::new(
+                "plugin manifest inference dependency slot must not be empty",
+            ));
+        }
+        if !is_valid_plugin_name(&dependency.plugin) {
+            return Err(ManifestValidationError::new(format!(
+                "plugin manifest inference dependency `{slot}` names an \
+                 invalid plugin `{}`; use the `@scope/name` convention",
+                dependency.plugin
+            )));
+        }
+    }
+
+    for capability in &manifest.capabilities {
+        if !is_valid_capability_name(&capability.name) {
+            return Err(ManifestValidationError::new(format!(
+                "plugin manifest capability name `{}` is not a canonical \
+                 protocol identifier",
+                capability.name
+            )));
+        }
+        if capability.api.trim().is_empty() {
+            return Err(ManifestValidationError::new(format!(
+                "plugin manifest capability `{}` must declare a non-empty `api` \
+                 semver range",
+                capability.name
+            )));
+        }
+
+        let Some(participation) = &capability.participation else {
+            continue;
+        };
+        if participation.mode == ParticipationMode::ResolutionOnly {
+            if !capability.hooks.contains(&PluginHook::ResolveDependencies) {
+                return Err(ManifestValidationError::new(format!(
+                    "capability `{}` declares resolution_only participation but \
+                     does not implement `resolve_dependencies`",
+                    capability.name
+                )));
+            }
+            if capability.hooks.contains(&PluginHook::InferRoots) {
+                return Err(ManifestValidationError::new(format!(
+                    "capability `{}` declares resolution_only participation and \
+                     must not implement `infer_roots`",
+                    capability.name
+                )));
+            }
+            if participation.roots.is_none() {
+                return Err(ManifestValidationError::new(format!(
+                    "capability `{}` declares resolution_only participation but \
+                     is missing required `roots` (`all_approved` or `marked`)",
+                    capability.name
+                )));
+            }
+        }
+    }
+
+    if let Some(discovery) = &manifest.discovery {
+        for marker in &discovery.markers {
+            validate_marker(marker)?;
+        }
+        for input in &discovery.inputs.include {
+            validate_rooted_input(input, "include")?;
+        }
+        for input in &discovery.inputs.exclude {
+            validate_rooted_input(input, "exclude")?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Validates consumer bindings against a known manifest.
+///
+/// The manifest owns the author-defined slot names; a binding to a slot the
+/// consumer does not declare is a configuration error. The bound target is a
+/// consumer alias or canonical name, so it uses the same plugin-name grammar.
+/// Cross-activation target existence is P09/P06's job once manifests are read.
+pub fn validate_manifest_bindings(
+    manifest: &PluginManifest,
+    bindings: &Map<String, String>,
+) -> Result<(), ManifestValidationError> {
+    for (slot, target) in bindings {
+        if !manifest.inference_dependencies.contains_key(slot) {
+            return Err(ManifestValidationError::new(format!(
+                "plugin binding slot `{slot}` is not declared in the \
+                 manifest's `inference_dependencies`"
+            )));
+        }
+        if !is_valid_plugin_name(target) {
+            return Err(ManifestValidationError::new(format!(
+                "plugin binding `{slot}` names an invalid plugin `{target}`; \
+                 use the `@scope/name` convention"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Validates the workspace plugin list without reading any source.
+pub fn validate_plugin_entries(
+    entries: &[PluginSourceConfiguration],
+) -> Result<(), String> {
+    for (index, entry) in entries.iter().enumerate() {
+        let location = format!("plugins[{index}] ({})", entry.locator());
+
+        if let Some(id) = entry.declared_id()
+            && !is_valid_plugin_name(id)
+        {
+            return Err(format!(
+                "Invalid plugin id `{id}` at {location}: use the `@scope/name` \
+                 convention with `[A-Za-z0-9._-]` segments; `::` is reserved"
+            ));
+        }
+
+        if let Some(name) = entry.canonical_name()
+            && !is_valid_plugin_name(name)
+        {
+            return Err(format!(
+                "Invalid plugin name `{name}` at {location}: use the \
+                 `@scope/name` convention with `[A-Za-z0-9._-]` segments; `::` \
+                 is reserved"
+            ));
+        }
+
+        if let Some(subdir) = entry.git_subdir()
+            && let Err(err) = validate_artifact_relative(subdir, "subdir")
+        {
+            return Err(format!("{err} at {location}"));
+        }
+
+        if let PluginSourceConfiguration::External(SourceConfig::Local(local)) =
+            entry
+        {
+            if local.path.as_slice().is_some() {
+                return Err(format!(
+                    "A plugin local source must be a single directory at \
+                     {location}: `path` must be one string, not a list"
+                ));
+            }
+            let path =
+                local.path.iter().next().map(String::as_str).unwrap_or("");
+            if path.is_empty() {
+                return Err(format!(
+                    "A plugin local source `path` must not be empty at {location}"
+                ));
+            }
+            if path.contains(['*', '?', '[', ']', '{', '}']) {
+                return Err(format!(
+                    "A plugin local source `path` must be a literal directory, \
+                     not a discovery glob: `{path}` at {location}"
+                ));
+            }
+        }
+
+        for (slot, binding) in &entry.base().inference_bindings {
+            if slot.trim().is_empty() || binding.trim().is_empty() {
+                return Err(format!(
+                    "Plugin inference binding `{slot}` at {location} must name a \
+                     non-empty effective id"
+                ));
+            }
+            if !is_valid_plugin_name(binding) {
+                return Err(format!(
+                    "Plugin inference binding `{slot}` at {location} names an \
+                     invalid plugin `{binding}`; use the `@scope/name` \
+                     convention"
+                ));
+            }
+        }
+    }
+
+    // Effective ids must be unique across enabled activations. Disabled
+    // entries reserve nothing, and an external entry without an explicit id
+    // stays unknown until P09 reads its manifest.
+    let mut known: OrderedMap<&str, (usize, String)> = OrderedMap::new();
+    for (index, entry) in entries.iter().enumerate() {
+        if !entry.is_enabled() {
+            continue;
+        }
+        let Some(id) = entry.effective_id() else {
+            continue;
+        };
+        let location = format!("plugins[{index}] ({})", entry.locator());
+        if let Some((previous_index, previous_location)) = known.get(id) {
+            return Err(format!(
+                "Duplicate plugin effective id `{id}`: \
+                 plugins[{previous_index}] ({previous_location}) and {location}\n\
+                 Assign a distinct explicit `id` to one of these activations."
+            ));
+        }
+        known.insert(id, (index, location));
+    }
+
+    Ok(())
+}
+
+/// Serde adapter that validates the workspace `plugins` list at parse time.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PluginSourcesValidator;
+
+impl<T: Borrow<Vec<PluginSourceConfiguration>>> StaticValidator<T>
+    for PluginSourcesValidator
+{
+    fn validate_static(value: &T) -> Result<(), String> {
+        validate_plugin_entries(value.borrow())
+    }
+}
+
+declare_static_validator!(
+    PluginSourcesValidator,
+    Vec<PluginSourceConfiguration>,
+    validate_plugin_sources,
+    option_validate_plugin_sources,
+);

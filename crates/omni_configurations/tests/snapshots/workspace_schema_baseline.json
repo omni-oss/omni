@@ -1,0 +1,1368 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Workspace Configuration",
+  "description": "This is the configuration file for a workspace.\nIt is used to configure the workspace and its projects.",
+  "type": "object",
+  "properties": {
+    "capabilities": {
+      "description": "Workspace-level capability floor, applied to every run of each\nsubsystem. `rules` is a single subsystem-tagged list: each rule's\n`applies_to.subsystem` selects which subsystem(s) it governs (defaulting\nto `all`). Because evaluation is deny-dominant, a workspace `deny` can\nnever be re-opened by a generator- or action-level `allow`: lower levels\nmay only narrow this floor. This is what makes confinement mandatory by\ndefault rather than opt-in per generator. `strictness` sets the baseline\nfloor-gap stance combined most-severe with each generator/action.",
+      "$ref": "#/$defs/CapabilityPolicyConfig_workspace",
+      "default": {
+        "rules": [],
+        "strictness": "warn"
+      }
+    },
+    "containment": {
+      "description": "How the host bounds what scripts it does not fully trust can read.\nToday this holds the file-read budgets under `limits.fs.read`; every key\nis optional (absent means the host default) and a value of `0` or above\nthe host ceiling is a configuration error. Only the workspace file can\nset them. They apply only when `enable_experimental.contained_reads`\nand capabilities enforcement are both on.",
+      "$ref": "#/$defs/ContainmentConfiguration",
+      "default": {
+        "limits": {
+          "fs": {
+            "read": {}
+          }
+        }
+      }
+    },
+    "enable_experimental": {
+      "description": "Opts this workspace into experimental / in-progress features.\n\nAccepts either a bare boolean (enable or disable *every* experimental\nfeature) or a per-feature map that toggles features by name:\n\n```yaml\nenable_experimental: true          # all experimental features\n# or\nenable_experimental:\n  capabilities: true               # just the named feature(s)\n```\n\nOff by default. Currently the only feature is **capabilities**\n(capability-based sandboxing and enforcement of generator scripts): when\ndisabled, declared capabilities are still parsed and validated but not\nenforced, and generator scripts run unconfined; when enabled, the\ndeclared capability policy is enforced.",
+      "$ref": "#/$defs/ExperimentalFeatures",
+      "default": false
+    },
+    "env": {
+      "$ref": "#/$defs/WorkspaceEnvConfiguration",
+      "default": {
+        "files": [
+          ".env",
+          ".env.local",
+          ".env.{ENV}",
+          ".env.{ENV}.local"
+        ],
+        "vars": {}
+      }
+    },
+    "generators": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/SourceConfig"
+      }
+    },
+    "ignore": {
+      "description": "Configures `omni ignore sync`: the ignore files omni maintains a managed\nblock in, and which pattern sources contribute to it. Absent behaves as\nthe full default (`.gitignore`, `.ignore`, `.omniignore`; both sources\non).",
+      "$ref": "#/$defs/IgnoreConfig",
+      "default": {
+        "files": [],
+        "sources": {
+          "internal": true,
+          "projections": true
+        }
+      }
+    },
+    "name": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "\"\"[/\\.\\@\\:\\w\\-]+\"\""
+    },
+    "packs": {
+      "description": "Registered packs. Each entry is one `local` or `git` source that bundles\ngenerators, tools, and projections behind a single `pack.omni.*`\nmanifest, registering into all three subsystems at once.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/SourceConfig3"
+      }
+    },
+    "projections": {
+      "description": "Registered projection sources. Each source materializes files from a\n`local` or `git` source into workspace destinations per its routing\nrules.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/SourceConfig2"
+      }
+    },
+    "projects": {
+      "description": "Globs matched against directories to discover projects. One of three\nforms: a single pattern, a list of patterns, or an object with\n`include` and `exclude` lists. The single and list forms are\ninclude-only. A directory is discovered when it matches an `include`\npattern and no `exclude` pattern; `exclude` always wins regardless of\norder. A leading `!` is a literal character, so a pattern like\n`!keep` matches a directory literally named `!keep`.",
+      "$ref": "#/$defs/GlobConfig"
+    },
+    "redact": {
+      "description": "Which values are redacted from logs, diagnostics and dry-run output.\nDisplay only: execution and cache keys are unaffected.",
+      "$ref": "#/$defs/RedactConfiguration",
+      "default": {}
+    },
+    "remote_cache": {
+      "description": "Remote cache policy that belongs to the repository, such as the keys\nwhose signatures to trust. Machine-local settings can only tighten it.",
+      "$ref": "#/$defs/WorkspaceRemoteCacheConfiguration",
+      "default": {
+        "signing": {
+          "trusted_keys": [],
+          "verify": "auto"
+        }
+      }
+    },
+    "tools": {
+      "description": "Registered sources of tool manifests, mirroring `generators`. Supports\n`local` and `git` sources; discovery globs each source for\n`tool.omni.{yaml,yml,json,toml}` manifests.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/SourceConfig"
+      }
+    },
+    "ui": {
+      "$ref": "#/$defs/Ui",
+      "default": "auto"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "projects"
+  ],
+  "$defs": {
+    "Access": {
+      "description": "Whether a rule grants or revokes access.",
+      "oneOf": [
+        {
+          "description": "Permit the matching operation.",
+          "type": "string",
+          "const": "allow"
+        },
+        {
+          "description": "Refuse the matching operation.",
+          "type": "string",
+          "const": "deny"
+        }
+      ]
+    },
+    "AllOrKeyed": {
+      "description": "A configuration value expressed either uniformly for every key or per key.\n\nDeserializes from either a single value (applied to *all* keys) or a map of\nper-key values, mirroring [`SingleOrMany`](crate::SingleOrMany) for the\n\"blanket-or-keyed\" shape:\n\n```yaml\n# blanket form — one value governs every key\nfeature: true\n\n# keyed form — a value per key\nfeature:\n  a: true\n  b: false\n```",
+      "anyOf": [
+        {
+          "description": "A single value applied uniformly to every key.",
+          "type": "boolean"
+        },
+        {
+          "description": "Per-key values. A key absent from the map has no value.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          }
+        }
+      ]
+    },
+    "CapabilitiesStrictness": {
+      "description": "How strictly to treat a **capability floor gap** — a governed domain that,\non the resolved runtime/platform, ends up enforced only by a *bypassable*\nin-process mechanism (the RPC broker or the script shim) with no\nun-bypassable runtime-flag or OS-sandbox floor. Examples: `net`/`process` on\nBun (no permission model), or any governed domain off-Linux while no\nOS-sandbox backend covers it.\n\nThe variants are ordered `Warn < RequireFloor`, so `strictness` can be\ncombined across configuration levels by taking the [`max`](Ord::max) — the\nmost-severe stance any enclosing level declared wins.",
+      "oneOf": [
+        {
+          "description": "Proceed, surfacing each floor gap as a non-fatal warning. Enforcement is\nstill active as defense in depth. This is the shipped default.",
+          "type": "string",
+          "const": "warn"
+        },
+        {
+          "description": "Refuse to run when any governed domain lacks an un-bypassable floor for\nthe resolved runtime/platform: a run proceeds only when every governed\ndomain is floored (so the confinement cannot be bypassed by raw sockets,\ndirect syscalls, or FFI/N-API/WASM).",
+          "type": "string",
+          "const": "require-floor"
+        }
+      ]
+    },
+    "CapabilityDomain": {
+      "description": "An abstract capability domain — the universal vocabulary shared by every\nsubsystem and every enforcement backend.",
+      "oneOf": [
+        {
+          "description": "Reading files / directories.",
+          "type": "string",
+          "const": "fs.read"
+        },
+        {
+          "description": "Creating / writing / removing files and directories.",
+          "type": "string",
+          "const": "fs.write"
+        },
+        {
+          "description": "Outbound network access (matched as `host:port`).",
+          "type": "string",
+          "const": "net"
+        },
+        {
+          "description": "Reading environment variables.",
+          "type": "string",
+          "const": "env"
+        },
+        {
+          "description": "Spawning child processes.",
+          "type": "string",
+          "const": "process"
+        }
+      ]
+    },
+    "CapabilityPolicyConfig_workspace": {
+      "description": "A level's capability policy: an ordered list of allow/deny rules plus a floor-gap strictness stance.",
+      "type": "object",
+      "properties": {
+        "rules": {
+          "$ref": "#/$defs/CapabilityRules_workspace"
+        },
+        "strictness": {
+          "$ref": "#/$defs/CapabilitiesStrictness"
+        }
+      },
+      "additionalProperties": false,
+      "default": {}
+    },
+    "CapabilityRules_workspace": {
+      "description": "An ordered list of allow/deny capability rules. Levels cascade by concatenation; a matching deny always wins.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Capability_workspace"
+      }
+    },
+    "Capability_workspace": {
+      "allOf": [
+        {
+          "description": "The subsystem-neutral body of a single capability entry.\n\n`patterns` are platform-neutral: filesystem globs (`@workspace/**`),\n`host:port` for [`Net`](CapabilityDomain::Net), or plain names/globs for\n[`Env`](CapabilityDomain::Env) / [`Process`](CapabilityDomain::Process).",
+          "type": "object",
+          "properties": {
+            "access": {
+              "description": "Whether this rule grants (`allow`) or revokes (`deny`) access.",
+              "$ref": "#/$defs/Access"
+            },
+            "applies_to": {
+              "$ref": "#/$defs/WorkspaceScope"
+            },
+            "direct": {
+              "description": "Lower this specific pattern to a scoped OS grant so the runtime can read\nor `import()` it directly, without brokering every access. Defaults to\n`false`, in which case the pattern stays broker-mediated (and, on\nplatforms without a kernel filesystem floor, is surfaced as a floor gap\nrather than lowered). Only meaningful for filesystem-read rules.",
+              "type": "boolean"
+            },
+            "domain": {
+              "description": "The capability domain this rule governs.",
+              "enum": [
+                "fs.read",
+                "fs.write",
+                "net",
+                "env",
+                "process"
+              ]
+            },
+            "on_unenforceable": {
+              "description": "What to do if this rule cannot be faithfully enforced on the current\nplatform. `None` inherits the caller's default (the fail-closed `deny`).",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/UnenforceablePolicy"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "patterns": {
+              "description": "Neutral patterns matched against the request (fs globs, `host:port`, or\nnames). An empty list matches nothing.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "access",
+            "domain"
+          ]
+        },
+        {
+          "$ref": "#/$defs/NoExtra"
+        }
+      ]
+    },
+    "ContainmentConfiguration": {
+      "description": "The workspace `containment` block: how the host bounds what code it does\nnot fully trust can read.",
+      "type": "object",
+      "properties": {
+        "limits": {
+          "$ref": "#/$defs/ContainmentLimits",
+          "default": {
+            "fs": {
+              "read": {}
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ContainmentLimits": {
+      "description": "The `containment.limits` block: host-owned budgets, set only here.",
+      "type": "object",
+      "properties": {
+        "fs": {
+          "$ref": "#/$defs/FsLimits",
+          "default": {
+            "read": {}
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ExistingPolicy": {
+      "description": "What to do when a destination already exists.",
+      "type": "string",
+      "enum": [
+        "skip",
+        "overwrite",
+        "backup",
+        "error"
+      ]
+    },
+    "ExperimentalFeatures": {
+      "description": "Opt-in switch for experimental / in-progress features.\n\nA transparent wrapper over [`AllOrKeyed<bool>`], so it deserializes from\neither a bare boolean (enable/disable *every* feature) or a per-feature map:\n\n```yaml\nenable_experimental: true          # every experimental feature\n# or\nenable_experimental:\n  capabilities: true               # only the named feature(s)\n```\n\nOff by default. Experimental features are not covered by stability\nguarantees and may change or be removed without notice.",
+      "$ref": "#/$defs/AllOrKeyed"
+    },
+    "ExplicitRule": {
+      "description": "A rule for the `explicit` strategy: a literal source path and a required\ndestination.",
+      "type": "object",
+      "properties": {
+        "dest": {
+          "$ref": "#/$defs/OmniPath"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "dest"
+      ]
+    },
+    "FlattenRule": {
+      "description": "A rule for the `flatten` strategy: a glob `match`, an optional `dest`\n(defaulting to the entry's basename), and an optional `match_kind`.",
+      "type": "object",
+      "properties": {
+        "dest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OmniPath"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "match": {
+          "description": "Globs matched against source entries. One of three forms: a single\npattern, a list of patterns, or an object with `include` and `exclude`\nlists. The single and list forms are include-only. An entry matches\nwhen it matches an `include` pattern and no `exclude` pattern; `exclude`\nalways wins regardless of order. A leading `!` is a literal character.",
+          "$ref": "#/$defs/GlobConfig"
+        },
+        "match_kind": {
+          "$ref": "#/$defs/MatchKind",
+          "default": "file"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "match"
+      ]
+    },
+    "FsLimits": {
+      "description": "The `containment.limits.fs` block.",
+      "type": "object",
+      "properties": {
+        "read": {
+          "description": "Budgets for reading files and directories.",
+          "$ref": "#/$defs/FsReadLimitsConfiguration",
+          "default": {}
+        }
+      },
+      "additionalProperties": false
+    },
+    "FsReadLimitsConfiguration": {
+      "description": "The `containment.limits.fs.read` block. Every key is optional; an\nabsent key means the host default. Values must be between 1 and the\nhost ceiling; that is checked by [`FsReadLimitsConfiguration::resolve`]\n(the configuration loader's parse errors name only the key path, so\nthe bound check runs after the parse, where the message can name the\nkey and the ceiling).",
+      "type": "object",
+      "properties": {
+        "max_dir_entries": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "maximum": 100000,
+          "minimum": 1
+        },
+        "max_dir_scan_entries": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "maximum": 1000000,
+          "minimum": 1
+        },
+        "max_file_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "maximum": 67108864,
+          "minimum": 1
+        },
+        "max_observations_per_path": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "maximum": 64,
+          "minimum": 1
+        },
+        "max_operations": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "maximum": 100000,
+          "minimum": 1
+        },
+        "max_path_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "maximum": 4096,
+          "minimum": 1
+        },
+        "max_path_depth": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "maximum": 64,
+          "minimum": 1
+        },
+        "max_reported_changes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "maximum": 1000,
+          "minimum": 1
+        },
+        "max_total_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "maximum": 268435456,
+          "minimum": 1
+        },
+        "max_total_dir_entries": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "maximum": 500000,
+          "minimum": 1
+        },
+        "max_tracked_inputs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "maximum": 32768,
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "GlobConfig": {
+      "description": "A bare pattern, a list of patterns, or an explicit include/exclude object.\n\nMerges last-writer-wins, so a later layer replaces an earlier one whole.",
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "exclude": {
+              "$ref": "#/$defs/SingleOrMany"
+            },
+            "include": {
+              "$ref": "#/$defs/SingleOrMany"
+            }
+          },
+          "required": [
+            "include",
+            "exclude"
+          ]
+        }
+      ]
+    },
+    "IgnoreConfig": {
+      "title": "Ignore Configuration",
+      "description": "Controls `omni ignore sync`: which files carry omni's managed block and which\npattern sources contribute to it.",
+      "type": "object",
+      "properties": {
+        "files": {
+          "description": "Files to patch. Absent or empty resolves to `.gitignore`, `.ignore`, and\n`.omniignore`, all at the workspace root.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "sources": {
+          "$ref": "#/$defs/IgnoreSourcesConfig",
+          "default": {
+            "internal": true,
+            "projections": true
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "IgnoreSourcesConfig": {
+      "description": "Toggles for the pattern sources that feed the managed block. Both default on.",
+      "type": "object",
+      "properties": {
+        "internal": {
+          "description": "Emit patterns for omni's own `.omni/` state.",
+          "type": "boolean",
+          "default": true
+        },
+        "projections": {
+          "description": "Emit an anchored pattern for every projection link in the ledger.",
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "LinkKind": {
+      "description": "The kind of link a projection materializes.",
+      "type": "string",
+      "enum": [
+        "auto",
+        "symlink",
+        "hardlink",
+        "copy"
+      ]
+    },
+    "MatchKind": {
+      "description": "Whether a `pattern`/`flatten` rule matches files (the default) or whole\ndirectories. A directory match links the directory itself as one entry\nrather than each file beneath it.",
+      "type": "string",
+      "enum": [
+        "file",
+        "dir"
+      ]
+    },
+    "NoExtra": {
+      "description": "A flattenable empty extras type.\n\nWe deliberately do *not* use `()` for the flattened extra slots: serde's\n`#[serde(flatten)]` on a unit type fails to deserialize from a map, whereas\nan empty braced struct flattens cleanly (and ignores unknown keys).",
+      "type": "object"
+    },
+    "OmniPath": {
+      "description": "A path optionally anchored to a named root with `@root/...`. To use a literal leading `@` (e.g. an npm scope like `@myorg/pkg`), escape it as `\\@myorg/pkg`.",
+      "type": "string"
+    },
+    "PackSubsystem": {
+      "description": "The subsystems a pack may contribute to. Used by a consumer's `provides`\ngate to narrow what a pack registers.",
+      "type": "string",
+      "enum": [
+        "generators",
+        "tools",
+        "projections"
+      ]
+    },
+    "PatternRule": {
+      "description": "A rule for the `pattern` strategy: a glob `match`, a required templated\n`dest`, and an optional directory-vs-file `match_kind`.",
+      "type": "object",
+      "properties": {
+        "dest": {
+          "$ref": "#/$defs/OmniPath"
+        },
+        "match": {
+          "description": "Globs matched against source entries. One of three forms: a single\npattern, a list of patterns, or an object with `include` and `exclude`\nlists. The single and list forms are include-only. An entry matches\nwhen it matches an `include` pattern and no `exclude` pattern; `exclude`\nalways wins regardless of order. A leading `!` is a literal character.",
+          "$ref": "#/$defs/GlobConfig"
+        },
+        "match_kind": {
+          "$ref": "#/$defs/MatchKind",
+          "default": "file"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "match",
+        "dest"
+      ]
+    },
+    "Projection": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "allow_git": {
+              "type": "boolean",
+              "default": false
+            },
+            "allow_omni_config": {
+              "type": "boolean",
+              "default": false
+            },
+            "link": {
+              "$ref": "#/$defs/LinkKind",
+              "default": "auto"
+            },
+            "on_existing": {
+              "$ref": "#/$defs/ExistingPolicy",
+              "default": "error"
+            },
+            "strategy": {
+              "const": "namespaced"
+            },
+            "target": {
+              "$ref": "#/$defs/OmniPath",
+              "default": ""
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "strategy"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "allow_git": {
+              "type": "boolean",
+              "default": false
+            },
+            "allow_omni_config": {
+              "type": "boolean",
+              "default": false
+            },
+            "link": {
+              "$ref": "#/$defs/LinkKind",
+              "default": "auto"
+            },
+            "on_existing": {
+              "$ref": "#/$defs/ExistingPolicy",
+              "default": "error"
+            },
+            "scope": {
+              "description": "Narrows the mirror to source entries matching these globs. One of three forms: a single pattern, a list of patterns, or an object with `include` and `exclude` lists. The single and list forms are include-only. An entry is mirrored when it matches an `include` pattern and no `exclude` pattern; `exclude` always wins regardless of order. A leading `!` is a literal character.",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "exclude": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      ]
+                    },
+                    "include": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "strategy": {
+              "const": "mirror"
+            },
+            "target": {
+              "$ref": "#/$defs/OmniPath",
+              "default": ""
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "strategy"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "allow_git": {
+              "type": "boolean",
+              "default": false
+            },
+            "allow_omni_config": {
+              "type": "boolean",
+              "default": false
+            },
+            "link": {
+              "$ref": "#/$defs/LinkKind",
+              "default": "auto"
+            },
+            "on_existing": {
+              "$ref": "#/$defs/ExistingPolicy",
+              "default": "error"
+            },
+            "rules": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ExplicitRule"
+              }
+            },
+            "strategy": {
+              "const": "explicit"
+            },
+            "target": {
+              "$ref": "#/$defs/OmniPath",
+              "default": ""
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "strategy",
+            "rules"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "allow_git": {
+              "type": "boolean",
+              "default": false
+            },
+            "allow_omni_config": {
+              "type": "boolean",
+              "default": false
+            },
+            "link": {
+              "$ref": "#/$defs/LinkKind",
+              "default": "auto"
+            },
+            "on_existing": {
+              "$ref": "#/$defs/ExistingPolicy",
+              "default": "error"
+            },
+            "rules": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PatternRule"
+              }
+            },
+            "strategy": {
+              "const": "pattern"
+            },
+            "target": {
+              "$ref": "#/$defs/OmniPath",
+              "default": ""
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "strategy",
+            "rules"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "allow_git": {
+              "type": "boolean",
+              "default": false
+            },
+            "allow_omni_config": {
+              "type": "boolean",
+              "default": false
+            },
+            "link": {
+              "$ref": "#/$defs/LinkKind",
+              "default": "auto"
+            },
+            "on_existing": {
+              "$ref": "#/$defs/ExistingPolicy",
+              "default": "error"
+            },
+            "rules": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/FlattenRule"
+              }
+            },
+            "strategy": {
+              "const": "flatten"
+            },
+            "target": {
+              "$ref": "#/$defs/OmniPath",
+              "default": ""
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "strategy"
+          ]
+        }
+      ]
+    },
+    "RedactConfiguration": {
+      "description": "Which values are redacted from logs, diagnostics and dry-run output.\n\nDisplay only: execution and cache keys are unaffected.",
+      "type": "object",
+      "properties": {
+        "args": {
+          "description": "A task's free-form `args`, including `-a/--arg` values.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RedactPolicyConfiguration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "env": {
+          "description": "Environment values.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RedactPolicyConfiguration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "inputs": {
+          "description": "Schema-declared inputs of tools and generators. Workspace level only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RedactPolicyConfiguration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mode": {
+          "description": "Redaction mode. Workspace level only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RedactMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "RedactMode": {
+      "oneOf": [
+        {
+          "description": "Apply the resolved policies.",
+          "type": "string",
+          "const": "declared"
+        },
+        {
+          "description": "Treat every category as `all: true` with no `except`.",
+          "type": "string",
+          "const": "all"
+        },
+        {
+          "description": "Disable redaction.",
+          "type": "string",
+          "const": "none"
+        }
+      ]
+    },
+    "RedactPolicyConfiguration": {
+      "description": "How a policy treats names it does not list, plus the names it does.\n\nWritten either as a bare list (shorthand for `only`) or as an object.",
+      "anyOf": [
+        {
+          "description": "Shorthand: names added to `only`. Never changes `all`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        {
+          "$ref": "#/$defs/RedactPolicyDetail"
+        }
+      ]
+    },
+    "RedactPolicyDetail": {
+      "type": "object",
+      "properties": {
+        "all": {
+          "description": "When true, every value whose name is not listed is redacted. Inherited\nfrom the nearest level that sets it; the category default applies at\nthe root (`true` for env, `false` for args and inputs).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "except": {
+          "description": "Names or globs that stay visible under `all: true`, unless also matched\nby `only` at any level.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "only": {
+          "description": "Names or globs that are always redacted. Unioned across levels.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "SingleOrMany": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "SourceConfig": {
+      "description": "A registered source of configuration artifacts (generator manifests, tool\nmanifests, projection inputs, or packs).\n\nThe type is generic over a [`SourceConfigProfile`] that assigns each variant\nits own flattened extra family. `P = ()` yields the plain `local`/`git`\nsource shared by generators and tools; richer profiles add sibling fields\nwithout changing the wire shape of the `source`/`path`/`uri`/`rev` keys.",
+      "oneOf": [
+        {
+          "description": "A `local` source: one or more workspace-relative paths.",
+          "type": "object",
+          "properties": {
+            "path": {
+              "$ref": "#/$defs/SingleOrMany"
+            },
+            "source": {
+              "type": "string",
+              "const": "local"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "source",
+            "path"
+          ]
+        },
+        {
+          "description": "A `git` source: a repository URI pinned to a revision.",
+          "type": "object",
+          "properties": {
+            "rev": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string",
+              "const": "git"
+            },
+            "uri": {
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "source",
+            "uri",
+            "rev"
+          ]
+        }
+      ]
+    },
+    "SourceConfig2": {
+      "description": "A registered source of configuration artifacts (generator manifests, tool\nmanifests, projection inputs, or packs).\n\nThe type is generic over a [`SourceConfigProfile`] that assigns each variant\nits own flattened extra family. `P = ()` yields the plain `local`/`git`\nsource shared by generators and tools; richer profiles add sibling fields\nwithout changing the wire shape of the `source`/`path`/`uri`/`rev` keys.",
+      "oneOf": [
+        {
+          "description": "A `local` source: one or more workspace-relative paths.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "path": {
+              "$ref": "#/$defs/SingleOrMany"
+            },
+            "routes": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "default": null,
+              "items": {
+                "$ref": "#/$defs/Projection"
+              }
+            },
+            "source": {
+              "type": "string",
+              "const": "local"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "source",
+            "path",
+            "id"
+          ]
+        },
+        {
+          "description": "A `git` source: a repository URI pinned to a revision.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "rev": {
+              "type": "string"
+            },
+            "routes": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "default": null,
+              "items": {
+                "$ref": "#/$defs/Projection"
+              }
+            },
+            "source": {
+              "type": "string",
+              "const": "git"
+            },
+            "uri": {
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "source",
+            "uri",
+            "rev",
+            "id"
+          ]
+        }
+      ]
+    },
+    "SourceConfig3": {
+      "description": "A registered source of configuration artifacts (generator manifests, tool\nmanifests, projection inputs, or packs).\n\nThe type is generic over a [`SourceConfigProfile`] that assigns each variant\nits own flattened extra family. `P = ()` yields the plain `local`/`git`\nsource shared by generators and tools; richer profiles add sibling fields\nwithout changing the wire shape of the `source`/`path`/`uri`/`rev` keys.",
+      "oneOf": [
+        {
+          "description": "A `local` source: one or more workspace-relative paths.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "path": {
+              "$ref": "#/$defs/SingleOrMany"
+            },
+            "provides": {
+              "description": "Consumer-side subsystem gate. When omitted, the pack contributes every\nface its manifest declares. Narrowing only; a consumer can never widen\nwhat a pack offers, and the gate cascades to sub-packs.",
+              "type": [
+                "array",
+                "null"
+              ],
+              "default": null,
+              "items": {
+                "$ref": "#/$defs/PackSubsystem"
+              }
+            },
+            "source": {
+              "type": "string",
+              "const": "local"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "source",
+            "path",
+            "id"
+          ]
+        },
+        {
+          "description": "A `git` source: a repository URI pinned to a revision.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "provides": {
+              "description": "Consumer-side subsystem gate. When omitted, the pack contributes every\nface its manifest declares. Narrowing only; a consumer can never widen\nwhat a pack offers, and the gate cascades to sub-packs.",
+              "type": [
+                "array",
+                "null"
+              ],
+              "default": null,
+              "items": {
+                "$ref": "#/$defs/PackSubsystem"
+              }
+            },
+            "rev": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string",
+              "const": "git"
+            },
+            "uri": {
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "source",
+            "uri",
+            "rev",
+            "id"
+          ]
+        }
+      ]
+    },
+    "Subsystem": {
+      "description": "A subsystem whose scripts a workspace capability rule can govern.",
+      "oneOf": [
+        {
+          "description": "The generator subsystem.",
+          "type": "string",
+          "const": "generator"
+        },
+        {
+          "description": "The tools subsystem (declared for tagging; not yet implemented).",
+          "type": "string",
+          "const": "tools"
+        }
+      ]
+    },
+    "SubsystemScalar": {
+      "description": "The scalar form of a [`SubsystemSelector`]: the `all` wildcard or a single\nsubsystem.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "generator",
+            "tools"
+          ]
+        },
+        {
+          "description": "Every subsystem — those present today **and any added in the future**.\nA live wildcard, not a snapshot of the current enumeration, so a new\nsubsystem automatically inherits `all`-tagged workspace rules.",
+          "type": "string",
+          "const": "all"
+        }
+      ]
+    },
+    "SubsystemSelector": {
+      "description": "Which subsystems a workspace capability rule applies to.\n\nAccepts `\"all\"`, a single subsystem (`\"tools\"`), or a list\n(`[\"generator\", \"tools\"]`).",
+      "anyOf": [
+        {
+          "description": "`\"all\"` | `\"generator\"` | `\"tools\"`.",
+          "$ref": "#/$defs/SubsystemScalar"
+        },
+        {
+          "description": "`[\"generator\", \"tools\"]`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Subsystem"
+          }
+        }
+      ]
+    },
+    "TrustedKeyConfiguration": {
+      "description": "A public key the workspace trusts to sign shared cache entries.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The first 16 hexadecimal characters of the SHA-256 of the public key.\nChecked against `public_key`: a different key needs a different id.",
+          "type": "string"
+        },
+        "name": {
+          "description": "An optional label such as `ci-2026-11`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "public_key": {
+          "description": "The Ed25519 public key, 32 bytes of standard base64.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "public_key"
+      ]
+    },
+    "Ui": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "stream",
+            "tui"
+          ]
+        },
+        {
+          "description": "Automatically selects between `stream` and `tui` if there is an interactive\ntask in the execution plan.",
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "description": "Renders a live progress bar with per-task spinners, capturing task output\nto disk and replaying it according to the output-logs policy.",
+          "type": "string",
+          "const": "progress"
+        }
+      ]
+    },
+    "UnenforceablePolicy": {
+      "description": "What to do when a rule's pattern turns out to be **genuinely unenforceable**\n— i.e. no selected enforcement backend (pre-spawn flags, OS sandbox, or\nin-process broker) can faithfully confine it on the current platform.\n\nThis is a *policy* decision owned by the author of the rule, not by any\nparticular enforcement mechanism, which is why it lives in the core model\neven though the core itself never acts on it: the enforcement layer reads it\nwhen composing a plan (see `omni_capability_enforcement`).\n\nVariants are ordered by severity (`Allow` < `Warn` < `Deny`) so that when the\nsame pattern is governed by several rules, the most severe choice wins.",
+      "oneOf": [
+        {
+          "description": "Proceed silently, dropping the unenforceable pattern (least confinement).",
+          "type": "string",
+          "const": "allow"
+        },
+        {
+          "description": "Proceed, but surface a warning for the pattern that will not be enforced.",
+          "type": "string",
+          "const": "warn"
+        },
+        {
+          "description": "Refuse to run and report the unenforceable pattern. **Default** — if we\ncannot confine it, we do not run it.",
+          "type": "string",
+          "const": "deny"
+        }
+      ]
+    },
+    "VerifyMode": {
+      "description": "How strictly shared remote entries are verified (RFC 0030, section 4.5).\nOrdered from the loosest to the strictest, so a local setting can only\ntighten what the workspace chose.",
+      "oneOf": [
+        {
+          "description": "`require` when the workspace trusts any key, otherwise `off`.",
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "description": "No verification.",
+          "type": "string",
+          "const": "off"
+        },
+        {
+          "description": "Verify and report failures, but restore the entry anyway.",
+          "type": "string",
+          "const": "warn"
+        },
+        {
+          "description": "A failure is a miss.",
+          "type": "string",
+          "const": "require"
+        }
+      ]
+    },
+    "WorkspaceEnvConfiguration": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "array",
+          "default": [
+            ".env",
+            ".env.local",
+            ".env.{ENV}",
+            ".env.{ENV}.local"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "vars": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        }
+      },
+      "additionalProperties": false
+    },
+    "WorkspaceRemoteCacheConfiguration": {
+      "description": "The `remote_cache` section of `workspace.omni.yaml`.",
+      "type": "object",
+      "properties": {
+        "signing": {
+          "$ref": "#/$defs/WorkspaceSigningConfiguration",
+          "default": {
+            "trusted_keys": [],
+            "verify": "auto"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "WorkspaceScope": {
+      "description": "`applies_to` selector for the [`Workspace`] capability profile.",
+      "type": "object",
+      "properties": {
+        "subsystem": {
+          "description": "Which subsystems this entry governs. Absent = `all`.",
+          "$ref": "#/$defs/SubsystemSelector",
+          "default": "all"
+        }
+      }
+    },
+    "WorkspaceSigningConfiguration": {
+      "description": "Signature policy committed with the workspace. Machine-local settings may\nonly tighten it.",
+      "type": "object",
+      "properties": {
+        "trusted_keys": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TrustedKeyConfiguration"
+          }
+        },
+        "verify": {
+          "$ref": "#/$defs/VerifyMode",
+          "default": "auto"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
