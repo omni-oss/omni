@@ -58,7 +58,6 @@ omni_redact = { workspace = true }
 omni_utils = { workspace = true }
 omni_migration = { workspace = true }
 blake3 = { workspace = true }
-sys_traits = { workspace = true, features = ["libc", "winapi"] }
 env = { workspace = true }
 which = { workspace = true }
 pathdiff = { workspace = true }

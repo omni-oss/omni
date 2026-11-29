@@ -10,15 +10,27 @@ version = "0.3.0"
 default = ["sync", "async"]
 sync = ["dep:sys_traits"]
 async = ["dep:async-trait"]
+# The real backends re-export `sys_traits`' `RealSys`, whose file-lock methods
+# are implemented with `flock`/`LockFileEx` only when these platform features
+# are on; without them `fs_file_lock` returns `Unsupported`. Keep them with the
+# real backends so a lock on a real filesystem always works.
 real-async-tokio = [
     "dep:tokio",
     "dep:reflink-copy",
     "async",
     "dep:sys_traits",
     "sys_traits/real",
+    "sys_traits/libc",
+    "sys_traits/winapi",
 ]
 memory-async = ["async", "dep:sys_traits", "sys_traits/memory"]
-real-sync = ["dep:sys_traits", "sys_traits/real", "sync"]
+real-sync = [
+    "dep:sys_traits",
+    "sys_traits/real",
+    "sys_traits/libc",
+    "sys_traits/winapi",
+    "sync",
+]
 memory-sync = ["dep:sys_traits", "sys_traits/memory", "sync"]
 
 [dependencies]

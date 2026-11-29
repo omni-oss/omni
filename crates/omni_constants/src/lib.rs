@@ -46,6 +46,12 @@ pub const SOURCE_LOCKFILE_NAME: &str = "lock.json";
 /// committed, so ignore management keeps it excluded.
 pub const SOURCE_LOCKFILE_LOCK_NAME: &str = "lock.json.lock";
 
+/// The generator session document that remembers inputs and targets, kept at
+/// `<output>/.omni/generator.json`. One output directory may commit its session;
+/// the additive `.chain` chain marker and `.lock` guard written beside it are
+/// machine-only and never committed.
+pub const GENERATOR_SESSION_FILE: &str = "generator.json";
+
 /// `.omni/` subdirectories composed from [`OMNI_DIR`] and the segments above.
 pub const OMNI_CACHE_DIR: &str = ".omni/cache";
 pub const OMNI_SCRATCH_DIR: &str = ".omni/scratch";
@@ -178,6 +184,7 @@ mod tests {
         assert_eq!(REFS_SEGMENT, "refs");
         assert_eq!(SOURCE_LOCKFILE_NAME, "lock.json");
         assert_eq!(SOURCE_LOCKFILE_LOCK_NAME, "lock.json.lock");
+        assert_eq!(GENERATOR_SESSION_FILE, "generator.json");
     }
 
     #[test]
