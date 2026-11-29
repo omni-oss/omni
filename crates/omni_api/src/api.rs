@@ -526,8 +526,6 @@ where
         + system_traits::FsOpen
         + system_traits::FsRename
         + system_traits::FsRemoveFile,
-    <TSys as system_traits::BaseFsOpen>::File:
-        system_traits::FsFileLock + Send + 'static,
     S: OmniEventSubscriber,
 {
     /// Run a generator against the workspace.
@@ -537,7 +535,11 @@ where
     pub async fn generator_run(
         &self,
         req: GeneratorRunRequest,
-    ) -> eyre::Result<GeneratorRunResponse> {
+    ) -> eyre::Result<GeneratorRunResponse>
+    where
+        <TSys as system_traits::BaseFsOpen>::File:
+            system_traits::FsFileLock + Send + 'static,
+    {
         let mut ctx = self.ctx.lock().await;
         ctx.load().await?;
         crate::operations::generator::handle_generator_run(
