@@ -1,6 +1,6 @@
 # RFC 0032 consumer wiring plan
 
-**Status:** Maintainer decisions recorded 2026-11-29. Steps 1–5 are merged: the sync `MigrationSys`, the lockfile, reference sets and registrations, the store `VERSION` guard, the projection ledger and the generator session. Step 6, docs and integration, is in review. The remote-cache config version tag was approved and has landed ahead of wiring; see [Landed ahead of wiring](#landed-ahead-of-wiring). This plan otherwise wires existing stores onto the `omni_migration` contract. It does **not** add a migration, bump a persisted version, or change a persisted format beyond the additive chain marker described below.
+**Status:** Maintainer decisions recorded 2026-11-29. Steps 1–6 are merged: the sync `MigrationSys`, the lockfile, reference sets and registrations, the store `VERSION` guard, the projection ledger, the generator session, and the docs/integration close-out in [#215](https://github.com/omni-oss/omni/pull/215). The remote-cache config version tag was approved and has landed ahead of wiring; see [Landed ahead of wiring](#landed-ahead-of-wiring). This plan otherwise wires existing stores onto the `omni_migration` contract. It does **not** add a migration, bump a persisted version, or change a persisted format beyond the additive chain marker described below.
 **Readers:** The maintainer approving the wiring work, and the implementer and reviewer of each slice.
 **Parent:** [RFC 0032: pre-v1 migration infrastructure](0032-pre-v1-migration-infrastructure.md).
 
@@ -227,7 +227,7 @@ The example is the acceptance test for the bridge and the adapter shape.
 
 Update the RFC status, the implementation README “What remains” bullet, and the consumer table with the wired set. Extend managed ignore so committed generator sessions do not leave their `.chain`/`.lock` sidecars untracked. Run the broad checks once at integration. Do not claim a migration exists.
 
-**Outcome (in review):** this plan, the parent RFC and the implementation README record the six wired stores, the zero-step catalogs and the no-migration-before-v1 policy; `docs/patterns/` gains the missing generator-session link and updates the sidecar/ignore statements. Managed ignore adds `**/.omni/generator.json.chain` and `**/.omni/generator.json.lock`, built from the shared `OMNI_DIR` and generator-session name, and the repo's ignore files are regenerated with `omni ignore sync`. The unused direct `sys_traits` dependency is removed from the owning crates, with its real file-lock feature requirement moved into `system_traits`' real backends. Broad format, Clippy, test and workspace checks run once. No migration or persisted version change.
+**Outcome (merged in [#215](https://github.com/omni-oss/omni/pull/215)):** this plan, the parent RFC and the implementation README record the six wired stores, the zero-step catalogs and the no-migration-before-v1 policy; `docs/patterns/` gains the missing generator-session link and updates the sidecar/ignore statements. Managed ignore adds `**/.omni/generator.json.chain` and `**/.omni/generator.json.lock`, built from the shared `OMNI_DIR` and generator-session name, and the repo's ignore files are regenerated with `omni ignore sync`. The unused direct `sys_traits` dependency is removed from the owning crates, with its real file-lock feature requirement moved into `system_traits`' real backends. Broad format, Clippy, test and workspace checks run once. No migration or persisted version change.
 
 ## Risks and mitigations
 
@@ -286,13 +286,13 @@ cargo test -p omni_generator
 
 | Item | Status |
 | --- | --- |
-| Plan | In progress |
+| Plan | **Done** |
 | Step 1: `MigrationSys` + lockfile | **Merged** (#210) |
 | Step 2: refs + registration | **Merged** (#211) |
 | Step 3: store `VERSION` | **Merged** (#212) |
 | Step 4: projection ledger | **Merged** (#213) |
 | Step 5: generator session | **Merged** (#214) |
-| Step 6: docs + integration | In review |
+| Step 6: docs + integration | **Merged** (#215) |
 | Remote-cache config version tag | **Landed** (enum-tagged `1.0.0`, legacy fallback) |
 | Remote-cache config `omni_migration` adapter | Pending, separate from the six steps |
 | Cache/config/secrets/server | Out of scope |
