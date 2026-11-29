@@ -191,6 +191,30 @@ fn a_binding_to_an_unknown_external_id_is_deferred() {
 }
 
 #[test]
+fn builtin_explicit_id_is_the_effective_id() {
+    let entry = parse(
+        r#"{"id":"frontend","source":"builtin","name":"@omni/javascript"}"#,
+    );
+    assert_eq!(entry.effective_id(), Some("frontend"));
+    assert_eq!(entry.canonical_name(), Some("@omni/javascript"));
+}
+
+#[test]
+fn explicit_builtin_id_collides_with_another_entry() {
+    let entries = vec![
+        parse(r#"{"id":"dup","source":"builtin","name":"@omni/javascript"}"#),
+        parse(r#"{"id":"dup","source":"local","path":"./p"}"#),
+    ];
+    let err = validate_plugin_entries(&entries)
+        .expect_err("an explicit builtin id is an effective id");
+    assert!(
+        err.contains("plugins[0] (builtin @omni/javascript)"),
+        "{err}"
+    );
+    assert!(err.contains("plugins[1] (local ./p)"), "{err}");
+}
+
+#[test]
 fn binding_to_an_unknown_target_is_rejected_when_the_enabled_set_is_complete() {
     let entries = vec![
         parse(r#"{"source":"builtin","name":"@omni/javascript"}"#),

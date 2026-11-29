@@ -118,10 +118,16 @@ fn validate_rooted_input(
         .strip_prefix("@project/")
         .or_else(|| input.strip_prefix("@workspace/"));
     match rooted {
-        Some(rest) if !rest.is_empty() => Ok(()),
+        Some(rest)
+            if !rest.is_empty()
+                && !rest.split('/').any(|part| part == "." || part == "..") =>
+        {
+            Ok(())
+        }
         _ => Err(ManifestValidationError::new(format!(
             "plugin manifest discovery inputs `{side}` entry must be rooted at \
-             `@project/` or `@workspace/`: `{input}`"
+             `@project/` or `@workspace/` and must not contain `.`/`..` \
+             segments: `{input}`"
         ))),
     }
 }

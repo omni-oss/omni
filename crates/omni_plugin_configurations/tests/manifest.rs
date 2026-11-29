@@ -293,7 +293,13 @@ fn discovery_markers_are_literal_filenames() {
 
 #[test]
 fn discovery_inputs_must_be_rooted() {
-    for input in ["package.json", "/abs/package.json", "@other/package.json"] {
+    for input in [
+        "package.json",
+        "/abs/package.json",
+        "@other/package.json",
+        "@project/../package.json",
+        "@workspace/./package.json",
+    ] {
         let mut value: serde_json::Value =
             serde_json::from_str(SECTION_5).unwrap();
         value["discovery"]["inputs"]["include"] = serde_json::json!([input]);
