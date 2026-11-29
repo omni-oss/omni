@@ -23,6 +23,7 @@ async-trait = { workspace = true }
 eyre = { workspace = true }
 
 [dev-dependencies]
+ignore = { workspace = true }
 tokio = { workspace = true }
 
 [lints]

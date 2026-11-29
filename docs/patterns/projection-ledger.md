@@ -16,6 +16,9 @@ A sidecar that names another chain is a `ChainMismatch`. Loaders treat it like
 an unreadable ledger, so sync, unlink and prune refuse rather than overwrite or
 tear down links they cannot identify.
 
+The ledger, its chain sidecar and its lock live under `.omni/sources/`, which
+the managed root ignore rule excludes, so they never appear as untracked files.
+
 ## Atomic save
 
 `omni_projections::save` stages the document in the ledger's directory, flushes

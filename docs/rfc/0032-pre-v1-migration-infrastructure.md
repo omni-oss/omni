@@ -1,6 +1,6 @@
 # RFC 0032: Pre-v1 migration infrastructure
 
-**Status:** Approved through slice 3 (unwired crate, performance and integration evidence) by maintainer decision; no production adoption. Slice 1 ([#170](https://github.com/omni-oss/omni/pull/170), contract-proof harness) and slices 2 and 3 ([#173](https://github.com/omni-oss/omni/pull/173), the unwired `crates/omni_migration` and its performance and integration evidence) are merged; the PRs report independent review PASS (see [Slice 2 and 3 results](#slice-2-and-3-results)). The plan and its follow-ups landed in [#166](https://github.com/omni-oss/omni/pull/166) and [#168](https://github.com/omni-oss/omni/pull/168). The Rust below is a design sketch, not the shipped code; where the crate differs it is noted after the sketch. See [slice 1 findings](0032-slice-1-findings.md). Production adoption still needs a separate design and release plan.
+**Status:** Approved through slice 3 (unwired crate, performance and integration evidence) by maintainer decision; no production migration adoption. Slice 1 ([#170](https://github.com/omni-oss/omni/pull/170), contract-proof harness) and slices 2 and 3 ([#173](https://github.com/omni-oss/omni/pull/173), the unwired `crates/omni_migration` and its performance and integration evidence) are merged; the PRs report independent review PASS (see [Slice 2 and 3 results](#slice-2-and-3-results)). The plan and its follow-ups landed in [#166](https://github.com/omni-oss/omni/pull/166) and [#168](https://github.com/omni-oss/omni/pull/168). The Rust below is a design sketch, not the shipped code; where the crate differs it is noted after the sketch. See [slice 1 findings](0032-slice-1-findings.md). The [consumer wiring plan](0032-consumer-wiring-plan.md) Steps 1–5 are merged: six stores are observable through zero-step catalogs, no migration runs and no persisted version changed. Production adoption still needs a separate design and release plan.
 **Plan:** [Consumer wiring plan](0032-consumer-wiring-plan.md) defines the pre-v1 wiring set. It does not authorize a migration or a version change.
 **Readers:** Omni maintainers reviewing the contract and contributors who will prototype it.
 
@@ -35,6 +35,23 @@ These domains have distinct owners and reasons to change. None is an Omni releas
 | Remote-cache machine config             | [`RemoteCacheConfigurationFile`](../../crates/omni_configurations/src/remote_cache_configuration.rs) tags the machine-local `remote-cache.omni.{yaml,enc}` payload with `version: "1.0.0"`. MessagePack uses a named map; legacy untagged files read as version one; an unknown version is refused. The encryption envelope and fallback keystore have no version. | Added 2026-11-28 so a config-schema migration has an observation point. Do not migrate pre-v1; a schema change after v1 can add a variant and re-encrypt. A change to the nonce/AAD/key-derivation envelope needs its own header and a separate decision. |
 
 Neither F06.3 nor F08 D1 depends on this crate. This PR records their boundary decisions; it neither implements F06.3 nor enables a migration.
+
+## Wired consumers
+
+The [consumer wiring plan](0032-consumer-wiring-plan.md) moved existing stores onto this contract without changing any persisted format version:
+
+| Store | Adapter | Catalog |
+| --- | --- | --- |
+| Workspace source lockfile | `crates/omni_lockfile/src/migration.rs` | Zero-step `source-pins` chain |
+| Reference sets | `crates/omni_remote_source/src/migration.rs` | Zero-step `source-refs` chain |
+| Workspace registrations | `crates/omni_remote_source/src/migration.rs` | Zero-step `source-registration` chain, observation only |
+| Remote-source store `VERSION` | `crates/omni_remote_source/src/migration.rs` | Zero-step `source-store` chain, `Version(1)` |
+| Projection ledger | `crates/omni_projections/src/migration.rs` | Zero-step `projection-ledger` chain |
+| Generator session | `crates/omni_generator/src/migration.rs` | Zero-step `generator-session` chain |
+
+Each adapter observes a coherent `Stamp`, maps the existing on-disk token to `Version(1)`, reads an additive `.chain` sidecar as the chain identity, and can open a guarded session. The lockfile, ledger and session loaders gate on the same version and chain checks; the store layout guard refuses newer markers; registration is observation-only until its reader lands. The source store and the two writable documents have a real writer guard; the lockfile, refs and registrations are guarded by their existing advisory locks.
+
+Wiring is inert: every production catalog has zero steps, no startup or runtime path migrates, no persisted version was bumped and no user data was rewritten. The only v1-to-v2 plan lives in a test-only fixture in `omni_migration`; it proves a future migration can be expressed without shipping one. The policy before v1 remains **no production migration and no version bump**; a real migration still needs a separate approved plan covering mixed binaries, rollout and rollback. The machine-local sidecars are covered by managed ignore, including nested generator-session sidecars beside committed sessions. The remote-cache config payload tag is landed, but its adapter and the encryption-envelope/keystore versions remain separate work.
 
 ## Contract
 

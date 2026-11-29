@@ -21,7 +21,6 @@ omni_file_data_serde = { workspace = true }
 omni_migration = { workspace = true }
 omni_utils = { workspace = true }
 system_traits = { workspace = true }
-sys_traits = { workspace = true, features = ["libc", "winapi"] }
 tokio = { workspace = true }
 maps = { workspace = true }
 parking_lot = { workspace = true }

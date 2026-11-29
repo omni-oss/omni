@@ -66,7 +66,8 @@ Observation and `delta_differs_from_disk` take no guard. Contention is covered
 by tests in `crates/omni_generator/src/gen_session.rs` and
 `crates/omni_generator/src/migration.rs`.
 
-The guard file is machine-local. Generator sessions can be committed, so the
-managed ignore block does not yet cover nested `generator.json.lock` files and
-a save may leave one untracked beside a committed session. Extending the ignore
-rules belongs with the docs and integration pass, not this wiring step.
+The guard file and the chain sidecar are machine-local. Generator sessions can
+be committed per output directory, so the managed ignore block excludes
+`**/.omni/generator.json.chain` and `**/.omni/generator.json.lock` at any depth
+while leaving `generator.json` itself trackable. `omni ignore sync` maintains
+those rules from the same constants the session writer uses.

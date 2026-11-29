@@ -1,6 +1,6 @@
 use omni_constants::{
-    OMNI_CACHE_DIR, OMNI_DIR, OMNI_LOCKS_DIR, OMNI_SCRATCH_DIR,
-    OMNI_SOURCES_DIR, OMNI_TRACE_DIR, REMOTE_CACHE_OMNI,
+    GENERATOR_SESSION_FILE, OMNI_CACHE_DIR, OMNI_DIR, OMNI_LOCKS_DIR,
+    OMNI_SCRATCH_DIR, OMNI_SOURCES_DIR, OMNI_TRACE_DIR, REMOTE_CACHE_OMNI,
     SOURCE_LOCKFILE_LOCK_NAME, SOURCE_LOCKFILE_NAME, WORKTREE_OMNI,
 };
 use omni_ignore_core::{IgnoreContributor, IgnorePattern};
@@ -12,6 +12,9 @@ use omni_ignore_core::{IgnoreContributor, IgnorePattern};
 /// it re-includes and must never be reordered ahead of it. Its advisory lock
 /// guard (`sources/lock.json.lock`) follows the keep-rule so the machine-only
 /// lock file stays ignored even though the committed lockfile beside it does not.
+/// Generator sessions are committed per output directory, so their `.chain`
+/// marker and `.lock` guard use unanchored patterns and are ignored at any
+/// depth; the session document itself stays trackable.
 pub struct InternalContributor;
 
 impl InternalContributor {
@@ -27,6 +30,8 @@ impl InternalContributor {
             format!("/{OMNI_SOURCES_DIR}/{SOURCE_LOCKFILE_LOCK_NAME}"),
             format!("/{OMNI_TRACE_DIR}/**"),
             format!("/{}", WORKTREE_OMNI.replace("{ext}", "*")),
+            format!("**/{OMNI_DIR}/{GENERATOR_SESSION_FILE}.chain"),
+            format!("**/{OMNI_DIR}/{GENERATOR_SESSION_FILE}.lock"),
         ]
     }
 }
@@ -47,6 +52,8 @@ impl IgnoreContributor for InternalContributor {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     #[tokio::test]
@@ -67,6 +74,8 @@ mod tests {
                 "/.omni/sources/lock.json.lock",
                 "/.omni/trace/**",
                 "/worktree.omni.*",
+                "**/.omni/generator.json.chain",
+                "**/.omni/generator.json.lock",
             ]
         );
     }
@@ -101,5 +110,64 @@ mod tests {
             lines[6],
             format!("/{OMNI_SOURCES_DIR}/{SOURCE_LOCKFILE_LOCK_NAME}")
         );
+        assert_eq!(
+            lines[9],
+            format!("**/{OMNI_DIR}/{GENERATOR_SESSION_FILE}.chain")
+        );
+        assert_eq!(
+            lines[10],
+            format!("**/{OMNI_DIR}/{GENERATOR_SESSION_FILE}.lock")
+        );
+    }
+
+    fn gitignore_matcher() -> ignore::gitignore::Gitignore {
+        let mut builder =
+            ignore::gitignore::GitignoreBuilder::new(Path::new("/workspace"));
+        for line in InternalContributor::lines() {
+            builder.add_line(None, &line).unwrap();
+        }
+        builder.build().unwrap()
+    }
+
+    #[test]
+    fn nested_generator_session_sidecars_are_ignored_but_the_session_is_not() {
+        let matcher = gitignore_matcher();
+        for sidecar in [
+            "crates/foo/.omni/generator.json.chain",
+            "crates/foo/.omni/generator.json.lock",
+        ] {
+            assert!(
+                matcher
+                    .matched_path_or_any_parents(sidecar, false)
+                    .is_ignore(),
+                "`{sidecar}` should be ignored"
+            );
+        }
+
+        for tracked in
+            ["crates/foo/.omni/generator.json", ".omni/generator.json"]
+        {
+            assert!(
+                matcher
+                    .matched_path_or_any_parents(tracked, false)
+                    .is_none(),
+                "`{tracked}` should stay trackable"
+            );
+        }
+    }
+
+    #[test]
+    fn root_generator_session_sidecars_are_ignored() {
+        let matcher = gitignore_matcher();
+        for sidecar in
+            [".omni/generator.json.chain", ".omni/generator.json.lock"]
+        {
+            assert!(
+                matcher
+                    .matched_path_or_any_parents(sidecar, false)
+                    .is_ignore(),
+                "`{sidecar}` should be ignored"
+            );
+        }
     }
 }

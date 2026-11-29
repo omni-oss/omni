@@ -20,7 +20,6 @@ omni_migration = { workspace = true }
 omni_notice = { workspace = true }
 omni_utils = { workspace = true }
 blake3 = { workspace = true }
-sys_traits = { workspace = true, features = ["libc", "winapi"] }
 omni_codes = { workspace = true }
 omni_diagnostic = { workspace = true }
 omni_types = { workspace = true }

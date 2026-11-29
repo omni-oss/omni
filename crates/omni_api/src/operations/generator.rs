@@ -190,10 +190,9 @@ where
     let target_overrides: UnorderedMap<String, OmniPath> =
         req.target.into_iter().collect();
 
-    const GEN_DIR: &str = ".omni";
-    const GEN_FILE: &str = ".omni/generator.json";
-    let gen_output_dir = output_dir.join(GEN_DIR);
-    let session_file = output_dir.join(GEN_FILE);
+    let gen_output_dir = output_dir.join(omni_constants::OMNI_DIR);
+    let session_file =
+        gen_output_dir.join(omni_constants::GENERATOR_SESSION_FILE);
 
     let pinned_targets: UnorderedSet<String> =
         target_overrides.keys().cloned().collect();
@@ -222,7 +221,9 @@ where
         let workspace_bound = omni_utils::path::clean(&workspace_dir);
         let mut dir = output_dir.clone();
         loop {
-            let file = dir.join(GEN_FILE);
+            let file = dir
+                .join(omni_constants::OMNI_DIR)
+                .join(omni_constants::GENERATOR_SESSION_FILE);
             if sys.fs_exists_no_err_async(&file).await {
                 let rooted =
                     omni_generator::GenSession::is_root_marked(&file, &sys)

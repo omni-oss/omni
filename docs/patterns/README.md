@@ -9,6 +9,7 @@ Keeping this up to date: when a pattern changes, update its example paths and th
 - [scaffolding.md](scaffolding.md): creating crates and packages from generators.
 - [task-identity.md](task-identity.md): structured `(project, task)` identity, escaped display labels and the cache-key identity leaf.
 - [projection-ledger.md](projection-ledger.md): the ledger chain sidecar, atomic save, mutation guard and lock order.
+- [generator-session.md](generator-session.md): the generator-session chain sidecar, atomic save, mutation guard, lock order and managed ignore.
 - [cache-keys.md](cache-keys.md): the key-change policy (any key input change bumps `CACHE_KEY_VERSION` and ships a release note; cold start, no migration, batching) and rehearsing mixed versions with `OMNI_TEST_BASELINE_BIN` and `OMNI_TEST_EXPECT_COLD_START`.
 - Cache output restoration: `crates/omni_task_executor/src/cache_restore.rs`
   confines writes with retained directory capabilities, no-follow traversal and
