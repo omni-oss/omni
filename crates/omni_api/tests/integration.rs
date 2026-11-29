@@ -795,12 +795,7 @@ fn run_request(
     }
 }
 
-#[tokio::test]
-async fn generator_run_saves_a_current_session_with_its_chain_sidecar() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let api = make_api_with_generator(tmp.path(), "my-gen");
-    let session_path = tmp.path().join(".omni/generator.json");
-
+fn saved_inputs() -> maps::UnorderedMap<String, value_bag::OwnedValueBag> {
     let mut inputs = maps::UnorderedMap::default();
     inputs.insert(
         "flag".to_string(),
@@ -810,9 +805,17 @@ async fn generator_run_saves_a_current_session_with_its_chain_sidecar() {
         "proj_name".to_string(),
         value_bag::ValueBag::capture_serde1(&"widget").to_owned(),
     );
+    inputs
+}
+
+#[tokio::test]
+async fn generator_run_saves_a_current_session_with_its_chain_sidecar() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let api = make_api_with_generator(tmp.path(), "my-gen");
+    let session_path = tmp.path().join(".omni/generator.json");
 
     let response = api
-        .generator_run(run_request(tmp.path().to_path_buf(), inputs))
+        .generator_run(run_request(tmp.path().to_path_buf(), saved_inputs()))
         .await
         .expect("the run should succeed");
 
@@ -840,15 +843,17 @@ async fn generator_run_refuses_an_unknown_session_version_without_writing() {
     .unwrap();
     let before = std::fs::read(&session_path).unwrap();
 
+    // Valid inputs so the run cannot fail while prompting instead.
     let error = api
-        .generator_run(run_request(
-            tmp.path().to_path_buf(),
-            maps::UnorderedMap::default(),
-        ))
+        .generator_run(run_request(tmp.path().to_path_buf(), saved_inputs()))
         .await
         .expect_err("an unknown newer version must fail the run");
 
-    let _ = error;
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("2.0.0"),
+        "the error should name the unsupported version: {message}"
+    );
     assert_eq!(
         std::fs::read(&session_path).unwrap(),
         before,
@@ -857,6 +862,35 @@ async fn generator_run_refuses_an_unknown_session_version_without_writing() {
     assert!(
         !omni_generator::migration::chain_path_for(&session_path).exists(),
         "a refused run writes no chain sidecar"
+    );
+}
+
+#[tokio::test]
+async fn generator_run_skips_session_gating_when_ignored_and_saving_disabled() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let api = make_api_with_generator(tmp.path(), "my-gen");
+    let session_path = tmp.path().join(".omni/generator.json");
+    let chain_path = omni_generator::migration::chain_path_for(&session_path);
+    std::fs::create_dir_all(session_path.parent().unwrap()).unwrap();
+    std::fs::write(&chain_path, b"source-pins\n").unwrap();
+
+    let mut req = run_request(tmp.path().to_path_buf(), saved_inputs());
+    req.ignore_session = Some(true);
+    req.save_session = Some(false);
+
+    let response = api.generator_run(req).await.expect(
+        "a run that neither restores nor saves must not read the session",
+    );
+
+    assert!(!response.session_saved);
+    assert!(
+        !session_path.exists(),
+        "the disabled save must not create a session"
+    );
+    assert_eq!(
+        std::fs::read(&chain_path).unwrap(),
+        b"source-pins\n",
+        "the ignored sidecar is left untouched"
     );
 }
 

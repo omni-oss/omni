@@ -8,7 +8,7 @@ use serde::Serialize;
 use sets::UnorderedSet;
 use system_traits::{
     BaseFsOpen, FsCreateDirAllAsync, FsFileLock, FsMetadataAsync, FsOpen,
-    FsReadAsync, FsRemoveFile, FsRemoveFileAsync, FsRename, OpenOptions,
+    FsReadAsync, FsRemoveFile, FsRename, OpenOptions,
 };
 use tokio::sync::Mutex;
 use value_bag::{OwnedValueBag, ValueBag};
@@ -62,8 +62,7 @@ impl GenSession {
         // session, even when its body would parse. Refuse before reading it so
         // callers never treat a foreign document as this workspace's session.
         check_chain(path.as_ref(), sys).await?;
-        let result: SessionFile =
-            omni_file_data_serde::read_async(path, sys).await?;
+        let result: SessionFile = read_session(path, sys).await?;
         let SessionFileV1_0_0 {
             generators, shared, ..
         } = result.into_v1();
@@ -466,7 +465,7 @@ impl GenSession {
         check_chain(serialized_file_path.as_ref(), sys).await?;
         let inner = self.inner.lock().await;
         let original: SessionFile =
-            omni_file_data_serde::read_async(serialized_file_path, sys).await?;
+            read_session(serialized_file_path, sys).await?;
         let original = original.into_v1().generators;
 
         if inner.generators.len() != original.len() {
@@ -599,7 +598,6 @@ impl GenSession {
             + FsOpen
             + FsReadAsync
             + FsRemoveFile
-            + FsRemoveFileAsync
             + FsRename
             + Clone
             + Send
@@ -616,6 +614,24 @@ impl GenSession {
         let inner = self.inner.lock().await;
 
         if inner.generators == existing.generators {
+            drop(inner);
+            if !sys.fs_exists_no_err_async(path).await {
+                // An interrupted prune may have removed the document but
+                // failed to remove the marker. Retry that cleanup, but never
+                // create a session for an unchanged empty delta.
+                let _ = prune_session(sys, path.to_path_buf(), guard).await?;
+                return Ok(DeltaSaveOutcome::Unchanged);
+            }
+            let empty = existing.generators.is_empty()
+                && existing.shared.is_empty()
+                && !existing.root;
+            if !empty && !sys.fs_exists_no_err_async(chain_path(path)).await {
+                // The document is valid and unchanged; repair a sidecar that
+                // an earlier best-effort write missed. Do not rewrite the
+                // document itself.
+                write_chain_sidecar(sys, path.to_path_buf(), guard).await?;
+                return Ok(DeltaSaveOutcome::Unchanged);
+            }
             return Ok(DeltaSaveOutcome::Unchanged);
         }
 
@@ -629,27 +645,12 @@ impl GenSession {
             // the documented file-guard-then-mutex order is not stretched over
             // the filesystem work.
             drop(inner);
-            if sys.fs_exists_no_err_async(path).await {
-                sys.fs_remove_file_async(path).await?;
-                // The marker belongs to the document; a missing session must
-                // not leave a stale chain claiming a file that is gone.
-                let chain = chain_path(path);
-                match sys.fs_remove_file_async(&chain).await {
-                    Ok(()) => {}
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => {
-                        tracing::warn!(
-                            %error,
-                            path = %chain.display(),
-                            "could not remove the generator-session chain sidecar"
-                        );
-                    }
-                }
-                drop(guard);
-                return Ok(DeltaSaveOutcome::Pruned);
-            }
-            return Ok(DeltaSaveOutcome::Unchanged);
+            let removed = prune_session(sys, path.to_path_buf(), guard).await?;
+            return Ok(if removed {
+                DeltaSaveOutcome::Pruned
+            } else {
+                DeltaSaveOutcome::Unchanged
+            });
         }
 
         let out = SessionFile::V1_0_0(SessionFileV1_0_0 {
@@ -717,11 +718,66 @@ fn session_format(
     omni_file_data_serde::ext_to_format(path.extension().unwrap_or_default())
 }
 
+/// Read and parse a session document.
+///
+/// A string `version` other than the supported one is reported with the tag so
+/// a run fails with an understandable error instead of serde's generic
+/// "unknown variant". A malformed body still surfaces the parser's own error.
+async fn read_session<TPath, TSys>(
+    path: TPath,
+    sys: &TSys,
+) -> Result<SessionFile, omni_file_data_serde::Error>
+where
+    TSys: FsReadAsync + Send + Sync,
+    TPath: AsRef<Path>,
+{
+    let path = path.as_ref();
+    let bytes = sys.fs_read_async(path).await?;
+    let format = session_format(path)?;
+    check_session_version(path, &bytes, format)?;
+    omni_file_data_serde::from_slice(&bytes, format)
+}
+
+fn check_session_version(
+    path: &Path,
+    bytes: &[u8],
+    format: omni_file_data_serde::Format,
+) -> Result<(), omni_file_data_serde::Error> {
+    let Ok(value) =
+        omni_file_data_serde::from_slice::<serde_json::Value>(bytes, format)
+    else {
+        // Let the parser report a malformed body itself.
+        return Ok(());
+    };
+    let Some(version) = value.get("version").and_then(|value| value.as_str())
+    else {
+        return Ok(());
+    };
+    if version == "1.0.0" {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!(
+            "unsupported generator session version `{version}` at {}",
+            path.display()
+        ),
+    )
+    .into())
+}
+
 type SessionGuard<TSys> = MigrationGuard<<TSys as BaseFsOpen>::File>;
+
+/// How long to wait between non-blocking attempts to take the session guard.
+const GUARD_RETRY_INTERVAL: std::time::Duration =
+    std::time::Duration::from_millis(10);
 
 /// Take the session guard exclusively, waiting for a peer that holds it.
 ///
-/// The blocking open and lock run off the async worker. The adapter in
+/// Each attempt opens the lock file and tries a non-blocking exclusive lock in
+/// a short blocking job, then sleeps on the async worker. No blocking-pool
+/// worker is held while a peer owns the guard, so a concurrent
+/// [`publish_session`] can finish and release it. The adapter in
 /// [`crate::migration`] takes the same file through the sync `MigrationSys`
 /// surface, so an ordinary save and a migration session exclude each other.
 async fn acquire_session_guard<TSys>(
@@ -732,15 +788,101 @@ where
     TSys: FsOpen + Clone + Send + 'static,
     <TSys as BaseFsOpen>::File: FsFileLock + Send + 'static,
 {
-    let sys = sys.clone();
     let lock_path = guard_path(session_path);
+    loop {
+        let sys = sys.clone();
+        let path = lock_path.clone();
+        let attempt = tokio::task::spawn_blocking(
+            move || -> io::Result<Option<SessionGuard<TSys>>> {
+                let mut options = OpenOptions::new();
+                options.read = true;
+                options.write = true;
+                options.create = true;
+                let file = sys.fs_open(&path, &options)?;
+                MigrationGuard::try_acquire_exclusive(file)
+            },
+        )
+        .await
+        .map_err(io::Error::other)??;
+        if let Some(guard) = attempt {
+            return Ok(guard);
+        }
+        tokio::time::sleep(GUARD_RETRY_INTERVAL).await;
+    }
+}
+
+/// Remove the session document and its sidecar while owning the guard.
+///
+/// The blocking closure keeps the guard until both removals finish, so a
+/// cancelled caller cannot release it while a detached unlink is still
+/// running. Returns whether the document was present and removed. The sidecar
+/// removal is best-effort and retried by the next unchanged save.
+async fn prune_session<TSys>(
+    sys: &TSys,
+    path: PathBuf,
+    guard: SessionGuard<TSys>,
+) -> io::Result<bool>
+where
+    TSys: BaseFsOpen + FsRemoveFile + Clone + Send + 'static,
+    <TSys as BaseFsOpen>::File: Send + 'static,
+{
+    let sys = sys.clone();
+    let chain = chain_path(&path);
     tokio::task::spawn_blocking(move || {
-        let mut options = OpenOptions::new();
-        options.read = true;
-        options.write = true;
-        options.create = true;
-        let file = sys.fs_open(&lock_path, &options)?;
-        MigrationGuard::acquire_exclusive(file)
+        let _guard = guard;
+        let removed = match sys.fs_remove_file(&path) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error),
+        };
+        // Always retry the marker removal, even when the document was already
+        // gone: an earlier prune may have removed the document and failed
+        // here.
+        if let Err(error) = sys.fs_remove_file(&chain)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(
+                %error,
+                path = %chain.display(),
+                "could not remove the generator-session chain sidecar"
+            );
+        }
+        Ok(removed)
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+/// Write only the chain sidecar while owning the guard.
+///
+/// A valid unchanged document keeps its bytes; this repairs a marker that an
+/// earlier best-effort write missed. The write is best-effort, like
+/// [`publish_session`]'s sidecar.
+async fn write_chain_sidecar<TSys>(
+    sys: &TSys,
+    path: PathBuf,
+    guard: SessionGuard<TSys>,
+) -> io::Result<()>
+where
+    TSys: FsOpen + FsRemoveFile + FsRename + Clone + Send + 'static,
+    <TSys as BaseFsOpen>::File: Send + 'static,
+{
+    let sys = sys.clone();
+    let chain = chain_path(&path);
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        if let Err(error) = omni_utils::atomic_file::write(
+            &sys,
+            &chain,
+            migration::chain_bytes(),
+        ) {
+            tracing::warn!(
+                %error,
+                path = %chain.display(),
+                "could not write the generator-session chain sidecar"
+            );
+        }
+        Ok(())
     })
     .await
     .map_err(io::Error::other)?
@@ -863,7 +1005,7 @@ impl SessionFile {
         if !sys.fs_exists_no_err_async(path.as_ref()).await {
             return Ok(Self::default());
         }
-        omni_file_data_serde::read_async(path, sys).await
+        read_session(path, sys).await
     }
 }
 
@@ -2753,13 +2895,21 @@ mod tests {
         session
             .set_input_raw("gen_a", "k", serde_json::json!("v"))
             .await;
+        let error = session
+            .write_delta_or_prune(&path, &gen_dir, &RealSys)
+            .await
+            .unwrap_err();
         assert!(
-            session
-                .write_delta_or_prune(&path, &gen_dir, &RealSys)
-                .await
-                .is_err()
+            error.to_string().contains("2.0.0"),
+            "the error should name the unsupported version: {error}"
         );
-        assert!(GenSession::from_disk(&path, &RealSys).await.is_err());
+        let error = GenSession::from_disk(&path, &RealSys)
+            .await
+            .expect_err("an unknown version must fail the load");
+        assert!(
+            error.to_string().contains("2.0.0"),
+            "the error should name the unsupported version: {error}"
+        );
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert!(!crate::migration::chain_path_for(&path).exists());
     }
@@ -2825,6 +2975,10 @@ mod tests {
     struct FlakySys {
         inner: RealSys,
         fail_rename: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        pause_remove: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        remove_entered: std::sync::Arc<tokio::sync::Notify>,
+        remove_release:
+            std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
     }
 
     impl FlakySys {
@@ -2834,12 +2988,31 @@ mod tests {
                 fail_rename: std::sync::Arc::new(
                     std::sync::atomic::AtomicBool::new(false),
                 ),
+                pause_remove: std::sync::Arc::new(
+                    std::sync::atomic::AtomicBool::new(false),
+                ),
+                remove_entered: std::sync::Arc::new(tokio::sync::Notify::new()),
+                remove_release: std::sync::Arc::new((
+                    std::sync::Mutex::new(false),
+                    std::sync::Condvar::new(),
+                )),
             }
         }
 
         fn fail_renames(&self, fail: bool) {
             self.fail_rename
                 .store(fail, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn pause_remove(&self) {
+            self.pause_remove
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn release_remove(&self) {
+            let (lock, condvar) = &*self.remove_release;
+            *lock.lock().unwrap() = true;
+            condvar.notify_all();
         }
     }
 
@@ -2870,6 +3043,21 @@ mod tests {
 
     impl system_traits::BaseFsRemoveFile for FlakySys {
         fn base_fs_remove_file(&self, path: &Path) -> std::io::Result<()> {
+            if self
+                .pause_remove
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                self.remove_entered.notify_one();
+                let (lock, condvar) = &*self.remove_release;
+                let released = condvar
+                    .wait_timeout_while(
+                        lock.lock().unwrap(),
+                        std::time::Duration::from_secs(5),
+                        |released| !*released,
+                    )
+                    .unwrap();
+                assert!(*released.0, "the prune removal was not released");
+            }
             self.inner.base_fs_remove_file(path)
         }
     }
@@ -2984,5 +3172,135 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(outcome, DeltaSaveOutcome::Wrote);
+    }
+
+    #[tokio::test]
+    async fn test_a_cancelled_prune_keeps_the_guard_until_removals_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let gen_dir = dir.path().join(".omni");
+        std::fs::create_dir_all(&gen_dir).unwrap();
+        let path = gen_dir.join("generator.json");
+        std::fs::write(
+            &path,
+            br#"{ "version": "1.0.0", "generators": { "gen_a": { "inputs": { "k": "v" } } } }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            crate::migration::chain_path_for(&path),
+            crate::migration::chain_bytes(),
+        )
+        .unwrap();
+
+        let sys = FlakySys::new();
+        sys.pause_remove();
+        let session = std::sync::Arc::new(GenSession::new());
+        let task_path = path.clone();
+        let task_dir = gen_dir.clone();
+        let task_sys = sys.clone();
+        let task_session = session.clone();
+        let task = tokio::spawn(async move {
+            task_session
+                .write_delta_or_prune(&task_path, &task_dir, &task_sys)
+                .await
+        });
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            sys.remove_entered.notified(),
+        )
+        .await
+        .expect("the prune should start removing the session");
+
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+
+        // The detached blocking closure still owns the guard, so a peer cannot
+        // start mutating between the unlinks.
+        let guard_path = crate::migration::guard_path_for(&path);
+        let file = omni_migration::open_lock(&RealSys, &guard_path).unwrap();
+        assert!(
+            omni_migration::MigrationGuard::try_acquire_exclusive(file)
+                .unwrap()
+                .is_none(),
+            "the cancelled prune must keep its guard until removals finish"
+        );
+
+        sys.release_remove();
+
+        let mut reacquired = None;
+        for _ in 0..200 {
+            let file =
+                omni_migration::open_lock(&RealSys, &guard_path).unwrap();
+            if let Some(guard) =
+                omni_migration::MigrationGuard::try_acquire_exclusive(file)
+                    .unwrap()
+            {
+                reacquired = Some(guard);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(reacquired.is_some(), "the prune should release the guard");
+        drop(reacquired);
+
+        assert!(!path.exists());
+        assert!(!crate::migration::chain_path_for(&path).exists());
+    }
+
+    #[tokio::test]
+    async fn test_an_empty_retry_removes_a_stale_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let gen_dir = dir.path().join(".omni");
+        std::fs::create_dir_all(&gen_dir).unwrap();
+        let path = gen_dir.join("generator.json");
+        std::fs::write(
+            crate::migration::chain_path_for(&path),
+            crate::migration::chain_bytes(),
+        )
+        .unwrap();
+
+        let session = GenSession::new();
+        let outcome = session
+            .write_delta_or_prune(&path, &gen_dir, &RealSys)
+            .await
+            .unwrap();
+
+        assert_eq!(outcome, DeltaSaveOutcome::Unchanged);
+        assert!(!path.exists());
+        assert!(!crate::migration::chain_path_for(&path).exists());
+    }
+
+    #[tokio::test]
+    async fn test_an_unchanged_save_repairs_a_missing_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let gen_dir = dir.path().join(".omni");
+        std::fs::create_dir_all(&gen_dir).unwrap();
+        let path = gen_dir.join("generator.json");
+        std::fs::write(
+            &path,
+            br#"{ "version": "1.0.0", "generators": { "gen_a": { "inputs": { "k": "v" } } } }"#,
+        )
+        .unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        let session = GenSession::new();
+        session
+            .set_input_raw("gen_a", "k", serde_json::json!("v"))
+            .await;
+        let outcome = session
+            .write_delta_or_prune(&path, &gen_dir, &RealSys)
+            .await
+            .unwrap();
+
+        assert_eq!(outcome, DeltaSaveOutcome::Unchanged);
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            before,
+            "an unchanged save must not rewrite the document"
+        );
+        assert_eq!(
+            std::fs::read(crate::migration::chain_path_for(&path)).unwrap(),
+            crate::migration::chain_bytes()
+        );
     }
 }

@@ -353,7 +353,12 @@ where
 
     let mut session_saved = false;
 
-    if !req.dry_run {
+    // A run that neither restores nor saves touches no session state. Skip the
+    // post-run comparison too, so a foreign chain sidecar beside a missing
+    // session cannot fail a run after its output was already written.
+    let session_disabled = ignore_session && req.save_session == Some(false);
+
+    if !req.dry_run && !session_disabled {
         result
             .session
             .retain_delta_against(&baseline, &pinned_inputs, &pinned_targets)

@@ -19,8 +19,11 @@ path) refuse the file rather than treating it as this workspace's session. A
 missing session file is still the documented default; it is never created by a
 load or an observation.
 
-An unknown or newer `version` fails the load, and therefore the run, without a
-write. It is never treated as the default session or overwritten.
+An unknown or newer `version` is never treated as the default session or
+overwritten. With restoration enabled the run stops before generation; with
+`ignore_session=true` and saving enabled, generated files can be written before
+the post-run session check rejects the run. The session document itself is not
+written in either case.
 
 ## Atomic save
 
@@ -33,8 +36,9 @@ the document; a sidecar failure only warns, so the session stays readable as the
 legacy chain and the next save retries the marker.
 
 Pruning an emptied non-root session removes the document and its chain sidecar.
-A lock file is never removed, since unlinking it could split holders between
-different files at the same path.
+A failed sidecar removal is retried by the next unchanged save. A lock file is
+never removed, since unlinking it could split holders between different files at
+the same path.
 
 The publisher syncs the file but not the parent directory, so publication is
 atomic but not durable across a power loss. The migration catalog therefore
