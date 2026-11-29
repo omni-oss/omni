@@ -191,6 +191,49 @@ fn a_binding_to_an_unknown_external_id_is_deferred() {
 }
 
 #[test]
+fn binding_to_an_unknown_target_is_rejected_when_the_enabled_set_is_complete() {
+    let entries = vec![
+        parse(r#"{"source":"builtin","name":"@omni/javascript"}"#),
+        parse(r#"{"id":"company","source":"local","path":"./company"}"#),
+        parse(
+            r#"{"id":"consumer","source":"local","path":"./consumer","inference_bindings":{"javascript":"nope"}}"#,
+        ),
+    ];
+    let err = validate_plugin_entries(&entries)
+        .expect_err("a complete enabled set makes `nope` unknown");
+    assert!(err.contains("nope"), "{err}");
+    assert!(err.contains("plugins[2] (local ./consumer)"), "{err}");
+}
+
+#[test]
+fn binding_to_a_disabled_id_is_rejected() {
+    let entries = vec![
+        parse(r#"{"source":"builtin","name":"@omni/javascript"}"#),
+        parse(
+            r#"{"id":"off","enabled":false,"source":"builtin","name":"@omni/rust"}"#,
+        ),
+        parse(
+            r#"{"id":"consumer","source":"local","path":"./consumer","inference_bindings":{"javascript":"off"}}"#,
+        ),
+    ];
+    let err = validate_plugin_entries(&entries)
+        .expect_err("a disabled id reserves nothing");
+    assert!(err.contains("disabled"), "{err}");
+    assert!(err.contains("off"), "{err}");
+}
+
+#[test]
+fn binding_to_a_known_enabled_id_passes() {
+    let entries = vec![
+        parse(r#"{"source":"builtin","name":"@omni/javascript"}"#),
+        parse(
+            r#"{"id":"consumer","source":"local","path":"./consumer","inference_bindings":{"javascript":"@omni/javascript"}}"#,
+        ),
+    ];
+    validate_plugin_entries(&entries).expect("a known enabled id is valid");
+}
+
+#[test]
 fn empty_binding_slots_and_values_are_rejected() {
     for json in [
         r#"{"source":"local","path":"./p","inference_bindings":{"":"frontend"}}"#,

@@ -345,12 +345,52 @@ pub fn validate_plugin_entries(
         known.insert(id, (index, location));
     }
 
+    // Bindings must name an enabled effective id when the enabled set is
+    // statically complete. An unknown external inferred id defers to P09; a
+    // disabled id always reserves nothing.
+    let mut disabled: OrderedMap<&str, ()> = OrderedMap::new();
+    for entry in entries.iter().filter(|entry| !entry.is_enabled()) {
+        if let Some(id) = entry.effective_id() {
+            disabled.insert(id, ());
+        }
+    }
+    let complete = entries
+        .iter()
+        .filter(|entry| entry.is_enabled())
+        .all(|entry| entry.effective_id().is_some());
+
+    for (index, entry) in entries.iter().enumerate() {
+        if !entry.is_enabled() {
+            continue;
+        }
+        let location = format!("plugins[{index}] ({})", entry.locator());
+        for (slot, target) in &entry.base().inference_bindings {
+            if known.contains_key(target.as_str()) {
+                continue;
+            }
+            if disabled.contains_key(target.as_str()) {
+                return Err(format!(
+                    "Plugin inference binding `{slot}` at {location} names the \
+                     disabled activation `{target}`; disabled activations \
+                     reserve no effective id"
+                ));
+            }
+            if complete {
+                return Err(format!(
+                    "Plugin inference binding `{slot}` at {location} names the \
+                     unknown effective id `{target}`; no enabled activation has \
+                     that id"
+                ));
+            }
+        }
+    }
+
     Ok(())
 }
 
 /// Serde adapter that validates the workspace `plugins` list at parse time.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct PluginSourcesValidator;
+pub(crate) struct PluginSourcesValidator;
 
 impl<T: Borrow<Vec<PluginSourceConfiguration>>> StaticValidator<T>
     for PluginSourcesValidator

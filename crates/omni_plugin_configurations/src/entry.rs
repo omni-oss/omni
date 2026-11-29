@@ -13,12 +13,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Serde default for an `enabled` flag that is true when the entry is listed.
-pub fn default_true() -> bool {
+pub(crate) fn default_true() -> bool {
     true
 }
 
 /// `skip_serializing_if` for a default-true `enabled` flag.
-pub fn is_true(value: &bool) -> bool {
+pub(crate) fn is_true(value: &bool) -> bool {
     *value
 }
 
@@ -170,10 +170,10 @@ impl PluginSourceConfiguration {
     /// explicit `id`, otherwise a builtin's canonical name. External inferred
     /// names stay unknown until their manifest is read (P09).
     pub fn effective_id(&self) -> Option<&str> {
-        match self {
+        self.declared_id().or(match self {
             Self::Builtin(builtin) => Some(builtin.name.as_str()),
-            Self::External(_) => self.declared_id(),
-        }
+            Self::External(_) => None,
+        })
     }
 
     /// The canonical name for a builtin, or `None` for an external source.

@@ -270,6 +270,24 @@ fn the_schema_only_adds_the_plugin_source_definition() {
 }
 
 #[test]
+fn the_schema_root_is_unchanged_except_properties_and_defs() {
+    let actual = workspace_schema();
+    let baseline = baseline_schema();
+
+    let mut actual_root = actual.clone();
+    let mut baseline_root = baseline.clone();
+    for key in ["properties", "$defs"] {
+        actual_root.as_object_mut().unwrap().remove(key);
+        baseline_root.as_object_mut().unwrap().remove(key);
+    }
+    assert_eq!(
+        canonical(&actual_root),
+        canonical(&baseline_root),
+        "the root schema outside `properties`/`$defs` must be unchanged"
+    );
+}
+
+#[test]
 fn each_plugin_source_arm_is_closed_and_inlines_the_shared_fields() {
     let actual = workspace_schema();
     let def = &actual["$defs"]["PluginSourceConfiguration"];
