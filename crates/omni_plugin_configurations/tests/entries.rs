@@ -82,6 +82,18 @@ fn malformed_source_tag_is_rejected() {
 }
 
 #[test]
+fn git_subdir_glob_metacharacters_are_rejected() {
+    for subdir in ["plugins/*", "plugins/[ab]", "plugins/{a,b}"] {
+        let entry = parse(&format!(
+            r#"{{"source":"git","uri":"https://example.com/a.git","rev":"main","subdir":"{subdir}"}}"#
+        ));
+        let err = validate_plugin_entries(&[entry])
+            .expect_err("a git subdir is a literal directory");
+        assert!(err.contains("subdir"), "{subdir}: {err}");
+    }
+}
+
+#[test]
 fn local_path_list_is_rejected() {
     let entry = parse(r#"{"source":"local","path":["./a"]}"#);
     let err = validate_plugin_entries(&[entry]).expect_err("list rejected");
@@ -244,6 +256,22 @@ fn binding_to_a_disabled_id_is_rejected() {
         .expect_err("a disabled id reserves nothing");
     assert!(err.contains("disabled"), "{err}");
     assert!(err.contains("off"), "{err}");
+}
+
+#[test]
+fn binding_to_a_disabled_id_defers_when_the_enabled_set_is_incomplete() {
+    let entries = vec![
+        parse(
+            r#"{"id":"off","enabled":false,"source":"builtin","name":"@omni/rust"}"#,
+        ),
+        // No explicit id: its manifest may infer `off`, so the set is incomplete.
+        parse(r#"{"source":"local","path":"./external"}"#),
+        parse(
+            r#"{"id":"consumer","source":"local","path":"./consumer","inference_bindings":{"javascript":"off"}}"#,
+        ),
+    ];
+    validate_plugin_entries(&entries)
+        .expect("an incomplete enabled set defers a disabled target");
 }
 
 #[test]

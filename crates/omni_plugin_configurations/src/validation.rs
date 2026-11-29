@@ -63,6 +63,10 @@ fn is_valid_capability_name(value: &str) -> bool {
     valid_segment(value)
 }
 
+fn has_glob_metacharacters(value: &str) -> bool {
+    value.contains(['*', '?', '[', ']', '{', '}'])
+}
+
 fn validate_artifact_relative(
     value: &str,
     field: &str,
@@ -282,10 +286,16 @@ pub fn validate_plugin_entries(
             ));
         }
 
-        if let Some(subdir) = entry.git_subdir()
-            && let Err(err) = validate_artifact_relative(subdir, "subdir")
-        {
-            return Err(format!("{err} at {location}"));
+        if let Some(subdir) = entry.git_subdir() {
+            if let Err(err) = validate_artifact_relative(subdir, "subdir") {
+                return Err(format!("{err} at {location}"));
+            }
+            if has_glob_metacharacters(subdir) {
+                return Err(format!(
+                    "A plugin git source `subdir` must be a literal directory, \
+                     not a discovery glob: `{subdir}` at {location}"
+                ));
+            }
         }
 
         if let PluginSourceConfiguration::External(SourceConfig::Local(local)) =
@@ -304,7 +314,7 @@ pub fn validate_plugin_entries(
                     "A plugin local source `path` must not be empty at {location}"
                 ));
             }
-            if path.contains(['*', '?', '[', ']', '{', '}']) {
+            if has_glob_metacharacters(path) {
                 return Err(format!(
                     "A plugin local source `path` must be a literal directory, \
                      not a discovery glob: `{path}` at {location}"
@@ -374,14 +384,14 @@ pub fn validate_plugin_entries(
             if known.contains_key(target.as_str()) {
                 continue;
             }
-            if disabled.contains_key(target.as_str()) {
-                return Err(format!(
-                    "Plugin inference binding `{slot}` at {location} names the \
-                     disabled activation `{target}`; disabled activations \
-                     reserve no effective id"
-                ));
-            }
             if complete {
+                if disabled.contains_key(target.as_str()) {
+                    return Err(format!(
+                        "Plugin inference binding `{slot}` at {location} names \
+                         the disabled activation `{target}`; disabled \
+                         activations reserve no effective id"
+                    ));
+                }
                 return Err(format!(
                     "Plugin inference binding `{slot}` at {location} names the \
                      unknown effective id `{target}`; no enabled activation has \
