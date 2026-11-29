@@ -25,12 +25,13 @@ pub enum RemoteSourcesSubcommand {
 
     #[command(
         about = "Delete checkouts from the remote-source store. They are refetched when next used",
-        long_about = "Delete checkouts from the remote-source store. They are refetched when next used.\n\nCheckouts leased by a running command are always skipped and reported. --unused also skips checkouts referenced by a registered workspace; --older-than and --larger-than still select referenced checkouts. Workspaces register when they write references (install, or a generator or tool run). An older omni version prunes without reading registrations, so it can delete a checkout a newer workspace still references."
+        long_about = "Delete checkouts from the remote-source store. They are refetched when next used.\n\nCheckouts leased by a running command are always skipped and reported. --unused, --older-than and --larger-than skip checkouts referenced by a registered workspace; --include-referenced restores the old age and size selection. Workspaces register when they write references (install, or a generator or tool run). An older omni version prunes without reading registrations, so it can delete a checkout a newer workspace still references."
     )]
     Prune(#[command(flatten)] RemoteSourcesPruneArgs),
 }
 
 #[derive(Debug, Clone, clap::Args)]
+#[command(group = clap::ArgGroup::new("age_or_size").args(["older_than", "larger_than"]).multiple(true))]
 pub struct RemoteSourcesPruneArgs {
     #[arg(
         long,
@@ -39,6 +40,15 @@ pub struct RemoteSourcesPruneArgs {
         help = "Select checkouts that no running command holds and no registered workspace references. Workspaces register when they write references (install, or a generator or tool run)."
     )]
     pub unused: bool,
+
+    #[arg(
+        long,
+        action = clap::ArgAction::SetTrue,
+        requires = "age_or_size",
+        conflicts_with_all = ["all", "unused"],
+        help = "Include checkouts referenced by a registered workspace when using --older-than or --larger-than (they are skipped by default)"
+    )]
+    pub include_referenced: bool,
 
     #[arg(
         long,
@@ -136,6 +146,7 @@ async fn run_prune(
         unused: args.unused,
         older_than: args.older_than,
         larger_than: args.larger_than,
+        include_referenced: args.include_referenced.then_some(true),
         dry_run,
         only,
     };
@@ -318,7 +329,13 @@ mod tests {
     #[test]
     fn prune_flags_default_to_no_criteria() {
         let args = parse_prune(&["omni", "prune"]);
-        assert!(!args.all && !args.unused && !args.yes && !args.dry_run);
+        assert!(
+            !args.all
+                && !args.unused
+                && !args.include_referenced
+                && !args.yes
+                && !args.dry_run
+        );
         assert!(args.older_than.is_none() && args.larger_than.is_none());
     }
 
@@ -360,6 +377,22 @@ mod tests {
         }
         let args = parse_prune(&["omni", "prune", "--unused", "--yes"]);
         assert!(args.unused && args.yes);
+    }
+
+    #[test]
+    fn prune_include_referenced_requires_age_or_size() {
+        for extra in [["--older-than", "30d"], ["--larger-than", "1MB"]] {
+            let mut argv = vec!["omni", "prune", "--include-referenced"];
+            argv.extend(extra);
+            let args = parse_prune(&argv);
+            assert!(args.include_referenced, "{extra:?}");
+        }
+
+        for extra in [&[][..], &["--all"][..], &["--unused"][..]] {
+            let mut argv = vec!["omni", "prune", "--include-referenced"];
+            argv.extend(extra);
+            assert!(TestCli::try_parse_from(argv).is_err(), "{extra:?}");
+        }
     }
 
     #[test]

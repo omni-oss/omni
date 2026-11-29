@@ -12,6 +12,7 @@ import {
     readdirSync,
     rmSync,
     type Dirent,
+    utimesSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,6 +42,29 @@ function countCommitDirs(trees: string): number {
     };
 
     return dirs(trees).flatMap(dirs).flatMap(dirs).length;
+}
+
+/** Set every `trees/<kind>/<slug>/<pin>.used` mtime so `--older-than` matches. */
+function ageUsedMarkers(trees: string, when: Date): void {
+    const dirs = (path: string): string[] => {
+        try {
+            return readdirSync(path, { withFileTypes: true })
+                .filter((d) => d.isDirectory())
+                .map((d) => join(path, d.name));
+        } catch {
+            return [];
+        }
+    };
+
+    for (const kind of dirs(trees)) {
+        for (const slug of dirs(kind)) {
+            for (const entry of readdirSync(slug)) {
+                if (entry.endsWith(".used")) {
+                    utimesSync(join(slug, entry), when, when);
+                }
+            }
+        }
+    }
 }
 
 describe(
@@ -522,6 +546,109 @@ describe(
 
                 // The kept source still lists; the store serves it without a
                 // refetch.
+                const listed = await runOmni(["generator", "list"], {
+                    cwd: ws.cwd,
+                    timeout: CLONE_TIMEOUT_MS,
+                });
+                expect(listed).toHaveSucceeded();
+                expect(listed).toOutputContaining("kept");
+                expect(countCommitDirs(storeGit)).toBe(1);
+            },
+            CLONE_TIMEOUT_MS,
+        );
+
+        it(
+            "prune --older-than keeps a referenced checkout unless --include-referenced",
+            async (ctx) => {
+                await skipUnlessGitCliAvailable(ctx);
+
+                const repo = await makeLocalGitRepoWithAnnotatedTag({
+                    files: { "generator.omni.yaml": "name: kept\n" },
+                });
+                const uri = pathToFileURL(repo.url).href;
+                const ws = makeWorkspace({
+                    workspace: {
+                        projects: ["**"],
+                        generators: [{ source: "git", uri, rev: "main" }],
+                    },
+                });
+                const storeGit = ws.path(".omni/sources/store/trees");
+                const run = (args: string[]) =>
+                    runOmni(["remote-sources", ...args], {
+                        cwd: ws.cwd,
+                        timeout: CLONE_TIMEOUT_MS,
+                    });
+
+                expect(await run(["install"])).toHaveSucceeded();
+                expect(countCommitDirs(storeGit)).toBe(1);
+
+                // Make the checkout look old, after the last install wrote its
+                // `.used` marker. Only reference protection can keep it now.
+                ageUsedMarkers(
+                    storeGit,
+                    new Date(Date.now() - 40 * 24 * 60 * 60 * 1000),
+                );
+
+                // The flag is the only new surface; reject it without age/size.
+                const missingFilter = await run([
+                    "prune",
+                    "--include-referenced",
+                    "--yes",
+                ]);
+                expect(missingFilter.exitCode).not.toBe(0);
+
+                const protectedDry = await run([
+                    "prune",
+                    "--older-than",
+                    "1d",
+                    "--dry-run",
+                ]);
+                expect(protectedDry).toHaveSucceeded();
+                expect(protectedDry).toOutputContaining(
+                    "referenced by a registered workspace",
+                );
+                expect(protectedDry).toOutputContaining("Nothing to prune");
+                expect(countCommitDirs(storeGit)).toBe(1);
+
+                const protectedRun = await run([
+                    "prune",
+                    "--older-than",
+                    "1d",
+                    "--yes",
+                ]);
+                expect(protectedRun).toHaveSucceeded();
+                expect(protectedRun).toOutputContaining("Nothing to prune");
+                expect(protectedRun).toOutputContaining(
+                    "referenced by a registered workspace",
+                );
+                expect(protectedRun.stdout).not.toContain("Pruned ");
+                expect(countCommitDirs(storeGit)).toBe(1);
+
+                const widenedDry = await run([
+                    "prune",
+                    "--older-than",
+                    "1d",
+                    "--include-referenced",
+                    "--dry-run",
+                ]);
+                expect(widenedDry).toHaveSucceeded();
+                expect(widenedDry).toOutputContaining(
+                    "would prune 1 checkouts",
+                );
+                expect(countCommitDirs(storeGit)).toBe(1);
+
+                const pruned = await run([
+                    "prune",
+                    "--older-than",
+                    "1d",
+                    "--include-referenced",
+                    "--yes",
+                ]);
+                expect(pruned).toHaveSucceeded();
+                expect(pruned).toOutputContaining("Pruned 1 checkouts");
+                expect(countCommitDirs(storeGit)).toBe(0);
+
+                // The workspace still references it, so the next use refetches.
                 const listed = await runOmni(["generator", "list"], {
                     cwd: ws.cwd,
                     timeout: CLONE_TIMEOUT_MS,

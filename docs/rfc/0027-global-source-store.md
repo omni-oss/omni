@@ -169,16 +169,15 @@ before and after step 4.
   prunes the workspace lockfile pins only; install also writes the workspace's
   registration and reference sets.
 - New `omni remote-sources prune [--unused] [--older-than <dur>] [--larger-than <size>]
-  [--all] [--dry-run]`, dry-run by default like `omni cache prune`. Deletes trees
-  by `.used` age or size, then bare repos with no remaining trees. Takes each
-  per-remote lock before removing that remote's entries.
-- `--unused` reads workspace registrations (`<store>/workspaces/<hash>.json`) and
-  the live reference sets they point at. A checkout a live registration, or the
-  pruning workspace's own `refs/`, names is protected (`skipped_referenced`), and
-  `--unused` selects the rest. `--older-than`, `--larger-than` and `--all` do not
-  read registrations, so they can remove referenced checkouts. Protecting
-  referenced checkouts for age and size is step 5 and is not in this PR. An older
-  omni still prunes without registrations.
+  [--include-referenced] [--all] [--dry-run]`, dry-run by default like `omni cache
+  prune`. Deletes trees by `.used` age or size, then bare repos with no remaining
+  trees. Takes each per-remote lock before removing that remote's entries.
+- `--unused`, `--older-than` and `--larger-than` read workspace registrations
+  (`<store>/workspaces/<hash>.json`) and the live reference sets they point at. A
+  checkout a live registration, or the pruning workspace's own `refs/`, names is
+  protected (`skipped_referenced`): `--unused` selects the rest, and age/size select
+  the rest of their matches unless `--include-referenced` is passed. `--all` does not
+  read registrations. An older omni still prunes without registrations.
 - No automatic prune in this RFC.
 
 ### 4.4 Projections
