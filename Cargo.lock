@@ -8282,6 +8282,7 @@ dependencies = [
  "omni_file_data_serde",
  "omni_git_utils",
  "omni_lockfile",
+ "omni_migration",
  "omni_redact",
  "omni_test_capabilities",
  "omni_utils",

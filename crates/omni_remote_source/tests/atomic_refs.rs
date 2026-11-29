@@ -111,6 +111,39 @@ async fn late_layout_initializer_rechecks_the_marker_and_never_downgrades_it() {
 }
 
 #[tokio::test]
+async fn a_foreign_ref_chain_is_refused_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let sys = FaultSys::default();
+    let manager = RemoteSourceManager::new(config(dir.path()), sys)
+        .await
+        .unwrap();
+    std::fs::create_dir_all(dir.path().join("refs")).unwrap();
+    std::fs::write(
+        dir.path().join("refs/tool.json"),
+        r#"{"version":"1.0.0","sources":{}}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("refs/tool.json.chain"), "source-pins\n")
+        .unwrap();
+
+    let before = std::fs::read(dir.path().join("refs/tool.json")).unwrap();
+    let error = manager
+        .update_refs("tool", RefUpdate::ReplaceComplete, &[])
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("different chain"), "{error}");
+    assert_eq!(
+        std::fs::read(dir.path().join("refs/tool.json")).unwrap(),
+        before
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("refs/tool.json.chain"))
+            .unwrap(),
+        "source-pins\n"
+    );
+}
+
+#[tokio::test]
 async fn batch_staging_failure_changes_no_sets_and_cleans_all_temps() {
     let dir = tempfile::tempdir().unwrap();
     let sys = FaultSys::default();
@@ -190,7 +223,7 @@ async fn batch_commit_failure_leaves_complete_files_and_retry_converges() {
     sys.renames.store(0, Ordering::SeqCst);
     sys.fail_rename_at.store(2, Ordering::SeqCst);
     assert!(manager.update_ref_sets(&updates).await.is_err());
-    assert_eq!(sys.opens.load(Ordering::SeqCst), 2);
+    assert_eq!(sys.opens.load(Ordering::SeqCst), 4);
     assert_eq!(
         read_refs(dir.path(), "generator"),
         [("new".into(), "p1".into())]
@@ -314,7 +347,7 @@ async fn cancelled_batch_retains_lock_until_all_files_are_published() {
             .await
     });
     timeout(WAIT, sys.entered.notified()).await.unwrap();
-    assert_eq!(sys.opens.load(Ordering::SeqCst), 2);
+    assert_eq!(sys.opens.load(Ordering::SeqCst), 4);
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
     let lockpath = dir.path().join("lock.json.lock");
@@ -1304,8 +1337,18 @@ async fn the_registration_is_published_before_any_reference_set() {
         .store(sys.renames.load(Ordering::SeqCst) + 2, Ordering::SeqCst);
     assert!(manager.update_ref_sets(&updates).await.is_err());
 
-    let registered =
-        std::fs::read_dir(store.join("workspaces")).unwrap().count();
+    let registered = std::fs::read_dir(store.join("workspaces"))
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .and_then(|e| e.to_str())
+                == Some("json")
+        })
+        .count();
     assert_eq!(
         registered, 1,
         "a crash left references without a registration"

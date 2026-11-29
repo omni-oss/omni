@@ -1,6 +1,6 @@
 # RFC 0032 consumer wiring plan
 
-**Status:** Maintainer decisions recorded 2026-11-29. Step 1, the lockfile migration module and dependency, is in review; the remaining wiring steps have not started. The remote-cache config version tag was approved and has landed ahead of wiring; see [Landed ahead of wiring](#landed-ahead-of-wiring). This plan otherwise wires existing stores onto the `omni_migration` contract. It does **not** add a migration, bump a persisted version, or change a persisted format beyond the additive chain marker described below.
+**Status:** Maintainer decisions recorded 2026-11-29. Step 1, the lockfile migration module and dependency, is merged. Step 2, reference sets and registrations, is in review; the remaining wiring steps have not started. The remote-cache config version tag was approved and has landed ahead of wiring; see [Landed ahead of wiring](#landed-ahead-of-wiring). This plan otherwise wires existing stores onto the `omni_migration` contract. It does **not** add a migration, bump a persisted version, or change a persisted format beyond the additive chain marker described below.
 **Readers:** The maintainer approving the wiring work, and the implementer and reviewer of each slice.
 **Parent:** [RFC 0032: pre-v1 migration infrastructure](0032-pre-v1-migration-infrastructure.md).
 
@@ -11,11 +11,11 @@
 | Kind | **Large.** Six stores, four to six crates, a shared sync `MigrationSys` and several independent owners. |
 | Risk tier | **High.** Persistent data, shared stores, committed files and a destructive-operation boundary. Every slice needs independent review. |
 | How much changes? | New observation and adapter code in the owning crates; a shared sync `MigrationSys`; additive chain-name markers; a store-wide source guard; atomic save and a guard for the projection ledger and generator session. No production migration step, no version bump, no cache or config format change. |
-| How much is unknown? | The exact `MigrationSys` surface and store-wide guard ordering. The chain, sidecar, gating, envelope and cache decisions are recorded; Step 1 proves the bridge and marker before the rest are built. |
+| How much is unknown? | Store-wide guard ordering and the remaining store adapters. Step 1 proved the `MigrationSys` bridge and sidecar, Step 2 reuses them for refs/registration, and the chain, gating, envelope and cache decisions are recorded. |
 | How hard to undo? | Easy while no migration runs. Remove the adapters and dependency; sidecar markers are additive and ignored by older code. No user data is rewritten. |
 | Who and how long? | One implementer and an independent reviewer. Six slices, each days rather than weeks; the first slice is a thin end-to-end proof. |
 | Execution shape | One thin slice first. After `MigrationSys` and the sidecar are proven, the per-store slices can be split by owning crate; integration and final checks stay with one owner. |
-| Checks and next step | Per-crate format, Clippy and tests; contract tests in `omni_migration`; a no-write test per store. Next step is Step 1, the source lockfile adapter. |
+| Checks and next step | Per-crate format, Clippy and tests; contract tests in `omni_migration`; a no-write test per store. Step 1 is merged; Step 2 is in review; the next step is Step 3, the store `VERSION` guard. |
 | What would increase scope? | Any production migration, version bump, cache/config format change, encrypted-config or keystore work, or a change that makes ordinary reads take a migration lock. |
 
 ## Goal and done
@@ -86,7 +86,7 @@ The remote-cache config version tag is already landed; its `omni_migration` adap
 | Does the remote-cache encryption envelope get a version header? | **No, payload tag only.** | The landed `version: "1.0.0"` inside the encrypted payload is enough for schema migrations; the envelope changes only with a separate crypto plan. |
 | Does the cache get a store-level marker or key migration? | **No. Cold start forever; drop key migration.** | Cache layout/key changes remain cold starts. No cache-root marker, no re-key migration, no dual-key window in this plan. |
 
-No product question blocks Step 1. The only open item is the exact `MigrationSys` trait surface, which is an implementation detail Step 1 proves; if it cannot express the lock without duplicating `Sys`, stop and amend the plan.
+No product question blocks the remaining steps. Step 1 proved the `MigrationSys` surface and the sidecar; if a later adapter cannot express its lock without duplicating `Sys`, stop and amend the plan.
 
 ## Impact
 
@@ -278,9 +278,9 @@ cargo test -p omni_generator
 
 | Item | Status |
 | --- | --- |
-| Plan | Ready |
-| Step 1: `MigrationSys` + lockfile | In review |
-| Step 2: refs + registration | Not started |
+| Plan | In progress |
+| Step 1: `MigrationSys` + lockfile | **Merged** (#210) |
+| Step 2: refs + registration | In review |
 | Step 3: store `VERSION` | Not started |
 | Step 4: projection ledger | Not started |
 | Step 5: generator session | Not started |

@@ -61,8 +61,12 @@ fn registrations(store: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return Vec::new();
     };
-    let mut files: Vec<_> =
-        entries.map(|entry| entry.unwrap().path()).collect();
+    let mut files: Vec<_> = entries
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.extension().and_then(|e| e.to_str()) == Some("json")
+        })
+        .collect();
     files.sort();
     files
 }
@@ -96,7 +100,15 @@ async fn a_first_install_registers_before_the_lockfile_exists() {
         read_registration(&files[0]).lockfile_path(),
         canonical_lockfile(dir.path())
     );
+    assert_eq!(
+        std::fs::read(files[0].with_extension("json.chain")).unwrap(),
+        b"source-registration\n"
+    );
     assert!(dir.path().join("refs/generator.json").exists());
+    assert_eq!(
+        std::fs::read(dir.path().join("refs/generator.json.chain")).unwrap(),
+        b"source-refs\n"
+    );
 }
 
 #[tokio::test]
