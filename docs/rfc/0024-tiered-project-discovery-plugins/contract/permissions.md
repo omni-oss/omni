@@ -20,10 +20,10 @@ pub struct Discovery; // zero-sized marker
 
 impl CapabilityProfile for Discovery {
     const SUPPORTED: &'static [CapabilityDomain] = &[CapabilityDomain::FsRead];
-    const NAME: &'static str = "plugin_discovery";
-    type AppliesTo = ScopedAppliesTo; // activation id + stage, host-supplied context
+    const NAME: &'static str = "discovery";
+    type AppliesTo = DiscoveryScope; // activation id + stage, host-supplied context
     type Extra = NoExtra;
-    type Context = DiscoveryContext;  // activation, stage, root
+    type Context = ();                // the host supplies activation/stage/root
 }
 ```
 
