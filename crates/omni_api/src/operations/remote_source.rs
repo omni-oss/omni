@@ -66,7 +66,8 @@ pub struct RemoteSourcesPruneRequest {
     pub larger_than: Option<ByteSize>,
     /// Include checkouts a live workspace registration references when
     /// `older_than` or `larger_than` is set. The default (`None`, like
-    /// `Some(false)`) skips them; it is invalid with `all` or `unused`.
+    /// `Some(false)`) skips them; it is invalid with `all` or `unused`, and
+    /// without `older_than` or `larger_than`.
     #[serde(default)]
     pub include_referenced: Option<bool>,
     /// Only report what would be deleted.
