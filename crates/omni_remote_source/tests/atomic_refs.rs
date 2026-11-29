@@ -938,10 +938,13 @@ async fn lockfile_publication_uses_the_injected_memory_filesystem() {
         reloaded.pin("git", "repo", "a").await.as_deref(),
         Some("p1")
     );
-    assert_eq!(
-        sys.fs_read_dir_async(path.parent().unwrap()).await.unwrap(),
-        [path]
-    );
+    let mut expected =
+        vec![path.to_path_buf(), path.with_extension("json.chain")];
+    expected.sort();
+    let mut actual =
+        sys.fs_read_dir_async(path.parent().unwrap()).await.unwrap();
+    actual.sort();
+    assert_eq!(actual, expected);
 }
 
 #[tokio::test]

@@ -36,6 +36,10 @@ impl Lockfile {
                 .into());
             }
 
+            crate::migration::check_chain_async(sys, file.as_path())
+                .await
+                .map_err(|error| Error::custom(error.to_string()))?;
+
             let data = omni_file_data_serde::read_async::<LockfileData, _, _>(
                 &file, sys,
             )
@@ -201,9 +205,25 @@ impl Lockfile {
             let bytes = omni_file_data_serde::to_vec(&sorted, format)?;
             let sys = sys.clone();
             let path = self.path.clone();
-            tokio::task::spawn_blocking(move || {
+            let chain_path = crate::migration::chain_path_for(&path);
+            tokio::task::spawn_blocking(move || -> std::io::Result<()> {
                 let _guard = guard;
-                omni_utils::atomic_file::write(&sys, &path, &bytes)
+                omni_utils::atomic_file::write(&sys, &path, &bytes)?;
+                // The chain sidecar is additive. A failed write leaves the
+                // lockfile readable as the legacy chain; it must not fail the
+                // pin publication itself.
+                if let Err(error) = omni_utils::atomic_file::write(
+                    &sys,
+                    &chain_path,
+                    crate::migration::chain_bytes(),
+                ) {
+                    tracing::warn!(
+                        %error,
+                        path = %chain_path.display(),
+                        "could not write the source-lockfile chain sidecar"
+                    );
+                }
+                Ok(())
             })
             .await
             .map_err(eyre::Report::from)?
@@ -279,6 +299,45 @@ mod tests {
             from_slice(json(&original).as_bytes(), Format::Json).unwrap();
         assert_eq!(json(&back), json(&original));
         assert!(json(&original).contains("1.0.0"));
+    }
+
+    #[tokio::test]
+    async fn a_foreign_chain_sidecar_blocks_an_ordinary_load() {
+        use system_traits::{FsCreateDirAll as _, FsWrite, impls::InMemorySys};
+
+        let sys = InMemorySys::default();
+        sys.fs_create_dir_all("/ws").unwrap();
+        sys.fs_write("/ws/lock.json", br#"{"version":"1.0.0","sources":{}}"#)
+            .unwrap();
+        sys.fs_write("/ws/lock.json.chain", b"source-refs\n")
+            .unwrap();
+
+        let error =
+            match Lockfile::load(std::path::Path::new("/ws/lock.json"), &sys)
+                .await
+            {
+                Ok(_) => panic!("a foreign chain must not load"),
+                Err(error) => error,
+            };
+        assert!(error.to_string().contains("different chain"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_normal_save_writes_the_chain_sidecar() {
+        use system_traits::{FsCreateDirAll as _, FsRead, impls::InMemorySys};
+
+        let sys = InMemorySys::default();
+        sys.fs_create_dir_all("/ws").unwrap();
+        let path = std::path::Path::new("/ws/lock.json");
+        let lockfile = Lockfile::load(path, &sys).await.unwrap();
+        lockfile
+            .lock_pin("git", "https://h/r.git", "main", "c1")
+            .await
+            .unwrap();
+        lockfile.save(&sys).await.unwrap();
+
+        let chain = sys.fs_read("/ws/lock.json.chain").unwrap();
+        assert_eq!(&*chain, crate::migration::chain_bytes());
     }
 
     #[test]

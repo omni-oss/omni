@@ -6,7 +6,9 @@ use crate::{
 use std::path::{Path, PathBuf};
 
 use derive_new::new;
-use omni_configurations::RemoteCacheConfiguration;
+use omni_configurations::{
+    RemoteCacheConfiguration, RemoteCacheConfigurationFile,
+};
 use strum::{EnumDiscriminants, EnumIs, IntoDiscriminant};
 
 use crate::{crypto, derive_key::derive_key_from_seed};
@@ -25,10 +27,11 @@ pub async fn get_remote_caching_config_async(
 
         let decrypted = decrypt_config(user, remote_config_path, &file[..])?;
 
-        rmp_serde::from_read(&decrypted[..])
+        RemoteCacheConfigurationFile::from_msgpack(&decrypted)
+            .map(RemoteCacheConfigurationFile::into_current)
             .map_err(|e| unreadable(remote_config_path, e))?
     } else {
-        omni_file_data_serde::read_async(remote_config_path, sys).await?
+        RemoteCacheConfiguration::load_async(remote_config_path, sys).await?
     };
 
     Ok(remote_config)
@@ -46,10 +49,11 @@ pub fn get_remote_caching_config(
             .map_err(|e| unreadable(remote_config_path, e))?;
         let decrypted = decrypt_config(user, remote_config_path, &file[..])?;
 
-        rmp_serde::from_read(&decrypted[..])
+        RemoteCacheConfigurationFile::from_msgpack(&decrypted)
+            .map(RemoteCacheConfigurationFile::into_current)
             .map_err(|e| unreadable(remote_config_path, e))?
     } else {
-        omni_file_data_serde::read(remote_config_path, sys)?
+        RemoteCacheConfiguration::load(remote_config_path, sys)?
     };
 
     Ok(remote_config)
@@ -129,6 +133,10 @@ pub(crate) enum GetRemoteCachingConfigErrorInner {
 
     #[error(transparent)]
     #[diagnostic(delegate)]
+    LoadConfig(#[from] omni_configurations::LoadConfigError),
+
+    #[error(transparent)]
+    #[diagnostic(delegate)]
     SecretKey(#[from] crate::secret_key::SecretKeyError),
 
     #[error(transparent)]
@@ -148,8 +156,10 @@ pub(crate) enum GetRemoteCachingConfigErrorInner {
 mod tests {
     use super::*;
     use crate::{
-        fallback_store::Store,
+        crypto, derive_key::derive_key_from_seed, fallback_store::Store,
+        secret_key::get_secret_key,
         setup_remote_caching_config::write_encrypted_config,
+        util::get_service_and_user,
     };
     use system_traits::impls::RealSys;
 
@@ -173,7 +183,7 @@ mod tests {
 
     // The only test in this crate that installs a process-wide default store.
     #[tokio::test]
-    async fn the_async_and_sync_readers_decrypt_what_setup_wrote() {
+    async fn the_readers_decrypt_new_and_legacy_configs() {
         let dir = tempfile::tempdir().unwrap();
         let store =
             Store::open_for_remote_cache(&dir.path().join("keystore")).unwrap();
@@ -181,9 +191,15 @@ mod tests {
         let path = dir.path().join("remote-cache.omni.enc");
         let written = config();
 
-        write_encrypted_config("reader-user", &path, &written, store, &RealSys)
-            .await
-            .unwrap();
+        write_encrypted_config(
+            "reader-user",
+            &path,
+            &written,
+            store.clone(),
+            &RealSys,
+        )
+        .await
+        .unwrap();
 
         let sync =
             get_remote_caching_config("reader-user", &path, true, &RealSys)
@@ -196,9 +212,38 @@ mod tests {
         )
         .await
         .unwrap();
+        assert_eq!(sync, written);
+        assert_eq!(asynchronous, written);
+
+        let legacy_path = dir.path().join("remote-cache-legacy.omni.enc");
+        let (service, user) =
+            get_service_and_user(None, Some("reader-user")).unwrap();
+        let secret_key = get_secret_key(&service, &user, store).unwrap();
+        let salt =
+            crate::util::env!("OMNI_SECRET_SALT", "remote-cache").unwrap();
+        let derived_key = derive_key_from_seed(&secret_key, salt.as_bytes());
+        let legacy = rmp_serde::to_vec(&written).unwrap();
+        let encrypted =
+            crypto::encrypt(legacy.as_slice(), &derived_key[..]).unwrap();
+        std::fs::write(&legacy_path, encrypted).unwrap();
+
+        let legacy_sync = get_remote_caching_config(
+            "reader-user",
+            &legacy_path,
+            true,
+            &RealSys,
+        )
+        .unwrap();
+        let legacy_async = get_remote_caching_config_async(
+            "reader-user",
+            &legacy_path,
+            true,
+            &RealSys,
+        )
+        .await
+        .unwrap();
         keyring_core::unset_default_store();
-        assert_eq!(sync.api_key, written.api_key);
-        assert_eq!(asynchronous.api_key, written.api_key);
-        assert_eq!(asynchronous.api_base_url, written.api_base_url);
+        assert_eq!(legacy_sync, written);
+        assert_eq!(legacy_async, written);
     }
 }
