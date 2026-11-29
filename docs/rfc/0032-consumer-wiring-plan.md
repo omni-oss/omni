@@ -1,6 +1,6 @@
 # RFC 0032 consumer wiring plan
 
-**Status:** Maintainer decisions recorded 2026-11-29. Steps 1 and 2, the lockfile adapter and reference sets/registrations, are merged. Step 3, the store `VERSION` guard, is in review; the remaining wiring steps have not started. The remote-cache config version tag was approved and has landed ahead of wiring; see [Landed ahead of wiring](#landed-ahead-of-wiring). This plan otherwise wires existing stores onto the `omni_migration` contract. It does **not** add a migration, bump a persisted version, or change a persisted format beyond the additive chain marker described below.
+**Status:** Maintainer decisions recorded 2026-11-29. Steps 1–5 are merged: the sync `MigrationSys`, the lockfile, reference sets and registrations, the store `VERSION` guard, the projection ledger and the generator session. Step 6, docs and integration, is in review. The remote-cache config version tag was approved and has landed ahead of wiring; see [Landed ahead of wiring](#landed-ahead-of-wiring). This plan otherwise wires existing stores onto the `omni_migration` contract. It does **not** add a migration, bump a persisted version, or change a persisted format beyond the additive chain marker described below.
 **Readers:** The maintainer approving the wiring work, and the implementer and reviewer of each slice.
 **Parent:** [RFC 0032: pre-v1 migration infrastructure](0032-pre-v1-migration-infrastructure.md).
 
@@ -15,7 +15,7 @@
 | How hard to undo? | Easy while no migration runs. Remove the adapters and dependency; sidecar markers are additive and ignored by older code. No user data is rewritten. |
 | Who and how long? | One implementer and an independent reviewer. Six slices, each days rather than weeks; the first slice is a thin end-to-end proof. |
 | Execution shape | One thin slice first. After `MigrationSys` and the sidecar are proven, the per-store slices can be split by owning crate; integration and final checks stay with one owner. |
-| Checks and next step | Per-crate format, Clippy and tests; contract tests in `omni_migration`; a no-write test per store. Steps 1 and 2 are merged; Step 3, the store `VERSION` guard, is in review; the next step is Step 4, the projection ledger. |
+| Checks and next step | Per-crate format, Clippy and tests; contract tests in `omni_migration`; a no-write test per store. All six stores are wired and tested; the test-only v1→v2 fixture is the only second version, and no production catalog has an edge. |
 | What would increase scope? | Any production migration, version bump, cache/config format change, encrypted-config or keystore work, or a change that makes ordinary reads take a migration lock. |
 
 ## Goal and done
@@ -30,10 +30,10 @@ A store is **wired** when:
 - ordinary access can use `gate_access` (or the equivalent version/chain check) without starting a session;
 - tests cover the current version, missing/malformed/unknown version, chain mismatch, revision change, guard contention and the no-write path.
 
-**Done for this plan:**
+**Done for this plan** (met by Steps 1–6):
 
-1. The six stores are wired and tested.
-2. A test-only fixture proves a v1-to-v2 plan can be built and executed against a disposable directory. Production catalogs keep zero edges.
+1. All six stores are wired and tested.
+2. A test-only fixture proves a v1-to-v2 plan can be built and executed against a disposable directory. It is the only second version in the tree; production catalogs keep zero edges.
 3. `docs/rfc/0032-pre-v1-migration-infrastructure.md` and the implementation README record the wired consumers and the no-migration-before-v1 policy.
 4. No production catalog has a step, no persisted version changes, and no user data is migrated.
 5. Residual risks (store-wide guard, mixed binaries, chain-marker policy) are stated in the status section.
@@ -86,13 +86,13 @@ The remote-cache config version tag is already landed; its `omni_migration` adap
 | Does the remote-cache encryption envelope get a version header? | **No, payload tag only.** | The landed `version: "1.0.0"` inside the encrypted payload is enough for schema migrations; the envelope changes only with a separate crypto plan. |
 | Does the cache get a store-level marker or key migration? | **No. Cold start forever; drop key migration.** | Cache layout/key changes remain cold starts. No cache-root marker, no re-key migration, no dual-key window in this plan. |
 
-No product question blocks the remaining steps. Step 1 proved the `MigrationSys` surface and the sidecar; if a later adapter cannot express its lock without duplicating `Sys`, stop and amend the plan.
+No product question blocked the wiring steps. Step 1 proved the `MigrationSys` surface and the sidecar; each later adapter expressed its lock without duplicating `Sys`, so no amendment was needed.
 
 ## Impact
 
-- **Crates:** `omni_migration`, `omni_lockfile`, `omni_remote_source`, `omni_projections`, `omni_generator`, `omni_api`, plus the landed `omni_configurations`/`omni_setup` version tag. Test-only support may touch `omni_test_utils`.
+- **Crates:** `omni_migration`, `omni_lockfile`, `omni_remote_source`, `omni_projections`, `omni_generator`, `omni_api`, `omni_constants` and `omni_ignore_contributors` for the shared session name and ignore rules, `system_traits` for the real file-lock features, plus the landed `omni_configurations`/`omni_setup` version tag. Test-only support may touch `omni_test_utils`.
 - **Data:** all six stores are read; only the projection ledger and generator session gain an atomic write path. The remote-cache config now writes a `version` tag; legacy files still read as version one. No store content is rewritten by wiring.
-- **Users:** no behavior change expected. A lockfile/refs read may gain one version/chain check. Sidecar markers appear next to machine-local stores and must be covered by ignore management for committed trees.
+- **Users:** no behavior change expected. A lockfile/refs read may gain one version/chain check. Sidecar markers appear next to machine-local stores; managed ignore covers them, including nested sidecars beside committed generator sessions, so they do not appear as untracked files.
 - **Compatibility:** old binaries ignore additive sidecars and continue to read the existing documents. New binaries read a document without a sidecar as the adapter's legacy chain and write the sidecar on the next normal save.
 
 ## Landed ahead of wiring
@@ -197,7 +197,7 @@ The example is the acceptance test for the bridge and the adapter shape.
 
 **Undo:** remove the adapter and guard reservation; `VERSION` is unchanged.
 
-**Outcome (in review):** `<store>/.store.lock` is the store-wide guard. Writers hold it shared for the whole write and publication; `StoreVersionStore` holds it exclusively. The observed revision covers the `VERSION` bytes only. `docs/patterns/source-kinds.md` records the lock order, the writers that join, and why lockfile saves stay outside the store.
+**Outcome (merged in [#212](https://github.com/omni-oss/omni/pull/212)):** `<store>/.store.lock` is the store-wide guard. Writers hold it shared for the whole write and publication; `StoreVersionStore` holds it exclusively. The observed revision covers the `VERSION` bytes only. `docs/patterns/source-kinds.md` records the lock order, the writers that join, and why lockfile saves stay outside the store.
 
 ### Step 4: projection ledger
 
@@ -209,7 +209,7 @@ The example is the acceptance test for the bridge and the adapter shape.
 
 **Undo:** revert the save path and remove the adapter. A ledger written by the new path is still the same JSON version.
 
-**Outcome (in review).** `save` now stages a same-directory temp file, flushes and syncs it, and renames it over the ledger, so a failed save leaves the previous document byte-for-byte. Mutations take `<ledger>.lock` exclusively for the whole read-modify-write, acquired through the caller's filesystem: sync acquires it after source materialization and holds it through load, apply and publication; unlink and prune acquire it before load; a migration session takes the same file. The "do not hold it while waiting on a source-store or generator-session lock" order is documented beside the code. `crates/omni_projections/src/migration.rs` observes the `projection-ledger` chain (`CatalogId(0x0032_0005)`), treats a missing sidecar as the legacy chain, and exposes a zero-step catalog whose guarded session's `observe` returns `Ready` for a valid ledger, `probe` reports backend support, and `apply` returns `NotCommitted(Error::MissingStep)`. A normal save records `<ledger>.chain`; the sidecar write is best effort: if it fails after the document is published, `save_locked` logs a warning and still succeeds, the ledger reads as the legacy chain, and a later save retries the sidecar. Observation and dry runs do not write the ledger or its sidecar (a dry run may still materialize uncached Git sources into the source store). Ordinary loaders and destructive teardown gate on the same version and chain checks, so a `2.0.0` ledger is still refused and a foreign marker blocks overwrite or teardown. Tests cover the current version, missing/malformed/newer ledgers, chain mismatch, revision change, a fault-injected failed save, no-write observation, session/save guard contention, and API-level sync/unlink refusal.
+**Outcome (merged in [#213](https://github.com/omni-oss/omni/pull/213)).** `save` now stages a same-directory temp file, flushes and syncs it, and renames it over the ledger, so a failed save leaves the previous document byte-for-byte. Mutations take `<ledger>.lock` exclusively for the whole read-modify-write, acquired through the caller's filesystem: sync acquires it after source materialization and holds it through load, apply and publication; unlink and prune acquire it before load; a migration session takes the same file. The "do not hold it while waiting on a source-store or generator-session lock" order is documented beside the code. `crates/omni_projections/src/migration.rs` observes the `projection-ledger` chain (`CatalogId(0x0032_0005)`), treats a missing sidecar as the legacy chain, and exposes a zero-step catalog whose guarded session's `observe` returns `Ready` for a valid ledger, `probe` reports backend support, and `apply` returns `NotCommitted(Error::MissingStep)`. A normal save records `<ledger>.chain`; the sidecar write is best effort: if it fails after the document is published, `save_locked` logs a warning and still succeeds, the ledger reads as the legacy chain, and a later save retries the sidecar. Observation and dry runs do not write the ledger or its sidecar (a dry run may still materialize uncached Git sources into the source store). Ordinary loaders and destructive teardown gate on the same version and chain checks, so a `2.0.0` ledger is still refused and a foreign marker blocks overwrite or teardown. Tests cover the current version, missing/malformed/newer ledgers, chain mismatch, revision change, a fault-injected failed save, no-write observation, session/save guard contention, and API-level sync/unlink refusal.
 
 ### Step 5: generator session
 
@@ -221,11 +221,13 @@ The example is the acceptance test for the bridge and the adapter shape.
 
 **Undo:** revert the save path and remove the adapter.
 
-**Outcome (in review):** the session now publishes through `omni_utils::atomic_file` after taking `<session>.lock` exclusively, so a failed save leaves the previous bytes and the prune path removes the document and its sidecar under the same guard. The guard is taken only after the generator run completes; it is never held across `run_named`, source materialization or source-store locks. `crates/omni_generator/src/migration.rs` adds the `generator-session` chain, catalog `0x0032_0006`, a content revision, a zero-step catalog and guarded observation; a normal save writes the additive `generator.json.chain` sidecar. Loaders reject a foreign sidecar. An unknown or newer session version is never treated as the default session or overwritten; with restoration enabled the run stops before generation, while with session restoration ignored and saving enabled, generated files can be written before the post-run check rejects the session. The session document itself is never written in either case. See [generator session](../patterns/generator-session.md).
+**Outcome (merged in [#214](https://github.com/omni-oss/omni/pull/214)):** the session now publishes through `omni_utils::atomic_file` after taking `<session>.lock` exclusively, so a failed save leaves the previous bytes and the prune path removes the document and its sidecar under the same guard. The guard is taken only after the generator run completes; it is never held across `run_named`, source materialization or source-store locks. `crates/omni_generator/src/migration.rs` adds the `generator-session` chain, catalog `0x0032_0006`, a content revision, a zero-step catalog and guarded observation; a normal save writes the additive `generator.json.chain` sidecar. Loaders reject a foreign sidecar. An unknown or newer session version is never treated as the default session or overwritten; with restoration enabled the run stops before generation, while with session restoration ignored and saving enabled, generated files can be written before the post-run check rejects the session. The session document itself is never written in either case. See [generator session](../patterns/generator-session.md).
 
 ### Step 6: docs and integration
 
-Update the RFC status, the implementation README “What remains” bullet, and the consumer table with the wired set. Run the broad checks once at integration. Do not claim a migration exists.
+Update the RFC status, the implementation README “What remains” bullet, and the consumer table with the wired set. Extend managed ignore so committed generator sessions do not leave their `.chain`/`.lock` sidecars untracked. Run the broad checks once at integration. Do not claim a migration exists.
+
+**Outcome (in review):** this plan, the parent RFC and the implementation README record the six wired stores, the zero-step catalogs and the no-migration-before-v1 policy; `docs/patterns/` gains the missing generator-session link and updates the sidecar/ignore statements. Managed ignore adds `**/.omni/generator.json.chain` and `**/.omni/generator.json.lock`, built from the shared `OMNI_DIR` and generator-session name, and the repo's ignore files are regenerated with `omni ignore sync`. The unused direct `sys_traits` dependency is removed from the owning crates, with its real file-lock feature requirement moved into `system_traits`' real backends. Broad format, Clippy, test and workspace checks run once. No migration or persisted version change.
 
 ## Risks and mitigations
 
@@ -287,17 +289,17 @@ cargo test -p omni_generator
 | Plan | In progress |
 | Step 1: `MigrationSys` + lockfile | **Merged** (#210) |
 | Step 2: refs + registration | **Merged** (#211) |
-| Step 3: store `VERSION` | In review |
-| Step 4: projection ledger | Not started |
-| Step 5: generator session | Not started |
-| Step 6: docs + integration | Not started |
+| Step 3: store `VERSION` | **Merged** (#212) |
+| Step 4: projection ledger | **Merged** (#213) |
+| Step 5: generator session | **Merged** (#214) |
+| Step 6: docs + integration | In review |
 | Remote-cache config version tag | **Landed** (enum-tagged `1.0.0`, legacy fallback) |
 | Remote-cache config `omni_migration` adapter | Pending, separate from the six steps |
 | Cache/config/secrets/server | Out of scope |
 
 Each step is a separate reviewable change and can be reverted alone. Wiring is inert: it adds observation and zero-step catalogs, so no feature flag is needed. If a step discovers that the bridge or chain marker cannot meet the contract, stop and update this plan before continuing.
 
-**Residual risks to state in the completion PR:** mixed binaries are not excluded from the shared store; the sidecar ignore management must be verified for committed lockfile/refs; the remote-cache config has a payload tag but no adapter or envelope version yet; the fallback keystore still has no version tag; cache key changes remain cold starts with no migration. An older binary rejects the newly tagged remote-cache config and falls back to re-running setup.
+**Residual risks to state in the completion PR:** mixed binaries are not excluded from the shared store; managed ignore now covers the machine-local sidecars of the source store, lockfile/refs, projection ledger and generator session, including nested `.omni/generator.json.chain` and `.omni/generator.json.lock` beside committed sessions, but it cannot stop an older binary from writing an unmarked document; the remote-cache config has a payload tag but no adapter or envelope version yet; the fallback keystore still has no version tag; cache key changes remain cold starts with no migration. An older binary rejects the newly tagged remote-cache config and falls back to re-running setup.
 
 ## Doc changes
 
