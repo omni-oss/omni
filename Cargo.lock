@@ -7504,6 +7504,7 @@ name = "omni_generator"
 version = "0.13.0"
 dependencies = [
  "async-trait",
+ "blake3",
  "bon",
  "bridge_rpc_router",
  "bridge_rpc_runner",
@@ -7535,6 +7536,7 @@ dependencies = [
  "omni_input_provider",
  "omni_input_schema",
  "omni_messages",
+ "omni_migration",
  "omni_notice",
  "omni_process",
  "omni_redact",
@@ -7551,6 +7553,7 @@ dependencies = [
  "sets",
  "shlex",
  "strum 0.28.0",
+ "sys_traits",
  "system_traits",
  "tempfile",
  "thiserror 2.0.21",

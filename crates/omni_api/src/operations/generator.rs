@@ -120,7 +120,12 @@ where
     TSys: ContextSys
         + GeneratorSys
         + omni_remote_source::sys::RemoteSourceSys
-        + Clone,
+        + Clone
+        + system_traits::FsOpen
+        + system_traits::FsRename
+        + system_traits::FsRemoveFile,
+    <TSys as system_traits::BaseFsOpen>::File:
+        system_traits::FsFileLock + Send + 'static,
     S: GeneratorEventSubscriber,
 {
     let name = req.name.ok_or_else(|| {

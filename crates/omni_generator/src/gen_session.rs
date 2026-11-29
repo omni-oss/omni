@@ -1,15 +1,19 @@
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use maps::UnorderedMap;
 use omni_generator_configurations::OmniPath;
+use omni_migration::MigrationGuard;
 use serde::Serialize;
 use sets::UnorderedSet;
 use system_traits::{
-    FsCreateDirAllAsync, FsMetadataAsync, FsReadAsync, FsRemoveFileAsync,
-    FsWriteAsync,
+    BaseFsOpen, FsCreateDirAllAsync, FsFileLock, FsMetadataAsync, FsOpen,
+    FsReadAsync, FsRemoveFile, FsRemoveFileAsync, FsRename, OpenOptions,
 };
 use tokio::sync::Mutex;
 use value_bag::{OwnedValueBag, ValueBag};
+
+use crate::migration;
 
 #[derive(Debug, Default)]
 pub struct GenSession {
@@ -54,6 +58,10 @@ impl GenSession {
         TSys: FsReadAsync + Send + Sync,
         TPath: AsRef<Path>,
     {
+        // A session whose chain sidecar names another store is not a generator
+        // session, even when its body would parse. Refuse before reading it so
+        // callers never treat a foreign document as this workspace's session.
+        check_chain(path.as_ref(), sys).await?;
         let result: SessionFile =
             omni_file_data_serde::read_async(path, sys).await?;
         let SessionFileV1_0_0 {
@@ -358,15 +366,37 @@ impl GenSession {
         }
     }
 
+    /// Persist this session to `path`.
+    ///
+    /// The write takes the session guard (`<path>.lock`) exclusively, publishes
+    /// the document atomically, and then writes the additive chain sidecar.
+    /// A failure leaves the previous session byte-for-byte; see the module
+    /// docs on [`crate::migration`] for the guard and lock order.
     pub async fn write_to_disk<TPath, TSys>(
         &self,
         path: TPath,
         sys: &TSys,
     ) -> Result<(), omni_file_data_serde::Error>
     where
-        TSys: FsWriteAsync + Send + Sync,
+        TSys: FsCreateDirAllAsync
+            + FsMetadataAsync
+            + FsOpen
+            + FsReadAsync
+            + FsRemoveFile
+            + FsRename
+            + Clone
+            + Send
+            + Sync
+            + 'static,
+        <TSys as BaseFsOpen>::File: FsFileLock + Send + 'static,
         TPath: AsRef<Path>,
     {
+        let path = path.as_ref();
+        create_session_dir(path, sys).await?;
+        let guard = acquire_session_guard(sys, path).await?;
+        // Validate any existing document before replacing it: a malformed,
+        // foreign or unknown-version session must not be silently overwritten.
+        let _ = SessionFile::load_or_default(path, sys).await?;
         let inner = self.inner.lock().await;
         let out = SessionFile::V1_0_0(SessionFileV1_0_0 {
             root: false,
@@ -374,7 +404,9 @@ impl GenSession {
             shared: inner.shared.clone(),
         });
         drop(inner);
-        omni_file_data_serde::write_async(path, &out, sys).await?;
+        let format = session_format(path)?;
+        let bytes = omni_file_data_serde::to_vec(&out, format)?;
+        publish_session(sys, path.to_path_buf(), bytes, guard).await?;
 
         Ok(())
     }
@@ -431,6 +463,7 @@ impl GenSession {
         TSys: FsReadAsync + Send + Sync,
         TPath: AsRef<Path>,
     {
+        check_chain(serialized_file_path.as_ref(), sys).await?;
         let inner = self.inner.lock().await;
         let original: SessionFile =
             omni_file_data_serde::read_async(serialized_file_path, sys).await?;
@@ -544,6 +577,16 @@ impl GenSession {
         Ok(inner.generators != existing.generators)
     }
 
+    /// Write this session's delta, or prune an emptied non-root session.
+    ///
+    /// The whole read-modify-write runs under the session guard
+    /// (`<session_file_path>.lock`), acquired exclusively: load the existing
+    /// session, compare, then write or prune. A write is atomic and also
+    /// refreshes the additive chain sidecar; a prune removes the document (and
+    /// its sidecar). A failure leaves the previous session byte-for-byte.
+    ///
+    /// The guard is released before this method returns and is never held
+    /// across a generator run or source-store work; see [`crate::migration`].
     pub async fn write_delta_or_prune<TSys>(
         &self,
         session_file_path: impl AsRef<Path>,
@@ -551,15 +594,24 @@ impl GenSession {
         sys: &TSys,
     ) -> Result<DeltaSaveOutcome, omni_file_data_serde::Error>
     where
-        TSys: FsReadAsync
-            + FsWriteAsync
+        TSys: FsCreateDirAllAsync
             + FsMetadataAsync
+            + FsOpen
+            + FsReadAsync
+            + FsRemoveFile
             + FsRemoveFileAsync
-            + FsCreateDirAllAsync
+            + FsRename
+            + Clone
             + Send
-            + Sync,
+            + Sync
+            + 'static,
+        <TSys as BaseFsOpen>::File: FsFileLock + Send + 'static,
     {
         let path = session_file_path.as_ref();
+        // The guard lives beside the session, so its directory has to exist
+        // before the read-modify-write can be serialized.
+        create_session_dir(path, sys).await?;
+        let guard = acquire_session_guard(sys, path).await?;
         let existing = SessionFile::load_or_default(path, sys).await?.into_v1();
         let inner = self.inner.lock().await;
 
@@ -573,8 +625,28 @@ impl GenSession {
             .all(|d| d.targets.is_empty() && d.inputs.is_empty());
 
         if is_empty && existing.shared.is_empty() && !existing.root {
+            // The session mutex is not needed for the removals; release it so
+            // the documented file-guard-then-mutex order is not stretched over
+            // the filesystem work.
+            drop(inner);
             if sys.fs_exists_no_err_async(path).await {
                 sys.fs_remove_file_async(path).await?;
+                // The marker belongs to the document; a missing session must
+                // not leave a stale chain claiming a file that is gone.
+                let chain = chain_path(path);
+                match sys.fs_remove_file_async(&chain).await {
+                    Ok(()) => {}
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            path = %chain.display(),
+                            "could not remove the generator-session chain sidecar"
+                        );
+                    }
+                }
+                drop(guard);
                 return Ok(DeltaSaveOutcome::Pruned);
             }
             return Ok(DeltaSaveOutcome::Unchanged);
@@ -588,10 +660,128 @@ impl GenSession {
         drop(inner);
 
         sys.fs_create_dir_all_async(gen_dir.as_ref()).await?;
-        omni_file_data_serde::write_async(path, &out, sys).await?;
+        let format = session_format(path)?;
+        let bytes = omni_file_data_serde::to_vec(&out, format)?;
+        publish_session(sys, path.to_path_buf(), bytes, guard).await?;
 
         Ok(DeltaSaveOutcome::Wrote)
     }
+}
+
+/// The session guard file: `<session>.lock`.
+fn guard_path(session_path: &Path) -> PathBuf {
+    migration::guard_path_for(session_path)
+}
+
+/// The additive chain sidecar: `<session>.chain`.
+fn chain_path(session_path: &Path) -> PathBuf {
+    migration::chain_path_for(session_path)
+}
+
+/// Validate the session's chain sidecar through the caller's filesystem.
+async fn check_chain<TSys>(
+    path: &Path,
+    sys: &TSys,
+) -> Result<(), omni_file_data_serde::Error>
+where
+    TSys: FsReadAsync + Sync,
+{
+    migration::check_chain_async(sys, path)
+        .await
+        .map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "generator session chain sidecar was rejected: {error}"
+                ),
+            )
+            .into()
+        })
+}
+
+/// Ensure the directory that holds the session and its sidecars exists.
+async fn create_session_dir<TSys>(path: &Path, sys: &TSys) -> io::Result<()>
+where
+    TSys: FsCreateDirAllAsync + Sync,
+{
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    sys.fs_create_dir_all_async(parent).await
+}
+
+fn session_format(
+    path: &Path,
+) -> Result<omni_file_data_serde::Format, omni_file_data_serde::Error> {
+    omni_file_data_serde::ext_to_format(path.extension().unwrap_or_default())
+}
+
+type SessionGuard<TSys> = MigrationGuard<<TSys as BaseFsOpen>::File>;
+
+/// Take the session guard exclusively, waiting for a peer that holds it.
+///
+/// The blocking open and lock run off the async worker. The adapter in
+/// [`crate::migration`] takes the same file through the sync `MigrationSys`
+/// surface, so an ordinary save and a migration session exclude each other.
+async fn acquire_session_guard<TSys>(
+    sys: &TSys,
+    session_path: &Path,
+) -> io::Result<SessionGuard<TSys>>
+where
+    TSys: FsOpen + Clone + Send + 'static,
+    <TSys as BaseFsOpen>::File: FsFileLock + Send + 'static,
+{
+    let sys = sys.clone();
+    let lock_path = guard_path(session_path);
+    tokio::task::spawn_blocking(move || {
+        let mut options = OpenOptions::new();
+        options.read = true;
+        options.write = true;
+        options.create = true;
+        let file = sys.fs_open(&lock_path, &options)?;
+        MigrationGuard::acquire_exclusive(file)
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+/// Atomically publish `bytes` and then the additive chain sidecar.
+///
+/// `guard` is kept until the document replacement finishes, so a dropped
+/// future cannot release it while a detached writer is still active. The
+/// sidecar write is best-effort: a failure leaves the session readable as the
+/// legacy chain and the next save retries the marker.
+async fn publish_session<TSys>(
+    sys: &TSys,
+    path: PathBuf,
+    bytes: Vec<u8>,
+    guard: SessionGuard<TSys>,
+) -> io::Result<()>
+where
+    TSys: FsOpen + FsRemoveFile + FsRename + Clone + Send + 'static,
+    <TSys as BaseFsOpen>::File: Send + 'static,
+{
+    let sys = sys.clone();
+    let chain = chain_path(&path);
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        omni_utils::atomic_file::write(&sys, &path, &bytes)?;
+        if let Err(error) = omni_utils::atomic_file::write(
+            &sys,
+            &chain,
+            migration::chain_bytes(),
+        ) {
+            tracing::warn!(
+                %error,
+                path = %chain.display(),
+                "could not write the generator-session chain sidecar"
+            );
+        }
+        Ok(())
+    })
+    .await
+    .map_err(io::Error::other)?
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -627,7 +817,7 @@ fn map_is_empty<K, V>(map: &UnorderedMap<K, V>) -> bool {
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "version", rename_all = "kebab-case")]
-enum SessionFile {
+pub(crate) enum SessionFile {
     #[serde(rename = "1.0.0")]
     V1_0_0(SessionFileV1_0_0),
 }
@@ -641,7 +831,7 @@ impl Default for SessionFile {
 #[derive(
     serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq,
 )]
-struct SessionFileV1_0_0 {
+pub(crate) struct SessionFileV1_0_0 {
     #[serde(default, skip_serializing_if = "is_false")]
     root: bool,
     #[serde(default, skip_serializing_if = "map_is_empty")]
@@ -665,6 +855,11 @@ impl SessionFile {
         TSys: FsReadAsync + FsMetadataAsync + Send + Sync,
         TPath: AsRef<Path>,
     {
+        // The chain check runs before the existence check: a sidecar that
+        // names another store blocks even when the session file is missing,
+        // so an absent file is never silently treated as the default session
+        // next to a foreign marker.
+        check_chain(path.as_ref(), sys).await?;
         if !sys.fs_exists_no_err_async(path.as_ref()).await {
             return Ok(Self::default());
         }
@@ -678,7 +873,9 @@ mod tests {
 
     use omni_types::OmniPath;
     use serde::{Deserialize, Serialize};
-    use system_traits::{FsCreateDirAll as _, impls::InMemorySys};
+    use system_traits::{
+        FsCreateDirAll as _, FsWriteAsync, impls::InMemorySys, impls::RealSys,
+    };
     use value_bag::{OwnedValueBag, ValueBag};
 
     use super::*;
@@ -2415,5 +2612,377 @@ mod tests {
             .into_v1();
         assert!(reloaded.root);
         assert!(reloaded.generators.is_empty());
+    }
+
+    // ── RFC 0032: chain sidecar, guard and atomic save ────────────────────────
+
+    #[tokio::test]
+    async fn test_save_writes_the_chain_sidecar_and_the_same_json_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".omni/generator.json");
+        let sys = RealSys;
+
+        let session = GenSession::new();
+        session
+            .set_target("gen_a", "out", OmniPath::new("a.txt"))
+            .await;
+        let outcome = session
+            .write_delta_or_prune(&path, dir.path().join(".omni"), &sys)
+            .await
+            .unwrap();
+
+        assert_eq!(outcome, DeltaSaveOutcome::Wrote);
+        let bytes = std::fs::read(&path).unwrap();
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        assert!(text.contains(r#""version": "1.0.0""#), "{text}");
+        assert_eq!(
+            std::fs::read(crate::migration::chain_path_for(&path)).unwrap(),
+            crate::migration::chain_bytes()
+        );
+        assert!(crate::migration::guard_path_for(&path).exists());
+
+        let loaded = GenSession::from_disk(&path, &sys).await.unwrap();
+        assert_eq!(
+            loaded.get_target("gen_a", "out").await,
+            Some(OmniPath::new("a.txt"))
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            bytes,
+            "loading does not rewrite the session"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_prune_removes_the_session_and_its_chain_sidecar_under_the_guard()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let gen_dir = dir.path().join(".omni");
+        std::fs::create_dir_all(&gen_dir).unwrap();
+        let path = gen_dir.join("generator.json");
+        let raw = br#"{ "version": "1.0.0", "generators": { "gen_a": { "inputs": { "k": "v" } } } }"#;
+        std::fs::write(&path, raw).unwrap();
+        std::fs::write(
+            crate::migration::chain_path_for(&path),
+            crate::migration::chain_bytes(),
+        )
+        .unwrap();
+
+        let session = GenSession::new();
+        let outcome = session
+            .write_delta_or_prune(&path, &gen_dir, &RealSys)
+            .await
+            .unwrap();
+
+        assert_eq!(outcome, DeltaSaveOutcome::Pruned);
+        assert!(!path.exists());
+        assert!(!crate::migration::chain_path_for(&path).exists());
+    }
+
+    #[tokio::test]
+    async fn test_a_foreign_chain_sidecar_blocks_load_and_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let gen_dir = dir.path().join(".omni");
+        std::fs::create_dir_all(&gen_dir).unwrap();
+        let path = gen_dir.join("generator.json");
+        let raw = br#"{ "version": "1.0.0", "generators": { "gen_a": { "inputs": { "k": "v" } } } }"#;
+        std::fs::write(&path, raw).unwrap();
+        std::fs::write(
+            crate::migration::chain_path_for(&path),
+            b"source-pins\n",
+        )
+        .unwrap();
+
+        assert!(GenSession::from_disk(&path, &RealSys).await.is_err());
+        assert!(SessionFile::load_or_default(&path, &RealSys).await.is_err());
+
+        let mut targets = UnorderedMap::default();
+        targets.insert("out".to_string(), OmniPath::new("a.txt"));
+        let session = GenSession::with_restored(
+            "gen_a",
+            targets,
+            UnorderedMap::default(),
+        );
+        let before = std::fs::read(&path).unwrap();
+        assert!(
+            session
+                .write_delta_or_prune(&path, &gen_dir, &RealSys)
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(session.write_to_disk(&path, &RealSys).await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn test_a_malformed_session_fails_without_a_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let gen_dir = dir.path().join(".omni");
+        std::fs::create_dir_all(&gen_dir).unwrap();
+        let path = gen_dir.join("generator.json");
+        let raw = br#"{ "version": "1.0.0""#;
+        std::fs::write(&path, raw).unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        let session = GenSession::new();
+        session
+            .set_input_raw("gen_a", "k", serde_json::json!("v"))
+            .await;
+        assert!(
+            session
+                .write_delta_or_prune(&path, &gen_dir, &RealSys)
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(!crate::migration::chain_path_for(&path).exists());
+    }
+
+    #[tokio::test]
+    async fn test_an_unknown_newer_version_fails_without_a_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let gen_dir = dir.path().join(".omni");
+        std::fs::create_dir_all(&gen_dir).unwrap();
+        let path = gen_dir.join("generator.json");
+        let raw = br#"{ "version": "2.0.0", "generators": {} }"#;
+        std::fs::write(&path, raw).unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        let session = GenSession::new();
+        session
+            .set_input_raw("gen_a", "k", serde_json::json!("v"))
+            .await;
+        assert!(
+            session
+                .write_delta_or_prune(&path, &gen_dir, &RealSys)
+                .await
+                .is_err()
+        );
+        assert!(GenSession::from_disk(&path, &RealSys).await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(!crate::migration::chain_path_for(&path).exists());
+    }
+
+    #[tokio::test]
+    async fn test_a_missing_session_loads_as_default_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested/.omni/generator.json");
+
+        let loaded =
+            SessionFile::load_or_default(&path, &RealSys).await.unwrap();
+        assert_eq!(loaded, SessionFile::default());
+        assert!(!dir.path().join("nested").exists());
+        assert!(!crate::migration::chain_path_for(&path).exists());
+        assert!(!crate::migration::guard_path_for(&path).exists());
+    }
+
+    #[tokio::test]
+    async fn test_a_save_waits_for_the_session_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let gen_dir = dir.path().join(".omni");
+        std::fs::create_dir_all(&gen_dir).unwrap();
+        let path = gen_dir.join("generator.json");
+
+        let lock_path = crate::migration::guard_path_for(&path);
+        let file = omni_migration::open_lock(&RealSys, &lock_path).unwrap();
+        let guard =
+            omni_migration::MigrationGuard::acquire_exclusive(file).unwrap();
+
+        let session = std::sync::Arc::new(GenSession::new());
+        session
+            .set_input_raw("gen_a", "k", serde_json::json!("v"))
+            .await;
+        let task_path = path.clone();
+        let task_dir = gen_dir.clone();
+        let task_session = session.clone();
+        let mut task = tokio::spawn(async move {
+            task_session
+                .write_delta_or_prune(&task_path, &task_dir, &RealSys)
+                .await
+        });
+
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(150),
+                &mut task,
+            )
+            .await
+            .is_err(),
+            "the save must wait while the session holds the guard"
+        );
+
+        drop(guard);
+        let outcome = task.await.unwrap().unwrap();
+        assert_eq!(outcome, DeltaSaveOutcome::Wrote);
+    }
+
+    // ── RFC 0032: failed atomic save ─────────────────────────────────────────
+
+    /// A real filesystem whose rename can be made to fail, so a save can be
+    /// interrupted between staging and publication.
+    #[derive(Clone)]
+    struct FlakySys {
+        inner: RealSys,
+        fail_rename: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl FlakySys {
+        fn new() -> Self {
+            Self {
+                inner: RealSys,
+                fail_rename: std::sync::Arc::new(
+                    std::sync::atomic::AtomicBool::new(false),
+                ),
+            }
+        }
+
+        fn fail_renames(&self, fail: bool) {
+            self.fail_rename
+                .store(fail, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    impl system_traits::BaseFsOpen for FlakySys {
+        type File = <RealSys as system_traits::BaseFsOpen>::File;
+
+        fn base_fs_open(
+            &self,
+            path: &Path,
+            options: &system_traits::OpenOptions,
+        ) -> std::io::Result<Self::File> {
+            self.inner.base_fs_open(path, options)
+        }
+    }
+
+    impl system_traits::BaseFsRename for FlakySys {
+        fn base_fs_rename(
+            &self,
+            from: &Path,
+            to: &Path,
+        ) -> std::io::Result<()> {
+            if self.fail_rename.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(std::io::Error::other("injected rename failure"));
+            }
+            self.inner.base_fs_rename(from, to)
+        }
+    }
+
+    impl system_traits::BaseFsRemoveFile for FlakySys {
+        fn base_fs_remove_file(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.base_fs_remove_file(path)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl system_traits::BaseFsReadAsync for FlakySys {
+        async fn base_fs_read_async(
+            &self,
+            path: &Path,
+        ) -> std::io::Result<std::borrow::Cow<'static, [u8]>> {
+            self.inner.base_fs_read_async(path).await
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl system_traits::BaseFsMetadataAsync for FlakySys {
+        type Metadata =
+            <RealSys as system_traits::BaseFsMetadataAsync>::Metadata;
+
+        async fn base_fs_metadata_async(
+            &self,
+            path: &Path,
+        ) -> std::io::Result<Self::Metadata> {
+            self.inner.base_fs_metadata_async(path).await
+        }
+
+        async fn base_fs_symlink_metadata_async(
+            &self,
+            path: &Path,
+        ) -> std::io::Result<Self::Metadata> {
+            self.inner.base_fs_symlink_metadata_async(path).await
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl system_traits::BaseFsCreateDirAsync for FlakySys {
+        async fn base_fs_create_dir_async(
+            &self,
+            path: &Path,
+            options: &system_traits::CreateDirOptions,
+        ) -> std::io::Result<()> {
+            self.inner.base_fs_create_dir_async(path, options).await
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl system_traits::BaseFsRemoveFileAsync for FlakySys {
+        async fn base_fs_remove_file_async(
+            &self,
+            path: &Path,
+        ) -> std::io::Result<()> {
+            self.inner.base_fs_remove_file_async(path).await
+        }
+    }
+
+    #[tokio::test]
+    async fn test_a_failed_save_leaves_the_previous_session_byte_for_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let gen_dir = dir.path().join(".omni");
+        let path = gen_dir.join("generator.json");
+        let sys = FlakySys::new();
+
+        let session = GenSession::new();
+        session
+            .set_target("gen_a", "out", OmniPath::new("a.txt"))
+            .await;
+        session
+            .write_delta_or_prune(&path, &gen_dir, &sys)
+            .await
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let chain_before =
+            std::fs::read(crate::migration::chain_path_for(&path)).unwrap();
+
+        sys.fail_renames(true);
+        session
+            .set_target("gen_a", "out", OmniPath::new("changed.txt"))
+            .await;
+        let error = session
+            .write_delta_or_prune(&path, &gen_dir, &sys)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("rename"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            before,
+            "a failed save must not replace or truncate the session"
+        );
+        assert_eq!(
+            std::fs::read(crate::migration::chain_path_for(&path)).unwrap(),
+            chain_before
+        );
+        assert!(
+            std::fs::read_dir(&gen_dir)
+                .unwrap()
+                .filter_map(Result::ok)
+                .all(|entry| {
+                    !entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(".omni-atomic-")
+                }),
+            "the staging file is cleaned up"
+        );
+
+        sys.fail_renames(false);
+        let outcome = session
+            .write_delta_or_prune(&path, &gen_dir, &sys)
+            .await
+            .unwrap();
+        assert_eq!(outcome, DeltaSaveOutcome::Wrote);
     }
 }
