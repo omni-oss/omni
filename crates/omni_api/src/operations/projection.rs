@@ -129,8 +129,22 @@ pub struct ProjectionPruneResponse {
 // ── The system surface a projection pass needs ──────────────────────────────
 
 /// Everything a projection sync/teardown pass requires from a system handle.
+///
+/// The sync `FsWrite`/`FsCreateDirAll`/`FsOpen`/`FsRename`/`FsRemoveFile`
+/// bounds back the guarded, atomic ledger publisher. `ContextSys` already
+/// supplies the `Clone + Send + Sync + 'static` bounds that the blocking
+/// publisher needs.
 pub trait ProjectionSys:
-    ContextSys + RemoteSourceSys + ApplierSys + FsReadAsync + FsCanonicalizeAsync
+    ContextSys
+    + RemoteSourceSys
+    + ApplierSys
+    + FsReadAsync
+    + FsCanonicalizeAsync
+    + system_traits::FsWrite
+    + system_traits::FsCreateDirAll
+    + system_traits::FsOpen
+    + system_traits::FsRename
+    + system_traits::FsRemoveFile
 {
 }
 impl<T> ProjectionSys for T where
@@ -139,6 +153,11 @@ impl<T> ProjectionSys for T where
         + ApplierSys
         + FsReadAsync
         + FsCanonicalizeAsync
+        + system_traits::FsWrite
+        + system_traits::FsCreateDirAll
+        + system_traits::FsOpen
+        + system_traits::FsRename
+        + system_traits::FsRemoveFile
 {
 }
 
@@ -164,6 +183,8 @@ pub async fn handle_projection_sync<TSys>(
 ) -> eyre::Result<ProjectionSyncResponse>
 where
     TSys: ProjectionSys,
+    <TSys as system_traits::BaseFsOpen>::File:
+        system_traits::FsFileLock + Send + 'static,
 {
     let sys = ctx.sys().clone();
     let workspace_root = ctx.root_dir().to_path_buf();
@@ -200,17 +221,6 @@ where
         sources.extend(expanded.effective_projection_sources());
     }
     let sources = &sources;
-
-    let ledger_path = ledger_path(ctx);
-    let (mut ledger, ledger_state) =
-        load_ledger(&sys, &ledger_path, notices).await;
-    if ledger_state == LedgerLoadState::Unreadable && !req.dry_run {
-        eyre::bail!(
-            "the projection ledger at {} could not be read; refusing to apply links that could not be recorded",
-            ledger_path.display()
-        );
-    }
-    let prior_ledger = ledger.clone();
 
     let mut response = ProjectionSyncResponse {
         dry_run: req.dry_run,
@@ -256,6 +266,26 @@ where
     {
         return Err(eyre::eyre!("no projection source matches '{arg}'"));
     }
+
+    // Expansion above may wait on source-store locks (materialization, pack
+    // expansion, leases). The ledger guard is taken only after that, so it is
+    // never held while waiting on a source-store or generator-session lock.
+    // From here through publication it serializes the whole read-modify-write.
+    let ledger_path = ledger_path(ctx);
+    let ledger_guard = if req.dry_run {
+        None
+    } else {
+        Some(omni_projections::begin_guard(&sys, &ledger_path).await?)
+    };
+    let (mut ledger, ledger_state) =
+        load_ledger(&sys, &ledger_path, notices).await;
+    if ledger_state == LedgerLoadState::Unreadable && !req.dry_run {
+        eyre::bail!(
+            "the projection ledger at {} could not be read; refusing to apply links that could not be recorded",
+            ledger_path.display()
+        );
+    }
+    let prior_ledger = ledger.clone();
 
     // A targeted run never garbage-collects, so a member dropped from a re-read
     // bundle manifest keeps its links. Warn (naming the member and its lingering
@@ -436,9 +466,8 @@ where
         response.warnings.extend(report.warnings);
     }
 
-    if ledger_state != LedgerLoadState::Unreadable {
-        omni_projections::save(&sys, &ledger_path, &ledger).await?;
-    }
+    let guard = ledger_guard.expect("a real sync holds the ledger guard");
+    omni_projections::save_locked(&sys, &ledger_path, &ledger, guard).await?;
 
     // Refresh the projection reference set on a full sync so `install`'s union
     // GC keeps every source this sync materialized. A targeted run sees only a
@@ -507,12 +536,22 @@ pub async fn handle_projection_unlink<TSys>(
     notices: &mut Vec<omni_messages::NoticeEvent>,
 ) -> eyre::Result<ProjectionUnlinkResponse>
 where
-    TSys: ContextSys + ApplierSys + FsReadAsync,
+    TSys: ContextSys
+        + ApplierSys
+        + FsReadAsync
+        + system_traits::FsWrite
+        + system_traits::FsCreateDirAll
+        + system_traits::FsOpen
+        + system_traits::FsRename
+        + system_traits::FsRemoveFile,
+    <TSys as system_traits::BaseFsOpen>::File:
+        system_traits::FsFileLock + Send + 'static,
 {
     let sys = ctx.sys().clone();
     let workspace_root = ctx.root_dir().to_path_buf();
 
     let ledger_path = ledger_path(ctx);
+    let guard = omni_projections::begin_guard(&sys, &ledger_path).await?;
     let (mut ledger, ledger_state) =
         load_ledger(&sys, &ledger_path, notices).await;
     if ledger_state != LedgerLoadState::Ready {
@@ -529,7 +568,7 @@ where
         req.resolved_backup_handling(),
     )
     .await?;
-    omni_projections::save(&sys, &ledger_path, &ledger).await?;
+    omni_projections::save_locked(&sys, &ledger_path, &ledger, guard).await?;
 
     Ok(ProjectionUnlinkResponse {
         removed: report
@@ -554,17 +593,25 @@ pub async fn handle_projection_prune<TSys>(
     notices: &mut Vec<omni_messages::NoticeEvent>,
 ) -> eyre::Result<ProjectionPruneResponse>
 where
-    TSys: ContextSys + ApplierSys,
+    TSys: ContextSys
+        + ApplierSys
+        + system_traits::FsWrite
+        + system_traits::FsCreateDirAll
+        + system_traits::FsOpen
+        + system_traits::FsRename
+        + system_traits::FsRemoveFile,
+    <TSys as system_traits::BaseFsOpen>::File:
+        system_traits::FsFileLock + Send + 'static,
 {
     let sys = ctx.sys().clone();
     let workspace_root = ctx.root_dir().to_path_buf();
 
     let ledger_path = ledger_path(ctx);
-    let (mut ledger, ledger_state) =
-        load_ledger(&sys, &ledger_path, notices).await;
 
     if req.dry_run {
-        // A prune preview classifies broken links without removing them.
+        // A prune preview classifies broken links without removing them and
+        // takes no ledger guard.
+        let (ledger, _) = load_ledger(&sys, &ledger_path, notices).await;
         let report =
             omni_projections::status(&sys, &workspace_root, &ledger).await?;
         let removed = report
@@ -581,6 +628,9 @@ where
         });
     }
 
+    let guard = omni_projections::begin_guard(&sys, &ledger_path).await?;
+    let (mut ledger, ledger_state) =
+        load_ledger(&sys, &ledger_path, notices).await;
     if ledger_state != LedgerLoadState::Ready {
         eyre::bail!(
             "the projection ledger at {} could not be read or parsed; refusing to prune links that cannot be identified",
@@ -590,7 +640,7 @@ where
 
     let report =
         omni_projections::prune(&sys, &workspace_root, &mut ledger).await?;
-    omni_projections::save(&sys, &ledger_path, &ledger).await?;
+    omni_projections::save_locked(&sys, &ledger_path, &ledger, guard).await?;
 
     Ok(ProjectionPruneResponse {
         dry_run: false,

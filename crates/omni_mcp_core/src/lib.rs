@@ -25,6 +25,8 @@ where
         + Send
         + Sync
         + 'static,
+    <TSys as system_traits::BaseFsOpen>::File:
+        system_traits::FsFileLock + Send + 'static,
     <TSys as system_traits::BaseFsMetadataAsync>::Metadata: Send,
 {
     let transport = rmcp::transport::stdio();

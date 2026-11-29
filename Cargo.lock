@@ -7970,6 +7970,8 @@ dependencies = [
 name = "omni_projections"
 version = "0.2.0"
 dependencies = [
+ "async-trait",
+ "blake3",
  "derive-new",
  "dir_walker",
  "eyre",
@@ -7978,16 +7980,19 @@ dependencies = [
  "omni_diagnostic",
  "omni_glob",
  "omni_hasher",
+ "omni_migration",
  "omni_notice",
  "omni_projection_configurations",
  "omni_test_capabilities",
  "omni_types",
+ "omni_utils",
  "path-clean",
  "pathdiff",
  "schemars",
  "serde",
  "serde_json",
  "strum 0.28.0",
+ "sys_traits",
  "system_traits",
  "tempfile",
  "thiserror 2.0.21",
