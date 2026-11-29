@@ -657,8 +657,9 @@ def check_dependency_kind_policy(fixture: dict) -> None:
         # relationship may also become a project edge.
         claim = resolution is not None
         # A retained local relationship that cannot be an edge surfaces a
-        # bounded notice; an external relationship is expected, not a notice.
-        notice = workspace_local and not edge
+        # bounded notice; an unresolved relationship always does. A confirmed
+        # external relationship is expected and gets no notice.
+        notice = resolution == "unresolved" or (workspace_local and not edge)
         got.append({"edge": edge, "claim": claim, "notice": notice})
     want = fixture["expected"]["cases"]
     if got != want:
