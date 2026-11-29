@@ -68,9 +68,7 @@ F05, F06, F08 and F10 are done** (the first consumer, contained script reads, is
 - F10 diagnostics ([#179](https://github.com/omni-oss/omni/pull/179)): `InputError` is an `omni_diagnostic` diagnostic under the prefix `input_view` (stable codes and hints), every failure names the workspace-relative path and the reason, and the post-merge maintainer decisions are recorded in the [plan](features/F10-implementation-plan.md#diagnostics-and-maintainer-decisions-after-merge).
 - [RFC 0032](../../0032-pre-v1-migration-infrastructure.md) pre-v1 migration infrastructure: plan ([#166](https://github.com/omni-oss/omni/pull/166), follow-ups [#168](https://github.com/omni-oss/omni/pull/168)), slice 1 contract-proof harness ([#170](https://github.com/omni-oss/omni/pull/170)), slices 2 and 3 ([#173](https://github.com/omni-oss/omni/pull/173)), and the [consumer wiring plan](../../0032-consumer-wiring-plan.md) ([#210](https://github.com/omni-oss/omni/pull/210)-[#215](https://github.com/omni-oss/omni/pull/215)). Six stores observe through zero-step catalogs; no migration runs and no persisted version changed.
 
-Open decisions that remain: F08 step 5 (age and size protection) awaits the maintainer; D3 is implemented by [F08.7](features/F08.7-reference-driven-retention.md); D1 is decided (no bump now, see below). The F10.2 decisions D2, D5, D8 and D9 are recorded, as are the decision 1 amendment, the all-OS D9 scope, `max_observations_per_path` and view-local `DenyReason` ([confirmed decisions](features/F10-implementation-plan.md#confirmed-maintainer-decisions)); no maintainer confirmation is pending. Plugins (P) are not
-started, except P01 (specification closure), which can start immediately; the rest wait on
-the F03, F05 and F06 wiring.
+Open decisions that remain: F08 step 5 (age and size protection) awaits the maintainer; D3 is implemented by [F08.7](features/F08.7-reference-driven-retention.md); D1 is decided (no bump now, see below). The F10.2 decisions D2, D5, D8 and D9 are recorded, as are the decision 1 amendment, the all-OS D9 scope, `max_observations_per_path` and view-local `DenyReason` ([confirmed decisions](features/F10-implementation-plan.md#confirmed-maintainer-decisions)); no maintainer confirmation is pending. Plugins (P): P01 (specification closure) and P02 (`omni_plugin_configurations` and the `plugins` workspace key) are done; P03 and the rest wait on the F03, F05 and F06 wiring.
 
 Known gaps carried forward from the merged refactors:
 
@@ -209,7 +207,8 @@ Derived from the merged PRs above; each item needs its own plan and, at High ris
 The plugin-specific packages (P01-P16: configuration, contract, host, inference cache,
 pass integration, native JavaScript/Rust adapters, Wasm runtime, feature flags,
 conformance, stabilization) live in [plugins/README.md](plugins/README.md), each gated on
-the groundwork packages above. P01 (specification closure) can start immediately.
+the groundwork packages above. P01 (specification closure) and P02 (configuration
+crate + `plugins` key) are done; P03 follows.
 
 ## Out of scope for part 1 (covered by part 2)
 

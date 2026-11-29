@@ -14,8 +14,11 @@ cache-eligibility fixes (B01, B04, F05) come before everything here.
 
 ### Phase A: contract, configuration and composition (no runtime)
 
-P01.5 is done: the [budget-accounting design](P01.5-budget-accounting.md) specifies
-counter ownership, lifetimes and worked checks. The rest of P01 remains pending.
+P01 and P02 are done. P01's [contract](../../contract/README.md) closes
+the specification gaps with executable fixtures and adapter specs, and P02 adds
+`omni_plugin_configurations` and the `plugins` workspace key. P03 and later
+packages remain pending. P01.5's [budget-accounting design](P01.5-budget-accounting.md)
+supplies the counter ownership, lifetimes and worked checks.
 
 | ID                                                 | Title                                                                       | Groundwork gate                        | Size |
 | -------------------------------------------------- | --------------------------------------------------------------------------- | -------------------------------------- | ---- |
@@ -55,11 +58,11 @@ counter ownership, lifetimes and worked checks. The rest of P01 remains pending.
 ## Waves
 
 ```text
-Wave P0 (start now, no code dependency)
+Wave P0 (done)
   P01 (spec closure; feeds everything)
 
 Wave P1 (after groundwork R01/R02 and P01 drafts)
-  P02 -> P03
+  P02 (done) -> P03
   P05 (needs R07, F01)
 
 Wave P2 (needs R04/R05/F03/F05/F07)
