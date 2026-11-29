@@ -204,10 +204,17 @@ impl PluginSourceConfiguration {
                 "local {}",
                 local.path.iter().next().map(String::as_str).unwrap_or("")
             ),
-            Self::External(SourceConfig::Git(git)) => match &git.extra.subdir {
-                Some(subdir) => format!("git {}#{subdir}", git.uri),
-                None => format!("git {}", git.uri),
-            },
+            Self::External(SourceConfig::Git(git)) => {
+                // Diagnostics must not echo credentials; the fetch URL keeps
+                // them, only the human-readable locator is sanitized.
+                let mut uri = git.uri.clone();
+                let _ = uri.set_username("");
+                let _ = uri.set_password(None);
+                match &git.extra.subdir {
+                    Some(subdir) => format!("git {uri}#{subdir}"),
+                    None => format!("git {uri}"),
+                }
+            }
             Self::External(SourceConfig::Registry(registry)) => {
                 format!("registry {}", registry.name)
             }

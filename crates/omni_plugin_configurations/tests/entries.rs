@@ -121,6 +121,35 @@ fn local_path_glob_metacharacters_are_rejected() {
 }
 
 #[test]
+fn git_locator_does_not_leak_credentials() {
+    let entry = parse(
+        r#"{"source":"git","uri":"https://user:secret@example.com/a.git","rev":"main"}"#,
+    );
+    let locator = entry.locator();
+    assert!(!locator.contains("user"), "{locator}");
+    assert!(!locator.contains("secret"), "{locator}");
+    assert!(locator.contains("example.com/a.git"), "{locator}");
+}
+
+#[test]
+fn duplicate_git_id_diagnostic_does_not_leak_credentials() {
+    let entries = vec![
+        parse(
+            r#"{"id":"dup","source":"git","uri":"https://user:secret@example.com/a.git","rev":"main"}"#,
+        ),
+        parse(
+            r#"{"id":"dup","source":"git","uri":"https://user:secret@example.com/a.git","rev":"dev"}"#,
+        ),
+    ];
+    let err = validate_plugin_entries(&entries)
+        .expect_err("duplicate explicit ids are rejected");
+    assert!(!err.contains("secret"), "{err}");
+    assert!(err.contains("example.com/a.git"), "{err}");
+    assert!(err.contains("plugins[0]"), "{err}");
+    assert!(err.contains("plugins[1]"), "{err}");
+}
+
+#[test]
 fn duplicate_git_uri_with_distinct_ids_is_allowed() {
     let entries = vec![
         parse(
