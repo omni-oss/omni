@@ -210,6 +210,9 @@ impl PluginSourceConfiguration {
                 let mut uri = git.uri.clone();
                 let _ = uri.set_username("");
                 let _ = uri.set_password(None);
+                // Query strings and fragments can also carry tokens.
+                uri.set_query(None);
+                uri.set_fragment(None);
                 match &git.extra.subdir {
                     Some(subdir) => format!("git {uri}#{subdir}"),
                     None => format!("git {uri}"),

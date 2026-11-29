@@ -123,11 +123,14 @@ fn local_path_glob_metacharacters_are_rejected() {
 #[test]
 fn git_locator_does_not_leak_credentials() {
     let entry = parse(
-        r#"{"source":"git","uri":"https://user:secret@example.com/a.git","rev":"main"}"#,
+        r#"{"source":"git","uri":"https://user:secret@example.com/a.git?access_token=hidden#frag","rev":"main"}"#,
     );
     let locator = entry.locator();
     assert!(!locator.contains("user"), "{locator}");
     assert!(!locator.contains("secret"), "{locator}");
+    assert!(!locator.contains("access_token"), "{locator}");
+    assert!(!locator.contains("hidden"), "{locator}");
+    assert!(!locator.contains("frag"), "{locator}");
     assert!(locator.contains("example.com/a.git"), "{locator}");
 }
 
