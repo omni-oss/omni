@@ -1,0 +1,82 @@
+{
+  "id": "H11",
+  "title": "Malformed query arguments are `invalid_query`",
+  "check": "query_classification",
+  "executable": true,
+  "rfc_excerpt": "H11 | Unknown selector, zero page limit, malformed scope or selector kind | `invalid_query`",
+  "rationale": "Unsupported types, selectors and malformed combinations are shape errors, distinct from an authorization denial.",
+  "input": {
+    "cases": [
+      {
+        "api": "claims.query",
+        "unknown_selector": true,
+        "page_limit": 10
+      },
+      {
+        "api": "claims.query",
+        "page_limit": 0
+      },
+      {
+        "api": "claims.query",
+        "page_limit": 101,
+        "max_page_size": 100
+      },
+      {
+        "api": "claims.query",
+        "malformed_scope": true,
+        "page_limit": 10
+      },
+      {
+        "api": "claims.query",
+        "unknown_selector_kind": true,
+        "page_limit": 10
+      },
+      {
+        "api": "claims.query",
+        "type_supported": false,
+        "page_limit": 10
+      },
+      {
+        "api": "claims.query",
+        "selector_conflict": true,
+        "page_limit": 10
+      },
+      {
+        "api": "claims.query",
+        "page_limit": 10
+      }
+    ]
+  },
+  "expected": {
+    "cases": [
+      {
+        "classification": "invalid_query"
+      },
+      {
+        "classification": "invalid_query"
+      },
+      {
+        "classification": "invalid_query"
+      },
+      {
+        "classification": "invalid_query"
+      },
+      {
+        "classification": "invalid_query"
+      },
+      {
+        "classification": "invalid_query"
+      },
+      {
+        "classification": "invalid_query"
+      },
+      {
+        "classification": "ok"
+      }
+    ],
+    "documented_consequences": [
+      "`resolution.project_root` with `resolution.kind: external|unresolved` is the selector conflict case",
+      "dotted selector names are a fixed vocabulary, not an arbitrary JSON-path language"
+    ]
+  }
+}

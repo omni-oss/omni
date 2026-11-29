@@ -1,0 +1,80 @@
+{
+  "id": "H20",
+  "title": "Denied, unreadable, non-regular and over-budget reads are host failures",
+  "check": "tracked_read",
+  "executable": true,
+  "rfc_excerpt": "H20 | Same address is denied, unreadable, a FIFO/device or over a byte/read budget | Typed host failure, never `missing` or manifest-only success",
+  "rationale": "Only authorized expected absence is `missing`; every other failure stays a typed host error a guest cannot downgrade.",
+  "input": {
+    "address": "@project/package.json",
+    "cases": [
+      {
+        "phase": "initial",
+        "authorized": false,
+        "exists": true,
+        "kind": "file"
+      },
+      {
+        "phase": "initial",
+        "authorized": true,
+        "exists": true,
+        "kind": "file",
+        "unreadable": true
+      },
+      {
+        "phase": "initial",
+        "authorized": true,
+        "exists": true,
+        "kind": "fifo"
+      },
+      {
+        "phase": "initial",
+        "authorized": true,
+        "exists": true,
+        "kind": "device"
+      },
+      {
+        "phase": "initial",
+        "authorized": true,
+        "exists": true,
+        "kind": "file",
+        "bytes": 4096,
+        "budget_remaining": 1024
+      },
+      {
+        "phase": "initial",
+        "authorized": true,
+        "exists": true,
+        "kind": "file",
+        "bytes": 1024,
+        "budget_remaining": 1024
+      }
+    ]
+  },
+  "expected": {
+    "cases": [
+      {
+        "classification": "read_denied"
+      },
+      {
+        "classification": "input_unavailable"
+      },
+      {
+        "classification": "input_unavailable"
+      },
+      {
+        "classification": "input_unavailable"
+      },
+      {
+        "classification": "limit_exceeded"
+      },
+      {
+        "classification": "found"
+      }
+    ],
+    "documented_consequences": [
+      "containment-safe access must not block indefinitely on a FIFO or device",
+      "the host charges attempted reads including misses and failures before deduplication"
+    ]
+  }
+}

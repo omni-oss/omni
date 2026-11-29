@@ -1,0 +1,77 @@
+{
+  "id": "H04",
+  "title": "Assigned-root result coverage",
+  "check": "root_coverage",
+  "executable": true,
+  "rfc_excerpt": "H04 | Assigned `[p, q]`, results contain `[p]`, `[p, p]` or `[p, q, other]` | `invalid_output`; no map overwrite or implicit default result",
+  "rationale": "A scheduled root-oriented invocation needs exactly one result per assigned root; lists are used precisely so duplicates cannot be dropped by keying.",
+  "input": {
+    "hook": "infer_roots",
+    "cases": [
+      {
+        "assigned_roots": [
+          "p",
+          "q"
+        ],
+        "results": [
+          "p"
+        ]
+      },
+      {
+        "assigned_roots": [
+          "p",
+          "q"
+        ],
+        "results": [
+          "p",
+          "p"
+        ]
+      },
+      {
+        "assigned_roots": [
+          "p",
+          "q"
+        ],
+        "results": [
+          "p",
+          "q",
+          "other"
+        ]
+      },
+      {
+        "assigned_roots": [
+          "p",
+          "q"
+        ],
+        "results": [
+          "q",
+          "p"
+        ]
+      }
+    ]
+  },
+  "expected": {
+    "cases": [
+      {
+        "classification": "invalid_output",
+        "reason": "missing"
+      },
+      {
+        "classification": "invalid_output",
+        "reason": "duplicate"
+      },
+      {
+        "classification": "invalid_output",
+        "reason": "unassigned"
+      },
+      {
+        "classification": "valid",
+        "reason": null
+      }
+    ],
+    "documented_consequences": [
+      "result order is not significant",
+      "an unassigned-root result is rejected, never ignored"
+    ]
+  }
+}

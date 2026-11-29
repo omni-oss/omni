@@ -1,0 +1,111 @@
+{
+  "id": "H05",
+  "title": "Normalized workspace identities versus non-normalized strings",
+  "check": "workspace_path",
+  "executable": true,
+  "rfc_excerpt": "H05 | Normalized `ProjectRootId` strings `p/q`, `.`; decoded `p\\\\q`, `p/../q`, `./p`, `/p`, `p//q`, `p/` | First two valid, remaining strings rejected, never silently repaired",
+  "rationale": "Wire, native and cache boundaries reject non-normalized concrete identities instead of repairing them.",
+  "input": {
+    "kind": "workspace_path",
+    "max_path_bytes": 4096,
+    "cases": [
+      {
+        "value": "p/q",
+        "accept": true,
+        "normalized": "p/q"
+      },
+      {
+        "value": ".",
+        "accept": true,
+        "normalized": "."
+      },
+      {
+        "value": "p\\q",
+        "accept": false,
+        "reason": "backslash"
+      },
+      {
+        "value": "p/../q",
+        "accept": false,
+        "reason": "parent_segment"
+      },
+      {
+        "value": "./p",
+        "accept": false,
+        "reason": "dot_segment"
+      },
+      {
+        "value": "/p",
+        "accept": false,
+        "reason": "leading_separator"
+      },
+      {
+        "value": "p//q",
+        "accept": false,
+        "reason": "empty_segment"
+      },
+      {
+        "value": "p/",
+        "accept": false,
+        "reason": "trailing_separator"
+      },
+      {
+        "value": "",
+        "accept": false,
+        "reason": "empty"
+      },
+      {
+        "value": "p/\u0000q",
+        "accept": false,
+        "reason": "nul"
+      }
+    ]
+  },
+  "expected": {
+    "cases": [
+      {
+        "accept": true,
+        "normalized": "p/q"
+      },
+      {
+        "accept": true,
+        "normalized": "."
+      },
+      {
+        "accept": false,
+        "reason": "backslash"
+      },
+      {
+        "accept": false,
+        "reason": "parent_segment"
+      },
+      {
+        "accept": false,
+        "reason": "dot_segment"
+      },
+      {
+        "accept": false,
+        "reason": "leading_separator"
+      },
+      {
+        "accept": false,
+        "reason": "empty_segment"
+      },
+      {
+        "accept": false,
+        "reason": "trailing_separator"
+      },
+      {
+        "accept": false,
+        "reason": "empty"
+      },
+      {
+        "accept": false,
+        "reason": "nul"
+      }
+    ],
+    "documented_consequences": [
+      "normalization is idempotent; a rejected value is never rewritten"
+    ]
+  }
+}

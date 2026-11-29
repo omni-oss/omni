@@ -1,0 +1,112 @@
+{
+  "id": "H23",
+  "title": "Dynamic keys versus unknown fixed fields and duplicate aliases",
+  "check": "closed_record",
+  "executable": true,
+  "rfc_excerpt": "H23 | Arbitrary valid argument/metadata key versus unknown fixed-record field or duplicate `if`/`enabled` aliases | Dynamic key valid under its type/bounds; unknown/duplicate field rejected before generic-map conversion",
+  "rationale": "Typed dictionaries accept their declared key domain, while closed records reject unknown fields and duplicate-field aliases before decoding can drop a sibling.",
+  "input": {
+    "record": "TaskContribution + project meta/args maps",
+    "allowed_fields": [
+      "exec",
+      "args",
+      "meta",
+      "enabled",
+      "if",
+      "env",
+      "output_logs"
+    ],
+    "dynamic_fields": [
+      "args",
+      "meta",
+      "env"
+    ],
+    "aliases": {
+      "if": "enabled"
+    },
+    "cases": [
+      {
+        "present": [
+          "args"
+        ],
+        "dynamic_keys": [
+          {
+            "field": "args",
+            "key": "any key: with spaces/and/slashes",
+            "value": 1
+          },
+          {
+            "field": "args",
+            "key": "if",
+            "value": true
+          }
+        ]
+      },
+      {
+        "present": [
+          "meta"
+        ],
+        "dynamic_keys": [
+          {
+            "field": "meta",
+            "key": "x-anything",
+            "value": {
+              "n": 1
+            }
+          }
+        ]
+      },
+      {
+        "present": [
+          "unexpected_fixed_field"
+        ]
+      },
+      {
+        "present": [
+          "enabled",
+          "if"
+        ]
+      },
+      {
+        "present": [
+          "env"
+        ],
+        "dynamic_keys": [
+          {
+            "field": "env",
+            "key": "NODE_ENV",
+            "value": "production"
+          }
+        ]
+      }
+    ]
+  },
+  "expected": {
+    "cases": [
+      {
+        "classification": "valid",
+        "reason": null
+      },
+      {
+        "classification": "valid",
+        "reason": null
+      },
+      {
+        "classification": "invalid_output",
+        "reason": "unknown_field"
+      },
+      {
+        "classification": "invalid_output",
+        "reason": "duplicate_alias"
+      },
+      {
+        "classification": "valid",
+        "reason": null
+      }
+    ],
+    "documented_consequences": [
+      "decoded maps reject duplicate keys and obey value bounds at the boundary",
+      "map values do not become executable or trusted because a schema permits the key"
+    ]
+  }
+}

@@ -1,0 +1,77 @@
+{
+  "id": "JS11",
+  "title": "Excluded-root impact chains and the conservative fallback",
+  "check": "documented_semantics",
+  "executable": false,
+  "rfc_excerpt": "§4.3: because inference runs only for selected candidates, an excluded root publishes no dependency claims of its own, so evidence from selected projects alone cannot connect `app` -> excluded `lib` -> selected `core` ... fall back conservatively to treating every selected project with a relationship to any excluded root as impacted by a change under **any excluded root or any selected project**.",
+  "rationale": "Dependent-expanding selection must stay complete; when transitive evidence from excluded roots is unavailable, the conservative fallback over-selects rather than under-selecting.",
+  "input": {
+    "cases": [
+      {
+        "case": "direct",
+        "selected": [
+          "packages/app"
+        ],
+        "excluded": [
+          "packages/lib"
+        ],
+        "changed": "packages/lib/src/x.ts",
+        "retained_relationship": {
+          "from": "packages/app",
+          "to": "packages/lib"
+        }
+      },
+      {
+        "case": "excluded middle, selected tail",
+        "selected": [
+          "packages/app",
+          "packages/core"
+        ],
+        "excluded": [
+          "packages/lib"
+        ],
+        "changed": "packages/core/src/x.ts",
+        "bounded_supporting_manifest_reads_available": false
+      },
+      {
+        "case": "both middle and tail excluded",
+        "selected": [
+          "packages/app"
+        ],
+        "excluded": [
+          "packages/lib",
+          "packages/core"
+        ],
+        "changed": "packages/core/src/x.ts",
+        "bounded_supporting_manifest_reads_available": false
+      },
+      {
+        "case": "no task edges, dependent-expanding task selection",
+        "selected": [
+          "packages/app",
+          "packages/lib"
+        ],
+        "excluded": [],
+        "changed": "packages/lib/src/x.ts",
+        "confirmed_local_dependency": {
+          "from": "packages/app",
+          "to": "packages/lib"
+        },
+        "inferred_tasks": [
+          "build",
+          "test"
+        ],
+        "declared_task_edges": []
+      }
+    ]
+  },
+  "expected": {
+    "classification": "app_selected_in_every_chain",
+    "documented_consequences": [
+      "no excluded root becomes a project or a task node",
+      "a change in `lib` selects `app`'s inferred `test` under affected-with-dependents, and execution order is unchanged because no task edge is added",
+      "if even the bounded fallback cannot be computed, dependent-expanding selection fails actionably",
+      "expansion iterates cycle-safely to a fixed point over retained relationships and project edges"
+    ]
+  }
+}

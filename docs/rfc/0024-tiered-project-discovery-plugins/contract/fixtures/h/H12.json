@@ -1,0 +1,125 @@
+{
+  "id": "H12",
+  "title": "Cursor reuse across bindings is `invalid_cursor`",
+  "check": "query_classification",
+  "executable": true,
+  "rfc_excerpt": "H12 | Query page token reused with another activation, snapshot, predicate or page limit | `invalid_cursor`; no partial result",
+  "rationale": "A cursor binds activation, stage, API/mapping, snapshot, grants, normalized query and page limit; any difference invalidates it.",
+  "input": {
+    "cases": [
+      {
+        "api": "claims.query",
+        "page_limit": 10,
+        "cursor": {
+          "activation": "a1",
+          "stage": "resolution",
+          "snapshot": "s1",
+          "predicate": "q1",
+          "limit": 10
+        },
+        "cursor_binding": {
+          "activation": "a2",
+          "stage": "resolution",
+          "snapshot": "s1",
+          "predicate": "q1",
+          "limit": 10
+        }
+      },
+      {
+        "api": "claims.query",
+        "page_limit": 10,
+        "cursor": {
+          "activation": "a1",
+          "stage": "resolution",
+          "snapshot": "s1",
+          "predicate": "q1",
+          "limit": 10
+        },
+        "cursor_binding": {
+          "activation": "a1",
+          "stage": "resolution",
+          "snapshot": "s2",
+          "predicate": "q1",
+          "limit": 10
+        }
+      },
+      {
+        "api": "claims.query",
+        "page_limit": 10,
+        "cursor": {
+          "activation": "a1",
+          "stage": "resolution",
+          "snapshot": "s1",
+          "predicate": "q1",
+          "limit": 10
+        },
+        "cursor_binding": {
+          "activation": "a1",
+          "stage": "resolution",
+          "snapshot": "s1",
+          "predicate": "q2",
+          "limit": 10
+        }
+      },
+      {
+        "api": "claims.query",
+        "page_limit": 10,
+        "cursor": {
+          "activation": "a1",
+          "stage": "resolution",
+          "snapshot": "s1",
+          "predicate": "q1",
+          "limit": 10
+        },
+        "cursor_binding": {
+          "activation": "a1",
+          "stage": "resolution",
+          "snapshot": "s1",
+          "predicate": "q1",
+          "limit": 25
+        }
+      },
+      {
+        "api": "claims.query",
+        "page_limit": 10,
+        "cursor": {
+          "activation": "a1",
+          "stage": "resolution",
+          "snapshot": "s1",
+          "predicate": "q1",
+          "limit": 10
+        },
+        "cursor_binding": {
+          "activation": "a1",
+          "stage": "resolution",
+          "snapshot": "s1",
+          "predicate": "q1",
+          "limit": 10
+        }
+      }
+    ]
+  },
+  "expected": {
+    "cases": [
+      {
+        "classification": "invalid_cursor"
+      },
+      {
+        "classification": "invalid_cursor"
+      },
+      {
+        "classification": "invalid_cursor"
+      },
+      {
+        "classification": "invalid_cursor"
+      },
+      {
+        "classification": "ok"
+      }
+    ],
+    "documented_consequences": [
+      "a new invocation receives fresh handles even for an equivalent semantic snapshot",
+      "persistent cache dependencies use the semantic view fingerprint, never token bytes"
+    ]
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "id": "JS06",
+  "title": "Script discovery: every valid declared script, lifecycle names included",
+  "check": "documented_semantics",
+  "executable": false,
+  "rfc_excerpt": "§4.3: infer all valid declared `package.json.scripts` entries by default, not only a shortlist of conventional names ... Lifecycle-named scripts such as `prebuild` remain selectable inferred tasks, but their presence adds no automatic omni task dependencies and discovering them never executes them.",
+  "rationale": "Discovery is manifest-driven and read-only: all valid script names become selectable tasks, invalid declarations are diagnosed, and no lifecycle script runs during discovery.",
+  "input": {
+    "scripts": {
+      "build": "vite build",
+      "generate-client": "node ./scripts/gen.js",
+      "check:translations": "node ./scripts/check.js",
+      "prebuild": "node ./scripts/pre.js",
+      "bad name with spaces": "echo nope"
+    },
+    "options": {
+      "narrow": [
+        "build"
+      ]
+    }
+  },
+  "expected": {
+    "classification": "all_valid_scripts_inferred",
+    "inferred_tasks": [
+      "build",
+      "generate-client",
+      "check:translations",
+      "prebuild"
+    ],
+    "diagnostics": [
+      "bad name with spaces"
+    ],
+    "documented_consequences": [
+      "inference-specific options may narrow selection without changing the default",
+      "raw local names are preserved and scoped/escaped by omni, never renamed",
+      "no lifecycle script becomes an automatic omni task dependency"
+    ]
+  }
+}

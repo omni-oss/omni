@@ -1,0 +1,106 @@
+{
+  "id": "CG02",
+  "title": "Cargo dependency-kind policy: normal/build edges, dev claims",
+  "check": "dependency_kind_policy",
+  "executable": true,
+  "rfc_excerpt": "§4.3: confirmed workspace-local normal and build dependencies may contribute omni project edges; development-only dependencies do not contribute automatic project edges ... Preserve them as bounded `package_dependency` claims (resolution `workspace`, concrete root, no project edge).",
+  "rationale": "The category decides: normal/build always contribute an edge, a dev-only relationship keeps a claim and a notice, and external targets contribute neither.",
+  "input": {
+    "package_system": "cargo",
+    "cases": [
+      {
+        "kinds": [
+          "normal"
+        ],
+        "resolution": "workspace",
+        "target_selected": true
+      },
+      {
+        "kinds": [
+          "build"
+        ],
+        "resolution": "workspace",
+        "target_selected": true
+      },
+      {
+        "kinds": [
+          "dev"
+        ],
+        "resolution": "workspace",
+        "target_selected": true
+      },
+      {
+        "kinds": [
+          "normal",
+          "dev"
+        ],
+        "resolution": "workspace",
+        "target_selected": true
+      },
+      {
+        "kinds": [
+          "normal"
+        ],
+        "resolution": "external",
+        "target_selected": true
+      },
+      {
+        "kinds": [
+          "dev"
+        ],
+        "resolution": "external",
+        "target_selected": true
+      },
+      {
+        "kinds": [
+          "normal"
+        ],
+        "resolution": "workspace",
+        "target_selected": false
+      }
+    ]
+  },
+  "expected": {
+    "cases": [
+      {
+        "edge": true,
+        "claim": true,
+        "notice": false
+      },
+      {
+        "edge": true,
+        "claim": true,
+        "notice": false
+      },
+      {
+        "edge": false,
+        "claim": true,
+        "notice": true
+      },
+      {
+        "edge": true,
+        "claim": true,
+        "notice": false
+      },
+      {
+        "edge": false,
+        "claim": false,
+        "notice": false
+      },
+      {
+        "edge": false,
+        "claim": false,
+        "notice": false
+      },
+      {
+        "edge": false,
+        "claim": true,
+        "notice": true
+      }
+    ],
+    "documented_consequences": [
+      "an independently justified normal/build edge survives an omitted dev relationship",
+      "a dev-only claim cannot become a scheduling or cycle-validation edge"
+    ]
+  }
+}

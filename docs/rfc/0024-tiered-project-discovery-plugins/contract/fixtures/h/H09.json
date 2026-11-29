@@ -1,0 +1,60 @@
+{
+  "id": "H09",
+  "title": "Self claim view during inference excludes current-batch output",
+  "check": "claim_view_isolation",
+  "executable": true,
+  "rfc_excerpt": "H09 | Inference consumer queries current sibling-batch claims through `self` | No current-stage data is exposed; reordering batches cannot change the view",
+  "rationale": "A self view during inference contains stage-start committed data only, so a sibling batch cannot create an order-sensitive producer loop.",
+  "input": {
+    "stage": "inference",
+    "cases": [
+      {
+        "view": {
+          "kind": "self"
+        },
+        "authorized": [
+          "batch_a_claim",
+          "batch_b_claim"
+        ],
+        "stage_start_committed": [],
+        "current_batch_publications": [
+          "batch_a_claim",
+          "batch_b_claim"
+        ]
+      },
+      {
+        "view": {
+          "kind": "self"
+        },
+        "authorized": [
+          "earlier_stage_claim",
+          "current_claim"
+        ],
+        "stage_start_committed": [
+          "earlier_stage_claim"
+        ],
+        "current_batch_publications": [
+          "current_claim"
+        ]
+      }
+    ]
+  },
+  "expected": {
+    "cases": [
+      {
+        "visible": [],
+        "current_batch_visible": []
+      },
+      {
+        "visible": [
+          "earlier_stage_claim"
+        ],
+        "current_batch_visible": []
+      }
+    ],
+    "documented_consequences": [
+      "resolution sees the complete validated inference snapshot instead",
+      "own private state remains the workspace seed plus assigned-root partitions"
+    ]
+  }
+}

@@ -1,0 +1,64 @@
+{
+  "id": "H10",
+  "title": "Undeclared type, unbound slot and out-of-view observation are denials",
+  "check": "query_classification",
+  "executable": true,
+  "rfc_excerpt": "H10 | Consumer type not declared, unbound slot or forbidden observation subject | `claim_access_denied`, never `items: []`",
+  "rationale": "Denial is an error; an empty successful page would let a caller mistake missing authority for an empty data set.",
+  "input": {
+    "cases": [
+      {
+        "api": "claims.query",
+        "type_supported": true,
+        "type_declared": false,
+        "scope": {
+          "kind": "slot",
+          "slot": "javascript"
+        },
+        "slot_bound": true,
+        "page_limit": 10
+      },
+      {
+        "api": "claims.query",
+        "type_supported": true,
+        "type_declared": true,
+        "scope": {
+          "kind": "slot",
+          "slot": "javascript"
+        },
+        "slot_bound": false,
+        "page_limit": 10
+      },
+      {
+        "api": "observe",
+        "subject_authorized": false,
+        "page_limit": 10
+      },
+      {
+        "api": "catalog.roots",
+        "authorized_views": 1,
+        "page_limit": 10
+      }
+    ]
+  },
+  "expected": {
+    "cases": [
+      {
+        "classification": "claim_access_denied"
+      },
+      {
+        "classification": "claim_access_denied"
+      },
+      {
+        "classification": "claim_access_denied"
+      },
+      {
+        "classification": "ok"
+      }
+    ],
+    "documented_consequences": [
+      "a denial fails the entire bulk call without partial results",
+      "the resolution root catalog carries no ecosystem claims and is visible to resolution participants"
+    ]
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "id": "JS02",
+  "title": "Workspace ownership evidence and nested-workspace boundaries",
+  "check": "documented_semantics",
+  "executable": false,
+  "rfc_excerpt": "§4.3: determine relevant manager declarations/lockfiles from verified ecosystem-workspace ownership, not directory ancestry alone. A genuine nested ecosystem workspace forms a separate manager-selection context rather than inheriting an outer context merely because it is nested.",
+  "rationale": "Ancestor ancestry is not ownership evidence; only declarations plus tracked membership observations decide which manifest/lockfile context applies.",
+  "input": {
+    "cases": [
+      {
+        "case": "standalone package under an unrelated ancestor lockfile",
+        "own_declarations": [],
+        "ancestor_declaration": "pnpm",
+        "expected_context": "own"
+      },
+      {
+        "case": "member of a confirmed workspace",
+        "membership_claim": {
+          "workspace_root": ".",
+          "member_root": "packages/web"
+        },
+        "workspace_declaration": "pnpm",
+        "expected_context": "owning_workspace"
+      },
+      {
+        "case": "nested workspace inside an outer workspace",
+        "nested_workspace_manifest": "packages/inner/package.json",
+        "outer_declaration": "yarn",
+        "inner_declaration": "bun",
+        "expected_context": "inner"
+      },
+      {
+        "case": "conflicting declarations inside one verified context",
+        "declarations": [
+          "pnpm@9",
+          "yarn@4"
+        ],
+        "explicit_option": null,
+        "expected_context": "error"
+      }
+    ]
+  },
+  "expected": {
+    "classification": "ownership_evidence_required",
+    "documented_consequences": [
+      "a nested workspace does not inherit an outer manager context",
+      "conflicting declarations report both locations instead of preferring child or parent",
+      "ownership never widens project selection or revives skipped inference"
+    ]
+  }
+}

@@ -1,0 +1,73 @@
+{
+  "id": "JS01",
+  "title": "Package-manager precedence for `@omni/javascript`",
+  "check": "manager_precedence",
+  "executable": true,
+  "rfc_excerpt": "§4.3: choose the package manager in this order: an explicit package-manager option; the applicable package/workspace manifest's `packageManager` declaration; a uniquely identified manager from the relevant lockfiles; npm when no declaration or identifying lockfile is present.",
+  "rationale": "Selection is read-only and deterministic: explicit option, then declaration, then one lockfile, then npm; conflicting lockfiles fail instead of picking a filename.",
+  "input": {
+    "cases": [
+      {
+        "explicit_option": "yarn",
+        "package_manager_field": "pnpm@9.1.0",
+        "lockfile_managers": [
+          "pnpm"
+        ]
+      },
+      {
+        "package_manager_field": "pnpm",
+        "lockfile_managers": [
+          "yarn"
+        ]
+      },
+      {
+        "lockfile_managers": [
+          "pnpm"
+        ]
+      },
+      {
+        "lockfile_managers": []
+      },
+      {
+        "lockfile_managers": [
+          "yarn",
+          "pnpm"
+        ]
+      },
+      {
+        "explicit_option": "npm",
+        "lockfile_managers": [
+          "yarn",
+          "pnpm"
+        ]
+      }
+    ]
+  },
+  "expected": {
+    "cases": [
+      {
+        "manager": "yarn"
+      },
+      {
+        "manager": "pnpm"
+      },
+      {
+        "manager": "pnpm"
+      },
+      {
+        "manager": "npm"
+      },
+      {
+        "manager": null,
+        "error": "ambiguous_manager"
+      },
+      {
+        "manager": "npm"
+      }
+    ],
+    "documented_consequences": [
+      "an explicit option or declaration resolves the ambiguity even when lockfiles disagree",
+      "detection uses only authorized tracked reads and never executes a manager or version probe"
+    ]
+  }
+}

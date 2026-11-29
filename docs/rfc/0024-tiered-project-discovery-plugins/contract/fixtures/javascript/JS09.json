@@ -1,0 +1,38 @@
+{
+  "id": "JS09",
+  "title": "Unsupported manifest/lockfile forms fail instead of degrading",
+  "check": "documented_semantics",
+  "executable": false,
+  "rfc_excerpt": "§4.3: unsupported required inputs, parse failures, denied reads and resource failures remain errors; never disguise them as an unresolved peer or empty successful resolution ... Precedence does not promise that all lockfile formats/versions are supported.",
+  "rationale": "Only declared formats/versions are parsed; anything else is a typed unsupported/malformed error, not a silent fallback or unresolved claim.",
+  "input": {
+    "cases": [
+      {
+        "input": "package-lock.json",
+        "lockfileVersion": 4,
+        "supported": false
+      },
+      {
+        "input": "package.json",
+        "malformed": true
+      },
+      {
+        "input": "pnpm-lock.yaml",
+        "denied": true
+      },
+      {
+        "input": "bun.lockb",
+        "supported": "legacy, candidate"
+      }
+    ]
+  },
+  "expected": {
+    "classification": "typed_error",
+    "documented_consequences": [
+      "unsupported selected declaration → `unsupported_input`",
+      "malformed manifest → `malformed_input`",
+      "denied read → host `read_denied`, never an unresolved claim",
+      "no manifest-only recovery from malformed or unreadable inputs"
+    ]
+  }
+}

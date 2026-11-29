@@ -1,0 +1,62 @@
+{
+  "id": "JS10",
+  "title": "Candidate manifest and lockfile format coverage",
+  "check": "documented_semantics",
+  "executable": false,
+  "rfc_excerpt": "§4.3: JavaScript inputs may include `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock` and legacy `bun.lockb` ... Declare only formats the adapter can parse safely and document actual format/version coverage. These examples are not a promise that every lockfile version is supported initially.",
+  "rationale": "The supported set is a conservative candidate, not a compatibility promise; each row is validated by the adapter's own parser tests before it ships.",
+  "input": {
+    "manifests": [
+      "package.json (npm-format; `workspaces` array and object forms, `packageManager`)"
+    ],
+    "lockfiles": [
+      {
+        "name": "package-lock.json",
+        "formats": [
+          "v1",
+          "v2",
+          "v3"
+        ],
+        "status": "candidate"
+      },
+      {
+        "name": "pnpm-lock.yaml",
+        "formats": [
+          "v5",
+          "v6",
+          "v9"
+        ],
+        "status": "candidate"
+      },
+      {
+        "name": "yarn.lock",
+        "formats": [
+          "classic v1",
+          "berry v2+"
+        ],
+        "status": "candidate"
+      },
+      {
+        "name": "bun.lock",
+        "formats": [
+          "text"
+        ],
+        "status": "candidate"
+      },
+      {
+        "name": "bun.lockb",
+        "formats": [
+          "binary legacy"
+        ],
+        "status": "candidate; may be declared unsupported"
+      }
+    ]
+  },
+  "expected": {
+    "classification": "candidate_coverage",
+    "documented_consequences": [
+      "lockfiles enrich resolution but never replace manifests as the source of names, scripts or tasks",
+      "the adapter must not invoke a manager to parse an unknown format"
+    ]
+  }
+}

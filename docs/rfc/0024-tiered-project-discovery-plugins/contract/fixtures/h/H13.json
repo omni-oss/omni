@@ -1,0 +1,91 @@
+{
+  "id": "H13",
+  "title": "Duplicate slots and equal claims across publishing roots",
+  "check": "claim_ownership",
+  "executable": true,
+  "rfc_excerpt": "H13 | Two bound slots select one producer; two publishing roots emit equal claims | `all` returns one row per actual owner/payload, with deterministic slot rendering; no per-slot duplication",
+  "rationale": "Ownership is `(producer activation, assigned publishing root)`; multiple slots bound to one producer render once, using the smallest authorized slot name.",
+  "input": {
+    "claim_type": "package_identity",
+    "querying_activation": "consumer",
+    "bindings": {
+      "javascript": "producer",
+      "frontend": "producer"
+    },
+    "scope": {
+      "kind": "all"
+    },
+    "order_by": [
+      "package_system",
+      "project_root",
+      "name",
+      "version"
+    ],
+    "resolution_confirmed": false,
+    "claims": [
+      {
+        "publisher_activation": "producer",
+        "publisher_root": "packages/shared",
+        "payload": {
+          "type": "package_identity",
+          "package_system": "npm",
+          "name": "@company/shared",
+          "project_root": "packages/shared",
+          "version": "1.2.0"
+        }
+      },
+      {
+        "publisher_activation": "producer",
+        "publisher_root": "packages/shared",
+        "payload": {
+          "type": "package_identity",
+          "package_system": "npm",
+          "name": "@company/shared",
+          "project_root": "packages/shared",
+          "version": "1.2.0"
+        }
+      },
+      {
+        "publisher_activation": "producer",
+        "publisher_root": "packages/lib",
+        "payload": {
+          "type": "package_identity",
+          "package_system": "npm",
+          "name": "@company/shared",
+          "project_root": "packages/lib",
+          "version": "1.2.0"
+        }
+      }
+    ]
+  },
+  "expected": {
+    "rows": [
+      {
+        "view": "frontend",
+        "root": "packages/lib",
+        "payload": {
+          "type": "package_identity",
+          "package_system": "npm",
+          "name": "@company/shared",
+          "project_root": "packages/lib",
+          "version": "1.2.0"
+        }
+      },
+      {
+        "view": "frontend",
+        "root": "packages/shared",
+        "payload": {
+          "type": "package_identity",
+          "package_system": "npm",
+          "name": "@company/shared",
+          "project_root": "packages/shared",
+          "version": "1.2.0"
+        }
+      }
+    ],
+    "documented_consequences": [
+      "an explicitly slot-scoped query renders that slot instead",
+      "distinct publishing roots stay distinguishable even for equal payloads"
+    ]
+  }
+}

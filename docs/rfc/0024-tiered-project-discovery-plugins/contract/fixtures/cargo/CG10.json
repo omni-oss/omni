@@ -1,0 +1,34 @@
+{
+  "id": "CG10",
+  "title": "Unsupported Cargo forms fail without probing the toolchain",
+  "check": "documented_semantics",
+  "executable": false,
+  "rfc_excerpt": "§4.3: do not probe Cargo/rustup or installed components during discovery, auto-install rustfmt/Clippy, or vary inferred task availability based on ambient installations ... do not promise to support every Rust build system or every Cargo feature in the first release.",
+  "rationale": "Unsupported manifests or features are typed errors; discovery never shells out to learn capability.",
+  "input": {
+    "cases": [
+      {
+        "input": "Cargo.toml",
+        "unsupported": "unresolved workspace inheritance form"
+      },
+      {
+        "input": "Cargo.lock",
+        "version": 99,
+        "supported": false
+      },
+      {
+        "input": "rust-toolchain.toml",
+        "component": "clippy",
+        "installed": false
+      }
+    ]
+  },
+  "expected": {
+    "classification": "typed_error",
+    "documented_consequences": [
+      "unsupported input → `unsupported_input`, malformed input → `malformed_input`",
+      "ambient installations never change the inferred task set",
+      "an absent rustfmt/clippy fails only a user-authored task at execution"
+    ]
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "id": "CG06",
+  "title": "Surviving included cycles are errors, not pruned edges",
+  "check": "documented_semantics",
+  "executable": false,
+  "rfc_excerpt": "§4.3: surviving cycles among included relationships remain errors unless resolved through ordinary explicit composition; never pick an arbitrary edge to discard.",
+  "rationale": "Cargo dev-dependency cycles can be valid while omni project cycles are not; the adapter documents the policy instead of dropping edges opportunistically.",
+  "input": {
+    "included_edges": [
+      [
+        "crates/a",
+        "crates/b"
+      ],
+      [
+        "crates/b",
+        "crates/a"
+      ]
+    ],
+    "dev_only_relationships": [
+      [
+        "crates/a",
+        "crates/b"
+      ]
+    ]
+  },
+  "expected": {
+    "classification": "cycle_error",
+    "documented_consequences": [
+      "explicit composition or workspace-selected applied files may adjust the edge",
+      "no arbitrary edge is discarded merely to make the graph acyclic"
+    ]
+  }
+}

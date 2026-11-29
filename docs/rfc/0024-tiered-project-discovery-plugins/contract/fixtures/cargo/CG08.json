@@ -1,0 +1,33 @@
+{
+  "id": "CG08",
+  "title": "Workspace-inherited dependency declaration base",
+  "check": "documented_semantics",
+  "executable": false,
+  "rfc_excerpt": "§6.4: for `kind: path`, `base` is the workspace-relative directory of the manifest that declared the path, not necessarily the package's `source_root` ... workspace-inherited Cargo metadata can have a different declaration base.",
+  "rationale": "`workspace = true` inheritance means the path was declared by the workspace manifest, so the claim carries the workspace directory as `base`.",
+  "input": {
+    "member_manifest": "crates/api/Cargo.toml",
+    "workspace_manifest": "Cargo.toml",
+    "member_declaration": "core = { workspace = true }",
+    "workspace_declaration": "core = { path = \"crates/core\" }"
+  },
+  "expected": {
+    "classification": "declaration_base_is_workspace",
+    "claim": {
+      "type": "package_dependency",
+      "source_root": "crates/api",
+      "dependency_name": "core",
+      "requested": {
+        "source": {
+          "kind": "path",
+          "base": ".",
+          "path": "crates/core"
+        }
+      }
+    },
+    "documented_consequences": [
+      "`base` is not copied into `resolution.project_root`",
+      "resolution needs separate authorized evidence"
+    ]
+  }
+}

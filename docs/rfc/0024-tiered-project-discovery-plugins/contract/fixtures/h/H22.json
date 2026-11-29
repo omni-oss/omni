@@ -1,0 +1,57 @@
+{
+  "id": "H22",
+  "title": "Only trusted host overflow classification may split",
+  "check": "split_classification",
+  "executable": true,
+  "rfc_excerpt": "H22 | Host reports aggregate transport overflow versus guest reports `limit_exceeded` in a message | Only trusted host classification can permit bounded size splitting; neither attempt publishes partial data",
+  "rationale": "Guest-provided messages and kinds cannot request a retry, widen budgets or forge host provenance.",
+  "input": {
+    "cases": [
+      {
+        "report": {
+          "source": "host",
+          "kind": "aggregate_transport_overflow"
+        }
+      },
+      {
+        "report": {
+          "source": "guest",
+          "kind": "limit_exceeded",
+          "message": "response exceeded the size limit"
+        }
+      },
+      {
+        "report": {
+          "source": "guest",
+          "kind": "internal",
+          "message": "transport limit"
+        }
+      },
+      {
+        "report": {
+          "source": "host",
+          "kind": "limit_exceeded",
+          "limit": "max_output_bytes"
+        }
+      }
+    ]
+  },
+  "expected": {
+    "split_permitted": [
+      true,
+      false,
+      false,
+      false
+    ],
+    "publishes_partial": [
+      false,
+      false,
+      false,
+      false
+    ],
+    "documented_consequences": [
+      "a logical root-limit violation or an oversized singleton fails without splitting",
+      "split children reuse the same frozen stage and input view and charge one attempt each"
+    ]
+  }
+}

@@ -1,0 +1,124 @@
+{
+  "id": "CG04",
+  "title": "Inferred Cargo task argv targets the package explicitly",
+  "check": "literal_argv",
+  "executable": true,
+  "rfc_excerpt": "§4.3: target each inferred Cargo task explicitly at its accepted package, using both the package manifest and declared Cargo package name, with the real project root as the working directory ... structured argv equivalent to `cargo build --manifest-path Cargo.toml --package core`.",
+  "rationale": "The ecosystem name and manifest path are literal operands, so an explicit omni rename cannot redirect package selection and no shell flag is synthesized.",
+  "input": {
+    "cases": [
+      {
+        "task": "build",
+        "package": "core",
+        "manifest": "Cargo.toml",
+        "argv": [
+          {
+            "literal": "cargo"
+          },
+          {
+            "literal": "build"
+          },
+          {
+            "literal": "--manifest-path"
+          },
+          {
+            "literal": "Cargo.toml"
+          },
+          {
+            "literal": "--package"
+          },
+          {
+            "literal": "core"
+          }
+        ]
+      },
+      {
+        "task": "check",
+        "package": "core",
+        "manifest": "Cargo.toml",
+        "argv": [
+          {
+            "literal": "cargo"
+          },
+          {
+            "literal": "check"
+          },
+          {
+            "literal": "--manifest-path"
+          },
+          {
+            "literal": "Cargo.toml"
+          },
+          {
+            "literal": "--package"
+          },
+          {
+            "literal": "core"
+          }
+        ]
+      },
+      {
+        "task": "test",
+        "package": "core",
+        "manifest": "Cargo.toml",
+        "argv": [
+          {
+            "literal": "cargo"
+          },
+          {
+            "literal": "test"
+          },
+          {
+            "literal": "--manifest-path"
+          },
+          {
+            "literal": "Cargo.toml"
+          },
+          {
+            "literal": "--package"
+          },
+          {
+            "literal": "core"
+          }
+        ]
+      },
+      {
+        "task": "build",
+        "package": "core",
+        "manifest": "Cargo.toml",
+        "argv": [
+          {
+            "literal": "cargo"
+          },
+          {
+            "literal": "build"
+          },
+          {
+            "literal": "--workspace"
+          }
+        ]
+      }
+    ]
+  },
+  "expected": {
+    "cases": [
+      {
+        "classification": "valid"
+      },
+      {
+        "classification": "valid"
+      },
+      {
+        "classification": "valid"
+      },
+      {
+        "classification": "valid"
+      }
+    ],
+    "documented_consequences": [
+      "`--workspace`, `--all`, `--all-features` and `--all-targets` are never added to inferred defaults",
+      "selecting several omni projects does not repeat one inferred workspace-wide command",
+      "the Cargo name is ecosystem data, not the final omni project or task name"
+    ]
+  }
+}

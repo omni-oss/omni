@@ -1,0 +1,88 @@
+{
+  "id": "H24",
+  "title": "Page-byte packing progresses; an oversized single item errors",
+  "check": "paging",
+  "executable": true,
+  "rfc_excerpt": "H24 | Page-byte cap packs fewer than requested items, then one item exceeds the cap by itself | First page returns a progressing cursor; oversized single item errors, never an endless empty page",
+  "rationale": "Whole items are packed under the byte cap; a non-final page must make progress and set `next`, while an unfittable item is a typed size-limit error.",
+  "input": {
+    "cases": [
+      {
+        "page_byte_cap": 100,
+        "limit": 10,
+        "items": [
+          {
+            "size": 60
+          },
+          {
+            "size": 60
+          },
+          {
+            "size": 30
+          }
+        ]
+      },
+      {
+        "page_byte_cap": 100,
+        "limit": 10,
+        "items": [
+          {
+            "size": 60
+          },
+          {
+            "size": 40
+          }
+        ]
+      },
+      {
+        "page_byte_cap": 40,
+        "limit": 10,
+        "items": [
+          {
+            "size": 50
+          }
+        ]
+      },
+      {
+        "page_byte_cap": 100,
+        "limit": 1,
+        "items": [
+          {
+            "size": 10
+          },
+          {
+            "size": 10
+          }
+        ]
+      }
+    ]
+  },
+  "expected": {
+    "cases": [
+      {
+        "count": 1,
+        "next": true,
+        "error": null
+      },
+      {
+        "count": 2,
+        "next": false,
+        "error": null
+      },
+      {
+        "count": 0,
+        "next": false,
+        "error": "limit_exceeded"
+      },
+      {
+        "count": 1,
+        "next": true,
+        "error": null
+      }
+    ],
+    "documented_consequences": [
+      "`next` is returned iff further authorized results remain",
+      "exhausting aggregate query-work/returned-byte budgets is an error, not successful truncation"
+    ]
+  }
+}
