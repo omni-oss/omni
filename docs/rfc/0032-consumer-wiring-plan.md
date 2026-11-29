@@ -207,6 +207,8 @@ The example is the acceptance test for the bridge and the adapter shape.
 
 **Undo:** revert the save path and remove the adapter. A ledger written by the new path is still the same JSON version.
 
+**Outcome (in review).** `save` now stages a same-directory temp file, flushes and syncs it, and renames it over the ledger, so a failed save leaves the previous document byte-for-byte; the sidecar is written only after the document. Mutations take `<ledger>.lock` exclusively for the whole read-modify-write: sync acquires it after source materialization and holds it through load, apply and publication; unlink and prune acquire it before load; a migration session takes the same file. The "do not hold it while waiting on a source-store or generator-session lock" order is documented beside the code. `crates/omni_projections/src/migration.rs` observes the `projection-ledger` chain (`CatalogId(0x0032_0005)`), treats a missing sidecar as the legacy chain, and exposes a zero-step catalog whose guarded session returns `NotCommitted(MissingStep)`. A normal save records `<ledger>.chain`; observation and dry runs write nothing. Ordinary loaders and destructive teardown gate on the same version and chain checks, so a `2.0.0` ledger is still refused and a foreign marker blocks overwrite or teardown. Tests cover the current version, missing/malformed/newer ledgers, chain mismatch, revision change, a fault-injected failed save, no-write observation, session/save guard contention, and API-level sync/unlink refusal.
+
 ### Step 5: generator session
 
 **Files:** `crates/omni_generator/src/gen_session.rs`, `crates/omni_api/src/operations/generator.rs`.

@@ -918,6 +918,88 @@ async fn projection_sync_is_idempotent() {
     );
 }
 
+/// The ledger lives under the omni dir, next to the other projection state.
+fn projection_ledger_path(dir: &Path) -> PathBuf {
+    dir.join(".omni/sources/projection/links.json")
+}
+
+fn write_ledger(dir: &Path, body: &str) -> PathBuf {
+    let path = projection_ledger_path(dir);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, body).unwrap();
+    path
+}
+
+#[tokio::test]
+async fn projection_sync_refuses_a_foreign_chain_marker() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    write_projection_workspace(tmp.path());
+    let api = make_api(tmp.path());
+    let body = r#"{"version":"1.0.0","links":[]}"#;
+    let path = write_ledger(tmp.path(), body);
+    std::fs::write(path.with_file_name("links.json.chain"), b"source-pins\n")
+        .unwrap();
+
+    let error = api
+        .projection_sync(omni_api::ProjectionSyncRequest::default())
+        .await
+        .expect_err("a foreign chain marker must be refused");
+    assert!(
+        error.to_string().contains("could not be read"),
+        "unexpected error: {error}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+}
+
+#[tokio::test]
+async fn projection_sync_writes_the_ledger_chain_sidecar() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    write_projection_workspace(tmp.path());
+    let api = make_api(tmp.path());
+
+    api.projection_sync(omni_api::ProjectionSyncRequest::default())
+        .await
+        .expect("sync");
+
+    let chain =
+        projection_ledger_path(tmp.path()).with_file_name("links.json.chain");
+    assert_eq!(
+        std::fs::read(&chain).unwrap(),
+        b"projection-ledger\n",
+        "a normal save records the ledger chain"
+    );
+}
+
+#[tokio::test]
+async fn projection_unlink_refuses_a_ledger_that_is_not_ready() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    write_projection_workspace(tmp.path());
+    let api = make_api(tmp.path());
+    api.projection_sync(omni_api::ProjectionSyncRequest::default())
+        .await
+        .expect("sync");
+    assert!(tmp.path().join(".agents/skills/rust.md").exists());
+
+    let body = r#"{"version":"2.0.0","links":[]}"#;
+    let path = write_ledger(tmp.path(), body);
+    let error = api
+        .projection_unlink(omni_api::ProjectionUnlinkRequest {
+            id: "local-skills".to_string(),
+            backup_handling: None,
+        })
+        .await
+        .expect_err("teardown must refuse a non-ready ledger");
+    assert!(
+        error.to_string().contains("could not be read or parsed"),
+        "unexpected error: {error}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+    assert!(
+        tmp.path().join(".agents/skills/rust.md").exists(),
+        "no link may be torn down without an interpretable ledger"
+    );
+}
+
 #[tokio::test]
 async fn projection_status_reports_ok_after_sync() {
     let tmp = tempfile::TempDir::new().unwrap();

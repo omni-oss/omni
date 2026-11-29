@@ -1,9 +1,12 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use omni_utils::lock::LockGuard;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use system_traits::{FsCreateDirAllAsync, FsReadAsync, FsWriteAsync};
+use system_traits::{
+    FsCreateDirAllAsync, FsOpen, FsReadAsync, FsRemoveFile, FsRename,
+};
 
 use crate::apply::{ApplierSys, ResolvedKind};
 use crate::error::Result;
@@ -12,6 +15,24 @@ use crate::error::Result;
 ///
 /// Versioned like the lockfile: the `version` tag selects the payload, so the
 /// schema can evolve without breaking older on-disk files.
+///
+/// # Chain, sidecar and guard
+///
+/// The ledger belongs to the `projection-ledger` migration chain (see
+/// [`crate::migration`]). A normal save publishes the document and then an
+/// additive `<ledger>.chain` sidecar beside it. Ledgers written before the
+/// sidecar existed stay readable as the legacy chain.
+///
+/// Every mutation takes `<ledger>.lock` exclusively for the whole
+/// read-modify-write: [`begin_guard`] before loading, then [`save_locked`]
+/// through publication. Observation and status reads take no guard and write
+/// nothing. A migration session takes the same guard and holds it while it
+/// applies steps.
+///
+/// Lock order: the projection layer works on workspace files. It must acquire
+/// this ledger guard only after any source-store or generator-session lock has
+/// been released, and must never wait on one of those locks while holding this
+/// guard. See the module docs on [`crate::migration`].
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(tag = "version", rename_all = "kebab-case")]
 pub enum Ledger {
@@ -121,6 +142,21 @@ pub async fn load_guarded<S: FsReadAsync + Sync>(
         path: ledger_path.display().to_string(),
         reason,
     };
+    // The chain sidecar is part of the observable identity. A ledger whose
+    // marker names another chain (or cannot be read as a chain name) must not
+    // be overwritten or torn down; treat it like an unreadable ledger so every
+    // caller gates on the same state.
+    if let Err(error) =
+        crate::migration::check_chain_async(sys, ledger_path).await
+    {
+        return (
+            Ledger::default(),
+            Some(unreadable(format!(
+                "ledger chain sidecar was rejected: {error}"
+            ))),
+            true,
+        );
+    }
     match sys.fs_read_async(ledger_path).await {
         Ok(bytes) => match serde_json::from_slice(&bytes) {
             Ok(l) => (l, None, false),
@@ -151,16 +187,90 @@ fn unsupported_version(bytes: &[u8]) -> Option<String> {
     (version != "1.0.0").then(|| version.to_string())
 }
 
-/// Persist the ledger to `ledger_path`, creating its parent directory if needed.
+/// The guard file that serializes ledger mutations: `<ledger>.lock`.
+pub fn guard_path_for(ledger_path: &Path) -> PathBuf {
+    crate::migration::sidecar_path(ledger_path, ".lock")
+}
+
+/// Take the ledger guard exclusively and wait for any peer to release it.
+///
+/// Call this before loading a ledger that will be mutated, and hand the guard
+/// to [`save_locked`] so it is held through publication. [`save`] does this
+/// itself when the caller has no read-modify-write to protect.
+pub async fn begin_guard(ledger_path: &Path) -> Result<LockGuard> {
+    Ok(LockGuard::acquire_exclusive(guard_path_for(ledger_path)).await?)
+}
+
+/// Persist the ledger atomically under a freshly acquired guard.
+///
+/// The document is staged in the same directory, flushed, synced and renamed
+/// over the destination; a failure leaves the previous ledger byte-for-byte.
+/// The additive chain sidecar is written after the document. This does not
+/// sync the parent directory, so publication is atomic but not durable across
+/// a power loss.
 pub async fn save<S>(sys: &S, ledger_path: &Path, ledger: &Ledger) -> Result<()>
 where
-    S: FsWriteAsync + FsCreateDirAllAsync + Sync,
+    S: FsCreateDirAllAsync
+        + FsOpen
+        + FsRename
+        + FsRemoveFile
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+{
+    let guard = begin_guard(ledger_path).await?;
+    save_locked(sys, ledger_path, ledger, guard).await
+}
+
+/// Persist the ledger while retaining the caller's guard through publication.
+///
+/// The guard is moved into the blocking publisher, so a dropped future still
+/// finishes the write before releasing it. Callers must have acquired
+/// [`begin_guard`] before they read the ledger they pass here.
+pub async fn save_locked<S>(
+    sys: &S,
+    ledger_path: &Path,
+    ledger: &Ledger,
+    guard: LockGuard,
+) -> Result<()>
+where
+    S: FsCreateDirAllAsync
+        + FsOpen
+        + FsRename
+        + FsRemoveFile
+        + Clone
+        + Send
+        + Sync
+        + 'static,
 {
     if let Some(parent) = ledger_path.parent() {
         sys.fs_create_dir_all_async(parent).await?;
     }
     let bytes = serde_json::to_vec_pretty(ledger)?;
-    sys.fs_write_async(ledger_path, &bytes).await?;
+    let sys = sys.clone();
+    let path = ledger_path.to_path_buf();
+    let chain_path = crate::migration::chain_path_for(ledger_path);
+    tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        let _guard = guard;
+        omni_utils::atomic_file::write(&sys, &path, &bytes)?;
+        // The sidecar is additive. If it fails, the ledger still reads as the
+        // legacy chain and the next save retries the marker.
+        if let Err(error) = omni_utils::atomic_file::write(
+            &sys,
+            &chain_path,
+            crate::migration::chain_bytes(),
+        ) {
+            tracing::warn!(
+                %error,
+                path = %chain_path.display(),
+                "could not write the projection-ledger chain sidecar"
+            );
+        }
+        Ok(())
+    })
+    .await
+    .map_err(std::io::Error::other)??;
     Ok(())
 }
 
@@ -604,8 +714,130 @@ fn hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::*;
-    use system_traits::impls::RealSys;
+    use system_traits::{
+        BaseFsCreateDirAsync, BaseFsOpen, BaseFsRemoveFile, BaseFsRename,
+        CreateDirOptions, OpenOptions, impls::RealSys,
+    };
+
+    /// A real filesystem whose rename can be made to fail, so a save can be
+    /// interrupted between staging and publication.
+    #[derive(Clone)]
+    struct FlakySys {
+        inner: RealSys,
+        fail_rename: Arc<AtomicBool>,
+    }
+
+    impl FlakySys {
+        fn new() -> Self {
+            Self {
+                inner: RealSys,
+                fail_rename: Arc::new(AtomicBool::new(false)),
+            }
+        }
+
+        fn fail_renames(&self, fail: bool) {
+            self.fail_rename.store(fail, Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl BaseFsCreateDirAsync for FlakySys {
+        async fn base_fs_create_dir_async(
+            &self,
+            path: &Path,
+            options: &CreateDirOptions,
+        ) -> std::io::Result<()> {
+            self.inner.base_fs_create_dir_async(path, options).await
+        }
+    }
+
+    impl BaseFsOpen for FlakySys {
+        type File = <RealSys as BaseFsOpen>::File;
+
+        fn base_fs_open(
+            &self,
+            path: &Path,
+            options: &OpenOptions,
+        ) -> std::io::Result<Self::File> {
+            self.inner.base_fs_open(path, options)
+        }
+    }
+
+    impl BaseFsRename for FlakySys {
+        fn base_fs_rename(
+            &self,
+            from: &Path,
+            to: &Path,
+        ) -> std::io::Result<()> {
+            if self.fail_rename.load(Ordering::SeqCst) {
+                return Err(std::io::Error::other("injected rename failure"));
+            }
+            self.inner.base_fs_rename(from, to)
+        }
+    }
+
+    impl BaseFsRemoveFile for FlakySys {
+        fn base_fs_remove_file(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.base_fs_remove_file(path)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_save_leaves_the_previous_ledger_byte_for_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("links.json");
+        let sys = FlakySys::new();
+        let ledger = Ledger::from_links(vec![LedgerLink {
+            source_id: "s".to_string(),
+            dest: "d".to_string(),
+            target: "t".to_string(),
+            kind: ResolvedKind::Symlink,
+            source_pin: "p".to_string(),
+            backup: None,
+        }]);
+        save(&sys, &path, &ledger).await.unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(
+            String::from_utf8_lossy(&before).contains("\"version\": \"1.0.0\""),
+            "the save keeps the current JSON version"
+        );
+
+        sys.fail_renames(true);
+        let mut changed = ledger.clone();
+        changed.links_mut().clear();
+        let error = save(&sys, &path, &changed).await.unwrap_err();
+        assert!(
+            error.to_string().contains("rename"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            before,
+            "a failed save must not replace or truncate the ledger"
+        );
+        assert!(
+            std::fs::read_dir(dir.path())
+                .unwrap()
+                .filter_map(Result::ok)
+                .all(|entry| {
+                    !entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(".omni-atomic-")
+                }),
+            "the staging file is cleaned up"
+        );
+
+        sys.fail_renames(false);
+        save(&sys, &path, &changed).await.unwrap();
+        let after: Ledger =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(after, changed);
+    }
 
     #[tokio::test]
     async fn a_missing_ledger_is_absent_but_a_read_error_blocks_saving() {
@@ -647,6 +879,33 @@ mod tests {
             let (_, bad, blocked) = load_guarded(&RealSys, &path).await;
             assert!(bad.is_some() && !blocked, "{doc}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_foreign_chain_sidecar_blocks_loading_and_saving() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("links.json");
+        std::fs::write(&path, r#"{"version":"1.0.0","links":[]}"#).unwrap();
+        std::fs::write(
+            crate::migration::chain_path_for(&path),
+            b"source-pins\n",
+        )
+        .unwrap();
+
+        let (ledger, bad, blocked) = load_guarded(&RealSys, &path).await;
+        assert!(ledger.links().is_empty());
+        assert!(blocked, "a foreign chain marker must block mutation");
+        let bad = bad.expect("reported");
+        assert!(bad.reason.contains("different chain"), "{}", bad.reason);
+
+        // The legacy chain marker is accepted.
+        std::fs::write(
+            crate::migration::chain_path_for(&path),
+            crate::migration::chain_bytes(),
+        )
+        .unwrap();
+        let (_, bad, blocked) = load_guarded(&RealSys, &path).await;
+        assert!(bad.is_none() && !blocked);
     }
 
     #[test]
