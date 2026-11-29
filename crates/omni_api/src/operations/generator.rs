@@ -364,14 +364,23 @@ where
             .retain_delta_against(&baseline, &pinned_inputs, &pinned_targets)
             .await;
 
-        if result
+        let differs = result
             .session
             .delta_differs_from_disk(session_file.as_path(), &sys)
-            .await?
-            && (should_save_session(req.save_session, &req.input_provider)
-                .await?
-                || had_existing_session)
-        {
+            .await?;
+        // A changed delta keeps the existing authorization, including the
+        // save prompt for an unset `save_session`. An unchanged session may
+        // still need sidecar repair or stale-marker cleanup, which is allowed
+        // without prompting when the caller asked to save or the run restored
+        // an existing session.
+        let authorized = if differs {
+            should_save_session(req.save_session, &req.input_provider).await?
+                || had_existing_session
+        } else {
+            req.save_session == Some(true) || had_existing_session
+        };
+
+        if authorized {
             let outcome = result
                 .session
                 .write_delta_or_prune(

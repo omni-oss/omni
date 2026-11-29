@@ -777,8 +777,17 @@ fn run_request(
 ) -> omni_api::GeneratorRunRequest {
     let mut target = maps::UnorderedMap::default();
     target.insert("out".to_string(), OmniPath::new("generated.txt"));
+    run_request_named("my-gen", output_dir, target, input_values)
+}
+
+fn run_request_named(
+    name: &str,
+    output_dir: PathBuf,
+    target: maps::UnorderedMap<String, OmniPath>,
+    input_values: maps::UnorderedMap<String, value_bag::OwnedValueBag>,
+) -> omni_api::GeneratorRunRequest {
     omni_api::GeneratorRunRequest {
-        name: Some("my-gen".to_string()),
+        name: Some(name.to_string()),
         output_dir,
         project: None,
         target,
@@ -892,6 +901,85 @@ async fn generator_run_skips_session_gating_when_ignored_and_saving_disabled() {
         b"source-pins\n",
         "the ignored sidecar is left untouched"
     );
+}
+
+fn make_api_with_empty_generator(
+    workspace_dir: &Path,
+) -> OmniApi<RealSys, NoopSubscriber> {
+    write_workspace(workspace_dir);
+    std::fs::write(
+        workspace_dir.join("workspace.omni.yaml"),
+        "projects:\n  - \"projects/**\"\ngenerators:\n  - source: local\n    path: \"generators/**\"\n",
+    )
+    .unwrap();
+    let gen_dir = workspace_dir.join("generators/empty-gen");
+    std::fs::create_dir_all(&gen_dir).unwrap();
+    std::fs::write(
+        gen_dir.join("generator.omni.yaml"),
+        "name: empty-gen\ninputs: []\nactions: []\n",
+    )
+    .unwrap();
+    make_api(workspace_dir)
+}
+
+#[tokio::test]
+async fn generator_run_repairs_a_missing_chain_sidecar_when_unchanged() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let api = make_api_with_generator(tmp.path(), "my-gen");
+    let session_path = tmp.path().join(".omni/generator.json");
+    let chain_path = omni_generator::migration::chain_path_for(&session_path);
+
+    api.generator_run(run_request(tmp.path().to_path_buf(), saved_inputs()))
+        .await
+        .expect("the first run should save the session");
+    let before = std::fs::read(&session_path).unwrap();
+    std::fs::remove_file(&chain_path).unwrap();
+
+    // The delta matches the existing document, so this run exercises the
+    // maintenance path rather than a document write.
+    let response = api
+        .generator_run(run_request(tmp.path().to_path_buf(), saved_inputs()))
+        .await
+        .expect("the unchanged run should succeed");
+
+    assert!(
+        !response.session_saved,
+        "an unchanged session is not rewritten"
+    );
+    assert_eq!(
+        std::fs::read(&session_path).unwrap(),
+        before,
+        "only the sidecar is repaired"
+    );
+    assert_eq!(
+        std::fs::read(&chain_path).unwrap(),
+        omni_generator::migration::chain_bytes()
+    );
+}
+
+#[tokio::test]
+async fn generator_run_cleans_a_stale_chain_sidecar_when_unchanged() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let api = make_api_with_empty_generator(tmp.path());
+    let session_path = tmp.path().join(".omni/generator.json");
+    let chain_path = omni_generator::migration::chain_path_for(&session_path);
+    std::fs::create_dir_all(session_path.parent().unwrap()).unwrap();
+    std::fs::write(&chain_path, omni_generator::migration::chain_bytes())
+        .unwrap();
+
+    let response = api
+        .generator_run(run_request_named(
+            "empty-gen",
+            tmp.path().to_path_buf(),
+            maps::UnorderedMap::default(),
+            maps::UnorderedMap::default(),
+        ))
+        .await
+        .expect("the unchanged run should succeed");
+
+    assert!(!response.session_saved);
+    assert!(!session_path.exists(), "no session is created");
+    assert!(!chain_path.exists(), "the stale sidecar is cleaned up");
 }
 
 // ── tool list / inspect ────────────────────────────────────────────────
