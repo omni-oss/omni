@@ -918,6 +918,26 @@ fn try_migration_guard(
 }
 
 #[tokio::test]
+async fn a_real_prune_of_a_missing_store_writes_nothing() {
+    let ws = Workspace::new();
+    let manager = ws.git_only_manager().await.unwrap();
+    let filter = StorePruneFilter {
+        all: true,
+        ..Default::default()
+    };
+
+    let report = manager.prune_store_report(&filter, false).await.unwrap();
+
+    assert!(report.removed.is_empty());
+    assert!(report.skipped_in_use.is_empty());
+    assert!(report.skipped_referenced.is_empty());
+    assert!(report.failed.is_empty());
+    assert!(report.reclaimed_pending.is_empty());
+    assert!(!ws.store_root.exists(), "prune created the store root");
+    assert!(!store_lock_path(&ws.store_root).exists());
+}
+
+#[tokio::test]
 async fn a_first_store_write_creates_the_marker_and_observation_leaves_it_alone()
  {
     let snaps = snapshots();

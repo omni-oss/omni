@@ -336,6 +336,10 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
         self.check_layout_readonly().await?;
         let _store_guard =
             LockGuard::acquire_shared(self.store_lock_path()).await?;
+        // Re-observe under the guard: a migration may have changed `VERSION`
+        // between the check above and acquiring the lock, and the fast path
+        // writes `.used` and serves a tree without another layout check.
+        self.check_layout_readonly().await?;
 
         // Fast path: a locked pin whose tree is complete needs no lock and no
         // network.
@@ -1462,7 +1466,8 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
     /// the filter; a failure of the sweep is logged and does not stop pruning.
     ///
     /// A dry run is lock-free and approximate: it reports what a real run would
-    /// remove or skip right now.
+    /// remove or skip right now. A real run that finds no store directory returns
+    /// an empty report and creates nothing.
     pub async fn prune_store_report(
         &self,
         filter: &StorePruneFilter<'_>,
@@ -1474,11 +1479,15 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
         self.check_layout_readonly().await?;
         // A real prune deletes from the store, so join the store-wide writer
         // guard for the whole sweep (pending reclaim and every entry) and keep
-        // it until the last removal finishes. A dry run writes nothing and a
-        // missing store has nothing to delete, so neither takes the guard.
-        let _store_guard = if !dry_run
-            && self.sys.fs_is_dir_no_err_async(&self.store_root_path).await
-        {
+        // it until the last removal finishes. A dry run writes nothing and takes
+        // no guard. A real prune that finds no store directory has nothing to
+        // delete and returns before sweeping: a first materialization could
+        // create the store after this check, and sweeping that checkout without
+        // the guard would race a migration holding it exclusively.
+        let _store_guard = if !dry_run {
+            if !self.sys.fs_is_dir_no_err_async(&self.store_root_path).await {
+                return Ok(PruneReport::default());
+            }
             Some(LockGuard::acquire_shared(self.store_lock_path()).await?)
         } else {
             None
