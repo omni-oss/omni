@@ -22,6 +22,8 @@ where
         + Send
         + Sync
         + 'static,
+    <TSys as system_traits::BaseFsOpen>::File:
+        system_traits::FsFileLock + Send + 'static,
 {
     pub(crate) async fn tool_projection_sync(
         &self,

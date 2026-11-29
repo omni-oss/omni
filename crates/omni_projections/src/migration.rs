@@ -514,23 +514,21 @@ mod tests {
         let store = ProjectionLedgerStore::new(RealSys, path.clone());
         let session = store.begin_migration().unwrap();
         let guard_path = crate::ledger::guard_path_for(&path);
+        let try_guard = || {
+            let file = open_lock(&RealSys, &guard_path).unwrap();
+            MigrationGuard::try_acquire_exclusive(file).unwrap()
+        };
         assert!(
-            omni_utils::lock::LockGuard::try_acquire_exclusive(&guard_path)
-                .await
-                .unwrap()
-                .is_none(),
+            try_guard().is_none(),
             "a normal save must wait for the migration session"
         );
         drop(session);
         assert!(
-            omni_utils::lock::LockGuard::try_acquire_exclusive(&guard_path)
-                .await
-                .unwrap()
-                .is_some(),
+            try_guard().is_some(),
             "dropping the session releases the guard"
         );
 
-        let guard = crate::ledger::begin_guard(&path).await.unwrap();
+        let guard = crate::ledger::begin_guard(&RealSys, &path).await.unwrap();
         let file =
             open_lock(&RealSys, &crate::ledger::guard_path_for(&path)).unwrap();
         assert!(

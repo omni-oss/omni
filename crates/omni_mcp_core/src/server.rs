@@ -137,6 +137,8 @@ where
         + Send
         + Sync
         + 'static,
+    <TSys as system_traits::BaseFsOpen>::File:
+        system_traits::FsFileLock + Send + 'static,
     <TSys as BaseFsMetadataAsync>::Metadata: Send,
 {
     fn get_info(&self) -> ServerConfig {
@@ -226,6 +228,8 @@ where
         + Send
         + Sync
         + 'static,
+    <TSys as system_traits::BaseFsOpen>::File:
+        system_traits::FsFileLock + Send + 'static,
     <TSys as BaseFsMetadataAsync>::Metadata: Send,
 {
     async fn dispatch(

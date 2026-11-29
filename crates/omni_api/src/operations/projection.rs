@@ -130,15 +130,18 @@ pub struct ProjectionPruneResponse {
 
 /// Everything a projection sync/teardown pass requires from a system handle.
 ///
-/// The sync `FsOpen`/`FsRename`/`FsRemoveFile` bounds back the atomic ledger
-/// publisher. `ContextSys` already supplies the `Clone + Send + Sync + 'static`
-/// bounds that the blocking publisher needs.
+/// The sync `FsWrite`/`FsCreateDirAll`/`FsOpen`/`FsRename`/`FsRemoveFile`
+/// bounds back the guarded, atomic ledger publisher. `ContextSys` already
+/// supplies the `Clone + Send + Sync + 'static` bounds that the blocking
+/// publisher needs.
 pub trait ProjectionSys:
     ContextSys
     + RemoteSourceSys
     + ApplierSys
     + FsReadAsync
     + FsCanonicalizeAsync
+    + system_traits::FsWrite
+    + system_traits::FsCreateDirAll
     + system_traits::FsOpen
     + system_traits::FsRename
     + system_traits::FsRemoveFile
@@ -150,6 +153,8 @@ impl<T> ProjectionSys for T where
         + ApplierSys
         + FsReadAsync
         + FsCanonicalizeAsync
+        + system_traits::FsWrite
+        + system_traits::FsCreateDirAll
         + system_traits::FsOpen
         + system_traits::FsRename
         + system_traits::FsRemoveFile
@@ -178,6 +183,8 @@ pub async fn handle_projection_sync<TSys>(
 ) -> eyre::Result<ProjectionSyncResponse>
 where
     TSys: ProjectionSys,
+    <TSys as system_traits::BaseFsOpen>::File:
+        system_traits::FsFileLock + Send + 'static,
 {
     let sys = ctx.sys().clone();
     let workspace_root = ctx.root_dir().to_path_buf();
@@ -268,7 +275,7 @@ where
     let ledger_guard = if req.dry_run {
         None
     } else {
-        Some(omni_projections::begin_guard(&ledger_path).await?)
+        Some(omni_projections::begin_guard(&sys, &ledger_path).await?)
     };
     let (mut ledger, ledger_state) =
         load_ledger(&sys, &ledger_path, notices).await;
@@ -532,15 +539,19 @@ where
     TSys: ContextSys
         + ApplierSys
         + FsReadAsync
+        + system_traits::FsWrite
+        + system_traits::FsCreateDirAll
         + system_traits::FsOpen
         + system_traits::FsRename
         + system_traits::FsRemoveFile,
+    <TSys as system_traits::BaseFsOpen>::File:
+        system_traits::FsFileLock + Send + 'static,
 {
     let sys = ctx.sys().clone();
     let workspace_root = ctx.root_dir().to_path_buf();
 
     let ledger_path = ledger_path(ctx);
-    let guard = omni_projections::begin_guard(&ledger_path).await?;
+    let guard = omni_projections::begin_guard(&sys, &ledger_path).await?;
     let (mut ledger, ledger_state) =
         load_ledger(&sys, &ledger_path, notices).await;
     if ledger_state != LedgerLoadState::Ready {
@@ -584,9 +595,13 @@ pub async fn handle_projection_prune<TSys>(
 where
     TSys: ContextSys
         + ApplierSys
+        + system_traits::FsWrite
+        + system_traits::FsCreateDirAll
         + system_traits::FsOpen
         + system_traits::FsRename
         + system_traits::FsRemoveFile,
+    <TSys as system_traits::BaseFsOpen>::File:
+        system_traits::FsFileLock + Send + 'static,
 {
     let sys = ctx.sys().clone();
     let workspace_root = ctx.root_dir().to_path_buf();
@@ -613,7 +628,7 @@ where
         });
     }
 
-    let guard = omni_projections::begin_guard(&ledger_path).await?;
+    let guard = omni_projections::begin_guard(&sys, &ledger_path).await?;
     let (mut ledger, ledger_state) =
         load_ledger(&sys, &ledger_path, notices).await;
     if ledger_state != LedgerLoadState::Ready {

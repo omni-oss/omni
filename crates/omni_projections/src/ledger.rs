@@ -1,11 +1,12 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use omni_utils::lock::LockGuard;
+use omni_migration::{MigrationGuard, MigrationSys, open_lock};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use system_traits::{
-    FsCreateDirAllAsync, FsOpen, FsReadAsync, FsRemoveFile, FsRename,
+    BaseFsOpen, FsCreateDirAllAsync, FsFileLock, FsReadAsync, FsRemoveFile,
+    FsRename,
 };
 
 use crate::apply::{ApplierSys, ResolvedKind};
@@ -192,34 +193,61 @@ pub fn guard_path_for(ledger_path: &Path) -> PathBuf {
     crate::migration::sidecar_path(ledger_path, ".lock")
 }
 
-/// Take the ledger guard exclusively and wait for any peer to release it.
+/// The exclusive ledger guard for a filesystem handle.
+pub type LedgerGuard<S> = MigrationGuard<<S as BaseFsOpen>::File>;
+
+/// Take the ledger guard exclusively through the caller's filesystem.
 ///
-/// Call this before loading a ledger that will be mutated, and hand the guard
-/// to [`save_locked`] so it is held through publication. [`save`] does this
-/// itself when the caller has no read-modify-write to protect.
-pub async fn begin_guard(ledger_path: &Path) -> Result<LockGuard> {
-    Ok(LockGuard::acquire_exclusive(guard_path_for(ledger_path)).await?)
+/// The guard is opened and locked through `sys`, so a virtual filesystem stays
+/// virtual. Call this before loading a ledger that will be mutated, and hand
+/// the guard to [`save_locked`] so it is held through publication. [`save`]
+/// does this itself when the caller has no read-modify-write to protect.
+pub async fn begin_guard<S>(
+    sys: &S,
+    ledger_path: &Path,
+) -> Result<LedgerGuard<S>>
+where
+    S: MigrationSys + Clone + Send + Sync + 'static,
+    <S as BaseFsOpen>::File: FsFileLock + Send + 'static,
+{
+    let sys = sys.clone();
+    let guard_path = guard_path_for(ledger_path);
+    let guard = tokio::task::spawn_blocking(
+        move || -> std::io::Result<LedgerGuard<S>> {
+            if let Some(parent) = guard_path.parent() {
+                sys.fs_create_dir_all(parent)?;
+            }
+            let file = open_lock(&sys, &guard_path)?;
+            MigrationGuard::acquire_exclusive(file)
+        },
+    )
+    .await
+    .map_err(std::io::Error::other)??;
+    Ok(guard)
 }
 
 /// Persist the ledger atomically under a freshly acquired guard.
 ///
 /// The document is staged in the same directory, flushed, synced and renamed
 /// over the destination; a failure leaves the previous ledger byte-for-byte.
-/// The additive chain sidecar is written after the document. This does not
-/// sync the parent directory, so publication is atomic but not durable across
-/// a power loss.
+/// The additive chain sidecar is written after the document and is best
+/// effort: a sidecar failure is logged, `save_locked` still succeeds, the
+/// ledger reads as the legacy chain, and a later save retries the sidecar.
+/// This does not sync the parent directory, so publication is atomic but not
+/// durable across a power loss.
 pub async fn save<S>(sys: &S, ledger_path: &Path, ledger: &Ledger) -> Result<()>
 where
-    S: FsCreateDirAllAsync
-        + FsOpen
+    S: MigrationSys
+        + FsCreateDirAllAsync
         + FsRename
         + FsRemoveFile
         + Clone
         + Send
         + Sync
         + 'static,
+    <S as BaseFsOpen>::File: FsFileLock + Send + 'static,
 {
-    let guard = begin_guard(ledger_path).await?;
+    let guard = begin_guard(sys, ledger_path).await?;
     save_locked(sys, ledger_path, ledger, guard).await
 }
 
@@ -232,17 +260,18 @@ pub async fn save_locked<S>(
     sys: &S,
     ledger_path: &Path,
     ledger: &Ledger,
-    guard: LockGuard,
+    guard: LedgerGuard<S>,
 ) -> Result<()>
 where
-    S: FsCreateDirAllAsync
-        + FsOpen
+    S: MigrationSys
+        + FsCreateDirAllAsync
         + FsRename
         + FsRemoveFile
         + Clone
         + Send
         + Sync
         + 'static,
+    <S as BaseFsOpen>::File: FsFileLock + Send + 'static,
 {
     if let Some(parent) = ledger_path.parent() {
         sys.fs_create_dir_all_async(parent).await?;
@@ -718,9 +747,13 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
+    use std::borrow::Cow;
+
     use system_traits::{
-        BaseFsCreateDirAsync, BaseFsOpen, BaseFsRemoveFile, BaseFsRename,
-        CreateDirOptions, OpenOptions, impls::RealSys,
+        BaseFsCreateDir, BaseFsCreateDirAsync, BaseFsOpen, BaseFsRead,
+        BaseFsRemoveFile, BaseFsRename, BaseFsWrite, CreateDirOptions,
+        FsMetadata, FsRead, OpenOptions,
+        impls::{InMemorySys, RealSys},
     };
 
     /// A real filesystem whose rename can be made to fail, so a save can be
@@ -764,6 +797,35 @@ mod tests {
             options: &OpenOptions,
         ) -> std::io::Result<Self::File> {
             self.inner.base_fs_open(path, options)
+        }
+    }
+
+    impl BaseFsRead for FlakySys {
+        fn base_fs_read(
+            &self,
+            path: &Path,
+        ) -> std::io::Result<Cow<'static, [u8]>> {
+            self.inner.base_fs_read(path)
+        }
+    }
+
+    impl BaseFsWrite for FlakySys {
+        fn base_fs_write(
+            &self,
+            path: &Path,
+            data: &[u8],
+        ) -> std::io::Result<()> {
+            self.inner.base_fs_write(path, data)
+        }
+    }
+
+    impl BaseFsCreateDir for FlakySys {
+        fn base_fs_create_dir(
+            &self,
+            path: &Path,
+            options: &CreateDirOptions,
+        ) -> std::io::Result<()> {
+            self.inner.base_fs_create_dir(path, options)
         }
     }
 
@@ -837,6 +899,33 @@ mod tests {
         let after: Ledger =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(after, changed);
+    }
+
+    #[tokio::test]
+    async fn an_in_memory_caller_keeps_the_guard_in_the_virtual_filesystem() {
+        let host = tempfile::tempdir().unwrap();
+        let path = host.path().join("links.json");
+        let sys = InMemorySys::default();
+
+        save(&sys, &path, &Ledger::default()).await.unwrap();
+
+        assert!(sys.fs_exists(&path).unwrap(), "ledger in the virtual fs");
+        assert_eq!(
+            &*sys
+                .fs_read(crate::migration::chain_path_for(&path))
+                .unwrap(),
+            crate::migration::chain_bytes()
+        );
+        assert!(
+            sys.fs_exists(&crate::ledger::guard_path_for(&path))
+                .unwrap(),
+            "guard in the virtual fs"
+        );
+        assert_eq!(
+            std::fs::read_dir(host.path()).unwrap().count(),
+            0,
+            "nothing may be written to the host path"
+        );
     }
 
     #[tokio::test]

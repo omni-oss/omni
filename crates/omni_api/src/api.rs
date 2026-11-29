@@ -669,6 +669,8 @@ where
 impl<TSys, S> OmniApi<TSys, S>
 where
     TSys: crate::operations::projection::ProjectionSys,
+    <TSys as system_traits::BaseFsOpen>::File:
+        system_traits::FsFileLock + Send + 'static,
     S: OmniEventSubscriber,
 {
     /// Materialize every configured projection into the workspace, persisting

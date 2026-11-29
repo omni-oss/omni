@@ -21,8 +21,9 @@ tear down links they cannot identify.
 `omni_projections::save` stages the document in the ledger's directory, flushes
 and syncs it, and renames it over the destination. A failed save leaves the
 previous ledger byte-for-byte; the staging file is removed. The chain sidecar is
-published after the document and a sidecar failure only warns: the ledger stays
-readable as the legacy chain and the next save retries the marker.
+best effort: it is published after the document, and if it fails `save_locked`
+logs a warning and still succeeds. The ledger then reads as the legacy chain,
+and a later save retries the sidecar.
 
 The publisher syncs the file but not the parent directory, so publication is
 atomic but not durable across a power loss. The migration catalog therefore
@@ -30,8 +31,9 @@ reports `BackendSupport { durable: false, atomic_publish: true }`.
 
 ## Guard and lock order
 
-Every ledger mutation takes `links.json.lock` exclusively with the OS advisory
-lock (`flock` on Unix, `LockFileEx` on Windows):
+Every ledger mutation takes `links.json.lock` exclusively through the caller's
+filesystem handle (the OS advisory lock `flock` on Unix, `LockFileEx` on
+Windows, for a real filesystem):
 
 - `save` takes it for the write. When a caller has a read-modify-write, it calls
   `begin_guard` before loading and hands the guard to `save_locked`, which keeps
