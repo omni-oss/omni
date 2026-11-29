@@ -79,7 +79,11 @@ where
     pub(crate) async fn tool_generator_run(
         &self,
         params: GeneratorRunParams,
-    ) -> eyre::Result<GeneratorRunResult> {
+    ) -> eyre::Result<GeneratorRunResult>
+    where
+        <TSys as system_traits::BaseFsOpen>::File:
+            system_traits::FsFileLock + Send + 'static,
+    {
         let req = GeneratorRunRequest {
             name: Some(params.name),
             output_dir: PathBuf::from(&params.output_dir),

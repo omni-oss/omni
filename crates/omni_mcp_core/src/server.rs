@@ -140,6 +140,8 @@ where
     <TSys as system_traits::BaseFsOpen>::File:
         system_traits::FsFileLock + Send + 'static,
     <TSys as BaseFsMetadataAsync>::Metadata: Send,
+    <TSys as system_traits::BaseFsOpen>::File:
+        system_traits::FsFileLock + Send + 'static,
 {
     fn get_info(&self) -> ServerConfig {
         let mut info = ServerConfig::default();
@@ -231,6 +233,8 @@ where
     <TSys as system_traits::BaseFsOpen>::File:
         system_traits::FsFileLock + Send + 'static,
     <TSys as BaseFsMetadataAsync>::Metadata: Send,
+    <TSys as system_traits::BaseFsOpen>::File:
+        system_traits::FsFileLock + Send + 'static,
 {
     async fn dispatch(
         &self,

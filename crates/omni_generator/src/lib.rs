@@ -8,6 +8,7 @@ pub mod error;
 mod execute_actions;
 mod gen_session;
 mod import_scan;
+pub mod migration;
 pub mod notices;
 mod run;
 mod scoping;

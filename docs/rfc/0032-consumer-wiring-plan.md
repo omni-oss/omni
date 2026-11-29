@@ -221,6 +221,8 @@ The example is the acceptance test for the bridge and the adapter shape.
 
 **Undo:** revert the save path and remove the adapter.
 
+**Outcome (in review):** the session now publishes through `omni_utils::atomic_file` after taking `<session>.lock` exclusively, so a failed save leaves the previous bytes and the prune path removes the document and its sidecar under the same guard. The guard is taken only after the generator run completes; it is never held across `run_named`, source materialization or source-store locks. `crates/omni_generator/src/migration.rs` adds the `generator-session` chain, catalog `0x0032_0006`, a content revision, a zero-step catalog and guarded observation; a normal save writes the additive `generator.json.chain` sidecar. Loaders reject a foreign sidecar. An unknown or newer session version is never treated as the default session or overwritten; with restoration enabled the run stops before generation, while with session restoration ignored and saving enabled, generated files can be written before the post-run check rejects the session. The session document itself is never written in either case. See [generator session](../patterns/generator-session.md).
+
 ### Step 6: docs and integration
 
 Update the RFC status, the implementation README “What remains” bullet, and the consumer table with the wired set. Run the broad checks once at integration. Do not claim a migration exists.

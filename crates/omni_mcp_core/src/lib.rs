@@ -28,6 +28,8 @@ where
     <TSys as system_traits::BaseFsOpen>::File:
         system_traits::FsFileLock + Send + 'static,
     <TSys as system_traits::BaseFsMetadataAsync>::Metadata: Send,
+    <TSys as system_traits::BaseFsOpen>::File:
+        system_traits::FsFileLock + Send + 'static,
 {
     let transport = rmcp::transport::stdio();
     let running = rmcp::serve_server(server, transport).await?;
