@@ -4,7 +4,7 @@
   "check": "claim_ownership",
   "executable": true,
   "rfc_excerpt": "H13 | Two bound slots select one producer; two publishing roots emit equal claims | `all` returns one row per actual owner/payload, with deterministic slot rendering; no per-slot duplication",
-  "rationale": "Ownership is `(producer activation, assigned publishing root)`; multiple slots bound to one producer render once, using the smallest authorized slot name.",
+  "rationale": "Ownership is (producer activation, assigned publishing root): two slots bound to one producer render once, and byte-identical payloads from two publishing roots stay two rows.",
   "input": {
     "claim_type": "package_identity",
     "querying_activation": "consumer",
@@ -25,35 +25,35 @@
     "claims": [
       {
         "publisher_activation": "producer",
-        "publisher_root": "packages/shared",
+        "publisher_root": "crates/a",
         "payload": {
           "type": "package_identity",
-          "package_system": "npm",
-          "name": "@company/shared",
-          "project_root": "packages/shared",
-          "version": "1.2.0"
+          "package_system": "cargo",
+          "name": "shared-core",
+          "project_root": "crates/shared",
+          "version": "0.3.0"
         }
       },
       {
         "publisher_activation": "producer",
-        "publisher_root": "packages/shared",
+        "publisher_root": "crates/b",
         "payload": {
           "type": "package_identity",
-          "package_system": "npm",
-          "name": "@company/shared",
-          "project_root": "packages/shared",
-          "version": "1.2.0"
+          "package_system": "cargo",
+          "name": "shared-core",
+          "project_root": "crates/shared",
+          "version": "0.3.0"
         }
       },
       {
         "publisher_activation": "producer",
-        "publisher_root": "packages/lib",
+        "publisher_root": "crates/a",
         "payload": {
           "type": "package_identity",
-          "package_system": "npm",
-          "name": "@company/shared",
-          "project_root": "packages/lib",
-          "version": "1.2.0"
+          "package_system": "cargo",
+          "name": "shared-core",
+          "project_root": "crates/shared",
+          "version": "0.3.0"
         }
       }
     ]
@@ -62,28 +62,30 @@
     "rows": [
       {
         "view": "frontend",
-        "root": "packages/lib",
+        "root": "crates/a",
         "payload": {
           "type": "package_identity",
-          "package_system": "npm",
-          "name": "@company/shared",
-          "project_root": "packages/lib",
-          "version": "1.2.0"
+          "package_system": "cargo",
+          "name": "shared-core",
+          "project_root": "crates/shared",
+          "version": "0.3.0"
         }
       },
       {
         "view": "frontend",
-        "root": "packages/shared",
+        "root": "crates/b",
         "payload": {
           "type": "package_identity",
-          "package_system": "npm",
-          "name": "@company/shared",
-          "project_root": "packages/shared",
-          "version": "1.2.0"
+          "package_system": "cargo",
+          "name": "shared-core",
+          "project_root": "crates/shared",
+          "version": "0.3.0"
         }
       }
     ],
     "documented_consequences": [
+      "byte-identical payloads from two distinct publishers are two rows; only same-owner duplicates coalesce",
+      "the two bound slots render as one view (`frontend`, the smallest authorized slot name), so per-slot duplication would show as four rows",
       "an explicitly slot-scoped query renders that slot instead",
       "distinct publishing roots stay distinguishable even for equal payloads"
     ]

@@ -10,8 +10,9 @@ Audience: P11 implementers and P03/P06 consumers. Fixtures:
 [`fixtures/cargo/`](../fixtures/cargo/) (`CG01`-`CG10`), validated by the same
 [`validate.py`](../fixtures/validate.py).
 
-Format claims cite the Cargo Book ("Workspaces", "Specifying dependencies"). The RFC
-does not promise every Cargo feature
+Format claims cite the Cargo Book, with URLs and a retrieval date under
+[Cargo format coverage](#cargo-format-coverage-candidate). The RFC does not promise
+every Cargo feature
 ([§4.3](../../004.01-native-ecosystem-adapters.md#43-initial-native-ecosystem-plugins)), so
 anything outside the rules below fails closed.
 
@@ -119,6 +120,16 @@ Initial inferred tasks per accepted package root: exactly `build`, `check` and
 | `Cargo.toml` with unsupported extension forms | `candidate; parser tests decide`; fail with `unsupported_input` rather than guessing |
 | `Cargo.lock`                       | Lockfile **version 3** (current Cargo format) is the candidate; an unknown version is `unsupported_input` |
 | `rust-toolchain.toml`              | Read only as workspace evidence if declared; never acted upon, never a component probe |
+
+Sources and retrieval date (retrieved **2026-11-29**; the accepted set stays
+`candidate; parser tests decide`):
+
+| Claim                                        | Vendor documentation                                                                                   |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `[workspace]` `members`/`exclude`/`default-members`, implicit path members | Cargo Book "Workspaces" <https://doc.rust-lang.org/cargo/reference/workspaces.html> |
+| Dependency tables, `path`/`git`/`registry` sources, `optional`, `workspace = true` | Cargo Book "Specifying Dependencies" <https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html> |
+| `Cargo.lock` format/version 3                 | Cargo Book "Cargo.toml vs Cargo.lock" <https://doc.rust-lang.org/cargo/guide/cargo-toml-vs-cargo-lock.html> |
+| `rust-toolchain.toml`                        | rustup "The rust-toolchain.toml file" <https://rust-lang.github.io/rustup/overrides.html#the-toolchain-file> |
 
 The RFC does not establish a version set
 ([§4.3](../../004.01-native-ecosystem-adapters.md#43-initial-native-ecosystem-plugins)), so

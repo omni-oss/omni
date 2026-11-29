@@ -72,9 +72,11 @@ Every fixture is one JSON object:
 
 `validate.py` is dependency-free Python 3. It checks the envelope and coverage, then
 runs one **mechanical** function per `check` kind. Each function restates a rule the
-RFC already states; none implements a hook, a scheduler or a policy engine.
+RFC already states; none implements a hook, a scheduler, a parser or a policy engine.
+Mechanical here means *rule restatement plus expected-value comparison*, not host
+simulation.
 
-| `check` kind              | Computes                                                                     | RFC source |
+| `check` kind              | Restates / compares                                                         | RFC source |
 | ------------------------- | ---------------------------------------------------------------------------- | ---------- |
 | `workspace_path`          | `WorkspacePath` accept/reject and lexical OS→workspace conversion             | [§6.4 Path normalization](../006.04-hook-and-claim-schemas.md#path-normalization) |
 | `declared_relative_path`  | `DeclaredRelativePath` normalization with `..` retained                       | [§6.4 Path normalization](../006.04-hook-and-claim-schemas.md#path-normalization) |
@@ -91,6 +93,26 @@ RFC already states; none implements a hook, a scheduler or a policy engine.
 | `dependency_kind_policy`  | Category → edge/claim/notice for npm and Cargo                                | [§4.3](../004.01-native-ecosystem-adapters.md#43-initial-native-ecosystem-plugins) |
 | `partial_workspace`       | Edge only to a selected project, else retained claim plus notice              | [§4.3 partial workspaces](../004.01-native-ecosystem-adapters.md#43-initial-native-ecosystem-plugins) |
 | `literal_argv`            | Every ecosystem operand is exactly one `{literal: ...}`                        | [§6.3 Literal command operands](../006.03-data-boundary-and-literal-values.md#literal-command-operands) |
+
+### What "mechanical" does and does not mean
+
+Some checks compute a classification from the fixture's own data; others compare the
+fixture's expected value against a restated rule and assert it. That distinction is
+deliberate and worth stating so the label is not over-read:
+
+- `split_classification` restates "only a trusted host aggregate overflow permits a
+  split" and compares the expected split decision per case. It **asserts** the
+  invariant "no attempt publishes partial data" as `false` for every case rather than
+  deriving it from host state.
+- `claim_view_isolation` applies the stated self-view rule (`visible` = authorized
+  stage-start committed data) to a declared set. It does not run a stage scheduler or
+  model batch ordering.
+- `closed_record`, `manager_precedence`, `dependency_kind_policy`,
+  `partial_workspace` and `literal_argv` are table lookups over fixture data, not
+  record decoders, manifest parsers or adapter implementations.
+
+No check here proves host behaviour; the owning package's runtime tests do that. The
+fixtures fix the expected classification, which is what makes them auditable.
 
 ### Documented only
 

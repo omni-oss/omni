@@ -10,10 +10,10 @@ Audience: P10 implementers and P03/P06 consumers. Fixtures:
 [`fixtures/javascript/`](../fixtures/javascript/) (`JS01`-`JS12`), validated by the
 same [`validate.py`](../fixtures/validate.py).
 
-External format/version claims cite the vendor documentation named in each row. Where
-this RFC does not establish a version set, the row is marked
-`candidate; parser tests decide`, and the adapter must fail closed on anything its
-own parser tests do not cover.
+External format/version claims cite vendor documentation in
+[Sources and retrieval date](#manifests-and-lockfiles). Where this RFC does not
+establish a version set, the row is marked `candidate; parser tests decide`, and the
+adapter must fail closed on anything its own parser tests do not cover.
 
 ## Scope and inputs
 
@@ -99,11 +99,20 @@ input. `JS01` pins the matrix; `JS08` pins read-only detection.
 | `bun.lock`          | text (Bun's current lockfile)                                                            | `candidate; parser tests decide`                                   |
 | `bun.lockb`         | binary (legacy Bun lockfile)                                                             | `candidate; parser tests decide`; may be declared unsupported       |
 
-Sources: npm's `package-lock.json` documentation (lockfile versions 1-3), pnpm's
-lockfile/settings documentation (`lockfileVersion`, `importers`), Yarn's
-`yarn.lock` documentation (classic vs. berry), and Bun's lockfile documentation
-(`bun.lock` text, `bun.lockb` binary). The RFC does not establish exact accepted
-versions ([§4.3](../../004.01-native-ecosystem-adapters.md#43-initial-native-ecosystem-plugins): "not a promise that every lockfile version is supported initially"),
+Sources and retrieval date (retrieved **2026-11-29**; every accepted set above is
+still `candidate; parser tests decide`, not a compatibility promise):
+
+| Claim                                                       | Vendor documentation                                                                                     |
+| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `package.json`, `workspaces`, `packageManager`               | npm `package.json` reference <https://docs.npmjs.com/cli/v10/configuring-npm/package-json>; Corepack `packageManager` <https://nodejs.org/api/corepack.html> |
+| `package-lock.json` `lockfileVersion` 1/2/3                  | npm `package-lock.json` reference <https://docs.npmjs.com/cli/v10/configuring-npm/package-lock-json>      |
+| `pnpm-workspace.yaml`, pnpm lockfile settings/importers      | pnpm Workspaces <https://pnpm.io/workspaces>; pnpm Settings (lockfile) <https://pnpm.io/settings>         |
+| `yarn.lock` classic v1                                      | Yarn classic `yarn.lock` <https://classic.yarnpkg.com/lang/en/docs/yarn-lock/>                            |
+| `yarn.lock` berry `__metadata` major                        | Yarn configuration reference (lockfile settings) <https://yarnpkg.com/configuration/yarnrc>; the concrete metadata major is only what the adapter's parser tests accept |
+| `bun.lock` text / `bun.lockb` binary                        | Bun lockfile <https://bun.sh/docs/install/lockfile>                                                      |
+
+The RFC does not establish exact accepted versions
+([§4.3](../../004.01-native-ecosystem-adapters.md#43-initial-native-ecosystem-plugins): "not a promise that every lockfile version is supported initially"),
 so the set above is a conservative candidate that ships only what the adapter's
 parser tests prove. An unknown major is `unsupported_input`, a parse failure is
 `malformed_input`; neither becomes a fallback.
