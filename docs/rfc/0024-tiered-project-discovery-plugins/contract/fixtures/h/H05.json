@@ -58,6 +58,21 @@
         "value": "p/\u0000q",
         "accept": false,
         "reason": "nul"
+      },
+      {
+        "value": "C:shared",
+        "accept": false,
+        "reason": "drive_prefix"
+      },
+      {
+        "value": "file:manifest",
+        "accept": false,
+        "reason": "scheme_prefix"
+      },
+      {
+        "value": "packages/a:b",
+        "accept": true,
+        "normalized": "packages/a:b"
       }
     ]
   },
@@ -102,6 +117,18 @@
       {
         "accept": false,
         "reason": "nul"
+      },
+      {
+        "accept": false,
+        "reason": "drive_prefix"
+      },
+      {
+        "accept": false,
+        "reason": "scheme_prefix"
+      },
+      {
+        "accept": true,
+        "normalized": "packages/a:b"
       }
     ],
     "documented_consequences": [

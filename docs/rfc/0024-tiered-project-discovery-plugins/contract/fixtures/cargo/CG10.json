@@ -24,10 +24,23 @@
     ]
   },
   "expected": {
-    "classification": "typed_error",
+    "cases": [
+      {
+        "input": "Cargo.toml",
+        "classification": "unsupported_input"
+      },
+      {
+        "input": "Cargo.lock",
+        "classification": "unsupported_input"
+      },
+      {
+        "input": "rust-toolchain.toml",
+        "classification": "no_discovery_effect"
+      }
+    ],
     "documented_consequences": [
-      "unsupported input → `unsupported_input`, malformed input → `malformed_input`",
-      "ambient installations never change the inferred task set",
+      "an unsupported manifest/lockfile form is `unsupported_input`, a malformed one is `malformed_input`",
+      "ambient installations never change the inferred task set: a missing component is not a discovery error",
       "an absent rustfmt/clippy fails only a user-authored task at execution"
     ]
   }

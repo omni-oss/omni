@@ -48,6 +48,16 @@
         "value": "a\\b",
         "accept": false,
         "reason": "backslash"
+      },
+      {
+        "value": "./C:/shared",
+        "accept": false,
+        "reason": "drive_prefix"
+      },
+      {
+        "value": "file:manifest",
+        "accept": false,
+        "reason": "scheme_prefix"
       }
     ]
   },
@@ -84,6 +94,14 @@
       {
         "accept": false,
         "reason": "backslash"
+      },
+      {
+        "accept": false,
+        "reason": "drive_prefix"
+      },
+      {
+        "accept": false,
+        "reason": "scheme_prefix"
       }
     ],
     "declaration_base": "packages/web",

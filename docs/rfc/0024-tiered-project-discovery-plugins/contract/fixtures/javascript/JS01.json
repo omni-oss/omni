@@ -15,7 +15,7 @@
         ]
       },
       {
-        "package_manager_field": "pnpm",
+        "package_manager_field": "pnpm@9.1.0",
         "lockfile_managers": [
           "yarn"
         ]
@@ -40,6 +40,10 @@
           "yarn",
           "pnpm"
         ]
+      },
+      {
+        "package_manager_field": "pnpm",
+        "lockfile_managers": []
       }
     ]
   },
@@ -63,11 +67,16 @@
       },
       {
         "manager": "npm"
+      },
+      {
+        "manager": null,
+        "error": "invalid_declaration"
       }
     ],
     "documented_consequences": [
       "an explicit option or declaration resolves the ambiguity even when lockfiles disagree",
-      "detection uses only authorized tracked reads and never executes a manager or version probe"
+      "detection uses only authorized tracked reads and never executes a manager or version probe",
+      "a `packageManager` declaration must be `<manager>@<version>`; a bare manager name is an error, never a silent fallback"
     ]
   }
 }

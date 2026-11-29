@@ -105,6 +105,19 @@ class Rejected(Exception):
 
 MAX_PATH_BYTES_DEFAULT = 4096
 
+# A relative path may not begin with a drive letter (`C:`) or a URI scheme
+# (`file:`, `node:`, `https:`) — §6.4 "Paths".
+PREFIX_DRIVE = re.compile(r"^[A-Za-z]:")
+PREFIX_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+
+
+def reject_forbidden_prefix(value: str) -> None:
+    """No drive or scheme prefix on a relative identity. Raises Rejected."""
+    if PREFIX_DRIVE.match(value):
+        raise Rejected("invalid_output", "drive_prefix")
+    if PREFIX_SCHEME.match(value):
+        raise Rejected("invalid_output", "scheme_prefix")
+
 
 def is_normalized_workspace_path(value: str, max_path_bytes: int) -> None:
     """`WorkspacePath` grammar from §6.4 "Path normalization". Raises Rejected."""
@@ -120,14 +133,12 @@ def is_normalized_workspace_path(value: str, max_path_bytes: int) -> None:
         raise Rejected("invalid_output", "max_path_bytes")
     if value == ".":
         return
+    reject_forbidden_prefix(value)
     if value.startswith("/"):
         raise Rejected("invalid_output", "leading_separator")
     if value.endswith("/"):
         raise Rejected("invalid_output", "trailing_separator")
-    segments = value.split("/")
-    if re.fullmatch(r"[A-Za-z]:", segments[0]):
-        raise Rejected("invalid_output", "drive_prefix")
-    for segment in segments:
+    for segment in value.split("/"):
         if segment == "":
             raise Rejected("invalid_output", "empty_segment")
         if segment == ".":
@@ -146,13 +157,13 @@ def normalize_declared_relative(value: str) -> str:
         raise Rejected("invalid_output", "backslash")
     if value.startswith("/"):
         raise Rejected("invalid_output", "leading_separator")
-    segments = value.split("/")
-    if re.fullmatch(r"[A-Za-z]:", segments[0]):
-        raise Rejected("invalid_output", "drive_prefix")
-    kept = [s for s in segments if s not in ("", ".")]
-    if not kept:
-        return "."
-    return "/".join(kept)
+    reject_forbidden_prefix(value)
+    kept = [s for s in value.split("/") if s not in ("", ".")]
+    normalized = "/".join(kept) if kept else "."
+    # Removing `.`/empty components can expose a prefix that was not first
+    # before normalization (`./C:/shared` -> `C:/shared`).
+    reject_forbidden_prefix(normalized)
+    return normalized
 
 
 def lexical_relative(native: str, workspace_root: str) -> str:
@@ -337,6 +348,7 @@ def check_claim_view_isolation(fixture: dict) -> None:
 
 
 QUERY_PAGE_LIMIT_MAX = 100  # fixture-local limit; production value is a candidate
+PACKAGE_MANAGER_DECLARATION = re.compile(r"^(npm|yarn|pnpm|bun)@[^\s]+$")
 
 
 def classify_query(case: dict) -> str:
@@ -414,7 +426,7 @@ def check_claim_ownership(fixture: dict) -> None:
             continue
         rows.append(claim)
 
-    def render_view(claim: dict) -> str:
+    def render_all_view(claim: dict) -> str:
         activation = claim["publisher_activation"]
         if activation == querying:
             return "self"
@@ -425,24 +437,44 @@ def check_claim_ownership(fixture: dict) -> None:
             raise CheckError(f"no authorized view for publisher activation {activation}")
         return slots[0]
 
-    scope = data.get("scope", {"kind": "all"})
-    rendered = []
-    for claim in rows:
-        view = render_view(claim)
-        if scope["kind"] == "slot" and view != scope["slot"] and view != "self":
-            continue
-        rendered.append({"view": view, "root": claim["publisher_root"], "payload": claim["payload"]})
+    def render_scope(claims: list[dict], scope: dict) -> list[dict]:
+        kind = scope.get("kind", "all")
+        if kind == "slot":
+            # An explicitly slot-scoped query selects the producer through that
+            # binding and renders that slot, not the smallest authorized one.
+            slot = scope["slot"]
+            producer = bindings.get(slot)
+            if producer is None:
+                raise CheckError(f"slot {slot!r} is not bound to a producer")
+            return [
+                {"view": slot, "root": c["publisher_root"], "payload": c["payload"]}
+                for c in claims
+                if c["publisher_activation"] == producer
+            ]
+        if kind == "self":
+            return [
+                {"view": "self", "root": c["publisher_root"], "payload": c["payload"]}
+                for c in claims
+                if c["publisher_activation"] == querying
+            ]
+        return [
+            {
+                "view": render_all_view(c),
+                "root": c["publisher_root"],
+                "payload": c["payload"],
+            }
+            for c in claims
+        ]
 
-    view_rank = lambda v: (0, "") if v == "self" else (1, v)
-    rendered.sort(
-        key=lambda row: (
-            sort_key(row, order_by),
-            view_rank(row["view"]),
-            row["root"],
+    def ordered(rows: list[dict]) -> list[dict]:
+        view_rank = lambda v: (0, "") if v == "self" else (1, v)
+        return sorted(
+            rows, key=lambda row: (sort_key(row, order_by), view_rank(row["view"]), row["root"])
         )
-    )
+
+    scope = data.get("scope", {"kind": "all"})
+    got = ordered(render_scope(rows, scope))
     want = expected["rows"]
-    got = rendered
     if len(got) != len(want):
         raise CheckError(f"row count {len(got)} != expected {len(want)}\n  got {got}")
     for got_row, want_row in zip(got, want):
@@ -450,6 +482,14 @@ def check_claim_ownership(fixture: dict) -> None:
             raise CheckError(f"row mismatch\n  got  {got}\n  want {want}")
         if got_row["payload"] != want_row["payload"]:
             raise CheckError(f"payload mismatch at {want_row['root']}")
+    if "slot_scoped" in expected:
+        scoped = expected["slot_scoped"]
+        scoped_rows = ordered(render_scope(rows, {"kind": "slot", "slot": scoped["slot"]}))
+        if scoped_rows != scoped["rows"]:
+            raise CheckError(
+                f"slot-scoped rows mismatch for {scoped['slot']!r}\n"
+                f"  got  {scoped_rows}\n  want {scoped['rows']}"
+            )
     if "local_edge_inferred" in expected:
         roots = {row["root"] for row in got}
         local_edge = bool(data.get("resolution_confirmed")) and len(roots) == 1
@@ -576,7 +616,13 @@ def check_manager_precedence(fixture: dict) -> None:
         if explicit:
             got.append({"manager": explicit})
         elif declaration:
-            got.append({"manager": declaration})
+            # Corepack form: `<manager>@<version>`. A declaration that is not in
+            # that form is an unsupported selected declaration, not a fallback.
+            match = PACKAGE_MANAGER_DECLARATION.match(declaration)
+            if match:
+                got.append({"manager": match.group(1)})
+            else:
+                got.append({"manager": None, "error": "invalid_declaration"})
         elif len(managers) == 1:
             got.append({"manager": next(iter(managers))})
         elif len(managers) > 1:
@@ -589,12 +635,13 @@ def check_manager_precedence(fixture: dict) -> None:
 
 
 def check_dependency_kind_policy(fixture: dict) -> None:
-    """Dependency-kind → edge policy tables from §4.3."""
+    """Dependency-kind → edge/claim/notice tables from §4.3."""
     system = fixture["input"]["package_system"]
     got = []
     for case in fixture["input"]["cases"]:
         kinds = set(case["kinds"])
-        workspace_local = case.get("resolution") == "workspace"
+        resolution = case.get("resolution")
+        workspace_local = resolution == "workspace"
         if system == "cargo":
             included = bool(kinds & {"normal", "build"})
         elif kinds == {"peerDependencies"}:
@@ -605,14 +652,14 @@ def check_dependency_kind_policy(fixture: dict) -> None:
                 kinds & {"dependencies", "devDependencies", "optionalDependencies"}
             )
         edge = included and workspace_local and case.get("target_selected", True)
-        retained_claim = workspace_local
-        got.append(
-            {
-                "edge": edge,
-                "claim": retained_claim,
-                "notice": retained_claim and not edge,
-            }
-        )
+        # Every classified declaration keeps its package_dependency claim,
+        # external or unresolved included; only an admissible workspace-local
+        # relationship may also become a project edge.
+        claim = resolution is not None
+        # A retained local relationship that cannot be an edge surfaces a
+        # bounded notice; an external relationship is expected, not a notice.
+        notice = workspace_local and not edge
+        got.append({"edge": edge, "claim": claim, "notice": notice})
     want = fixture["expected"]["cases"]
     if got != want:
         raise CheckError(f"dependency-kind policy mismatch\n  got  {got}\n  want {want}")

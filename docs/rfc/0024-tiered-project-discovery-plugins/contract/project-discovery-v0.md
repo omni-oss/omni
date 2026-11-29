@@ -165,14 +165,23 @@ activation's accepted roots that survive as final runnable projects.
 
 | Field          | Type                              | Required | Bounds                                          |
 | -------------- | --------------------------------- | -------- | ----------------------------------------------- |
-| `queries`      | `[{root, page: {limit, cursor?}}]`| yes      | `1..=max_queries_per_call`                       |
-| `root`         | `ProjectRootId`                   | yes      | Must be an authorized subject; else denied      |
+| `queries`      | `[{root?, page: {limit, cursor?}}]`| yes     | `1..=max_queries_per_call`                       |
+| `root`         | `ProjectRootId?`                  | no       | Omitted enumerates the authorized subjects; an explicit unauthorized subject is denied |
 | `page.limit`   | u16                               | yes      | `1..=max_page_size`                              |
 
-Result: `{results: [{items: [FinalProject], next?: Cursor}]}` in request order. An
-unqualified page lists only authorized subjects; an explicit subject outside the
-view is denied. Resolution-only participants have no accepted inference roots and
-therefore an empty view initially.
+Result: `{results: [{items: [FinalProject], next?: Cursor}]}` in request order. A
+query that omits `root` enumerates the authorized subjects; an explicit subject
+outside the view is denied. Resolution-only participants have no accepted inference
+roots and therefore an empty view initially.
+
+Both the final-project view and the claim/catalog views handed to `observe` are
+narrowed to that same set: a root is visible only if this activation accepted it and
+it survives as a runnable project. In a claim the exposed subject field is
+`package_identity.project_root`, `workspace_membership.member_root` or
+`package_dependency.source_root`; a visible relationship may name another root, but
+that root's configuration is not exposed and does not widen the view.
+`resolve_dependencies` keeps the broader root catalog described under
+[Claim and catalog queries](#claim-and-catalog-queries).
 
 #### `FinalProject`
 
@@ -634,6 +643,8 @@ empty success; failed attempts publish nothing.
 | `root`    | `ProjectRootId?`                      | no       | plugin | Must be an assigned root when the error is attributable to one                             |
 | `path`    | `WorkspacePath?`                      | no       | plugin | Normalized identity; never an absolute or native path                                      |
 | `detail`  | kind-specific record                  | no       | host   | Guest-supplied detail is discarded; the host attaches its own facts                        |
+| `format`  | string?                               | no       | plugin | Informational only, permitted on a plugin-origin `malformed_input`/`unsupported_input`; never a classification |
+| `version` | string?                               | no       | plugin | Informational only, same rule; the host may echo it and never trusts it                    |
 
 `limit_exceeded` detail is host-owned and never guest input:
 
@@ -650,10 +661,11 @@ Other host-owned kinds carry no guest-settable counters: `invalid_query` and
 `invalid_cursor` may name the failing `query_index` or cursor position;
 `claim_access_denied` and `read_denied` name the denied subject; `input_unavailable`
 names the `path` and the I/O class; `timeout` and `cancelled` name the deadline that
-fired. Plugin-origin kinds may add only informational `format?`/`version?` strings
-(for `malformed_input`/`unsupported_input`) or nothing at all. The host validates a
-plugin's `kind` against its own observation and never lets a plugin set `limit`,
-counters, `scope`, provenance or a split classification.
+fired. A plugin-origin error may set only the top-level `format`/`version`
+informational fields (for `malformed_input`/`unsupported_input`) or nothing at all;
+it never populates `detail`. The host validates a plugin's `kind` against its own
+observation and never lets a plugin set `limit`, counters, `scope`, provenance or a
+split classification.
 
 ## Per-root disposition and admission timing
 
@@ -801,7 +813,7 @@ enabled: `max_restarts_per_command` defaults to `0` (§8.1, P01.5).
 | `max_runtime_memory_bytes`      | bytes       | resident runtime-managed memory| [§8.4](../008.03-tier-specific-enforcement.md#84-tier-specific-enforcement) (P01 id) |
 | `hook_batch_deadline`           | duration    | one physical attempt           | [§8.4](../008.03-tier-specific-enforcement.md#84-tier-specific-enforcement) (P01 id) |
 | `inference_command_deadline`    | duration    | one command's inference        | [§8.4](../008.03-tier-specific-enforcement.md#84-tier-specific-enforcement) (P01 id) |
-| `max_hook_attempts`             | count       | one batch including splits     | [§8.1](../008.00-performance-and-shared-safeguards.md#81-shared-safeguards) (P01 id) |
+| `max_hook_attempts`             | count       | one command, across batches, splits and restarts | [§8.1](../008.00-performance-and-shared-safeguards.md#81-shared-safeguards) (P01 id) |
 | `max_split_depth`               | levels      | one batch's split tree         | [§8.1](../008.00-performance-and-shared-safeguards.md#81-shared-safeguards) (P01 id) |
 | `max_restarts_per_command`      | count       | whole pass, only if enabled    | [§8.1](../008.00-performance-and-shared-safeguards.md#81-shared-safeguards), [P01.5](../implementation/plugins/P01.5-budget-accounting.md) |
 

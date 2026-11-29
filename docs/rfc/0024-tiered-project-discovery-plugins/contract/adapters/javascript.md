@@ -149,8 +149,13 @@ root. Accepted evidence, in order of strength:
 2. A `file:`/`link:` specifier whose target is a declared member root.
 3. A lockfile entry that records the specifier as linked to a workspace path
    (npm `link: true`; pnpm `link:`/`file:` importer entry).
-4. A declared workspace membership plus the member manifest's own `name` matching
-   the dependency name, both from tracked inputs.
+
+Declared workspace membership plus a matching member `name` is **not** resolution
+evidence on its own: the manager decides whether the declared version requirement
+and workspace link actually apply, and only the evidence above records that decision
+(npm workspaces link by name, but the lockfile records the resulting link). A
+declaration that cannot be confirmed by one of these forms stays `unresolved` with a
+bounded notice, even inside a declared workspace.
 
 `external` requires lockfile evidence of a remote/registry resolution (resolved
 URL/registry and integrity). Everything else is `unresolved` with a bounded notice —

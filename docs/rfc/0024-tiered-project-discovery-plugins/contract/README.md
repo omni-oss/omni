@@ -61,7 +61,10 @@ Every fixture is one JSON object:
   `Hxx` excerpt to be the §6.4 row **verbatim** (`id | input/operation | expected`),
   so an RFC edit and the fixture cannot drift apart.
 - `expected.cases` is what the harness compares. Other `expected` keys describe the
-  documented consequence and are never computed.
+  documented consequence unless the fixture's `check` consumes them:
+  `slot_scoped` and `local_edge_inferred` (`claim_ownership`), `reuse_valid_after`
+  (`tracked_read`), `split_permitted` and `publishes_partial`
+  (`split_classification`), and `read_granted` (`declared_relative_path`).
 - Ids are stable: `H01`-`H24`, `JS01`-`JS12`, `CG01`-`CG10`. Do not renumber; add a new
   family member and extend `FAMILIES` in the validator.
 - Windows portability: `/` separators in identities, no OS-specific absolute paths in

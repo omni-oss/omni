@@ -84,12 +84,12 @@
       },
       {
         "edge": false,
-        "claim": false,
+        "claim": true,
         "notice": false
       },
       {
         "edge": false,
-        "claim": false,
+        "claim": true,
         "notice": false
       },
       {

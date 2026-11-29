@@ -85,9 +85,36 @@
     ],
     "documented_consequences": [
       "byte-identical payloads from two distinct publishers are two rows; only same-owner duplicates coalesce",
-      "the two bound slots render as one view (`frontend`, the smallest authorized slot name), so per-slot duplication would show as four rows",
-      "an explicitly slot-scoped query renders that slot instead",
+      "the `all` view renders one view (`frontend`, the smallest authorized slot name), so per-slot duplication would show as four rows",
+      "an explicitly slot-scoped query renders the requested slot (`javascript`), not the smallest one",
       "distinct publishing roots stay distinguishable even for equal payloads"
-    ]
+    ],
+    "slot_scoped": {
+      "slot": "javascript",
+      "rows": [
+        {
+          "view": "javascript",
+          "root": "crates/a",
+          "payload": {
+            "type": "package_identity",
+            "package_system": "cargo",
+            "name": "shared-core",
+            "project_root": "crates/shared",
+            "version": "0.3.0"
+          }
+        },
+        {
+          "view": "javascript",
+          "root": "crates/b",
+          "payload": {
+            "type": "package_identity",
+            "package_system": "cargo",
+            "name": "shared-core",
+            "project_root": "crates/shared",
+            "version": "0.3.0"
+          }
+        }
+      ]
+    }
   }
 }
