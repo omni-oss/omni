@@ -1,6 +1,6 @@
 # RFC 0032 consumer wiring plan
 
-**Status:** Maintainer decisions recorded 2026-11-29. Step 1, the lockfile migration module and dependency, is merged. Step 2, reference sets and registrations, is in review; the remaining wiring steps have not started. The remote-cache config version tag was approved and has landed ahead of wiring; see [Landed ahead of wiring](#landed-ahead-of-wiring). This plan otherwise wires existing stores onto the `omni_migration` contract. It does **not** add a migration, bump a persisted version, or change a persisted format beyond the additive chain marker described below.
+**Status:** Maintainer decisions recorded 2026-11-29. Steps 1 and 2, the lockfile adapter and reference sets/registrations, are merged. Step 3, the store `VERSION` guard, is in review; the remaining wiring steps have not started. The remote-cache config version tag was approved and has landed ahead of wiring; see [Landed ahead of wiring](#landed-ahead-of-wiring). This plan otherwise wires existing stores onto the `omni_migration` contract. It does **not** add a migration, bump a persisted version, or change a persisted format beyond the additive chain marker described below.
 **Readers:** The maintainer approving the wiring work, and the implementer and reviewer of each slice.
 **Parent:** [RFC 0032: pre-v1 migration infrastructure](0032-pre-v1-migration-infrastructure.md).
 
@@ -15,7 +15,7 @@
 | How hard to undo? | Easy while no migration runs. Remove the adapters and dependency; sidecar markers are additive and ignored by older code. No user data is rewritten. |
 | Who and how long? | One implementer and an independent reviewer. Six slices, each days rather than weeks; the first slice is a thin end-to-end proof. |
 | Execution shape | One thin slice first. After `MigrationSys` and the sidecar are proven, the per-store slices can be split by owning crate; integration and final checks stay with one owner. |
-| Checks and next step | Per-crate format, Clippy and tests; contract tests in `omni_migration`; a no-write test per store. Step 1 is merged; Step 2 is in review; the next step is Step 3, the store `VERSION` guard. |
+| Checks and next step | Per-crate format, Clippy and tests; contract tests in `omni_migration`; a no-write test per store. Steps 1 and 2 are merged; Step 3, the store `VERSION` guard, is in review; the next step is Step 4, the projection ledger. |
 | What would increase scope? | Any production migration, version bump, cache/config format change, encrypted-config or keystore work, or a change that makes ordinary reads take a migration lock. |
 
 ## Goal and done
@@ -197,6 +197,8 @@ The example is the acceptance test for the bridge and the adapter shape.
 
 **Undo:** remove the adapter and guard reservation; `VERSION` is unchanged.
 
+**Outcome (in review):** `<store>/.store.lock` is the store-wide guard. Writers hold it shared for the whole write and publication; `StoreVersionStore` holds it exclusively. The observed revision covers the `VERSION` bytes only. `docs/patterns/source-kinds.md` records the lock order, the writers that join, and why lockfile saves stay outside the store.
+
 ### Step 4: projection ledger
 
 **Files:** `crates/omni_projections/src/ledger.rs`, `crates/omni_api/src/operations/projection.rs`.
@@ -280,8 +282,8 @@ cargo test -p omni_generator
 | --- | --- |
 | Plan | In progress |
 | Step 1: `MigrationSys` + lockfile | **Merged** (#210) |
-| Step 2: refs + registration | In review |
-| Step 3: store `VERSION` | Not started |
+| Step 2: refs + registration | **Merged** (#211) |
+| Step 3: store `VERSION` | In review |
 | Step 4: projection ledger | Not started |
 | Step 5: generator session | Not started |
 | Step 6: docs + integration | Not started |

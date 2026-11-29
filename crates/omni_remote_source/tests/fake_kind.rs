@@ -13,6 +13,7 @@ use std::{
     },
 };
 
+use omni_migration::MigrationStore;
 use omni_remote_source::{
     RemoteSourceRef,
     driver::{
@@ -22,8 +23,10 @@ use omni_remote_source::{
     manager::{
         RemoteSourceManager, StorePruneFilter, config::RemoteSourceConfig,
     },
+    migration::{STORE_VERSION_FILE, StoreVersionStore, store_lock_path},
     registration::{RegistrationData, strip_verbatim_prefix},
 };
+use omni_utils::lock::LockGuard;
 use system_traits::impls::RealSys;
 use tempfile::TempDir;
 
@@ -871,4 +874,233 @@ async fn prune_refuses_a_newer_store_layout_before_reclaiming_pending_paths() {
         assert!(format!("{error:#}").contains("layout 2"), "{error:#}");
     }
     assert!(dead.exists() && dead_lock.exists(), "pending left in place");
+}
+
+/// The on-disk slug the fake driver gives one snapshot set.
+fn fake_slug(snaps: &Path) -> String {
+    snaps
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .trim_start_matches('.')
+        .to_lowercase()
+}
+
+/// Block until a store writer holds the shared guard, so a `try` on the
+/// exclusive migration guard reports contention. Bounded, so a writer that
+/// never joins fails the test instead of hanging it.
+async fn wait_until_the_store_guard_is_busy(store_root: &Path) {
+    let path = store_lock_path(store_root);
+    for _ in 0..400 {
+        let file = omni_migration::open_lock(&RealSys, &path).unwrap();
+        if omni_migration::MigrationGuard::try_acquire_exclusive(file)
+            .unwrap()
+            .is_none()
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    panic!("the store writer never joined {path:?}");
+}
+
+fn try_migration_guard(
+    store_root: &Path,
+) -> Option<
+    omni_migration::MigrationGuard<
+        <RealSys as system_traits::BaseFsOpen>::File,
+    >,
+> {
+    let file =
+        omni_migration::open_lock(&RealSys, &store_lock_path(store_root))
+            .unwrap();
+    omni_migration::MigrationGuard::try_acquire_exclusive(file).unwrap()
+}
+
+#[tokio::test]
+async fn a_real_prune_of_a_missing_store_writes_nothing() {
+    let ws = Workspace::new();
+    let manager = ws.git_only_manager().await.unwrap();
+    let filter = StorePruneFilter {
+        all: true,
+        ..Default::default()
+    };
+
+    let report = manager.prune_store_report(&filter, false).await.unwrap();
+
+    assert!(report.removed.is_empty());
+    assert!(report.skipped_in_use.is_empty());
+    assert!(report.skipped_referenced.is_empty());
+    assert!(report.failed.is_empty());
+    assert!(report.reclaimed_pending.is_empty());
+    assert!(!ws.store_root.exists(), "prune created the store root");
+    assert!(!store_lock_path(&ws.store_root).exists());
+}
+
+#[tokio::test]
+async fn a_first_store_write_creates_the_marker_and_observation_leaves_it_alone()
+ {
+    let snaps = snapshots();
+    let ws = Workspace::new();
+    let driver = Arc::new(FakeDriver::default());
+    let manager = ws.manager(&driver).await.unwrap();
+
+    // Read-only access to a missing store creates nothing.
+    manager.store_entries().await.unwrap();
+    assert!(!ws.store_root.exists());
+    assert_eq!(
+        StoreVersionStore::new(RealSys, &ws.store_root)
+            .observe()
+            .unwrap_err(),
+        omni_migration::Error::MissingVersion
+    );
+    assert!(!ws.store_root.exists(), "observation created the marker");
+
+    // The ordinary create path writes the marker.
+    let spec = spec(snaps.path(), "s1");
+    manager.materialize_with("fake", &spec).await.unwrap();
+    let marker = ws.store_root.join(STORE_VERSION_FILE);
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "1\n");
+
+    // A later normal write (the fast path) leaves the marker unchanged.
+    manager.materialize_with("fake", &spec).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "1\n");
+    let stamp = StoreVersionStore::new(RealSys, &ws.store_root)
+        .observe()
+        .unwrap();
+    assert_eq!(stamp.version, omni_migration::Version(1));
+    assert_eq!(stamp.chain, omni_remote_source::migration::STORE_CHAIN);
+}
+
+#[tokio::test]
+async fn a_migration_guard_excludes_store_writers_and_shared_writers_coexist() {
+    let snaps = snapshots();
+    let ws = Workspace::new();
+    let driver = Arc::new(FakeDriver::default());
+    std::fs::create_dir_all(&ws.store_root).unwrap();
+    std::fs::write(ws.store_root.join(STORE_VERSION_FILE), "1\n").unwrap();
+    let store_root = ws.store_root.clone();
+    let spec = spec(snaps.path(), "s1");
+
+    // An exclusive migration session blocks a real materialization.
+    let store = StoreVersionStore::new(RealSys, store_root.clone());
+    let session = store.begin_migration().unwrap();
+    let manager = ws.manager(&driver).await.unwrap();
+    let spec_for_task = spec.clone();
+    let mut handle = tokio::spawn(async move {
+        manager.materialize_with("fake", &spec_for_task).await
+    });
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            &mut handle
+        )
+        .await
+        .is_err(),
+        "a writer completed while the migration guard was held"
+    );
+    drop(session);
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), &mut handle)
+        .await
+        .expect("the writer finished after the migration released")
+        .unwrap()
+        .unwrap();
+
+    // Two ordinary writers both take the shared guard and do not block.
+    let shared = LockGuard::acquire_shared(store_lock_path(&store_root))
+        .await
+        .unwrap();
+    let manager = ws.manager(&driver).await.unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        manager.materialize_with("fake", &spec),
+    )
+    .await
+    .expect("a shared writer does not wait for another shared writer")
+    .unwrap();
+    drop(shared);
+    assert_eq!(
+        std::fs::read_to_string(store_root.join(STORE_VERSION_FILE)).unwrap(),
+        "1\n"
+    );
+}
+
+#[tokio::test]
+async fn the_store_guard_orders_with_the_remote_and_workspace_locks() {
+    let snaps = snapshots();
+    let ws = Workspace::new();
+    let driver = Arc::new(FakeDriver::default());
+    std::fs::create_dir_all(&ws.store_root).unwrap();
+    std::fs::write(ws.store_root.join(STORE_VERSION_FILE), "1\n").unwrap();
+    let store_root = ws.store_root.clone();
+
+    // store guard, then the per-remote lock: a writer waits on the remote lock
+    // while already holding the store guard, so a migration must wait too.
+    let remote_lock = store_root
+        .join("locks")
+        .join("fake")
+        .join(format!("{}.lock", fake_slug(snaps.path())));
+    let held_remote = LockGuard::acquire_exclusive(&remote_lock).await.unwrap();
+    let manager = ws.manager(&driver).await.unwrap();
+    let spec = spec(snaps.path(), "s1");
+    let handle =
+        tokio::spawn(
+            async move { manager.materialize_with("fake", &spec).await },
+        );
+    wait_until_the_store_guard_is_busy(&store_root).await;
+    assert!(
+        try_migration_guard(&store_root).is_none(),
+        "a migration must not start while a writer waits on the remote lock"
+    );
+    drop(held_remote);
+    tokio::time::timeout(std::time::Duration::from_secs(5), handle)
+        .await
+        .expect("no deadlock between the store and remote locks")
+        .unwrap()
+        .unwrap();
+    assert!(try_migration_guard(&store_root).is_some());
+
+    // store guard, then the workspace advisory lock: the reference batch holds
+    // the store guard while it waits for the advisory lock, with no cycle.
+    let advisory = ws.sources_root.join("lock.json.lock");
+    let held_advisory = LockGuard::acquire_exclusive(&advisory).await.unwrap();
+    let manager = ws.manager(&driver).await.unwrap();
+    let reference = RemoteSourceRef {
+        source: omni_remote_source::RemoteSource::Git {
+            uri: "https://example.com/repo.git".parse().unwrap(),
+            rev: "main".to_string(),
+        },
+        pin: "c1".to_string(),
+    };
+    let handle = tokio::spawn(async move {
+        manager
+            .update_refs(
+                "guard",
+                omni_remote_source::refs::RefUpdate::ReplaceComplete,
+                &[reference],
+            )
+            .await
+    });
+    wait_until_the_store_guard_is_busy(&store_root).await;
+    assert!(
+        try_migration_guard(&store_root).is_none(),
+        "a migration must not start while the reference batch holds the store guard"
+    );
+    drop(held_advisory);
+    tokio::time::timeout(std::time::Duration::from_secs(5), handle)
+        .await
+        .expect("no deadlock between the store and advisory locks")
+        .unwrap()
+        .unwrap();
+    assert!(try_migration_guard(&store_root).is_some());
+    assert!(
+        ws.store_root.join("workspaces").is_dir(),
+        "the guarded registration was written"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.store_root.join(STORE_VERSION_FILE))
+            .unwrap(),
+        "1\n"
+    );
 }
