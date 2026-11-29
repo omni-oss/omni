@@ -128,7 +128,7 @@ Sources and retrieval date (retrieved **2026-11-29**; the accepted set stays
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
 | `[workspace]` `members`/`exclude`/`default-members`, implicit path members | Cargo Book "Workspaces" <https://doc.rust-lang.org/cargo/reference/workspaces.html> |
 | Dependency tables, `path`/`git`/`registry` sources, `optional`, `workspace = true` | Cargo Book "Specifying Dependencies" <https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html> |
-| `Cargo.lock` format (v3 candidate; v4 default since Cargo 1.83) | Cargo Book "Cargo.toml vs Cargo.lock" <https://doc.rust-lang.org/cargo/guide/cargo-toml-vs-cargo-lock.html>; Rust 1.83 release notes <https://blog.rust-lang.org/2024/11/28/Rust-1.83.0/> |
+| `Cargo.lock` format (v3 candidate; v4 default since Cargo 1.83) | Cargo Book "Cargo.toml vs Cargo.lock" <https://doc.rust-lang.org/cargo/guide/cargo-toml-vs-cargo-lock.html>; Cargo changelog <https://doc.rust-lang.org/cargo/CHANGELOG.html> |
 | `rust-toolchain.toml`                        | rustup "The rust-toolchain.toml file" <https://rust-lang.github.io/rustup/overrides.html#the-toolchain-file> |
 
 The RFC does not establish a version set

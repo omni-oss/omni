@@ -191,6 +191,7 @@ pub mod fs {
         #[error("{message}")]
         #[diagnostic(
             code = "config.plugin_configuration",
+            audience = user,
             hint = "fix the `plugins` entries in {path:?}"
         )]
         PluginConfiguration {

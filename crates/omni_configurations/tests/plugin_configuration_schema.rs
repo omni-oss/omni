@@ -10,6 +10,16 @@ use omni_configurations::{
 use schemars::schema_for;
 use serde_json::{Value, json};
 
+fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut chain = String::new();
+    let mut source = Some(error);
+    while let Some(error) = source {
+        chain.push_str(&format!("{error}\n"));
+        source = error.source();
+    }
+    chain
+}
+
 // ── Schema helpers ──────────────────────────────────────────────────────────
 
 /// Rebuilds a JSON value with every object's keys sorted, so comparisons do not
@@ -251,14 +261,45 @@ plugins:
     let err =
         WorkspaceConfiguration::load(Path::new("ws/workspace.omni.yaml"), &sys)
             .expect_err("duplicate ids are rejected at load");
-    let mut chain = String::new();
-    let mut source: Option<&dyn std::error::Error> = Some(&err);
-    while let Some(error) = source {
-        chain.push_str(&format!("{error}\n"));
-        source = error.source();
-    }
+    let chain = error_chain(&err);
     assert!(chain.contains("plugins[0]"), "{chain}");
     assert!(chain.contains("plugins[1]"), "{chain}");
+}
+
+#[test]
+fn a_non_plugin_parse_error_is_not_masked_by_plugin_validation() {
+    use std::path::Path;
+
+    use system_traits::{FsCreateDirAll as _, FsWrite, impls::InMemorySys};
+
+    let sys = InMemorySys::default();
+    sys.fs_create_dir_all(Path::new("bad"))
+        .expect("create workspace dir");
+    sys.fs_write(
+        Path::new("bad/workspace.omni.yaml"),
+        r#"projects: 42
+plugins:
+  - id: dup
+    source: builtin
+    name: "@omni/javascript"
+  - id: dup
+    source: local
+    path: ./x
+"#,
+    )
+    .expect("write workspace");
+
+    let err = WorkspaceConfiguration::load(
+        Path::new("bad/workspace.omni.yaml"),
+        &sys,
+    )
+    .expect_err("the invalid projects value is reported");
+    let chain = error_chain(&err);
+    assert!(chain.contains("projects"), "{chain}");
+    assert!(
+        !chain.contains("Duplicate plugin effective id"),
+        "an unrelated parse error must not be masked: {chain}"
+    );
 }
 
 #[test]

@@ -201,22 +201,30 @@ impl WorkspaceConfiguration {
 }
 
 /// On a parse failure, recover the actionable plugin validation message from the
-/// raw document. The shared file-data summary deliberately omits parser text to
-/// avoid leaking values, so this re-reads only the `plugins` list for the
-/// duplicate/binding diagnostics.
+/// raw document. The shared file-data summary omits parser text, so this
+/// re-reads only the `plugins` list for the duplicate/binding diagnostics.
+///
+/// The substitution is safe only when the rest of the document is otherwise
+/// valid; otherwise an unrelated error (for example a bad `projects` value)
+/// would be masked by the plugin message.
 fn plugin_validation_error(
     path: &Path,
     content: &[u8],
     format: omni_file_data_serde::Format,
 ) -> Option<LoadConfigError> {
-    let raw: serde_json::Value =
+    let mut raw: serde_json::Value =
         omni_file_data_serde::from_slice(content, format).ok()?;
     let plugins = raw.get("plugins")?.clone();
     let entries: Vec<PluginSourceConfiguration> =
         serde_json::from_value(plugins).ok()?;
-    validate_plugin_entries(&entries)
-        .err()
-        .map(|message| utils::fs::plugin_configuration_failed(path, message))
+    let message = validate_plugin_entries(&entries).err()?;
+
+    // Prove the original failure came from `plugins`: the document without it
+    // must deserialize cleanly. Otherwise return the original error.
+    raw.as_object_mut()?.remove("plugins");
+    serde_json::from_value::<WorkspaceConfiguration>(raw).ok()?;
+
+    Some(utils::fs::plugin_configuration_failed(path, message))
 }
 
 #[derive(
