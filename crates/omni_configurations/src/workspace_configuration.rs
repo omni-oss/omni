@@ -11,7 +11,7 @@ pub use omni_containment_configurations::{
 pub use omni_experimental_features::ExperimentalFeatures;
 use omni_glob_config::GlobConfig;
 use omni_plugin_configurations::{
-    PluginSourceConfiguration, validate_plugin_sources,
+    PluginSourceConfiguration, validate_plugin_entries, validate_plugin_sources,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -160,7 +160,21 @@ impl WorkspaceConfiguration {
         path: impl Into<&'a Path>,
         sys: &(impl FsReadAsync + Send + Sync),
     ) -> Result<Self, LoadConfigError> {
-        utils::fs::load_config_async(path, sys).await
+        let path: &'a Path = path.into();
+        match utils::fs::load_config_async(path, sys).await {
+            Ok(config) => Ok(config),
+            Err(error) => {
+                if let Ok(format) = omni_file_data_serde::ext_to_format(
+                    path.extension().unwrap_or_default(),
+                ) && let Ok(content) = sys.fs_read_async(path).await
+                    && let Some(plugin_error) =
+                        plugin_validation_error(path, &content, format)
+                {
+                    return Err(plugin_error);
+                }
+                Err(error)
+            }
+        }
     }
 
     #[allow(clippy::result_large_err)]
@@ -168,8 +182,41 @@ impl WorkspaceConfiguration {
         path: impl Into<&'a Path>,
         sys: &(impl FsRead + Send + Sync),
     ) -> Result<Self, LoadConfigError> {
-        utils::fs::load_config(path, sys)
+        let path: &'a Path = path.into();
+        match utils::fs::load_config(path, sys) {
+            Ok(config) => Ok(config),
+            Err(error) => {
+                if let Ok(format) = omni_file_data_serde::ext_to_format(
+                    path.extension().unwrap_or_default(),
+                ) && let Ok(content) = sys.fs_read(path)
+                    && let Some(plugin_error) =
+                        plugin_validation_error(path, &content, format)
+                {
+                    return Err(plugin_error);
+                }
+                Err(error)
+            }
+        }
     }
+}
+
+/// On a parse failure, recover the actionable plugin validation message from the
+/// raw document. The shared file-data summary deliberately omits parser text to
+/// avoid leaking values, so this re-reads only the `plugins` list for the
+/// duplicate/binding diagnostics.
+fn plugin_validation_error(
+    path: &Path,
+    content: &[u8],
+    format: omni_file_data_serde::Format,
+) -> Option<LoadConfigError> {
+    let raw: serde_json::Value =
+        omni_file_data_serde::from_slice(content, format).ok()?;
+    let plugins = raw.get("plugins")?.clone();
+    let entries: Vec<PluginSourceConfiguration> =
+        serde_json::from_value(plugins).ok()?;
+    validate_plugin_entries(&entries)
+        .err()
+        .map(|message| utils::fs::plugin_configuration_failed(path, message))
 }
 
 #[derive(

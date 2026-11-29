@@ -226,6 +226,42 @@ fn the_section_5_workspace_round_trips_semantically() {
 // ── Schema baseline ────────────────────────────────────────────────────────
 
 #[test]
+fn loading_a_workspace_file_reports_both_duplicate_locations() {
+    use std::path::Path;
+
+    use system_traits::{FsCreateDirAll as _, FsWrite, impls::InMemorySys};
+
+    let sys = InMemorySys::default();
+    sys.fs_create_dir_all(Path::new("ws"))
+        .expect("create workspace dir");
+    sys.fs_write(
+        Path::new("ws/workspace.omni.yaml"),
+        r#"projects: ["."]
+plugins:
+  - id: dup
+    source: builtin
+    name: "@omni/javascript"
+  - id: dup
+    source: local
+    path: ./x
+"#,
+    )
+    .expect("write workspace");
+
+    let err =
+        WorkspaceConfiguration::load(Path::new("ws/workspace.omni.yaml"), &sys)
+            .expect_err("duplicate ids are rejected at load");
+    let mut chain = String::new();
+    let mut source: Option<&dyn std::error::Error> = Some(&err);
+    while let Some(error) = source {
+        chain.push_str(&format!("{error}\n"));
+        source = error.source();
+    }
+    assert!(chain.contains("plugins[0]"), "{chain}");
+    assert!(chain.contains("plugins[1]"), "{chain}");
+}
+
+#[test]
 fn the_schema_only_adds_the_plugins_property() {
     let actual = workspace_schema();
     let baseline = baseline_schema();

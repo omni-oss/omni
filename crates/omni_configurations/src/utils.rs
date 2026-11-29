@@ -105,6 +105,17 @@ pub mod fs {
         LoadConfigErrorInner::file_data(path, error).into()
     }
 
+    pub(crate) fn plugin_configuration_failed(
+        path: &Path,
+        message: String,
+    ) -> LoadConfigError {
+        LoadConfigErrorInner::PluginConfiguration {
+            path: path.to_path_buf(),
+            message,
+        }
+        .into()
+    }
+
     #[derive(Error, Debug, omni_diagnostic::Diagnostic)]
     #[error(
         "({kind}) error when loading config from {path}",
@@ -174,6 +185,19 @@ pub mod fs {
             kind: String,
             error: omni_file_data_serde::Error,
         },
+
+        /// Static plugin activation validation failed after a parse error hid
+        /// the actionable message.
+        #[error("{message}")]
+        #[diagnostic(
+            code = "config.plugin_configuration",
+            hint = "fix the `plugins` entries in {path:?}"
+        )]
+        PluginConfiguration {
+            #[diagnostic(detail)]
+            path: PathBuf,
+            message: String,
+        },
     }
 
     impl LoadConfigErrorInner {
@@ -189,7 +213,8 @@ pub mod fs {
             match self {
                 Self::Io { path, .. }
                 | Self::FileNotFound { path }
-                | Self::FileDataSerde { path, .. } => path.as_path(),
+                | Self::FileDataSerde { path, .. }
+                | Self::PluginConfiguration { path, .. } => path.as_path(),
             }
         }
     }

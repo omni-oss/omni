@@ -351,14 +351,14 @@ pub fn validate_plugin_entries(
             continue;
         };
         let location = format!("plugins[{index}] ({})", entry.locator());
-        if let Some((previous_index, previous_location)) = known.get(id) {
+        if let Some((previous_index, previous_locator)) = known.get(id) {
             return Err(format!(
                 "Duplicate plugin effective id `{id}`: \
-                 plugins[{previous_index}] ({previous_location}) and {location}\n\
+                 plugins[{previous_index}] ({previous_locator}) and {location}\n\
                  Assign a distinct explicit `id` to one of these activations."
             ));
         }
-        known.insert(id, (index, location));
+        known.insert(id, (index, entry.locator()));
     }
 
     // Bindings must name an enabled effective id when the enabled set is
