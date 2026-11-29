@@ -13,6 +13,7 @@ import {
     makeWorkspace,
     runOmni,
     singleProjectSpec,
+    spawnOmniPty,
     type WorkspaceSpec,
 } from "@/harness";
 
@@ -112,10 +113,10 @@ describe("+notices @cli (-q)", () => {
         expect(result).toHaveSucceeded();
         expect(result).toOutputContaining("OK-RAN");
         expect(result.err).not.toContain("Executed task");
-        expect(result.err).not.toMatch(/Succeeded/);
+        expect(result).toHaveStderrMatching(/Succeeded[^\n]*1/);
     });
 
-    it("hides lifecycle lines and the summary on success, keeping task output", async () => {
+    it("hides lifecycle lines but keeps the summary and task output on success", async () => {
         const ws = makeWorkspace(failingSpec());
 
         const result = await runOmni(["-q", "run", "ok", "--output-logs=all"], {
@@ -125,7 +126,7 @@ describe("+notices @cli (-q)", () => {
         expect(result).toHaveSucceeded();
         expect(result).toOutputContaining("OK-RAN");
         expect(result.err).not.toContain("Executed task");
-        expect(result.err).not.toMatch(/Succeeded/);
+        expect(result).toHaveStderrMatching(/Succeeded[^\n]*1/);
     });
 
     it("still shows failures, the summary table on failure, and the exit status", async () => {
@@ -184,7 +185,7 @@ describe("+notices @cli (-q)", () => {
         expect(loud.exitCode).toBe(quiet.exitCode);
     });
 
-    it("`--ui stream` prints task output only, `--ui progress` keeps capture and replay", async () => {
+    it("`--ui stream` prints task output and the summary", async () => {
         const ws = makeWorkspace(singleProjectSpec());
 
         const stream = await runOmni(
@@ -193,14 +194,21 @@ describe("+notices @cli (-q)", () => {
         );
         expect(stream).toHaveSucceeded();
         expect(stream).toOutputContaining("build app");
-        expect(stream.err.trim()).toBe("");
+        expect(stream.err).toContain("Succeeded");
+        expect(stream.err).not.toContain("Executed task");
+    });
 
-        const progress = await runOmni(
+    it("`--ui progress` on a tty keeps capture and replay and shows the summary", async () => {
+        const ws = makeWorkspace(singleProjectSpec());
+
+        const pty = spawnOmniPty(
             ["-q", "run", "build", "--ui", "progress", "--output-logs=all"],
             { cwd: ws.cwd },
         );
-        expect(progress).toHaveSucceeded();
-        expect(progress).toOutputContaining("build app");
+        await pty.waitFor("build app");
+        await pty.waitFor("Succeeded");
+        expect(await pty.waitForExit()).toMatchObject({ exitCode: 0 });
+        expect(pty.screen()).toContain("Succeeded");
     });
 });
 

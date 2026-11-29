@@ -2,12 +2,12 @@
  * Cross-cutting regression tests that don't belong to a single command.
  *
  * Notes on stream behavior (verified against the binary):
- *   - Command payloads (project lists, env values, generated content) and the
- *     `log` facade output (INFO/WARN/ERROR) all go to *stdout* by default.
+ *   - Command payloads (project lists, env values, generated content) and task
+ *     stdout go to *stdout*.
+ *   - Status lines, notices and the run summary go to *stderr*.
  *   - clap argument/usage errors and hard `eyre` failure reports go to *stderr*.
- * So "stdout vs stderr separation" here means: data on stdout, argument errors
- * on stderr. (Routing logs to stderr is opt-in via `--stderr-log-level`, covered by
- * the +global suite.)
+ * So "stdout vs stderr separation" here means: data on stdout, omni's own
+ * lines on stderr.
  */
 
 import { describe, expect, it } from "vitest";
@@ -190,14 +190,14 @@ describe("+cross @e2e @exitcode (empty workspace)", () => {
 });
 
 describe("+cross @output (global flags + run filters)", () => {
-    // The global `-l/--stdout-log-level` flag sits on the top-level `CliArgs`
-    // and must precede the subcommand. With `-l off` the `log` facade output
-    // (the "Successfully executed ..." summary is a `log::info!`) is silenced,
-    // but the task's own echoed payload still streams to stdout. Combining the
-    // global flag with `run`'s `-p`/`-m` filters must not leak anything to
-    // stderr. See crates/omni_cli_core/src/commands/mod.rs (CliArgs) and
-    // crates/omni_cli_core/src/commands/utils.rs (report_execution_results).
-    it("`-l off` silences logs while filtered run data stays on stdout only", async () => {
+    // The global `-q/--quiet` flag sits on the top-level `CliArgs` and must
+    // precede the subcommand. With `-q` omni's narration is silenced, but the
+    // task's own echoed payload still streams to stdout and the run summary
+    // stays on stderr. Combining the global flag with `run`'s `-p`/`-m`
+    // filters must not leak filtered task data. See
+    // crates/omni_cli_core/src/commands/mod.rs (CliArgs) and
+    // crates/omni_cli_core/src/subscriber.rs (on_execution_complete).
+    it("`-q` hides narration while filtered run data and the summary stay put", async () => {
         const ws = makeWorkspace({
             workspace: { projects: ["**"] },
             projects: {
@@ -236,10 +236,10 @@ describe("+cross @output (global flags + run filters)", () => {
         expect(result).toOutputContaining("DATA-MARKER");
         // ...the `-p app` filter excluded the other project...
         expect(result.stdout).not.toContain("OTHER-MARKER");
-        // ...and `-l off` silenced the INFO-level execution summary.
-        expect(result.stdout).not.toContain("Successfully executed");
-        // Nothing - neither logs nor data - leaked to stderr.
-        expect(result.err).toBe("");
+        // ...and only the summary reached stderr, not lifecycle narration.
+        expect(result.err).toContain("Succeeded");
+        expect(result.err).not.toContain("Executed task");
+        expect(result.err).not.toMatch(/warning\[|Task '|error:/);
     });
 });
 

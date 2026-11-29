@@ -1087,8 +1087,8 @@ impl ExecutionEventSubscriber for CliSubscriber {
         self.flush_emit_buffer();
         self.flush_notices_after_teardown();
 
-        // Under `-q` the summary table is for failures only.
-        if e.total > 0 && (!self.quiet || e.failed > 0) {
+        // The summary table is a result, so `-q` keeps it on success too.
+        if e.total > 0 {
             let mut table = Table::new();
             const STYLE: TableStyle = UTF8_FULL.with_rounded_corners();
             table.load_style(STYLE).set_header(vec!["Result", "Count"]);

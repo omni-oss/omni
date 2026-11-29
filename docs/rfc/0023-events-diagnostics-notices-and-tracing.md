@@ -640,8 +640,7 @@ routes both the same way.
        equivalent.
     3. It never rewrites another flag. `--output-logs` is untouched, an
        explicit `--ui` is respected, and only `auto` resolves differently.
-    4. The summary-table gate that today reads `log::log_enabled!` becomes an
-       explicit read of this setting.
+    4. `-q` does not hide the summary table, on success or failure.
 
     | Text                                                                            | Under `-q`                         |
     | ------------------------------------------------------------------------------- | ---------------------------------- |
@@ -653,15 +652,15 @@ routes both the same way.
     | Notices at level `warn` or `info`                                               | Hidden                             |
     | Lifecycle lines (plan header, task started or finished, generator action lines) | Hidden                             |
     | Spinner and progress bar                                                        | Not drawn                          |
-    | Summary table                                                                   | Shown only if a task failed        |
+    | Summary table                                                                   | Shown                              |
     | Interactive and persistent task UI                                              | Shown                              |
 
-    | `--ui`                | Under `-q`                                                                             |
-    | --------------------- | -------------------------------------------------------------------------------------- |
-    | `stream`              | Task output, failures, and `essential` or `error` notices only                         |
-    | `progress` (explicit) | Capture and replay kept, so output timing is unchanged, but no bar or spinner is drawn |
-    | `tui` (explicit)      | Unchanged                                                                              |
-    | `auto`                | `stream`, or `tui` when interactive tasks exist, never `progress`                      |
+    | `--ui`                | Under `-q`                                                                                                       |
+    | --------------------- | ---------------------------------------------------------------------------------------------------------------- |
+    | `stream`              | Task output, the summary table, failures, and `essential` or `error` notices only                                 |
+    | `progress` (explicit) | Capture and replay kept, so output timing is unchanged, but no bar or spinner is drawn; the summary table shows   |
+    | `tui` (explicit)      | Unchanged; the summary still shows                                                                               |
+    | `auto`                | `stream`, or `tui` when interactive tasks exist, never `progress`                                                |
 
     There is no separate `--no-progress`: `--ui stream` and `-q` cover it.
 
@@ -918,9 +917,9 @@ decision. Expected buckets:
 - Sealing: a hand-written `impl Notice` does not compile (compile-fail test).
 - Quiet mode: with `-q`, `warn` and `info` notices are not printed but the
   trace mirror still records them. Per `--ui` mode: `stream` prints task
-  output only; explicit `progress` keeps capture and replay without a bar;
-  `auto` never resolves to `progress`; the summary table appears only on
-  failure; failed-task output and the final error always show.
+  output and the summary table; explicit `progress` keeps capture and replay
+  without a bar; `auto` never resolves to `progress`; the summary table shows
+  on success too; failed-task output and the final error always show.
 - TUI and progress: a notice published while the TUI is live is buffered and
   flushed after teardown, and one published during `progress` prints through
   the bar. `--trace` during `progress` or `tui` does not corrupt the display.
