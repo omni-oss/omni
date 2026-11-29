@@ -706,6 +706,16 @@ impl CliSubscriber {
         }
     }
 
+    /// Await every stream and cached-replay task spawned into the shared join
+    /// set. In `progress` mode a cache replay is drained by one of these
+    /// tasks rather than by the mux, so callers that print after the output
+    /// (the summary) must wait on this too.
+    #[allow(clippy::await_holding_lock)]
+    async fn wait_for_tasks(&self) {
+        let mut tasks = self.tasks.lock();
+        while tasks.join_next().await.is_some() {}
+    }
+
     /// Wait for all task output streams to finish draining.
     #[allow(clippy::await_holding_lock)]
     pub async fn wait(&self) {
@@ -719,9 +729,7 @@ impl CliSubscriber {
             let _ = handle.await;
         }
 
-        let mut tasks = self.tasks.lock();
-        while tasks.join_next().await.is_some() {}
-        drop(tasks);
+        self.wait_for_tasks().await;
 
         // Belt-and-suspenders: on early-exit paths `on_execution_complete` may
         // never fire, leaving TUI-buffered lifecycle lines unflushed. Restore
@@ -1073,8 +1081,12 @@ impl ExecutionEventSubscriber for CliSubscriber {
     }
 
     async fn on_execution_complete(&self, e: ExecutionCompleteEvent) {
-        // Flush all task output streams before printing the summary.
+        // Flush all task output streams before printing the summary. The mux
+        // covers live output; cached replay in `progress` mode is drained by a
+        // task in `self.tasks`, so wait for those as well or the summary can
+        // print ahead of the output it describes.
         _ = self.get_mux().wait().await;
+        self.wait_for_tasks().await;
 
         // Tear down the interactive UI (if any) so the terminal is restored
         // from the alternate screen before we print the summary table. Without
@@ -1426,5 +1438,61 @@ mod notice_render_tests {
                 "= run `omni code explain clitest.sample` for details"
             )
         );
+    }
+
+    /// In `progress` mode a cache replay is drained by a task in `self.tasks`,
+    /// not by the mux, so the summary must wait for it to avoid printing ahead
+    /// of the output it describes.
+    #[tokio::test]
+    async fn execution_complete_waits_for_replayed_cache_output() {
+        let sub = CliSubscriber::new_with(
+            CliUiMode::Progress,
+            std::env::temp_dir(),
+            Arc::new(OnceLock::new()),
+        );
+        let _ = sub.resolved_mode.set(CliUiMode::Progress);
+        *sub.task_progress.lock() = Some(TaskProgress::new(None, 1));
+
+        let (reader, mut writer) = tokio::io::duplex(64);
+        sub.on_task_output_stream(TaskOutputStreamEvent {
+            task_id: "app#build".into(),
+            project: "app".into(),
+            task: "build".into(),
+            is_replay: true,
+            is_interactive: false,
+            output_logs: omni_task_output_logs::EffectiveOutputLogs {
+                new: LogsDisplay::Failed,
+                cached: LogsDisplay::All,
+            },
+            stream: omni_messages::TaskOutputStream {
+                reader: Box::new(reader),
+                writer: None,
+            },
+        })
+        .await;
+
+        let complete = sub.on_execution_complete(ExecutionCompleteEvent {
+            total: 1,
+            succeeded: 1,
+            failed: 0,
+            skipped: 0,
+            cache_hits: 1,
+            elapsed: Duration::ZERO,
+            total_time_saved: Duration::ZERO,
+        });
+        tokio::pin!(complete);
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut complete)
+                .await
+                .is_err(),
+            "the summary printed before the replayed output was drained"
+        );
+
+        writer.write_all(b"replayed\n").await.unwrap();
+        drop(writer);
+        tokio::time::timeout(Duration::from_secs(5), &mut complete)
+            .await
+            .expect("the summary printed after the replay finished");
     }
 }
