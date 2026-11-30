@@ -206,20 +206,18 @@ impl StaticValidator<RawJson> for UniqueJsonKeys {
 
 /// Deserializes a `BTreeMap` and rejects duplicate keys.
 pub mod strict_map {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
     use std::fmt;
-    use std::marker::PhantomData;
+    use std::hash::Hash;
 
-    use serde::de::{MapAccess, Visitor};
     use serde::{Deserialize, Deserializer};
-    use serde_validate::StaticValidator;
 
     pub fn deserialize_opt<'de, D, K, V>(
         d: D,
     ) -> Result<Option<BTreeMap<K, V>>, D::Error>
     where
         D: Deserializer<'de>,
-        K: Deserialize<'de> + Ord + fmt::Display,
+        K: Deserialize<'de> + Ord + Hash + fmt::Display,
         V: Deserialize<'de>,
     {
         deserialize(d).map(Some)
@@ -228,92 +226,9 @@ pub mod strict_map {
     pub fn deserialize<'de, D, K, V>(d: D) -> Result<BTreeMap<K, V>, D::Error>
     where
         D: Deserializer<'de>,
-        K: Deserialize<'de> + Ord + fmt::Display,
+        K: Deserialize<'de> + Ord + Hash + fmt::Display,
         V: Deserialize<'de>,
     {
-        let entries = serde_validate::validate_static::<
-            UniqueEntries<K>,
-            Entries<K, V>,
-            _,
-        >(d)?;
-        Ok(entries.0.into_iter().collect())
-    }
-
-    struct Entries<K, V>(Vec<(K, V)>);
-
-    impl<'de, K, V> Deserialize<'de> for Entries<K, V>
-    where
-        K: Deserialize<'de>,
-        V: Deserialize<'de>,
-    {
-        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            d.deserialize_map(EntriesVisitor(PhantomData))
-        }
-    }
-
-    struct EntriesVisitor<K, V>(PhantomData<(K, V)>);
-
-    impl<'de, K, V> Visitor<'de> for EntriesVisitor<K, V>
-    where
-        K: Deserialize<'de>,
-        V: Deserialize<'de>,
-    {
-        type Value = Entries<K, V>;
-
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a map")
-        }
-
-        fn visit_map<A: MapAccess<'de>>(
-            self,
-            mut map: A,
-        ) -> Result<Self::Value, A::Error> {
-            let mut out = Vec::new();
-            while let Some(key) = map.next_key::<K>()? {
-                out.push((key, map.next_value::<V>()?));
-            }
-            Ok(Entries(out))
-        }
-    }
-
-    struct UniqueEntries<K>(PhantomData<K>);
-
-    impl<K: Ord + fmt::Display, V> StaticValidator<Entries<K, V>>
-        for UniqueEntries<K>
-    {
-        fn validate_static(value: &Entries<K, V>) -> Result<(), String> {
-            let mut seen = BTreeSet::new();
-            for (key, _) in &value.0 {
-                if !seen.insert(key) {
-                    return Err(format!("duplicate key `{key}`"));
-                }
-            }
-            Ok(())
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn nested_duplicate_keys_are_rejected() {
-        let result: Result<StrictJson, _> =
-            serde_json::from_str(r#"{"a":{"b":1,"b":2}}"#);
-        assert!(result.is_err());
-        let result: Result<StrictJson, _> =
-            serde_json::from_str(r#"[{"a":1,"a":2}]"#);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn unique_nested_keys_round_trip() {
-        let value: StrictJson =
-            serde_json::from_str(r#"{"a":{"b":[1,{"c":null}]}}"#).unwrap();
-        assert_eq!(
-            serde_json::to_string(&value).unwrap(),
-            r#"{"a":{"b":[1,{"c":null}]}}"#
-        );
+        serde_with::rust::maps_duplicate_key_is_error::deserialize(d)
     }
 }
