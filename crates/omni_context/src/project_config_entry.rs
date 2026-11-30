@@ -65,8 +65,8 @@ pub struct ProjectConfigEntry {
 impl ProjectConfigEntry {
     /// An entry read from the concrete file of a finalized project.
     ///
-    /// Returns `None` when the project has no file or its path is unresolved;
-    /// discovery produces neither.
+    /// A fileless project under the workspace root becomes a virtual entry.
+    /// Returns `None` when the file or root path is unresolved.
     pub(crate) fn from_finalized(
         project: FinalizedProject,
         discovered: bool,

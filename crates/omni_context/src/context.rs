@@ -2619,6 +2619,72 @@ mod marker_tests {
     }
 
     #[tokio::test]
+    async fn the_shared_helper_excludes_a_non_hidden_cache_dir_on_both_paths() {
+        let dir = tmp();
+        let root = dir.path();
+        write(root, "keep/package.json", "{}");
+        let cache = root.join("shared-cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("project.omni.yaml"), "name: cached\n")
+            .unwrap();
+        std::fs::write(cache.join("package.json"), "{}").unwrap();
+        workspace(root, r#"["**"]"#, js());
+
+        let context = Context::new_with_cache_dir(
+            RealSys,
+            "testing",
+            root,
+            false,
+            "workspace.omni.yaml",
+            None,
+            &TracingConfig::disabled(),
+            Some(cache.clone()),
+        )
+        .unwrap();
+        let loaded = context.into_loaded().await.unwrap();
+        let names = loaded
+            .projects()
+            .iter()
+            .map(|project| project.name.clone())
+            .collect::<Vec<_>>();
+        assert!(names.is_empty(), "{names:?}");
+        let roots = loaded
+            .project_roots()
+            .roots
+            .iter()
+            .map(|root| root.root.to_string())
+            .collect::<Vec<_>>();
+        assert!(roots.contains(&"keep".to_string()), "{roots:?}");
+        assert!(!roots.iter().any(|root| root.contains("shared-cache")));
+
+        let walker = dir_walker::impls::IgnoreRealDirWalker::new_with_config(
+            dir_walker::impls::IgnoreRealDirWalkerConfig::builder()
+                .standard_filters(true)
+                .build(),
+        );
+        let context = Context::new_with_cache_dir(
+            RealSys,
+            "testing",
+            root,
+            false,
+            "workspace.omni.yaml",
+            None,
+            &TracingConfig::disabled(),
+            Some(cache),
+        )
+        .unwrap();
+        let loaded = context.into_loaded_with_walker(&walker).await.unwrap();
+        assert!(loaded.projects().is_empty());
+        assert!(
+            loaded
+                .project_roots()
+                .roots
+                .iter()
+                .all(|root| !root.root.to_string().contains("shared-cache"))
+        );
+    }
+
+    #[tokio::test]
     async fn an_explicitly_empty_projects_include_selects_no_markers() {
         let dir = tmp();
         let root = dir.path();

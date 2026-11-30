@@ -978,7 +978,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let layer: ProjectLayer = serde_json::from_str(
-            r#"{"name":"app","tasks":{"build":{"exec":"echo hi","cache":{"key":{"files":["src/**"]}}}}}"#,
+            r#"{"name":"app","tasks":{"build":{"exec":"echo hi","cache":{"key":{"files":["src/**"]}}},"plain":{"exec":"echo plain"}}}"#,
         )
         .unwrap();
         let finalized = LoadedLayer::fileless(
@@ -1019,6 +1019,12 @@ mod tests {
                 .include
                 .iter()
                 .all(|path| !path.to_string().contains("inferred:")),
+        );
+        let plain = extracted.cache_infos.get("app", "plain").unwrap();
+        assert!(
+            plain.key_input_files.include.is_empty(),
+            "{:?}",
+            plain.key_input_files
         );
     }
 

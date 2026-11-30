@@ -94,7 +94,7 @@ impl<'a> ProjectDiscovery<'a> {
 }
 
 impl<'a> ProjectDiscovery<'a> {
-    /// Zero-marker compatibility wrapper: explicit files only.
+    /// Explicit-files-only wrapper; marker hits are dropped.
     #[allow(dead_code)]
     pub async fn discover_project_files_with_walker<TDirWalker: DirWalker>(
         &self,
@@ -215,11 +215,12 @@ pub enum RootKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RootCandidate {
     pub root: ProjectRootId,
-    /// Canonical root directory.
+    /// Root directory as produced by the walker (canonical for the default
+    /// walker; a caller-supplied walker keeps its spelling).
     pub root_dir: PathBuf,
-    /// Canonical concrete explicit file, when the root has one.
+    /// Concrete explicit file from the same walker, when the root has one.
     pub explicit_file: Option<PathBuf>,
-    /// Canonical marker hits, sorted.
+    /// Marker hits from the same walker, sorted.
     pub markers: Vec<MarkerHit>,
     pub kind: RootKind,
     /// Activations eligible to infer at this root. Empty for replace, base,

@@ -1,8 +1,9 @@
 //! Zero-plugin discovery parity guard.
 //!
-//! This test uses only APIs that exist on the groundwork baseline and after
-//! P05, so the same file can run against both revisions. It pins selection,
-//! loaded entries, runnable project/task names and the exclusion boundaries.
+//! The selection/entries/projects/tasks test uses only APIs that exist on the
+//! groundwork baseline and after P05, so it ran on both revisions. The
+//! classification and normalized config/task_cache assertions use P05-only
+//! accessors and are pinned on the branch; the plan records that caveat.
 
 use std::path::{Path, PathBuf};
 
