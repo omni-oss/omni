@@ -418,9 +418,9 @@ impl Cancellation for NeverCancelled {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum BudgetError {
-    #[error("missing-limit")]
+    #[error("missing limit `{0}`")]
     MissingLimit(LimitId),
-    #[error("exceeded")]
+    #[error("limit {0} was exceeded")]
     Exceeded(LimitViolation),
 }
 

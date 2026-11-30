@@ -103,6 +103,12 @@ impl LimitId {
     }
 }
 
+impl std::fmt::Display for LimitId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_ref())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LimitScope {
@@ -122,20 +128,20 @@ pub enum LimitUnit {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("missing limit `{limit:?}`")]
+#[error("missing limit `{limit}`")]
 pub struct MissingLimit {
     pub limit: LimitId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("invalid limit `{limit:?}`: {value}")]
+#[error("invalid value {value} for limit `{limit}`")]
 pub struct InvalidLimit {
     pub limit: LimitId,
     pub value: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("host config error for `{limit:?}`: {reason:?}")]
+#[error("invalid host value for limit `{limit}`: {reason}")]
 pub struct HostConfigError {
     pub limit: LimitId,
     pub reason: HostConfigReason,
@@ -148,6 +154,16 @@ pub enum HostConfigReason {
     TooLarge,
 }
 
+impl std::fmt::Display for HostConfigReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Missing => "missing",
+            Self::Zero => "zero",
+            Self::TooLarge => "too large",
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LimitViolation {
     pub limit: LimitId,
@@ -155,11 +171,21 @@ pub struct LimitViolation {
     pub observed: u64,
 }
 
+impl std::fmt::Display for LimitViolation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "limit `{}` (configured {}, observed {})",
+            self.limit, self.configured, self.observed
+        )
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum LimitProblem {
-    #[error("missing")]
+    #[error("missing limit `{limit}`")]
     Missing { limit: LimitId },
-    #[error("exceeded")]
+    #[error("limit {0} was exceeded")]
     Exceeded(LimitViolation),
 }
 

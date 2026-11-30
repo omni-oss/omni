@@ -24,21 +24,23 @@ pub struct Notice {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum NoticeError {
-    #[error("empty-code")]
+    #[error("notice code must not be empty")]
     EmptyCode,
-    #[error("code-too-long")]
+    #[error("notice code is {len} bytes, over the {max}-byte limit")]
     CodeTooLong { len: usize, max: usize },
-    #[error("code-not-snake-case")]
+    #[error("notice code `{code}` is not snake_case")]
     CodeNotSnakeCase { code: String },
-    #[error("message-too-long")]
+    #[error(
+        "notice message is {len} bytes, over the {max}-byte limit for {limit}"
+    )]
     MessageTooLong {
         limit: LimitId,
         len: usize,
         max: usize,
     },
-    #[error("path-limit")]
+    #[error("notice path violates a host limit: {0}")]
     PathLimit(crate::limits::LimitProblem),
-    #[error("missing-limit")]
+    #[error("missing limit `{limit}`")]
     MissingLimit { limit: LimitId },
 }
 

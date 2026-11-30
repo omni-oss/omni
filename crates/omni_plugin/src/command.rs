@@ -25,11 +25,11 @@ pub enum Command {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CommandError {
-    #[error("non-literal-operand")]
+    #[error("argv operand {index} is not a literal")]
     NonLiteralOperand { index: usize },
-    #[error("shell-is-not-argv")]
+    #[error("a shell command is not an argv plan")]
     ShellIsNotArgv,
-    #[error("interpolated-operand")]
+    #[error("argv operand {index} uses host-only interpolation")]
     InterpolatedOperand { index: usize },
 }
 

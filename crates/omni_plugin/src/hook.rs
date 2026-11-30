@@ -38,18 +38,18 @@ pub struct Envelope {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum HookError {
-    #[error("wrong-capability-name")]
+    #[error("expected capability `project_discovery`, found `{found}`")]
     WrongCapabilityName { found: String },
-    #[error("wrong-hook")]
+    #[error("expected hook {expected:?}, found {found:?}")]
     WrongHook {
         expected: PluginHook,
         found: PluginHook,
     },
-    #[error("missing-required-limit")]
+    #[error("missing required limit `{limit}`")]
     MissingRequiredLimit { limit: LimitId },
-    #[error("state-mismatch")]
+    #[error("state snapshot does not match the envelope")]
     StateMismatch,
-    #[error("state-too-large")]
+    #[error("state is {observed} bytes, over the {configured}-byte limit")]
     StateTooLarge { observed: u64, configured: u64 },
 }
 
@@ -480,85 +480,85 @@ impl<'de> Deserialize<'de> for InspectionValue {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum OutputError {
-    #[error("missing-result")]
+    #[error("missing a result for project root {root}")]
     MissingResult { root: ProjectRootId },
-    #[error("duplicate-result")]
+    #[error("duplicate result for project root {root}")]
     DuplicateResult { root: ProjectRootId },
-    #[error("unassigned-result")]
+    #[error("result for project root {root} was not assigned")]
     UnassignedResult { root: ProjectRootId },
-    #[error("invalid-declined-payload")]
+    #[error("declined outcome must have an empty payload")]
     InvalidDeclinedPayload,
-    #[error("missing-project")]
+    #[error("accepted outcome is missing the project payload")]
     MissingProject,
-    #[error("untagged-outcome")]
+    #[error("inference outcome must be accepted or declined")]
     UntaggedOutcome,
-    #[error("extra-outcome-tag")]
+    #[error("inference outcome has more than one outcome tag")]
     ExtraOutcomeTag,
-    #[error("both-response-keys")]
+    #[error("response contains both ok and error keys")]
     BothResponseKeys,
-    #[error("unknown-field")]
+    #[error("unknown field `{field}`")]
     UnknownField { field: String },
-    #[error("duplicate-key")]
+    #[error("duplicate key `{key}`")]
     DuplicateKey { key: String },
-    #[error("duplicate-alias")]
+    #[error("duplicate alias for field `{field}`")]
     DuplicateAlias { field: String },
-    #[error("missing-tag")]
+    #[error("missing required tag")]
     MissingTag,
-    #[error("unknown-tag")]
+    #[error("unknown tag `{tag}`")]
     UnknownTag { tag: String },
-    #[error("non-literal-operand")]
+    #[error("argv operand {index} is not a literal")]
     NonLiteralOperand { index: usize },
-    #[error("shell-is-not-argv")]
+    #[error("a shell command is not an argv plan")]
     ShellIsNotArgv,
-    #[error("state-too-large")]
+    #[error("state is {observed} bytes, over the {configured}-byte limit")]
     StateTooLarge { observed: u64, configured: u64 },
-    #[error("claim-count-too-large")]
+    #[error("too many claims: {observed}, over {configured}")]
     ClaimCountTooLarge { observed: u64, configured: u64 },
-    #[error("claim-too-large")]
+    #[error("claim is {observed} bytes, over the {configured}-byte limit")]
     ClaimTooLarge { observed: u64, configured: u64 },
-    #[error("claims-total-too-large")]
+    #[error("claims total {observed} bytes, over the {configured}-byte limit")]
     ClaimsTotalTooLarge { observed: u64, configured: u64 },
-    #[error("notice-count-too-large")]
+    #[error("too many notices: {observed}, over {configured}")]
     NoticeCountTooLarge { observed: u64, configured: u64 },
-    #[error("task-name-too-long")]
+    #[error("task name is {observed} bytes, over the {configured}-byte limit")]
     TaskNameTooLong { observed: u64, configured: u64 },
-    #[error("too-many-queries")]
+    #[error("too many queries: {count}, over {max}")]
     TooManyQueries { count: usize, max: u64 },
-    #[error("too-many-page-items")]
+    #[error("too many page items: {count}, over {max}")]
     TooManyPageItems { count: usize, max: u64 },
-    #[error("page-too-large")]
+    #[error("page is {observed} bytes, over the {configured}-byte limit")]
     PageTooLarge { observed: u64, configured: u64 },
-    #[error("empty-page-with-next")]
+    #[error("page has a next cursor but no items")]
     EmptyPageWithNext,
-    #[error("too-many-inspection-entries")]
+    #[error("too many inspection entries: {count}, over {max}")]
     TooManyInspectionEntries { count: usize, max: u64 },
-    #[error("inspection-value-too-large")]
+    #[error("inspection value is {len} bytes, over the {max}-byte limit")]
     InspectionValueTooLarge { len: u64, max: u64 },
-    #[error("extra-input-outside-scope")]
+    #[error("input {path} is outside the hook scope")]
     ExtraInputOutsideScope { path: InputPath },
-    #[error("unauthorized-inspection-root")]
+    #[error("inspection root {root} is not authorized")]
     UnauthorizedInspectionRoot { root: ProjectRootId },
-    #[error("empty-inspection-key")]
+    #[error("inspection key must not be empty")]
     EmptyInspectionKey,
-    #[error("unauthorized-subject")]
+    #[error("subject {subject} is not authorized")]
     UnauthorizedSubject { subject: ProjectRootId },
-    #[error("missing-limit")]
+    #[error("missing limit `{limit}`")]
     MissingLimit { limit: LimitId },
-    #[error("limit-exceeded")]
+    #[error("limit exceeded: {0:?}")]
     LimitExceeded(LimitExceededDetail),
-    #[error("non-finite-float")]
+    #[error("inspection float must be finite")]
     NonFiniteFloat,
-    #[error("invalid-task-name")]
+    #[error("invalid task name: {source}")]
     InvalidTaskName {
         #[source]
         source: crate::path::PathError,
     },
-    #[error("invalid-project-root")]
+    #[error("invalid project root: {source}")]
     InvalidProjectRoot {
         #[source]
         source: crate::path::PathError,
     },
-    #[error("missing-reference-origin")]
+    #[error("project-root dependency is missing its origin")]
     MissingReferenceOrigin,
 }
 

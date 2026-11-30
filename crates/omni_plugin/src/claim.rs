@@ -155,31 +155,33 @@ pub enum DependencyResolution {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ClaimError {
-    #[error("empty-field")]
+    #[error("field `{0}` must not be empty")]
     EmptyField(&'static str),
-    #[error("field-too-long")]
+    #[error(
+        "field `{field}` is {len} bytes, over the {max}-byte limit for {limit}"
+    )]
     FieldTooLong {
         field: &'static str,
         limit: LimitId,
         len: usize,
         max: usize,
     },
-    #[error("multiple-git-selectors")]
+    #[error("a source may set at most one of rev, branch or tag")]
     MultipleGitSelectors,
-    #[error("workspace-resolution-without-root")]
+    #[error("workspace resolution requires project_root")]
     WorkspaceResolutionWithoutRoot,
-    #[error("non-workspace-resolution-carries-root")]
+    #[error("only workspace resolution may carry project_root")]
     NonWorkspaceResolutionCarriesRoot,
-    #[error("undeclared-source-kind")]
+    #[error("`{system:?}` sources cannot use `{kind}`")]
     UndeclaredSourceKind {
         system: PackageSystem,
         kind: &'static str,
     },
-    #[error("path-limit")]
+    #[error("path violates a host limit: {0}")]
     PathLimit(LimitProblem),
-    #[error("missing-limit")]
+    #[error("missing limit `{limit}`")]
     MissingLimit { limit: LimitId },
-    #[error("conflicting-package-identity")]
+    #[error("conflicting package identity for {root} in {package_system:?}")]
     ConflictingPackageIdentity {
         root: ProjectRootId,
         package_system: PackageSystem,

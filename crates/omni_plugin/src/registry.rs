@@ -123,32 +123,32 @@ pub struct CapabilityRegistry {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RegistryError {
-    #[error("already-registered")]
+    #[error("a project discovery handler is already registered")]
     AlreadyRegistered,
-    #[error("manifest")]
+    #[error("invalid plugin manifest: {0}")]
     Manifest(omni_plugin_configurations::ManifestValidationError),
-    #[error("missing-manifest-capability")]
+    #[error("manifest has no project_discovery capability")]
     MissingManifestCapability,
-    #[error("multiple-project-discovery-capabilities")]
+    #[error("manifest has more than one project_discovery capability")]
     MultipleProjectDiscoveryCapabilities,
-    #[error("not-project-discovery")]
+    #[error("capability `{name}` is not project_discovery")]
     NotProjectDiscovery { name: String },
-    #[error("invalid-api-range")]
+    #[error("invalid API range `{value}`: {source}")]
     InvalidApiRange {
         value: String,
         source: semver::Error,
     },
-    #[error("empty-handler-set")]
+    #[error("no handlers were registered")]
     EmptyHandlerSet,
-    #[error("duplicate-declared-hook")]
+    #[error("hook {0:?} is declared more than once")]
     DuplicateDeclaredHook(PluginHook),
-    #[error("declared-hook-not-registered")]
+    #[error("declared hook {0:?} has no registered handler")]
     DeclaredHookNotRegistered(PluginHook),
-    #[error("registered-hook-not-declared")]
+    #[error("registered hook {0:?} was not declared")]
     RegisteredHookNotDeclared(PluginHook),
-    #[error("invalid-participation")]
+    #[error("invalid participation: {reason}")]
     InvalidParticipation { reason: String },
-    #[error("unsupported-runtime: {runtime:?}")]
+    #[error("unsupported plugin runtime: {runtime:?}")]
     UnsupportedRuntime {
         runtime: omni_plugin_configurations::PluginRuntime,
     },

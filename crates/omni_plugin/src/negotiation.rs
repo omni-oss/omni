@@ -172,39 +172,47 @@ pub struct NegotiatedSession {
 
 #[derive(Debug, thiserror::Error)]
 pub enum NegotiationError {
-    #[error("duplicate-activation")]
+    #[error("activation `{id}` is declared more than once")]
     DuplicateActivation { id: String },
-    #[error("duplicate-capability-name")]
+    #[error(
+        "activation `{activation}` declares capability `{capability}` more than once"
+    )]
     DuplicateCapabilityName {
         activation: String,
         capability: String,
     },
-    #[error("unknown-activation")]
+    #[error("unknown activation `{activation}`")]
     UnknownActivation { activation: String },
-    #[error("unknown-slot")]
+    #[error("activation `{consumer}` has no slot `{slot}`")]
     UnknownSlot { consumer: String, slot: String },
-    #[error("unknown-producer")]
+    #[error("unknown producer `{producer}` for `{consumer}` slot `{slot}`")]
     UnknownProducer {
         consumer: String,
         slot: String,
         producer: String,
     },
-    #[error("invalid-protocol-range")]
+    #[error(
+        "invalid protocol range `{value}` for activation `{activation}`: {source}"
+    )]
     InvalidProtocolRange {
         activation: String,
         value: String,
         source: semver::Error,
     },
-    #[error("invalid-api-range")]
+    #[error(
+        "invalid API range `{value}` for `{capability}` in activation `{activation}`: {source}"
+    )]
     InvalidApiRange {
         activation: String,
         capability: String,
         value: String,
         source: semver::Error,
     },
-    #[error("no-compatible-envelope")]
+    #[error("no compatible envelope: {hint}")]
     NoCompatibleEnvelope { hint: String },
-    #[error("required-capability-unsupported")]
+    #[error(
+        "activation `{activation}` requires `{capability}` {requested}, but the host supports {host_apis:?}"
+    )]
     RequiredCapabilityUnsupported {
         activation: String,
         capability: String,
@@ -212,7 +220,9 @@ pub enum NegotiationError {
         host_apis: Vec<Version>,
         hint: String,
     },
-    #[error("required-feature-unsupported")]
+    #[error(
+        "activation `{activation}` requires feature `{feature}` for `{capability}`, but the host offers {host_features:?}"
+    )]
     RequiredFeatureUnsupported {
         activation: String,
         capability: String,
@@ -220,7 +230,9 @@ pub enum NegotiationError {
         host_features: Vec<String>,
         hint: String,
     },
-    #[error("required-feature-combination-unsupported")]
+    #[error(
+        "activation `{activation}` requires features {requested:?} for `{capability}`, but no host feature set contains all of them: {host_feature_sets:?}"
+    )]
     RequiredFeatureCombinationUnsupported {
         activation: String,
         capability: String,
@@ -228,19 +240,25 @@ pub enum NegotiationError {
         host_feature_sets: Vec<Vec<String>>,
         hint: String,
     },
-    #[error("incompatible-binding")]
+    #[error(
+        "binding from `{consumer}` slot `{slot}` to `{producer}` is incompatible"
+    )]
     IncompatibleBinding {
         consumer: String,
         slot: String,
         producer: String,
     },
-    #[error("skipped-producer-still-bound")]
+    #[error(
+        "bound producer `{producer}` for `{consumer}` slot `{slot}` was skipped"
+    )]
     SkippedProducerStillBound {
         consumer: String,
         slot: String,
         producer: String,
     },
-    #[error("binding-producer-has-no-discovery")]
+    #[error(
+        "bound producer `{producer}` for `{consumer}` slot `{slot}` has no project_discovery capability"
+    )]
     BindingProducerHasNoDiscovery {
         consumer: String,
         slot: String,

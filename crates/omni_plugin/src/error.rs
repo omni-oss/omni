@@ -1,4 +1,11 @@
 //! Typed discovery errors and transport-overflow classification.
+//!
+//! [`ProjectDiscoveryCapabilityError`] is the contract's error record, not a
+//! host diagnostic: its field shape and [`ErrorKind`] spelling are fixed by
+//! `project-discovery-v0` and are serialized across the plugin boundary.
+//! [`ErrorValidation`] is an internal host check over that record; it uses
+//! plain `thiserror` because it never reaches users directly. The same split
+//! applies to the other validation errors in this crate.
 
 use serde::{Deserialize, Serialize};
 
@@ -155,31 +162,35 @@ impl ErrorDetail {
     }
 }
 
+/// Internal host validation of a wire error.
+///
+/// This is control-flow for the host, not a user-facing diagnostic; the plugin
+/// receives a [`ProjectDiscoveryCapabilityError`] instead.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ErrorValidation {
-    #[error("guest-kind-is-host-origin")]
+    #[error("guest error kind {0:?} is host-origin")]
     GuestKindIsHostOrigin(ErrorKind),
-    #[error("host-kind-is-plugin-origin")]
+    #[error("host error kind {0:?} is plugin-origin")]
     HostKindIsPluginOrigin(ErrorKind),
-    #[error("guest-detail-forbidden")]
+    #[error("guest error must not carry host detail")]
     GuestDetailForbidden,
-    #[error("guest-format-not-allowed")]
+    #[error("guest error kind {0:?} may not carry format or version")]
     GuestFormatNotAllowed(ErrorKind),
-    #[error("root-not-assigned")]
+    #[error("error root {0} is not assigned to this activation")]
     RootNotAssigned(ProjectRootId),
-    #[error("limit-exceeded-detail-required")]
+    #[error("limit-exceeded errors require complete limit detail")]
     LimitExceededDetailRequired,
-    #[error("detail-mismatch")]
+    #[error("error detail does not match kind {0:?}")]
     DetailMismatch(ErrorKind),
-    #[error("empty-message")]
+    #[error("error message must not be empty")]
     EmptyMessage,
-    #[error("message-too-long")]
+    #[error("error message is {len} bytes, over the {max}-byte limit")]
     MessageTooLong { len: usize, max: usize },
-    #[error("missing-limit")]
+    #[error("missing limit `{0}`")]
     MissingLimit(LimitId),
-    #[error("limit-detail-mismatch")]
+    #[error("limit detail for `{limit}` does not match its scope or unit")]
     LimitDetailMismatch { limit: LimitId },
-    #[error("limit-not-exceeded")]
+    #[error("limit {configured} was not exceeded (observed {observed})")]
     LimitNotExceeded { configured: u64, observed: u64 },
 }
 

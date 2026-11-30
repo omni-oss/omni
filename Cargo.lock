@@ -7936,6 +7936,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "globset",
+ "omni_command_config",
  "omni_configurations",
  "omni_path_utils",
  "omni_plugin_configurations",
