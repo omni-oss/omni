@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::command::Command;
 use crate::error::{ErrorKind, ProjectDiscoveryCapabilityError};
-use crate::json::StrictJson;
 use crate::limits::{LimitId, LimitViolation, Limits};
 use crate::path::{InputPath, LocalTaskName, ProjectRootId, WorkspacePath};
 use crate::query::{
@@ -221,10 +221,10 @@ pub struct FinalProject {
     pub description: Option<String>,
     #[serde(
         default,
-        deserialize_with = "crate::json::strict_map::deserialize_opt",
+        with = "crate::json::strict_value_map_opt",
         skip_serializing_if = "Option::is_none"
     )]
-    pub meta: Option<BTreeMap<String, StrictJson>>,
+    pub meta: Option<BTreeMap<String, Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<crate::contribution::EnvVars>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -246,16 +246,19 @@ pub struct FinalTask {
     pub retry_exec: Option<Command>,
     #[serde(
         default,
-        deserialize_with = "crate::json::strict_map::deserialize_opt"
+        with = "crate::json::strict_value_map_opt",
+        skip_serializing_if = "Option::is_none"
     )]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub args: Option<BTreeMap<String, StrictJson>>,
+    pub args: Option<BTreeMap<String, Value>>,
     pub dependencies: Vec<FinalTaskDependency>,
     pub with: Vec<FinalTaskDependency>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<StrictJson>,
+    #[serde(
+        with = "crate::json::strict_value_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub enabled: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interactive: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -266,10 +269,10 @@ pub struct FinalTask {
     pub cache: Option<omni_configurations::CacheConfiguration>,
     #[serde(
         default,
-        deserialize_with = "crate::json::strict_map::deserialize_opt"
+        with = "crate::json::strict_value_map_opt",
+        skip_serializing_if = "Option::is_none"
     )]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub meta: Option<BTreeMap<String, StrictJson>>,
+    pub meta: Option<BTreeMap<String, Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_logs: Option<crate::contribution::OutputLogsView>,
     #[serde(skip_serializing_if = "Option::is_none")]

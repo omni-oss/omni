@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::command::Command;
 use crate::json::StrictJson;
@@ -59,10 +60,10 @@ pub struct PlaceholderProjectPayload {
     pub description: Option<String>,
     #[serde(
         default,
-        deserialize_with = "crate::json::strict_map::deserialize_opt"
+        with = "crate::json::strict_value_map_opt",
+        skip_serializing_if = "Option::is_none"
     )]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub meta: Option<BTreeMap<String, StrictJson>>,
+    pub meta: Option<BTreeMap<String, Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<EnvVars>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -84,10 +85,16 @@ pub struct PlaceholderProjectPayload {
 pub struct CachePlaceholder {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub key: Option<StrictJson>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub output: Option<StrictJson>,
+    #[serde(
+        with = "crate::json::strict_value_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub key: Option<Value>,
+    #[serde(
+        with = "crate::json::strict_value_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub output: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,18 +108,22 @@ pub struct TaskContribution {
     pub retry_exec: Option<Command>,
     #[serde(
         default,
-        deserialize_with = "crate::json::strict_map::deserialize_opt"
+        with = "crate::json::strict_value_map_opt",
+        skip_serializing_if = "Option::is_none"
     )]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub args: Option<BTreeMap<String, StrictJson>>,
+    pub args: Option<BTreeMap<String, Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dependencies: Option<Append<TaskRef>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub with: Option<Append<TaskRef>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(alias = "if")]
-    pub enabled: Option<StrictJson>,
+    #[serde(
+        alias = "if",
+        with = "crate::json::strict_value_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub enabled: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interactive: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -125,10 +136,10 @@ pub struct TaskContribution {
     pub cache: Option<CachePlaceholder>,
     #[serde(
         default,
-        deserialize_with = "crate::json::strict_map::deserialize_opt"
+        with = "crate::json::strict_value_map_opt",
+        skip_serializing_if = "Option::is_none"
     )]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub meta: Option<BTreeMap<String, StrictJson>>,
+    pub meta: Option<BTreeMap<String, Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_logs: Option<OutputLogsView>,
     #[serde(skip_serializing_if = "Option::is_none")]

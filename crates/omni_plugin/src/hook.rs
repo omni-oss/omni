@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use omni_plugin_configurations::PluginHook;
 use semver::Version;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::claim::Claim;
 use crate::contribution::{ProjectContribution, RootRef};
@@ -28,8 +29,8 @@ pub struct Envelope {
     pub capability: CapabilityId,
     pub hook: PluginHook,
     pub invocation_id: String,
-    #[serde(deserialize_with = "crate::json::strict_map::deserialize")]
-    pub options: BTreeMap<String, crate::json::StrictJson>,
+    #[serde(with = "crate::json::strict_value_map")]
+    pub options: BTreeMap<String, Value>,
     pub negotiated_features: Vec<String>,
     pub limits: Limits,
     #[serde(default, skip_serializing_if = "Option::is_none")]
