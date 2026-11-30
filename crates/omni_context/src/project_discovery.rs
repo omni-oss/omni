@@ -5,7 +5,6 @@ use std::{
     sync::LazyLock,
 };
 
-use derive_new::new;
 use dir_walker::DirWalker;
 use omni_configuration_discovery::ConfigurationDiscovery;
 use omni_configurations::{FinalizedProject, InferenceMode};
@@ -94,21 +93,6 @@ impl<'a> ProjectDiscovery<'a> {
 }
 
 impl<'a> ProjectDiscovery<'a> {
-    /// Explicit-files-only wrapper; marker hits are dropped.
-    #[allow(dead_code)]
-    pub async fn discover_project_files_with_walker<TDirWalker: DirWalker>(
-        &self,
-        walker: &TDirWalker,
-    ) -> Result<Vec<DiscoveredPath>, ProjectDiscoveryError> {
-        let discovered = self.discover_with_markers(walker).await?;
-
-        Ok(discovered
-            .explicit_files
-            .into_iter()
-            .map(DiscoveredPath::new_real)
-            .collect())
-    }
-
     /// One walk that returns explicit project files and grouped marker hits.
     pub async fn discover_with_markers<TDirWalker: DirWalker>(
         &self,
@@ -510,15 +494,6 @@ pub(crate) fn classify_roots<TSys: ContextSys>(
         roots,
         unindexed_explicit_files: raw.unindexed_explicit_files,
     })
-}
-
-#[derive(Debug, Clone, new)]
-#[allow(dead_code)]
-pub enum DiscoveredPath {
-    Real {
-        #[new(into)]
-        file: PathBuf,
-    },
 }
 
 #[derive(Error, Debug, omni_diagnostic::Diagnostic)]

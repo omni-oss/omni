@@ -172,10 +172,11 @@ async fn zero_plugin_selection_matches_the_groundwork_baseline() {
     let include = ["**".to_string()];
     let paths =
         crate::project_discovery::ProjectDiscovery::new(root, &include, &[])
-            .discover_project_files_with_walker(&walker)
+            .discover_with_markers(&walker)
             .await
             .unwrap();
-    assert_eq!(paths.len(), 3);
+    assert_eq!(paths.explicit_files().len(), 3);
+    assert!(paths.marker_hits().is_empty());
 
     let finalized = context.finalized_projects_for_parity().await.unwrap();
     let mut normalized = finalized

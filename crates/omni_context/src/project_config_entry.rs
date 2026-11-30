@@ -12,8 +12,8 @@ use crate::{ConfigLocation, LogicalProjectKey};
 /// (virtual) project is discovered by its root directory.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct DiscoveredLocations {
-    files: std::collections::HashSet<PathBuf>,
-    virtual_roots: std::collections::HashSet<PathBuf>,
+    files: sets::UnorderedSet<PathBuf>,
+    virtual_roots: sets::UnorderedSet<PathBuf>,
 }
 
 impl DiscoveredLocations {
