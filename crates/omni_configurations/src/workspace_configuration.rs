@@ -36,13 +36,13 @@ pub struct WorkspaceConfiguration {
     #[garde(pattern(*WORKSPACE_NAME_REGEX))]
     pub name: Option<String>,
 
-    /// Globs matched against directories to discover projects. One of three
+    /// Globs matched against each discovered project file. One of three
     /// forms: a single pattern, a list of patterns, or an object with
     /// `include` and `exclude` lists. The single and list forms are
-    /// include-only. A directory is discovered when it matches an `include`
+    /// include-only. A file is discovered when it matches an `include`
     /// pattern and no `exclude` pattern; `exclude` always wins regardless of
     /// order. A leading `!` is a literal character, so a pattern like
-    /// `!keep` matches a directory literally named `!keep`.
+    /// `!keep` matches a file literally named `!keep`.
     pub projects: GlobConfig<String>,
 
     #[serde(default)]
