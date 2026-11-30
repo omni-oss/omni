@@ -20,6 +20,7 @@ semver = { workspace = true, features = ["serde"] }
 globset = { workspace = true }
 base64 = { workspace = true }
 omni_plugin_configurations = { workspace = true }
+omni_command_config = { workspace = true }
 omni_configurations = { workspace = true }
 omni_task_output_logs = { workspace = true }
 omni_path_utils = { workspace = true, features = ["serde"] }

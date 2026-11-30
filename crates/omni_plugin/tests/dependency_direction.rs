@@ -9,7 +9,7 @@ const FORBIDDEN_PREFIXES: [&str; 8] = [
     "wasmtime", "wasmer", "rquickjs", "quickjs", "boa", "deno", "rusty_v8",
     "v8",
 ];
-const ALLOWED: [&str; 13] = [
+const ALLOWED: [&str; 14] = [
     "serde",
     "serde_json",
     "async-trait",
@@ -19,6 +19,7 @@ const ALLOWED: [&str; 13] = [
     "thiserror",
     "strum",
     "omni_plugin_configurations",
+    "omni_command_config",
     "omni_configurations",
     "omni_task_output_logs",
     "omni_path_utils",

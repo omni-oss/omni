@@ -5,6 +5,7 @@ extends:
 
 dependencies:
   - omni_plugin_configurations
+  - omni_command_config
   - omni_configurations
   - omni_task_output_logs
   - omni_path_utils
