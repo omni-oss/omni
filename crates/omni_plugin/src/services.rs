@@ -233,10 +233,7 @@ pub struct FinalProject {
     pub dependencies: Vec<crate::contribution::RootRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_logs: Option<crate::contribution::OutputLogsView>,
-    #[serde(
-        default,
-        deserialize_with = "crate::json::strict_map::deserialize"
-    )]
+    #[serde(deserialize_with = "crate::json::strict_map::deserialize")]
     pub tasks: BTreeMap<LocalTaskName, FinalTask>,
 }
 
@@ -311,38 +308,30 @@ impl TryFrom<omni_configurations::TaskDependencyConfiguration>
         use omni_configurations::TaskDependencyConfiguration as C;
         Ok(match value {
             C::Own { task } => Self::Own {
-                task: LocalTaskName::parse(&task).map_err(|_| {
-                    crate::hook::OutputError::UnknownField {
-                        field: "task".into(),
-                    }
+                task: LocalTaskName::parse(&task).map_err(|source| {
+                    crate::hook::OutputError::InvalidTaskName { source }
                 })?,
             },
             C::Upstream { task } => Self::Upstream {
-                task: LocalTaskName::parse(&task).map_err(|_| {
-                    crate::hook::OutputError::UnknownField {
-                        field: "task".into(),
-                    }
+                task: LocalTaskName::parse(&task).map_err(|source| {
+                    crate::hook::OutputError::InvalidTaskName { source }
                 })?,
             },
             C::ExplicitProject { project, task } => Self::ExplicitProject {
                 project,
-                task: LocalTaskName::parse(&task).map_err(|_| {
-                    crate::hook::OutputError::UnknownField {
-                        field: "task".into(),
-                    }
+                task: LocalTaskName::parse(&task).map_err(|source| {
+                    crate::hook::OutputError::InvalidTaskName { source }
                 })?,
             },
             C::ProjectRoot {
                 project_root, task, ..
             } => Self::ProjectRoot {
                 project_root: WorkspacePath::try_from(project_root.into_path())
-                    .map_err(|_| crate::hook::OutputError::UnknownField {
-                        field: "project_root".into(),
+                    .map_err(|source| {
+                        crate::hook::OutputError::InvalidProjectRoot { source }
                     })?,
-                task: LocalTaskName::parse(&task).map_err(|_| {
-                    crate::hook::OutputError::UnknownField {
-                        field: "task".into(),
-                    }
+                task: LocalTaskName::parse(&task).map_err(|source| {
+                    crate::hook::OutputError::InvalidTaskName { source }
                 })?,
             },
         })
@@ -374,11 +363,8 @@ impl FinalTaskDependency {
                     project_root.into_r02(),
                 ),
                 task: task.as_str().to_owned(),
-                origin: origin.ok_or(
-                    crate::hook::OutputError::MissingLimit {
-                        limit: LimitId::MaxPathBytes,
-                    },
-                )?,
+                origin: origin
+                    .ok_or(crate::hook::OutputError::MissingReferenceOrigin)?,
             },
         })
     }

@@ -13,13 +13,31 @@ use crate::path::{LocalTaskName, WorkspacePath};
 /// This crate ships the documented placeholder payload; a later package
 /// replaces the default with the restricted contribution types and their
 /// validators. The restricted schema is intentionally not enforced here.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct ProjectContribution<P = PlaceholderProjectPayload>(pub P);
 
 impl<P: Default> Default for ProjectContribution<P> {
     fn default() -> Self {
         Self(P::default())
+    }
+}
+
+impl<'de, P: serde::de::DeserializeOwned> Deserialize<'de>
+    for ProjectContribution<P>
+{
+    fn deserialize<D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<Self, D::Error> {
+        let value = StrictJson::deserialize(d)?.into_value();
+        if !value.is_object() {
+            return Err(serde::de::Error::custom(
+                "project contribution must be an object",
+            ));
+        }
+        serde_json::from_value(value)
+            .map(Self)
+            .map_err(serde::de::Error::custom)
     }
 }
 
@@ -156,9 +174,28 @@ pub struct EnvVars {
     pub vars: Option<BTreeMap<String, String>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct OutputLogsView(pub omni_task_output_logs::OutputLogsConfiguration);
+
+impl<'de> Deserialize<'de> for OutputLogsView {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<Self, D::Error> {
+        let value = StrictJson::deserialize(d)?.into_value();
+        if let serde_json::Value::Object(map) = &value
+            && let Some(key) =
+                map.keys().find(|key| *key != "new" && *key != "cached")
+        {
+            return Err(serde::de::Error::custom(format!(
+                "unknown field `{key}`"
+            )));
+        }
+        let configuration =
+            serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+        Ok(Self(configuration))
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -192,6 +229,32 @@ mod tests {
         assert!(t.args.is_some());
         assert!(t.meta.is_some());
         assert!(t.env.is_some());
+    }
+
+    #[test]
+    fn output_logs_split_is_closed() {
+        let ok: Result<TaskContribution, _> =
+            serde_json::from_str(r#"{"output_logs":{"new":"all"}}"#);
+        assert!(ok.is_ok());
+        let unknown: Result<TaskContribution, _> = serde_json::from_str(
+            r#"{"output_logs":{"new":"all","cached_typo":"never"}}"#,
+        );
+        assert!(unknown.is_err());
+        let scalar: Result<TaskContribution, _> =
+            serde_json::from_str(r#"{"output_logs":"failed"}"#);
+        assert!(scalar.is_ok());
+    }
+
+    #[test]
+    fn accepted_project_payload_is_an_object() {
+        let project = serde_json::from_str::<crate::hook::InferenceOutcome>(
+            r#"{"accepted":{"project":{}}}"#,
+        );
+        assert!(project.is_ok());
+        let sequence = serde_json::from_str::<crate::hook::InferenceOutcome>(
+            r#"{"accepted":{"project":[]}}"#,
+        );
+        assert!(sequence.is_err());
     }
 
     #[test]

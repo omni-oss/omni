@@ -74,7 +74,7 @@ Wave P2 (needs R04/R05/F03/F05/F07)
   P09 (needs F08, F02)
 
 Wave P3
-  P06 host        <- P03, P05
+  P06 host        <- P03.2, P05   (see the package table for the full gate set)
   P07 inf. cache  <- R08, P06
   P08 pass wiring <- F06, F10, P04, P06, P07
 

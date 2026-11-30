@@ -175,6 +175,12 @@ pub enum ErrorValidation {
     EmptyMessage,
     #[error("message-too-long")]
     MessageTooLong { len: usize, max: usize },
+    #[error("missing-limit")]
+    MissingLimit(LimitId),
+    #[error("limit-detail-mismatch")]
+    LimitDetailMismatch { limit: LimitId },
+    #[error("limit-not-exceeded")]
+    LimitNotExceeded { configured: u64, observed: u64 },
 }
 
 impl ProjectDiscoveryCapabilityError {
@@ -209,9 +215,10 @@ impl ProjectDiscoveryCapabilityError {
         if self.message.is_empty() {
             return Err(ErrorValidation::EmptyMessage);
         }
-        if let Ok(max) = limits.require(LimitId::MaxNoticeBytes)
-            && self.message.len() as u64 > max
-        {
+        let max = limits.require(LimitId::MaxNoticeBytes).map_err(|_| {
+            ErrorValidation::MissingLimit(LimitId::MaxNoticeBytes)
+        })?;
+        if self.message.len() as u64 > max {
             return Err(ErrorValidation::MessageTooLong {
                 len: self.message.len(),
                 max: max as usize,
@@ -232,13 +239,30 @@ impl ProjectDiscoveryCapabilityError {
                 .detail
                 .as_ref()
                 .ok_or(ErrorValidation::LimitExceededDetailRequired)?;
-            if detail.limit.is_none()
-                || detail.scope.is_none()
-                || detail.unit.is_none()
-                || detail.configured.is_none()
-                || detail.observed.is_none()
-            {
+            let (
+                Some(limit),
+                Some(scope),
+                Some(unit),
+                Some(configured),
+                Some(observed),
+            ) = (
+                detail.limit,
+                detail.scope,
+                detail.unit,
+                detail.configured,
+                detail.observed,
+            )
+            else {
                 return Err(ErrorValidation::LimitExceededDetailRequired);
+            };
+            if scope != limit.scope() || unit != limit.unit() {
+                return Err(ErrorValidation::LimitDetailMismatch { limit });
+            }
+            if observed <= configured {
+                return Err(ErrorValidation::LimitNotExceeded {
+                    configured,
+                    observed,
+                });
             }
         }
         Ok(())
@@ -304,5 +328,90 @@ mod tests {
             }
             .permits_split()
         );
+    }
+
+    fn host_error(
+        limit: LimitId,
+        scope: LimitScope,
+        unit: LimitUnit,
+        configured: u64,
+        observed: u64,
+    ) -> ProjectDiscoveryCapabilityError {
+        ProjectDiscoveryCapabilityError {
+            kind: ErrorKind::LimitExceeded,
+            message: "limit".into(),
+            root: None,
+            path: None,
+            detail: Some(ErrorDetail {
+                limit: Some(limit),
+                scope: Some(scope),
+                unit: Some(unit),
+                configured: Some(configured),
+                observed: Some(observed),
+                ..ErrorDetail::default()
+            }),
+            format: None,
+            version: None,
+        }
+    }
+
+    #[test]
+    fn host_limit_facts_are_validated() {
+        let limits = Limits::new();
+        assert!(matches!(
+            host_error(
+                LimitId::MaxReadBytes,
+                LimitScope::Root,
+                LimitUnit::Count,
+                10,
+                9
+            )
+            .validate_host(&limits),
+            Err(ErrorValidation::LimitDetailMismatch {
+                limit: LimitId::MaxReadBytes
+            })
+        ));
+        assert!(matches!(
+            host_error(
+                LimitId::MaxReadBytes,
+                LimitScope::Transport,
+                LimitUnit::Bytes,
+                10,
+                10
+            )
+            .validate_host(&limits),
+            Err(ErrorValidation::LimitNotExceeded { .. })
+        ));
+        assert!(
+            host_error(
+                LimitId::MaxReadBytes,
+                LimitScope::Transport,
+                LimitUnit::Bytes,
+                10,
+                11
+            )
+            .validate_host(&limits)
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn guest_message_requires_a_configured_bound() {
+        let error = ProjectDiscoveryCapabilityError {
+            kind: ErrorKind::MalformedInput,
+            message: "bad".into(),
+            root: None,
+            path: None,
+            detail: None,
+            format: None,
+            version: None,
+        };
+        assert!(matches!(
+            error.validate_guest(&[], &Limits::new()),
+            Err(ErrorValidation::MissingLimit(LimitId::MaxNoticeBytes))
+        ));
+        let mut limits = Limits::new();
+        limits.set(LimitId::MaxNoticeBytes, 3).unwrap();
+        assert!(error.validate_guest(&[], &limits).is_ok());
     }
 }

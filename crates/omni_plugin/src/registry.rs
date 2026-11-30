@@ -74,24 +74,23 @@ pub struct ProjectDiscoveryHandlers {
 }
 
 impl ProjectDiscoveryHandlers {
-    pub fn hooks(&self) -> HashSet<PluginHook> {
-        let mut hooks = HashSet::new();
-        if self.on_workspace.is_some() {
-            hooks.insert(PluginHook::OnWorkspace);
-        }
-        if self.filter_candidates.is_some() {
-            hooks.insert(PluginHook::FilterCandidates);
-        }
-        if self.infer_roots.is_some() {
-            hooks.insert(PluginHook::InferRoots);
-        }
-        if self.resolve_dependencies.is_some() {
-            hooks.insert(PluginHook::ResolveDependencies);
-        }
-        if self.observe.is_some() {
-            hooks.insert(PluginHook::Observe);
-        }
-        hooks
+    pub fn hooks(&self) -> Vec<PluginHook> {
+        [
+            (PluginHook::OnWorkspace, self.on_workspace.is_some()),
+            (
+                PluginHook::FilterCandidates,
+                self.filter_candidates.is_some(),
+            ),
+            (PluginHook::InferRoots, self.infer_roots.is_some()),
+            (
+                PluginHook::ResolveDependencies,
+                self.resolve_dependencies.is_some(),
+            ),
+            (PluginHook::Observe, self.observe.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(hook, present)| present.then_some(hook))
+        .collect()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -149,6 +148,10 @@ pub enum RegistryError {
     RegisteredHookNotDeclared(PluginHook),
     #[error("invalid-participation")]
     InvalidParticipation { reason: String },
+    #[error("unsupported-runtime: {runtime:?}")]
+    UnsupportedRuntime {
+        runtime: omni_plugin_configurations::PluginRuntime,
+    },
 }
 
 impl CapabilityRegistry {
@@ -165,6 +168,12 @@ impl CapabilityRegistry {
             return Err(RegistryError::AlreadyRegistered);
         }
         manifest.validate().map_err(RegistryError::Manifest)?;
+        if manifest.runtime != omni_plugin_configurations::PluginRuntime::Native
+        {
+            return Err(RegistryError::UnsupportedRuntime {
+                runtime: manifest.runtime,
+            });
+        }
         let mut found = manifest
             .capabilities
             .iter()
@@ -194,14 +203,18 @@ impl CapabilityRegistry {
             }
         }
         let registered = handlers.hooks();
-        for hook in &declared {
-            if !registered.contains(hook) {
-                return Err(RegistryError::DeclaredHookNotRegistered(*hook));
+        for hook in [
+            PluginHook::OnWorkspace,
+            PluginHook::FilterCandidates,
+            PluginHook::InferRoots,
+            PluginHook::ResolveDependencies,
+            PluginHook::Observe,
+        ] {
+            if declared.contains(&hook) && !registered.contains(&hook) {
+                return Err(RegistryError::DeclaredHookNotRegistered(hook));
             }
-        }
-        for hook in &registered {
-            if !declared.contains(hook) {
-                return Err(RegistryError::RegisteredHookNotDeclared(*hook));
+            if registered.contains(&hook) && !declared.contains(&hook) {
+                return Err(RegistryError::RegisteredHookNotDeclared(hook));
             }
         }
         if declared.contains(&PluginHook::ResolveDependencies)

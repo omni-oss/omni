@@ -514,9 +514,7 @@ public_api = false
 
 [monorepo.packages.omni_plugin]
 path = "crates/omni_plugin"
-include = [
-    "crates/omni_plugin/**",
-]
+include = ["crates/omni_plugin/**"]
 public_api = false
 
 # @anchor:new-rust-package

@@ -12,7 +12,6 @@ use crate::error::ProjectDiscoveryCapabilityError;
 use crate::limits::{LimitExceededDetail, LimitId, Limits};
 use crate::notice::Notice;
 use crate::path::{InputPath, PathPattern, ProjectRootId, WorkspacePath};
-use crate::query::PageQuery;
 use crate::state::{StateSnapshot, StateUpdate, StateValue};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,10 +28,7 @@ pub struct Envelope {
     pub capability: CapabilityId,
     pub hook: PluginHook,
     pub invocation_id: String,
-    #[serde(
-        default,
-        deserialize_with = "crate::json::strict_map::deserialize"
-    )]
+    #[serde(deserialize_with = "crate::json::strict_map::deserialize")]
     pub options: BTreeMap<String, crate::json::StrictJson>,
     pub negotiated_features: Vec<String>,
     pub limits: Limits,
@@ -370,11 +366,9 @@ pub struct ResolveDependenciesResult {
 #[serde(deny_unknown_fields)]
 pub struct ObserveRequest {
     pub envelope: Envelope,
-    #[serde(default)]
-    pub queries: Vec<PageQuery>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObserveResponse {
     #[serde(default)]
@@ -392,7 +386,7 @@ impl ObserveResponse {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InspectionEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -410,14 +404,20 @@ pub enum InspectionValue {
     Null,
 }
 
-impl Eq for InspectionValue {}
-
 impl Serialize for InspectionValue {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
             Self::Bool(v) => s.serialize_bool(*v),
             Self::Int(v) => s.serialize_i64(*v),
-            Self::Float(v) => s.serialize_f64(*v),
+            Self::Float(v) => {
+                if v.is_finite() {
+                    s.serialize_f64(*v)
+                } else {
+                    Err(serde::ser::Error::custom(
+                        "inspection float must be finite",
+                    ))
+                }
+            }
             Self::String(v) => s.serialize_str(v),
             Self::Null => s.serialize_unit(),
         }
@@ -548,6 +548,18 @@ pub enum OutputError {
     LimitExceeded(LimitExceededDetail),
     #[error("non-finite-float")]
     NonFiniteFloat,
+    #[error("invalid-task-name")]
+    InvalidTaskName {
+        #[source]
+        source: crate::path::PathError,
+    },
+    #[error("invalid-project-root")]
+    InvalidProjectRoot {
+        #[source]
+        source: crate::path::PathError,
+    },
+    #[error("missing-reference-origin")]
+    MissingReferenceOrigin,
 }
 
 pub fn validate_root_coverage(
@@ -576,8 +588,8 @@ pub fn validate_envelope_state(
     assigned: &[ProjectRootId],
     roots: &[crate::services::RootStateMirror],
     snapshot: &StateSnapshot,
-    limits: &Limits,
 ) -> Result<(), HookError> {
+    let limits = &envelope.limits;
     if let Some(state) = &envelope.workspace_state {
         state.validate(limits).map_err(|problem| match problem {
             crate::limits::LimitProblem::Missing { limit } => {
@@ -628,6 +640,18 @@ pub fn validate_envelope_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspection_floats_must_be_finite() {
+        assert!(serde_json::to_string(&InspectionValue::Float(1.5)).is_ok());
+        assert!(
+            serde_json::to_string(&InspectionValue::Float(f64::NAN)).is_err()
+        );
+        assert!(
+            serde_json::to_string(&InspectionValue::Float(f64::INFINITY))
+                .is_err()
+        );
+    }
 
     #[test]
     fn root_coverage_h04() {
@@ -694,13 +718,7 @@ mod state_tests {
             },
         ];
         assert!(matches!(
-            validate_envelope_state(
-                &envelope,
-                &[p, q],
-                &roots,
-                &snapshot,
-                &Limits::new()
-            ),
+            validate_envelope_state(&envelope, &[p, q], &roots, &snapshot),
             Err(HookError::StateMismatch)
         ));
     }

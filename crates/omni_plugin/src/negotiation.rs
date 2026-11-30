@@ -512,11 +512,13 @@ fn try_candidate(
                     })
             });
             if !producer_selected {
-                return Err(NegotiationError::BindingProducerHasNoDiscovery {
-                    consumer: binding.consumer_activation.clone(),
-                    slot: binding.slot.clone(),
-                    producer: binding.producer_activation.clone(),
-                });
+                invalid_binding =
+                    Some(NegotiationError::BindingProducerHasNoDiscovery {
+                        consumer: binding.consumer_activation.clone(),
+                        slot: binding.slot.clone(),
+                        producer: binding.producer_activation.clone(),
+                    });
+                break;
             }
         }
         if let Some(error) = invalid_binding {
@@ -553,9 +555,13 @@ fn try_candidate(
         }
     }
 
-    best.map(|(_, _, session)| session).ok_or_else(|| {
-        NegotiationError::NoCompatibleEnvelope {
-            hint: "no host feature set contains every required feature".into(),
-        }
+    if let Some((_, _, session)) = best {
+        return Ok(session);
+    }
+    if let Some(error) = binding_error {
+        return Err(error);
+    }
+    Err(NegotiationError::NoCompatibleEnvelope {
+        hint: "no host feature set contains every required feature".into(),
     })
 }

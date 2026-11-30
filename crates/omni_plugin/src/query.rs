@@ -344,7 +344,6 @@ pub struct ClaimQueryAuthorization {
     pub declared_claims: HashSet<crate::claim::ClaimKind>,
     pub bound_slots: HashSet<String>,
     pub authorized_views: HashSet<AuthorizedView>,
-    pub authorized_subjects: HashSet<ProjectRootId>,
     pub view_subjects:
         HashSet<(crate::claim::ClaimKind, PublisherView, ProjectRootId)>,
     pub observation_subjects: HashSet<ProjectRootId>,
@@ -381,10 +380,13 @@ impl QueryError {
         }
     }
 
-    pub fn missing_limit(_limit: LimitId) -> Self {
+    pub fn missing_limit(limit: LimitId) -> Self {
         Self {
             kind: QueryErrorKind::MissingLimit,
-            detail: None,
+            detail: Some(ErrorDetail {
+                limit: Some(limit),
+                ..ErrorDetail::default()
+            }),
         }
     }
 
@@ -809,6 +811,12 @@ pub fn retain_observe_subjects(
     });
 }
 
+/// Filters, authorizes, sorts and renders raw claim rows for a query.
+///
+/// `raw` is expected to contain only claims that are visible at the start of
+/// the requesting stage. Current-batch publications are held by [`ClaimView`]
+/// and must be filtered by the host before calling this function; mixing them
+/// in leaks stage-local rows into a claim response.
 pub fn claim_pipeline(
     mut raw: Vec<RawClaimRow>,
     bindings: &BTreeMap<String, String>,

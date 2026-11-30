@@ -292,3 +292,19 @@ fn skipped_producer_in_one_feature_set_does_not_abort_others() {
     let session = negotiate(&r).unwrap();
     assert_eq!(session.features, vec!["extra".to_owned()]);
 }
+
+#[test]
+fn unadvertised_capability_name_fails() {
+    let r = request(
+        host(&[("1.0.0", &["0.1.0"])], &[&[]]),
+        vec![activation(
+            "a",
+            ">=1.0.0, <2.0.0",
+            vec![capability("project_analysis", ">=0.1.0", true, &[])],
+        )],
+    );
+    assert!(matches!(
+        negotiate(&r),
+        Err(NegotiationError::RequiredCapabilityUnsupported { .. })
+    ));
+}

@@ -43,6 +43,32 @@ impl Ord for PackageSystem {
     }
 }
 
+impl From<ClaimKind> for omni_plugin_configurations::ClaimKind {
+    fn from(value: ClaimKind) -> Self {
+        match value {
+            ClaimKind::PackageIdentity => Self::PackageIdentity,
+            ClaimKind::WorkspaceMembership => Self::WorkspaceMembership,
+            ClaimKind::PackageDependency => Self::PackageDependency,
+        }
+    }
+}
+
+impl From<omni_plugin_configurations::ClaimKind> for ClaimKind {
+    fn from(value: omni_plugin_configurations::ClaimKind) -> Self {
+        match value {
+            omni_plugin_configurations::ClaimKind::PackageIdentity => {
+                Self::PackageIdentity
+            }
+            omni_plugin_configurations::ClaimKind::WorkspaceMembership => {
+                Self::WorkspaceMembership
+            }
+            omni_plugin_configurations::ClaimKind::PackageDependency => {
+                Self::PackageDependency
+            }
+        }
+    }
+}
+
 #[derive(
     Debug,
     Clone,
@@ -475,17 +501,112 @@ mod tests {
 
     #[test]
     fn closed_claim_union() {
+        let identity = serde_json::from_str::<Claim>(
+            r#"{"type":"package-identity","package_system":"cargo","name":"x","project_root":"p"}"#,
+        )
+        .unwrap();
+        assert!(matches!(identity, Claim::PackageIdentity { .. }));
+
+        let membership = serde_json::from_str::<Claim>(
+            r#"{"type":"workspace-membership","package_system":"cargo","workspace_root":"p","member_root":"p"}"#,
+        )
+        .unwrap();
+        assert!(matches!(membership, Claim::WorkspaceMembership { .. }));
+
+        let dependency = serde_json::from_str::<Claim>(
+            r#"{"type":"package-dependency","package_system":"cargo","source_root":"p","dependency_name":"d","requested":{},"resolution":{"kind":"external"}}"#,
+        )
+        .unwrap();
+        assert!(matches!(dependency, Claim::PackageDependency { .. }));
+
         let unknown = serde_json::from_str::<Claim>(
-            r#"{"type":"package_identity","package_system":"cargo","name":"x","project_root":"p","bogus":1}"#,
+            r#"{"type":"package-identity","package_system":"cargo","name":"x","project_root":"p","bogus":1}"#,
         );
         assert!(unknown.is_err());
         let cross = serde_json::from_str::<Claim>(
-            r#"{"type":"workspace_membership","package_system":"cargo","workspace_root":"p","member_root":"p","project_root":"q"}"#,
+            r#"{"type":"workspace-membership","package_system":"cargo","workspace_root":"p","member_root":"p","project_root":"q"}"#,
         );
         assert!(cross.is_err());
         let resolution = serde_json::from_str::<Claim>(
-            r#"{"type":"package_dependency","package_system":"cargo","source_root":"p","dependency_name":"d","requested":{},"resolution":{"kind":"external","project_root":"q"}}"#,
+            r#"{"type":"package-dependency","package_system":"cargo","source_root":"p","dependency_name":"d","requested":{},"resolution":{"kind":"external","project_root":"q"}}"#,
         );
         assert!(resolution.is_err());
+    }
+
+    fn identity(name: &str, root: &str, version: Option<&str>) -> Claim {
+        Claim::PackageIdentity {
+            package_system: PackageSystem::Cargo,
+            name: name.into(),
+            project_root: WorkspacePath::parse(root).unwrap(),
+            version: version.map(ToOwned::to_owned),
+        }
+    }
+
+    #[test]
+    fn claim_kinds_match_the_manifest_vocabulary() {
+        for kind in [
+            ClaimKind::PackageIdentity,
+            ClaimKind::WorkspaceMembership,
+            ClaimKind::PackageDependency,
+        ] {
+            let manifest: omni_plugin_configurations::ClaimKind = kind.into();
+            assert_eq!(claim_kind_back(manifest), kind);
+            assert_eq!(
+                serde_json::to_string(&kind).unwrap(),
+                serde_json::to_string(&manifest).unwrap()
+            );
+        }
+    }
+
+    fn claim_kind_back(
+        value: omni_plugin_configurations::ClaimKind,
+    ) -> ClaimKind {
+        value.into()
+    }
+
+    #[test]
+    fn identity_conflicts_and_limits() {
+        let root = ProjectRootId::new(WorkspacePath::parse("p").unwrap());
+        assert!(
+            validate_claim_owner_set(
+                &root,
+                &[
+                    identity("same", "p", Some("1.0.0")),
+                    identity("same", "p", Some("1.0.0")),
+                ],
+            )
+            .is_ok()
+        );
+        assert!(matches!(
+            validate_claim_owner_set(
+                &root,
+                &[
+                    identity("one", "p", Some("1.0.0")),
+                    identity("two", "p", Some("1.0.0")),
+                ],
+            ),
+            Err(ClaimError::ConflictingPackageIdentity { .. })
+        ));
+
+        let mut limits = Limits::new();
+        limits.set(LimitId::MaxPathBytes, 64).unwrap();
+        limits.set(LimitId::MaxPackageNameBytes, 3).unwrap();
+        limits.set(LimitId::MaxVersionBytes, 2).unwrap();
+        assert!(matches!(
+            identity("four", "p", None).validate(&limits),
+            Err(ClaimError::FieldTooLong {
+                field: "name",
+                limit: LimitId::MaxPackageNameBytes,
+                ..
+            })
+        ));
+        assert!(matches!(
+            identity("ok", "p", Some("1.2.3")).validate(&limits),
+            Err(ClaimError::FieldTooLong {
+                field: "version",
+                limit: LimitId::MaxVersionBytes,
+                ..
+            })
+        ));
     }
 }

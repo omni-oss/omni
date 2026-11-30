@@ -269,54 +269,46 @@ fn h10_h21_query_access() {
     };
     let empty = [];
     let counts = [0usize];
-    let ctx = ClaimQueryContext {
-        auth: &auth(),
-        limits: &limits,
-        presented_cursors: &empty,
-        result_counts: &counts,
-    };
-    let request = ClaimQueryRequest {
-        queries: vec![claim_query_package_identity(ClaimScope::All {}, 10)],
-    };
-    assert_eq!(
-        classify_claim_request(&request, &ctx).unwrap_err().kind,
-        QueryErrorKind::ClaimAccessDenied
-    );
 
-    let mut a = ClaimQueryAuthorization::default();
-    a.declared_claims.insert(ClaimKind::PackageIdentity);
-    a.authorized_views.insert(AuthorizedView {
-        claim: ClaimKind::PackageIdentity,
-        view: PublisherView::SelfView {},
-    });
-    let ctx = ClaimQueryContext {
-        auth: &a,
-        limits: &limits,
-        presented_cursors: &empty,
-        result_counts: &counts,
-    };
-    assert!(classify_claim_request(&request, &ctx).is_ok());
-
-    let h10 = h("H10");
-    assert_eq!(
-        h10["expected"]["cases"][3]["classification"]
-            .as_str()
-            .unwrap(),
-        "ok"
-    );
     let h21 = h("H21");
-    assert_eq!(
-        h21["expected"]["cases"][0]["classification"]
-            .as_str()
-            .unwrap(),
-        "claim_access_denied"
-    );
-    assert_eq!(
-        h21["expected"]["cases"][1]["classification"]
-            .as_str()
-            .unwrap(),
-        "ok"
-    );
+    let cases = h21["input"]["cases"].as_array().unwrap();
+    let expected = h21["expected"]["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), expected.len());
+    for (case, expected) in cases.iter().zip(expected) {
+        let mut auth = ClaimQueryAuthorization::default();
+        if case["type_declared"].as_bool().unwrap_or(false) {
+            auth.declared_claims.insert(ClaimKind::PackageIdentity);
+        }
+        if case["authorized_views"].as_u64().unwrap_or(0) > 0 {
+            auth.authorized_views.insert(AuthorizedView {
+                claim: ClaimKind::PackageIdentity,
+                view: PublisherView::SelfView {},
+            });
+        }
+        let ctx = ClaimQueryContext {
+            auth: &auth,
+            limits: &limits,
+            presented_cursors: &empty,
+            result_counts: &counts,
+        };
+        let request = ClaimQueryRequest {
+            queries: vec![claim_query_package_identity(
+                ClaimScope::All {},
+                case["page_limit"].as_u64().unwrap() as u16,
+            )],
+        };
+        let got = classify_claim_request(&request, &ctx);
+        let expected = expected["classification"].as_str().unwrap();
+        match expected {
+            "ok" => assert!(got.is_ok(), "H21: {got:?}"),
+            "claim_access_denied" => assert_eq!(
+                got.unwrap_err().kind,
+                QueryErrorKind::ClaimAccessDenied,
+                "H21"
+            ),
+            other => panic!("unexpected H21 classification {other}"),
+        }
+    }
 }
 
 #[test]
@@ -597,10 +589,9 @@ fn h22_split_classification() {
         },
         TransportFailure::HostLimitExceeded(detail),
     ];
-    for (report, expected) in reports
-        .iter()
-        .zip(f["expected"]["split_permitted"].as_array().unwrap())
-    {
+    let expected = f["expected"]["split_permitted"].as_array().unwrap();
+    assert_eq!(reports.len(), expected.len());
+    for (report, expected) in reports.iter().zip(expected) {
         assert_eq!(report.permits_split(), expected.as_bool().unwrap());
         assert!(!report.publishes_partial());
     }
@@ -745,25 +736,82 @@ fn h18_observe_subject() {
 #[test]
 fn h11_all_cases() {
     let f = h("H11");
-    assert_eq!(f["expected"]["cases"].as_array().unwrap().len(), 8);
-    for (index, case) in
-        f["input"]["cases"].as_array().unwrap().iter().enumerate()
-    {
-        let expected = f["expected"]["cases"][index]["classification"]
-            .as_str()
+    let cases = f["input"]["cases"].as_array().unwrap();
+    let expected = f["expected"]["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), expected.len());
+    let empty = [];
+    let counts = [0usize];
+    for (index, (case, expected)) in cases.iter().zip(expected).enumerate() {
+        let limit = case["page_limit"].as_u64().unwrap();
+        let json = if case.get("unknown_selector").is_some() {
+            format!(
+                r#"{{"type":"package-identity","where":{{"unknown":true}},"page":{{"limit":{limit}}}}}"#
+            )
+        } else if case.get("malformed_scope").is_some() {
+            format!(
+                r#"{{"type":"package-identity","scope":"self","page":{{"limit":{limit}}}}}"#
+            )
+        } else if case.get("unknown_selector_kind").is_some() {
+            format!(
+                r#"{{"type":"package-identity","where":{{"resolution":{{"kind":"bogus"}}}},"page":{{"limit":{limit}}}}}"#
+            )
+        } else if case.get("type_supported") == Some(&Value::Bool(false)) {
+            format!(r#"{{"type":"unknown-claim","page":{{"limit":{limit}}}}}"#)
+        } else if case.get("selector_conflict").is_some() {
+            format!(
+                r#"{{"type":"package-dependency","where":{{"resolution":{{"kind":"external","project_root":"p"}}}},"page":{{"limit":{limit}}}}}"#
+            )
+        } else {
+            format!(
+                r#"{{"type":"package-identity","page":{{"limit":{limit}}}}}"#
+            )
+        };
+        let mut limits = Limits::new();
+        limits.set(LimitId::MaxQueriesPerCall, 10).unwrap();
+        limits
+            .set(
+                LimitId::MaxPageSize,
+                case["max_page_size"].as_u64().unwrap_or(100),
+            )
             .unwrap();
-        let invalid_query = case.get("unknown_selector").is_some()
-            || case.get("malformed_scope").is_some()
-            || case.get("unknown_selector_kind").is_some()
-            || case.get("selector_conflict").is_some()
-            || case.get("type_supported") == Some(&Value::Bool(false))
-            || case["page_limit"].as_u64() == Some(0)
-            || case["page_limit"].as_u64().unwrap_or(0) > 100;
-        assert_eq!(
-            invalid_query,
-            expected == "invalid_query",
-            "H11 case {index}"
-        );
+        let mut auth = ClaimQueryAuthorization::default();
+        auth.declared_claims.insert(ClaimKind::PackageIdentity);
+        auth.declared_claims.insert(ClaimKind::PackageDependency);
+        auth.authorized_views.insert(AuthorizedView {
+            claim: ClaimKind::PackageIdentity,
+            view: PublisherView::SelfView {},
+        });
+        auth.authorized_views.insert(AuthorizedView {
+            claim: ClaimKind::PackageDependency,
+            view: PublisherView::SelfView {},
+        });
+        let ctx = ClaimQueryContext {
+            auth: &auth,
+            limits: &limits,
+            presented_cursors: &empty,
+            result_counts: &counts,
+        };
+        let got = serde_json::from_str::<ClaimQuery>(&json)
+            .map_err(|_| QueryErrorKind::InvalidQuery)
+            .and_then(|query| {
+                classify_claim_request(
+                    &ClaimQueryRequest {
+                        queries: vec![query],
+                    },
+                    &ctx,
+                )
+                .map_err(|error| error.kind)
+            });
+        let expected = expected["classification"].as_str().unwrap();
+        match expected {
+            "invalid_query" => assert_eq!(
+                got.unwrap_err(),
+                QueryErrorKind::InvalidQuery,
+                "H11 case {index}: {json}"
+            ),
+            "ok" => assert!(got.is_ok(), "H11 case {index}: {got:?}"),
+            other => panic!("unexpected H11 classification {other}"),
+        }
     }
 }
 
@@ -781,20 +829,17 @@ fn h19_h20_fixture_cases() {
         assert_eq!(revalidate(&previous, current), expected);
     }
     let h20 = h("H20");
-    let expected = [
-        ReadClassification::Denied,
-        ReadClassification::Unavailable,
-        ReadClassification::Unavailable,
-        ReadClassification::Unavailable,
-        ReadClassification::LimitExceeded,
-        ReadClassification::Found,
-    ];
-    for (case, expected) in h20["input"]["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .zip(expected)
-    {
+    let cases = h20["input"]["cases"].as_array().unwrap();
+    let expected = h20["expected"]["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), expected.len());
+    for (case, expected) in cases.iter().zip(expected) {
+        let expected = match expected["classification"].as_str().unwrap() {
+            "read_denied" => ReadClassification::Denied,
+            "input_unavailable" => ReadClassification::Unavailable,
+            "limit_exceeded" => ReadClassification::LimitExceeded,
+            "found" => ReadClassification::Found,
+            other => panic!("unexpected H20 classification {other}"),
+        };
         let kind = match case.get("kind").and_then(Value::as_str) {
             Some("file") => Some(ReadKind::File),
             Some("fifo") => Some(ReadKind::Fifo),
@@ -835,6 +880,9 @@ fn fixture_ownership_guard() {
         }
     }
     assert_eq!(ids.len(), 46);
+    let unique: std::collections::HashSet<&str> =
+        ids.iter().map(String::as_str).collect();
+    assert_eq!(unique.len(), ids.len(), "duplicate fixture ids: {ids:?}");
     let consumed: std::collections::HashSet<&str> = [
         "H01", "H02", "H03", "H04", "H05", "H06", "H07", "H08", "H09", "H10",
         "H11", "H12", "H13", "H14", "H18", "H19", "H20", "H21", "H22", "H23",

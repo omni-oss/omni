@@ -121,6 +121,17 @@ impl WorkspacePath {
             .map_err(map_r02)
     }
 
+    /// Parses the path grammar without applying a host byte budget.
+    ///
+    /// Wire decoding cannot know the host's configured `max_path_bytes`, and the
+    /// shared grammar's 4096-byte default is not the plugin contract's limit.
+    /// Decoded values are bounded afterwards by [`Self::validate`] and the
+    /// envelope validators, so a value admitted by a larger host limit can
+    /// round-trip through serde.
+    fn parse_wire(value: &str) -> Result<Self, PathError> {
+        Self::parse_with_max_len(value, usize::MAX)
+    }
+
     pub fn from_os_path(root: &Path, path: &Path) -> Result<Self, PathError> {
         let p = omni_path_utils::WorkspacePath::from_os_path(root, path)
             .map_err(map_r02)?;
@@ -185,7 +196,7 @@ impl WorkspacePath {
 impl TryFrom<String> for WorkspacePath {
     type Error = PathError;
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::parse(&value)
+        Self::parse_wire(&value)
     }
 }
 
@@ -225,7 +236,7 @@ impl Serialize for WorkspacePath {
 impl<'de> Deserialize<'de> for WorkspacePath {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let s = String::deserialize(d)?;
-        Self::parse(&s).map_err(serde::de::Error::custom)
+        Self::parse_wire(&s).map_err(serde::de::Error::custom)
     }
 }
 
@@ -257,7 +268,7 @@ impl ProjectRootId {
 impl TryFrom<String> for ProjectRootId {
     type Error = PathError;
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        WorkspacePath::parse(&value).map(Self)
+        WorkspacePath::parse_wire(&value).map(Self)
     }
 }
 
@@ -379,6 +390,21 @@ impl InputPath {
         Ok(Self { root, suffix })
     }
 
+    fn parse_wire(value: &str) -> Result<Self, PathError> {
+        let (root, rest) = if let Some(rest) = value.strip_prefix("@project/") {
+            (InputRoot::Project, rest)
+        } else if let Some(rest) = value.strip_prefix("@workspace/") {
+            (InputRoot::Workspace, rest)
+        } else {
+            return Err(PathError::new(PathErrorKind::LeadingSeparator));
+        };
+        let suffix = WorkspacePath::parse_wire(rest)?;
+        if suffix.is_root() {
+            return Err(PathError::new(PathErrorKind::Empty));
+        }
+        Ok(Self { root, suffix })
+    }
+
     pub fn as_str(&self) -> String {
         let prefix = match self.root {
             InputRoot::Project => "@project/",
@@ -403,7 +429,7 @@ impl InputPath {
 impl TryFrom<String> for InputPath {
     type Error = PathError;
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::parse(&value)
+        Self::parse_wire(&value)
     }
 }
 
@@ -591,6 +617,20 @@ mod tests {
             WorkspacePath::parse("packages/a:b").unwrap().as_str(),
             "packages/a:b"
         );
+    }
+
+    #[test]
+    fn long_path_round_trips_through_serde() {
+        let long = "a".repeat(4097);
+        let path = WorkspacePath::parse_with_max_len(&long, 8192).unwrap();
+        let json = serde_json::to_string(&path).unwrap();
+        let back: WorkspacePath = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, path);
+
+        let root = ProjectRootId::new(path);
+        let json = serde_json::to_string(&root).unwrap();
+        let back: ProjectRootId = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, root);
     }
 
     #[test]
