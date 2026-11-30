@@ -38,15 +38,17 @@ pub struct ProjectInferenceConfiguration {
     pub mode: InferenceMode,
 
     /// Optional allowlist of already enabled effective activation ids.
-    /// Empty means every activation is allowed.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub plugins: Vec<String>,
+    ///
+    /// `None` means every activation is allowed. `Some([])` is an explicit
+    /// allowlist with no entries: no activation may infer at this root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugins: Option<Vec<String>>,
 }
 
 impl ProjectInferenceConfiguration {
     /// Whether the serialized form is the default and can be omitted.
     pub fn is_default(&self) -> bool {
-        self.mode == InferenceMode::Extend && self.plugins.is_empty()
+        self.mode == InferenceMode::Extend && self.plugins.is_none()
     }
 }
 
@@ -68,7 +70,7 @@ impl ProjectInferenceLayer {
     pub fn finalize(self) -> ProjectInferenceConfiguration {
         ProjectInferenceConfiguration {
             mode: self.mode.unwrap_or_default(),
-            plugins: self.plugins.unwrap_or_default(),
+            plugins: self.plugins,
         }
     }
 
@@ -97,11 +99,20 @@ mod tests {
     fn default_is_extend_and_serializes_away() {
         let config = ProjectInferenceConfiguration::default();
         assert_eq!(config.mode, InferenceMode::Extend);
-        assert!(config.plugins.is_empty());
+        assert!(config.plugins.is_none());
         assert!(config.is_default());
         assert_eq!(
             serde_json::to_string(&config).unwrap(),
             "{\"mode\":\"extend\"}"
+        );
+        let empty = ProjectInferenceConfiguration {
+            plugins: Some(Vec::new()),
+            ..config.clone()
+        };
+        assert!(!empty.is_default());
+        assert_eq!(
+            serde_json::to_string(&empty).unwrap(),
+            "{\"mode\":\"extend\",\"plugins\":[]}"
         );
     }
 

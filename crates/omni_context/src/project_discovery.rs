@@ -390,7 +390,10 @@ pub(crate) fn validate_inference_allowlists(
 ) -> Result<(), ContextError> {
     let discovered = discovered_files.iter().collect::<BTreeSet<_>>();
     for project in projects {
-        if project.config.inference.plugins.is_empty() {
+        let Some(plugins) = &project.config.inference.plugins else {
+            continue;
+        };
+        if plugins.is_empty() {
             continue;
         }
         let Some(file) = &project.file else {
@@ -406,7 +409,7 @@ pub(crate) fn validate_inference_allowlists(
         if !discovered.contains(&path.to_path_buf()) {
             continue;
         }
-        for plugin in &project.config.inference.plugins {
+        for plugin in plugins {
             if !enabled_activations.contains(plugin) {
                 return Err(ContextErrorInner::InferencePluginNotEnabled {
                     path: path.to_path_buf(),
@@ -479,15 +482,14 @@ pub(crate) fn classify_roots<TSys: ContextSys>(
 
         let mut eligible_activations = BTreeSet::new();
         if matches!(kind, RootKind::InferredOnly | RootKind::Extend) {
-            let allowlist =
-                project.map(|project| &project.config.inference.plugins);
+            let allowlist = project
+                .and_then(|project| project.config.inference.plugins.as_ref());
             for hit in &group.marker_hits {
                 if hit.kind != MarkerKind::Project {
                     continue;
                 }
-                let allowed = allowlist.is_none_or(|plugins| {
-                    plugins.is_empty() || plugins.contains(&hit.activation)
-                });
+                let allowed = allowlist
+                    .is_none_or(|plugins| plugins.contains(&hit.activation));
                 if allowed {
                     eligible_activations.insert(hit.activation.clone());
                 }

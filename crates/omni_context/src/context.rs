@@ -2732,6 +2732,25 @@ mod marker_tests {
     }
 
     #[tokio::test]
+    async fn an_explicit_empty_allowlist_allows_no_activation() {
+        let dir = tmp();
+        let root = dir.path();
+        write(
+            root,
+            "app/project.omni.yaml",
+            "name: app\ninference: {plugins: []}\n",
+        );
+        write(root, "app/package.json", "{}");
+        let loaded = context(root, r#"["**"]"#, js())
+            .into_loaded()
+            .await
+            .unwrap();
+        let candidate = &loaded.project_roots().roots[0];
+        assert_eq!(candidate.kind, RootKind::Extend);
+        assert!(candidate.eligible_activations.is_empty());
+    }
+
+    #[tokio::test]
     async fn unknown_allowlist_ids_fail_with_zero_plugins() {
         let dir = tmp();
         let root = dir.path();
