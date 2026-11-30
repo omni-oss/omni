@@ -76,8 +76,9 @@ pub use query::{
     QueryStage, RawClaimRow, ResolutionSelector, WorkspaceMembershipSelector,
     claim_pipeline, classify_catalog_query, classify_claim_query,
     classify_claim_request, classify_observe_subject,
-    coalesce_exact_duplicates, coalesce_raw_claims, pack_page_by_size,
-    render_all_view, sort_claim_rows,
+    coalesce_exact_duplicates, coalesce_raw_claims, observe_claim_pipeline,
+    observe_subject, pack_page_by_size, render_all_view,
+    retain_observe_subjects, sort_claim_rows,
 };
 pub use registry::{
     CapabilityRegistry, FilterCandidatesHandler, InferRootsHandler,
