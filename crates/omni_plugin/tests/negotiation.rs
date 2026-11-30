@@ -346,3 +346,59 @@ fn all_feature_sets_skipping_the_bound_producer_report_the_binding_error() {
         Err(NegotiationError::SkippedProducerStillBound { .. })
     ));
 }
+
+#[test]
+fn missing_required_feature_names_the_absent_feature() {
+    let r = request(
+        host(&[("1.0.0", &["0.1.0"])], &[&["a"]]),
+        vec![activation(
+            "a",
+            ">=1.0.0, <2.0.0",
+            vec![capability(
+                "project_discovery",
+                ">=0.1.0",
+                true,
+                &["a", "b"],
+            )],
+        )],
+    );
+    match negotiate(&r) {
+        Err(NegotiationError::RequiredFeatureUnsupported {
+            feature, ..
+        }) => {
+            assert_eq!(feature, "b");
+        }
+        other => panic!("unexpected result: {other:?}"),
+    }
+}
+
+#[test]
+fn unavailable_feature_combination_is_reported() {
+    let r = request(
+        host(&[("1.0.0", &["0.1.0"])], &[&["a"], &["b"]]),
+        vec![activation(
+            "a",
+            ">=1.0.0, <2.0.0",
+            vec![capability(
+                "project_discovery",
+                ">=0.1.0",
+                true,
+                &["a", "b"],
+            )],
+        )],
+    );
+    match negotiate(&r) {
+        Err(NegotiationError::RequiredFeatureCombinationUnsupported {
+            requested,
+            host_feature_sets,
+            ..
+        }) => {
+            assert_eq!(requested, vec!["a".to_owned(), "b".to_owned()]);
+            assert_eq!(
+                host_feature_sets,
+                vec![vec!["a".to_owned()], vec!["b".to_owned()]]
+            );
+        }
+        other => panic!("unexpected result: {other:?}"),
+    }
+}

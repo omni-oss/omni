@@ -220,6 +220,14 @@ pub enum NegotiationError {
         host_features: Vec<String>,
         hint: String,
     },
+    #[error("required-feature-combination-unsupported")]
+    RequiredFeatureCombinationUnsupported {
+        activation: String,
+        capability: String,
+        requested: Vec<String>,
+        host_feature_sets: Vec<Vec<String>>,
+        hint: String,
+    },
     #[error("incompatible-binding")]
     IncompatibleBinding {
         consumer: String,
@@ -392,29 +400,60 @@ fn try_candidate(
             required_features.iter().all(|f| provided.contains(f))
         })
     {
-        let feature =
-            required_features.iter().next().cloned().unwrap_or_default();
-        let (activation, capability) = request
-            .activations
+        let host_features: BTreeSet<String> = feature_sets
             .iter()
-            .find_map(|a| {
-                a.capabilities
-                    .iter()
-                    .find(|c| {
-                        c.required && c.requires_features.contains(&feature)
-                    })
-                    .map(|c| (a.activation_id.clone(), c.name.clone()))
-            })
-            .unwrap_or_default();
-        return Err(NegotiationError::RequiredFeatureUnsupported {
-            activation,
-            capability,
-            feature: feature.clone(),
-            host_features: feature_sets
+            .flat_map(|set| set.0.iter().cloned())
+            .collect();
+        let missing = required_features
+            .iter()
+            .find(|feature| !host_features.contains(*feature))
+            .cloned();
+        let (activation, capability) = if let Some(feature) = &missing {
+            request
+                .activations
                 .iter()
-                .flat_map(|s| s.0.iter().cloned())
-                .collect(),
-            hint: "enable the required feature".into(),
+                .find_map(|a| {
+                    a.capabilities
+                        .iter()
+                        .find(|c| {
+                            c.required && c.requires_features.contains(feature)
+                        })
+                        .map(|c| (a.activation_id.clone(), c.name.clone()))
+                })
+                .unwrap_or_default()
+        } else {
+            request
+                .activations
+                .iter()
+                .find_map(|a| {
+                    a.capabilities
+                        .iter()
+                        .find(|c| c.required && !c.requires_features.is_empty())
+                        .map(|c| (a.activation_id.clone(), c.name.clone()))
+                })
+                .unwrap_or_default()
+        };
+        return Err(match missing {
+            Some(feature) => NegotiationError::RequiredFeatureUnsupported {
+                activation,
+                capability,
+                feature,
+                host_features: host_features.into_iter().collect(),
+                hint: "enable the required feature".into(),
+            },
+            None => {
+                NegotiationError::RequiredFeatureCombinationUnsupported {
+                    activation,
+                    capability,
+                    requested: required_features.iter().cloned().collect(),
+                    host_feature_sets: feature_sets
+                        .iter()
+                        .map(|set| set.0.clone())
+                        .collect(),
+                    hint: "enable a host feature set containing the required                            combination"
+                        .into(),
+                }
+            }
         });
     }
 
