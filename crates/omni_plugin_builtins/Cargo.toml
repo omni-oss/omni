@@ -1,0 +1,16 @@
+[package]
+name = "omni_plugin_builtins"
+rust-version.workspace = true
+edition.workspace = true
+repository.workspace = true
+version = "0.1.0"
+
+[dependencies]
+omni_plugin_configurations = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

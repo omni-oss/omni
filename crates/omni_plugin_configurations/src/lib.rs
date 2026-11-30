@@ -9,11 +9,13 @@ mod discovery;
 mod entry;
 mod json_schema;
 mod manifest;
+mod markers;
 mod support;
 mod validation;
 
 pub use discovery::*;
 pub use entry::*;
 pub use manifest::*;
+pub use markers::*;
 pub use support::*;
 pub use validation::*;
