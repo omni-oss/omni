@@ -12,15 +12,22 @@ use crate::{ConfigLocation, LogicalProjectKey};
 /// (virtual) project is discovered by its root directory.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct DiscoveredLocations {
-    pub files: Vec<PathBuf>,
-    pub virtual_roots: Vec<PathBuf>,
+    files: std::collections::HashSet<PathBuf>,
+    virtual_roots: std::collections::HashSet<PathBuf>,
 }
 
 impl DiscoveredLocations {
     pub fn from_files(files: Vec<PathBuf>) -> Self {
         Self {
-            files,
-            virtual_roots: Vec::new(),
+            files: files.into_iter().collect(),
+            virtual_roots: Default::default(),
+        }
+    }
+
+    pub fn new(files: Vec<PathBuf>, virtual_roots: Vec<PathBuf>) -> Self {
+        Self {
+            files: files.into_iter().collect(),
+            virtual_roots: virtual_roots.into_iter().collect(),
         }
     }
 
@@ -29,12 +36,12 @@ impl DiscoveredLocations {
             let Ok(path) = file.path() else {
                 return false;
             };
-            return self.files.iter().any(|selected| selected == path);
+            return self.files.contains(path);
         }
         let Ok(dir) = project.dir.path() else {
             return false;
         };
-        self.virtual_roots.iter().any(|root| root == dir)
+        self.virtual_roots.contains(dir)
     }
 }
 
@@ -219,6 +226,53 @@ mod tests {
     }
 
     #[test]
+    fn discovered_locations_separate_files_and_virtual_roots() {
+        let file_backed = LoadedLayer::from_file(
+            PathBuf::from("/w/a/project.omni.yaml").into(),
+            PathBuf::from("/w/a").into(),
+            serde_json::from_value(serde_json::json!({ "name": "a" }))
+                .unwrap(),
+        )
+        .finalize_composed()
+        .unwrap();
+        let virtual_project = LoadedLayer::fileless(
+            omni_configurations::LayerId::new("test"),
+            PathBuf::from("/w/b").into(),
+            serde_json::from_value(serde_json::json!({ "name": "b" }))
+                .unwrap(),
+        )
+        .finalize_composed()
+        .unwrap();
+        let locations = DiscoveredLocations::new(
+            vec![PathBuf::from("/w/a/project.omni.yaml")],
+            vec![PathBuf::from("/w/b")],
+        );
+
+        assert!(locations.contains(&file_backed));
+        assert!(locations.contains(&virtual_project));
+        assert!(!DiscoveredLocations::from_files(vec![
+            PathBuf::from("/w/a/project.omni.yaml")
+        ])
+        .contains(&virtual_project));
+    }
+
+    #[test]
+    fn a_virtual_project_outside_the_workspace_has_no_entry() {
+        let finalized = LoadedLayer::fileless(
+            omni_configurations::LayerId::new("test"),
+            PathBuf::from("/elsewhere/b").into(),
+            serde_json::from_value(serde_json::json!({ "name": "b" }))
+                .unwrap(),
+        )
+        .finalize_composed()
+        .unwrap();
+        assert!(
+            ProjectConfigEntry::from_finalized(finalized, true, Path::new("/w"))
+                .is_none()
+        );
+    }
+
+    #[test]
     fn fileless_finalized_project_is_discovered_by_its_root() {
         let finalized = LoadedLayer::fileless(
             omni_configurations::LayerId::new("test"),
@@ -228,10 +282,10 @@ mod tests {
         )
         .finalize_composed()
         .unwrap();
-        let discovered = DiscoveredLocations {
-            files: Vec::new(),
-            virtual_roots: vec![PathBuf::from("/w/apps/project")],
-        };
+        let discovered = DiscoveredLocations::new(
+            Vec::new(),
+            vec![PathBuf::from("/w/apps/project")],
+        );
 
         assert!(is_discovered(&finalized, &discovered));
         assert!(is_runnable_project(&finalized, &discovered));

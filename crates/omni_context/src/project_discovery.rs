@@ -13,7 +13,7 @@ use omni_path_utils::{ProjectRootId, WorkspacePath};
 use omni_plugin_configurations::{MarkerDeclaration, MarkerKind};
 use thiserror::Error;
 
-use crate::{ConfigLocation, LogicalProjectKey, constants};
+use crate::constants;
 use crate::{ContextError, ContextSys, context::ContextErrorInner};
 
 /// Validate only selected concrete files, never the `extends` closure.
@@ -95,6 +95,7 @@ impl<'a> ProjectDiscovery<'a> {
 
 impl<'a> ProjectDiscovery<'a> {
     /// Zero-marker compatibility wrapper: explicit files only.
+    #[allow(dead_code)]
     pub async fn discover_project_files_with_walker<TDirWalker: DirWalker>(
         &self,
         walker: &TDirWalker,
@@ -292,18 +293,35 @@ pub(crate) fn build_root_index<TSys: ContextSys>(
                 "project file has no parent: {file:?}"
             ))
         })?;
-        let dir = sys.fs_canonicalize(parent)?;
+        let dir = if parent.strip_prefix(canonical_root_dir).is_ok() {
+            parent.to_path_buf()
+        } else {
+            sys.fs_canonicalize(parent)?
+        };
         groups.entry(dir).or_default().0.push(file);
     }
 
     for hit in discovered.marker_hits {
-        let file = sys.fs_canonicalize(&hit.file).unwrap_or(hit.file.clone());
+        let file = if hit
+            .file
+            .parent()
+            .is_some_and(|parent| parent.strip_prefix(canonical_root_dir).is_ok())
+        {
+            hit.file
+        } else {
+            sys.fs_canonicalize(&hit.file)
+                .unwrap_or_else(|_| hit.file.clone())
+        };
         let parent = file.parent().ok_or_else(|| {
             ContextErrorInner::Internal(format!(
                 "marker file has no parent: {file:?}"
             ))
         })?;
-        let dir = sys.fs_canonicalize(parent)?;
+        let dir = if parent.strip_prefix(canonical_root_dir).is_ok() {
+            parent.to_path_buf()
+        } else {
+            sys.fs_canonicalize(parent)?
+        };
         groups.entry(dir).or_default().1.push(MarkerHit {
             file,
             ..hit
@@ -375,21 +393,27 @@ pub(crate) fn classify_roots<TSys: ContextSys>(
                 "project config path is unresolved: {error}"
             ))
         })?;
-        let canonical = sys
-            .fs_canonicalize(path)
-            .unwrap_or_else(|_| path.to_path_buf());
-        by_file.insert(canonical, project);
+        // The shared walker already yields paths under the canonical root.
+        // Canonicalize only as a fallback for a caller-supplied walker.
+        by_file.insert(path.to_path_buf(), project);
     }
 
     let mut roots = Vec::with_capacity(raw.groups.len());
     for group in raw.groups {
         let explicit_file = group.explicit_files.first().cloned();
         let project = match &explicit_file {
-            Some(file) => Some(*by_file.get(file).ok_or_else(|| {
-                ContextErrorInner::Internal(format!(
-                    "discovered project file was not finalized: {file:?}"
-                ))
-            })?),
+            Some(file) => {
+                let project = by_file.get(file).copied().or_else(|| {
+                    let canonical =
+                        sys.fs_canonicalize(file).unwrap_or_else(|_| file.clone());
+                    by_file.get(&canonical).copied()
+                });
+                Some(project.ok_or_else(|| {
+                    ContextErrorInner::Internal(format!(
+                        "discovered project file was not finalized: {file:?}"
+                    ))
+                })?)
+            }
             None => None,
         };
 
@@ -455,6 +479,7 @@ pub(crate) fn classify_roots<TSys: ContextSys>(
 }
 
 #[derive(Debug, Clone, new)]
+#[allow(dead_code)]
 pub enum DiscoveredPath {
     Real {
         #[new(into)]
@@ -468,51 +493,6 @@ pub enum DiscoveredPath {
     },
 }
 
-/// Discovery results split by how each project's configuration is located.
-#[derive(Debug, Default)]
-pub(crate) struct ClassifiedPaths {
-    /// Real config files, the only paths that may be read or hashed.
-    pub files: Vec<PathBuf>,
-    /// Projects with no config file, identified by their logical key.
-    pub virtual_locations: Vec<ConfigLocation>,
-}
-
-impl ClassifiedPaths {
-    /// Split `paths`, keeping only real files accepted by `keep_file`.
-    /// A virtual project outside `root_dir` has no valid key and is dropped.
-    pub fn classify(
-        paths: Vec<DiscoveredPath>,
-        root_dir: &Path,
-        keep_file: impl Fn(&Path) -> bool,
-    ) -> Self {
-        let mut out = Self::default();
-        for path in paths {
-            match path {
-                DiscoveredPath::Real { file } => {
-                    if keep_file(&file) {
-                        out.files.push(file);
-                    }
-                }
-                DiscoveredPath::Virtual { dir } => {
-                    match WorkspacePath::from_os_path(root_dir, &dir) {
-                        Ok(root) => out.virtual_locations.push(
-                            ConfigLocation::Virtual(LogicalProjectKey::new(
-                                ProjectRootId::new(root),
-                            )),
-                        ),
-                        Err(error) => tracing::warn!(
-                            ?dir,
-                            %error,
-                            "ignoring virtual project outside the workspace"
-                        ),
-                    }
-                }
-            }
-        }
-        out
-    }
-}
-
 #[derive(Error, Debug, omni_diagnostic::Diagnostic)]
 #[error(transparent)]
 #[diagnostic(delegate)]
@@ -522,10 +502,90 @@ pub struct ProjectDiscoveryError(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
+    use dir_walker::{
+        DirWalkerBase,
+        impls::{
+            InMemoryDirEntry, InMemoryDirWalker, InMemoryDirWalkerError,
+            InMemoryMetadata, InMemoryWalkDir,
+        },
+    };
     use omni_diagnostic::Diagnostic as _;
     use system_traits::impls::RealSys;
 
     use super::*;
+
+    struct CountingWalker {
+        inner: InMemoryDirWalker,
+        calls: Cell<usize>,
+    }
+
+    impl CountingWalker {
+        fn new(entries: Vec<InMemoryDirEntry>) -> Self {
+            Self {
+                inner: InMemoryDirWalker::new(entries),
+                calls: Cell::new(0),
+            }
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.get()
+        }
+    }
+
+    impl DirWalkerBase for CountingWalker {
+        type DirEntry = InMemoryDirEntry;
+        type Error = InMemoryDirWalkerError;
+        type IterError = InMemoryDirWalkerError;
+        type WalkDir = InMemoryWalkDir;
+
+        fn base_walk_dir(
+            &self,
+            paths: &[&Path],
+        ) -> Result<Self::WalkDir, Self::Error> {
+            self.calls.set(self.calls.get() + 1);
+            self.inner.base_walk_dir(paths)
+        }
+    }
+
+    #[tokio::test]
+    async fn marker_count_does_not_add_traversals() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let entries = vec![
+            InMemoryDirEntry::new(
+                root.join("a/package.json"),
+                false,
+                InMemoryMetadata::new(false, true),
+            ),
+            InMemoryDirEntry::new(
+                root.join("b/Cargo.toml"),
+                false,
+                InMemoryMetadata::new(false, true),
+            ),
+        ];
+        for count in [0, 1, 2, 5] {
+            let walker = CountingWalker::new(entries.clone());
+            let declarations = (0..count)
+                .map(|index| {
+                    MarkerDeclaration::new(
+                        "js",
+                        format!("marker-{index}.json"),
+                        MarkerKind::Project,
+                    )
+                })
+                .collect::<Vec<_>>();
+            let discovered = ProjectDiscovery::new(&root, &[], &[])
+                .with_markers(&declarations)
+                .discover_with_markers(&walker)
+                .await
+                .unwrap();
+            assert_eq!(walker.calls(), 1, "{count} declarations");
+            assert_eq!(discovered.explicit_files().len(), 0);
+            assert_eq!(discovered.marker_hits().len(), 0);
+        }
+    }
 
     #[test]
     fn duplicate_roots_report_all_formats_in_stable_order() {
@@ -628,26 +688,6 @@ mod tests {
     }
 
     #[test]
-    fn classification_keeps_files_and_virtual_projects_apart() {
-        let root = Path::new("/w");
-        let paths = vec![
-            DiscoveredPath::new_real("/w/a/project.omni.yaml"),
-            DiscoveredPath::new_virtual("/w/b"),
-            DiscoveredPath::new_real("/w/.cache/x/project.omni.yaml"),
-        ];
-
-        let out = ClassifiedPaths::classify(paths, root, |p| {
-            !p.starts_with("/w/.cache")
-        });
-
-        assert_eq!(out.files, vec![PathBuf::from("/w/a/project.omni.yaml")]);
-        assert_eq!(out.virtual_locations.len(), 1);
-        let loc = &out.virtual_locations[0];
-        assert_eq!(loc.file_path(), None);
-        assert_eq!(loc.logical_key().unwrap().to_string(), "project:b");
-    }
-
-    #[test]
     fn reordered_marker_hits_produce_the_same_index() {
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
@@ -715,15 +755,4 @@ mod tests {
         assert_eq!(index.roots[0].kind, RootKind::InferredOnly);
     }
 
-    #[test]
-    fn virtual_project_outside_the_workspace_is_dropped() {
-        let out = ClassifiedPaths::classify(
-            vec![DiscoveredPath::new_virtual("/elsewhere/b")],
-            Path::new("/w"),
-            |_| true,
-        );
-
-        assert!(out.files.is_empty());
-        assert!(out.virtual_locations.is_empty());
-    }
 }

@@ -208,7 +208,7 @@ impl<TSys: ContextSys> ProjectConfigLoader<'_, TSys> {
     /// `extends` closure; that is rejected. The caller supplies the layer an
     /// inference provider accepted. The returned project keeps `file == None`
     /// and `dir` as its real root.
-    #[allow(clippy::result_large_err)]
+    #[allow(clippy::result_large_err, dead_code)]
     pub fn load_virtual_project(
         &self,
         dir: &Path,
@@ -397,6 +397,7 @@ pub(crate) enum ProjectConfigLoaderErrorInner {
         code = "workspace.inferred_project_name_missing",
         hint = "enable an inference plugin that supplies a project name for {root:?}, or add a project configuration file"
     )]
+    #[allow(dead_code)]
     MissingInferredProjectName {
         #[diagnostic(detail)]
         root: PathBuf,

@@ -1,5 +1,5 @@
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
 };
 
@@ -609,6 +609,8 @@ pub(crate) enum ProjectDataExtractorErrorInner {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use crate::LogicalProjectKey;
     use omni_configurations::{
@@ -999,10 +1001,10 @@ mod tests {
         )
         .extract_all(
             &[finalized],
-            &DiscoveredLocations {
-                files: Vec::new(),
-                virtual_roots: vec![root.to_path_buf()],
-            },
+            &DiscoveredLocations::new(
+                Vec::new(),
+                vec![root.to_path_buf()],
+            ),
             &graph,
         )
         .unwrap();

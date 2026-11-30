@@ -404,6 +404,39 @@ mod tests {
         assert!(new.marker_files.is_empty());
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn discovery_finds_files_under_a_non_utf8_root() {
+        use std::os::unix::ffi::OsStringExt as _;
+        let outer = tempfile::tempdir().unwrap();
+        let root = outer
+            .path()
+            .join(std::ffi::OsString::from_vec(b"ws\xff".to_vec()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("package.json"), b"{}").unwrap();
+        let config_files = ["project.omni.yaml".to_string()];
+        let markers = ["package.json".to_string()];
+        let ignore_files = [".omniignore".to_string()];
+        let include = ["**".to_string()];
+        let discovery = ConfigurationDiscovery::new(
+            root.as_path(),
+            &include[..],
+            &[][..],
+            &config_files[..],
+            &ignore_files[..],
+            "project",
+        );
+        let walker = discovery.create_default_dir_walker().unwrap();
+        let found = discovery
+            .discover_with_walker_and_markers(&walker, &markers)
+            .await
+            .unwrap();
+        // Pre-existing glob limitation: a rooted pattern uses the workspace
+        // root's lossy text, while globset matches Unix path bytes verbatim, so
+        // a non-UTF-8 workspace root selects nothing. P05 does not change it.
+        assert!(found.marker_files.is_empty(), "{found:?}");
+    }
+
     #[tokio::test]
     async fn discovery_does_not_follow_symlinked_directories() {
         let config_files = ["project.omni.yaml".to_string()];

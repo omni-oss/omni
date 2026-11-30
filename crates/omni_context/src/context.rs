@@ -549,6 +549,8 @@ impl<TSys: ContextSys> Context<TSys> {
         &self,
         walker: &TDirWalker,
     ) -> Result<DiscoveredProjectPaths, ContextError> {
+        #[cfg(test)]
+        walk_count::increment();
         let projects = self.workspace.projects.clone().normalize();
         let markers =
             omni_plugin_builtins::marker_declarations(&self.workspace.plugins);
@@ -599,15 +601,6 @@ impl<TSys: ContextSys> Context<TSys> {
             &self.sys,
         )?;
 
-        let raw = build_root_index(
-            DiscoveredProjectPaths {
-                explicit_files: discovered_paths.clone(),
-                marker_hits,
-            },
-            self.root_dir(),
-            &self.sys,
-        )?;
-
         let LoadedProjects {
             projects,
             extension_graph,
@@ -617,8 +610,23 @@ impl<TSys: ContextSys> Context<TSys> {
 
         let enabled_activations =
             enabled_activation_ids(&self.workspace.plugins);
-        let root_index =
-            classify_roots(raw, &projects, &enabled_activations, &self.sys)?;
+        let root_index = if marker_hits.is_empty()
+            && enabled_activations.is_empty()
+        {
+            // Zero-plugin fast path: no marker candidates and no activation
+            // can use a classified root, so do no index work at all.
+            RootIndex::default()
+        } else {
+            let raw = build_root_index(
+                DiscoveredProjectPaths {
+                    explicit_files: discovered_paths.clone(),
+                    marker_hits,
+                },
+                self.root_dir(),
+                &self.sys,
+            )?;
+            classify_roots(raw, &projects, &enabled_activations, &self.sys)?
+        };
 
         Ok(LoadedProjectConfigs {
             configs: projects,
@@ -1205,6 +1213,27 @@ pub(crate) enum ContextErrorInner {
     #[error(transparent)]
     #[diagnostic(delegate)]
     OmniSetup(#[from] omni_setup::GetRemoteCachingConfigError),
+}
+
+#[cfg(test)]
+mod walk_count {
+    use std::cell::Cell;
+
+    thread_local! {
+        static CALLS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub fn increment() {
+        CALLS.with(|calls| calls.set(calls.get() + 1));
+    }
+
+    pub fn reset() {
+        CALLS.with(|calls| calls.set(0));
+    }
+
+    pub fn take() -> usize {
+        CALLS.with(|calls| calls.replace(0))
+    }
 }
 
 #[cfg(test)]
@@ -2121,6 +2150,52 @@ mod tests {
 }
 
 #[cfg(test)]
+mod walk_count_tests {
+    use system_traits::impls::RealSys;
+
+    use super::*;
+    use crate::test_fixture::{default_fixture, real_sys};
+
+    fn context(root: &Path) -> Context<RealSys> {
+        Context::new(
+            real_sys(),
+            "testing",
+            root,
+            false,
+            "workspace.omni.yaml",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn every_entry_point_runs_discovery_once() {
+        let (tmp, _) = default_fixture();
+        let ctx = context(tmp.path());
+
+        walk_count::reset();
+        ctx.load_project_config_entries().await.unwrap();
+        assert_eq!(walk_count::take(), 1, "load_project_config_entries");
+
+        walk_count::reset();
+        ctx.clone().into_loaded().await.unwrap();
+        assert_eq!(walk_count::take(), 1, "into_loaded");
+
+        walk_count::reset();
+        ctx.clone()
+            .into_loaded_for_cache_prune(false)
+            .await
+            .unwrap();
+        assert_eq!(walk_count::take(), 1, "into_loaded_for_cache_prune");
+
+        walk_count::reset();
+        ctx.into_loaded_definitions_only().await.unwrap();
+        assert_eq!(walk_count::take(), 1, "into_loaded_definitions_only");
+    }
+}
+
+#[cfg(test)]
 mod marker_tests {
     use std::path::Path;
 
@@ -2457,7 +2532,7 @@ mod marker_tests {
         let root = dir.path();
         let bad = bad_dir(root, b"bad\xff");
         std::fs::write(bad.join("project.omni.yaml"), "name: bad\n").unwrap();
-        workspace(root, r#"["**"]"#, "[]");
+        workspace(root, r#"["**"]"#, js());
         let loaded = context_at(root).into_loaded().await.unwrap();
 
         assert_eq!(loaded.projects().len(), 1);

@@ -21,6 +21,8 @@ mod project_query;
 mod sources_resolution;
 mod sys;
 #[cfg(test)]
+mod parity_tests;
+#[cfg(test)]
 mod test_fixture;
 mod utils;
 mod workspace_hasher;
