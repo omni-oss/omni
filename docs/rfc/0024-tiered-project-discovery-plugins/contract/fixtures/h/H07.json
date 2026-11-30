@@ -1,0 +1,115 @@
+{
+  "id": "H07",
+  "title": "Declaration-relative path preserved against an explicit base",
+  "check": "declared_relative_path",
+  "executable": true,
+  "rfc_excerpt": "H07 | Path descriptor `{base: packages/web, path: ../shared}` | Valid relative metadata, not automatic root `packages/shared` or permission to read it",
+  "rationale": "`DeclaredRelativePath` keeps `..` components because cancelling them could change symlink-dependent meaning, and it is not a workspace identity.",
+  "input": {
+    "kind": "declared_relative_path",
+    "base": "packages/web",
+    "cases": [
+      {
+        "value": "../shared",
+        "accept": true,
+        "normalized": "../shared"
+      },
+      {
+        "value": ".",
+        "accept": true,
+        "normalized": "."
+      },
+      {
+        "value": "./a//b",
+        "accept": true,
+        "normalized": "a/b"
+      },
+      {
+        "value": "a/../b",
+        "accept": true,
+        "normalized": "a/../b"
+      },
+      {
+        "value": "a/./b",
+        "accept": true,
+        "normalized": "a/b"
+      },
+      {
+        "value": "/abs",
+        "accept": false,
+        "reason": "leading_separator"
+      },
+      {
+        "value": "C:/shared",
+        "accept": false,
+        "reason": "drive_prefix"
+      },
+      {
+        "value": "a\\b",
+        "accept": false,
+        "reason": "backslash"
+      },
+      {
+        "value": "./C:/shared",
+        "accept": false,
+        "reason": "drive_prefix"
+      },
+      {
+        "value": "file:manifest",
+        "accept": false,
+        "reason": "scheme_prefix"
+      }
+    ]
+  },
+  "expected": {
+    "cases": [
+      {
+        "accept": true,
+        "normalized": "../shared"
+      },
+      {
+        "accept": true,
+        "normalized": "."
+      },
+      {
+        "accept": true,
+        "normalized": "a/b"
+      },
+      {
+        "accept": true,
+        "normalized": "a/../b"
+      },
+      {
+        "accept": true,
+        "normalized": "a/b"
+      },
+      {
+        "accept": false,
+        "reason": "leading_separator"
+      },
+      {
+        "accept": false,
+        "reason": "drive_prefix"
+      },
+      {
+        "accept": false,
+        "reason": "backslash"
+      },
+      {
+        "accept": false,
+        "reason": "drive_prefix"
+      },
+      {
+        "accept": false,
+        "reason": "scheme_prefix"
+      }
+    ],
+    "declaration_base": "packages/web",
+    "resolves_to_root": null,
+    "read_granted": false,
+    "documented_consequences": [
+      "the host validates shape/containment at claim decoding but performs no I/O",
+      "a concrete target needs an authorized resolver and tracked evidence"
+    ]
+  }
+}

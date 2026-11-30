@@ -10,6 +10,9 @@ pub use omni_containment_configurations::{
 };
 pub use omni_experimental_features::ExperimentalFeatures;
 use omni_glob_config::GlobConfig;
+use omni_plugin_configurations::{
+    PluginSourceConfiguration, validate_plugin_entries, validate_plugin_sources,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use system_traits::{FsRead, FsReadAsync};
@@ -65,6 +68,14 @@ pub struct WorkspaceConfiguration {
     /// manifest, registering into all three subsystems at once.
     #[serde(default, deserialize_with = "validate_pack_sources")]
     pub packs: Vec<PackSourceConfiguration>,
+
+    /// Registered plugins. Each entry is a compiled `builtin` plugin or an
+    /// external `local`/`git` source selected in this workspace. Listed entries
+    /// are enabled by default; a disabled entry is not fetched, loaded or
+    /// executed and reserves no effective id. Empty by default, so a workspace
+    /// that enables no plugin is unchanged.
+    #[serde(default, deserialize_with = "validate_plugin_sources")]
+    pub plugins: Vec<PluginSourceConfiguration>,
 
     #[serde(default)]
     pub env: WorkspaceEnvConfiguration,
@@ -149,7 +160,21 @@ impl WorkspaceConfiguration {
         path: impl Into<&'a Path>,
         sys: &(impl FsReadAsync + Send + Sync),
     ) -> Result<Self, LoadConfigError> {
-        utils::fs::load_config_async(path, sys).await
+        let path: &'a Path = path.into();
+        match utils::fs::load_config_async(path, sys).await {
+            Ok(config) => Ok(config),
+            Err(error) => {
+                if let Ok(format) = omni_file_data_serde::ext_to_format(
+                    path.extension().unwrap_or_default(),
+                ) && let Ok(content) = sys.fs_read_async(path).await
+                    && let Some(plugin_error) =
+                        plugin_validation_error(path, &content, format)
+                {
+                    return Err(plugin_error);
+                }
+                Err(error)
+            }
+        }
     }
 
     #[allow(clippy::result_large_err)]
@@ -157,8 +182,49 @@ impl WorkspaceConfiguration {
         path: impl Into<&'a Path>,
         sys: &(impl FsRead + Send + Sync),
     ) -> Result<Self, LoadConfigError> {
-        utils::fs::load_config(path, sys)
+        let path: &'a Path = path.into();
+        match utils::fs::load_config(path, sys) {
+            Ok(config) => Ok(config),
+            Err(error) => {
+                if let Ok(format) = omni_file_data_serde::ext_to_format(
+                    path.extension().unwrap_or_default(),
+                ) && let Ok(content) = sys.fs_read(path)
+                    && let Some(plugin_error) =
+                        plugin_validation_error(path, &content, format)
+                {
+                    return Err(plugin_error);
+                }
+                Err(error)
+            }
+        }
     }
+}
+
+/// On a parse failure, recover the actionable plugin validation message from the
+/// raw document. The shared file-data summary omits parser text, so this
+/// re-reads only the `plugins` list for the duplicate/binding diagnostics.
+///
+/// The substitution is safe only when the rest of the document is otherwise
+/// valid; otherwise an unrelated error (for example a bad `projects` value)
+/// would be masked by the plugin message.
+fn plugin_validation_error(
+    path: &Path,
+    content: &[u8],
+    format: omni_file_data_serde::Format,
+) -> Option<LoadConfigError> {
+    let mut raw: serde_json::Value =
+        omni_file_data_serde::from_slice(content, format).ok()?;
+    let plugins = raw.get("plugins")?.clone();
+    let entries: Vec<PluginSourceConfiguration> =
+        serde_json::from_value(plugins).ok()?;
+    let message = validate_plugin_entries(&entries).err()?;
+
+    // Prove the original failure came from `plugins`: the document without it
+    // must deserialize cleanly. Otherwise return the original error.
+    raw.as_object_mut()?.remove("plugins");
+    serde_json::from_value::<WorkspaceConfiguration>(raw).ok()?;
+
+    Some(utils::fs::plugin_configuration_failed(path, message))
 }
 
 #[derive(

@@ -1,0 +1,62 @@
+{
+  "id": "JS12",
+  "title": "Shared workspace manifest change and cycle-tolerant impact",
+  "check": "documented_semantics",
+  "executable": false,
+  "rfc_excerpt": "§4.3: the fallback also treats shared workspace inputs as changes: a changed workspace-level manifest or lockfile selects every selected member of that workspace, independently of whether any project is excluded ...",
+  "rationale": "A workspace-level manifest or lockfile edit can change inference for every member, and impact expansion must terminate on cyclic evidence.",
+  "input": {
+    "cases": [
+      {
+        "case": "full workspace, nothing excluded",
+        "changed": "package.json",
+        "selected_members": [
+          "packages/a",
+          "packages/b"
+        ]
+      },
+      {
+        "case": "workspace manifest changes with an excluded member",
+        "changed": "pnpm-lock.yaml",
+        "selected_members": [
+          "packages/app"
+        ],
+        "excluded_members": [
+          "packages/lib"
+        ]
+      },
+      {
+        "case": "cyclic retained evidence",
+        "edges": [
+          [
+            "a",
+            "b"
+          ],
+          [
+            "b",
+            "a"
+          ]
+        ],
+        "changed": "c",
+        "dev_chain": [
+          [
+            "a",
+            "b"
+          ],
+          [
+            "b",
+            "c"
+          ]
+        ]
+      }
+    ]
+  },
+  "expected": {
+    "classification": "workspace_change_selects_all_members",
+    "documented_consequences": [
+      "inference reads are not automatic task inputs",
+      "an upstream `build` task relationship is never synthesized",
+      "cycle-tolerant expansion reaches a fixed point without arbitrary edge removal"
+    ]
+  }
+}

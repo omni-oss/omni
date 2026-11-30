@@ -1,0 +1,51 @@
+{
+  "id": "CG07",
+  "title": "Excluded Cargo member impact chains",
+  "check": "documented_semantics",
+  "executable": false,
+  "rfc_excerpt": "§4.3: evidence from selected projects alone cannot connect `app` -> excluded `lib` -> selected `core` ... fall back conservatively to treating every selected project with a relationship to any excluded root as impacted by a change under any excluded root or any selected project.",
+  "rationale": "Cargo and JavaScript share the partial-workspace and impact rules; a change under an excluded member still selects its selected dependents.",
+  "input": {
+    "cases": [
+      {
+        "case": "selected tail",
+        "selected": [
+          "crates/app",
+          "crates/core"
+        ],
+        "excluded": [
+          "crates/lib"
+        ],
+        "changed": "crates/core/src/lib.rs"
+      },
+      {
+        "case": "excluded tail",
+        "selected": [
+          "crates/app"
+        ],
+        "excluded": [
+          "crates/lib",
+          "crates/core"
+        ],
+        "changed": "crates/core/src/lib.rs"
+      },
+      {
+        "case": "shared workspace manifest change",
+        "selected": [
+          "crates/app",
+          "crates/core"
+        ],
+        "excluded": [],
+        "changed": "Cargo.toml"
+      }
+    ]
+  },
+  "expected": {
+    "classification": "app_selected_in_every_chain",
+    "documented_consequences": [
+      "no excluded member becomes a project or task node",
+      "the fallback over-selects rather than returning an incomplete selection",
+      "a changed workspace-level `Cargo.toml` or `Cargo.lock` selects every selected member"
+    ]
+  }
+}

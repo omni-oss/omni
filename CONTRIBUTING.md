@@ -20,6 +20,7 @@ Tasks run through omni and are defined in `omni/presets/*.omni.yaml`. CI runs th
 | `build`                              | `bun run build` (TS), cargo build (Rust)                                                                                                                 | Per project |
 
 - Vite projects (for example `@omni-oss/channels`) have no `test:unit` or `build` package scripts; their presets run `vitest` and `bun x vite build` directly. Prefer the scoped omni task (`omni run <task> -p <project>`) for TS projects.
+- Plugin contract fixtures (P01, docs-only): `python3 docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/validate.py`. It validates the H01-H24 and adapter fixtures, the `p01-*` markers in §18.3 and the contract's relative links; it needs only Python 3 and no network.
 - `cli/omni` lint needs `@omni-oss/bridge-service#build` first.
 - Slow: whole-workspace runs and cross-target builds (`build:<target>`). Leave these to CI.
 - Only CI runs: cross-target builds, publishing, release and perf-dashboard workflows (`.github/workflows`).

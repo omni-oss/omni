@@ -1,0 +1,27 @@
+{
+  "id": "JS07",
+  "title": "Task input/output policy for inferred scripts",
+  "check": "documented_semantics",
+  "executable": false,
+  "rfc_excerpt": "§4.3: contribute the executing package's `package.json` as an explicit task-cache file input ... Declare this manifest input as real task-cache input configuration, not merely a default-file input that vanishes with `cache.key.defaults: false` ... Built-in adapters emit no `cache.enabled` value.",
+  "rationale": "A `package.json` edit changes execution even when inferred argv is unchanged, so the manifest is a real cache input; cache enablement stays with the documented tiers.",
+  "input": {
+    "inferred_task": "build",
+    "contributed_cache_key_files": [
+      "@project/package.json"
+    ],
+    "contributed_cache_enabled": null,
+    "observed_inference_reads": [
+      "@project/package-lock.json"
+    ]
+  },
+  "expected": {
+    "classification": "manifest_is_real_task_input",
+    "cache_enabled_default": "host inferred-task fallback (false)",
+    "documented_consequences": [
+      "observed inference reads are not automatic task-cache inputs",
+      "applied/explicit configuration keeps ordinary input-list override authority",
+      "discovery certifies no script's cache safety"
+    ]
+  }
+}

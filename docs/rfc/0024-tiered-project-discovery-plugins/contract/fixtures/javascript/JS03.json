@@ -1,0 +1,119 @@
+{
+    "id": "JS03",
+    "title": "Dependency-kind to project-edge mapping for npm packages",
+    "check": "dependency_kind_policy",
+    "executable": true,
+    "rfc_excerpt": "\u00a74.3: include confirmed workspace-local relationships from `dependencies`, `devDependencies` and `optionalDependencies` as project edges ... Use actual ecosystem resolution evidence, not name matching ... Include peer-dependency project edges only when authorized tracked manifest/lockfile resolution evidence establishes a concrete workspace-local supplier.",
+    "rationale": "All three npm categories contribute local edges; peers need supplier evidence. A confirmed external target keeps its claim without a notice; an unresolved target or an excluded local target keeps a claim plus a bounded notice instead of an edge.",
+    "input": {
+        "package_system": "npm",
+        "cases": [
+            {
+                "kinds": [
+                    "dependencies"
+                ],
+                "resolution": "workspace",
+                "target_selected": true
+            },
+            {
+                "kinds": [
+                    "devDependencies"
+                ],
+                "resolution": "workspace",
+                "target_selected": true
+            },
+            {
+                "kinds": [
+                    "optionalDependencies"
+                ],
+                "resolution": "workspace",
+                "target_selected": true
+            },
+            {
+                "kinds": [
+                    "dependencies"
+                ],
+                "resolution": "external",
+                "target_selected": true
+            },
+            {
+                "kinds": [
+                    "dependencies"
+                ],
+                "resolution": "unresolved",
+                "target_selected": true
+            },
+            {
+                "kinds": [
+                    "peerDependencies"
+                ],
+                "resolution": "workspace",
+                "target_selected": true,
+                "peer_supplier_evidence": false
+            },
+            {
+                "kinds": [
+                    "peerDependencies"
+                ],
+                "resolution": "workspace",
+                "target_selected": true,
+                "peer_supplier_evidence": true
+            },
+            {
+                "kinds": [
+                    "dependencies"
+                ],
+                "resolution": "workspace",
+                "target_selected": false
+            }
+        ]
+    },
+    "expected": {
+        "cases": [
+            {
+                "edge": true,
+                "claim": true,
+                "notice": false
+            },
+            {
+                "edge": true,
+                "claim": true,
+                "notice": false
+            },
+            {
+                "edge": true,
+                "claim": true,
+                "notice": false
+            },
+            {
+                "edge": false,
+                "claim": true,
+                "notice": false
+            },
+            {
+                "edge": false,
+                "claim": true,
+                "notice": true
+            },
+            {
+                "edge": false,
+                "claim": true,
+                "notice": true
+            },
+            {
+                "edge": true,
+                "claim": true,
+                "notice": false
+            },
+            {
+                "edge": false,
+                "claim": true,
+                "notice": true
+            }
+        ],
+        "documented_consequences": [
+            "a same-named external package never becomes a local edge",
+            "repeated relationships to one resolved root normalize to one edge"
+        ]
+    }
+}

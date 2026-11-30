@@ -1,0 +1,24 @@
+[package]
+name = "omni_plugin_configurations"
+rust-version.workspace = true
+edition.workspace = true
+repository.workspace = true
+version = "0.1.0"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+schemars = { workspace = true }
+maps = { workspace = true }
+thiserror = { workspace = true }
+omni_diagnostic = { workspace = true }
+omni_codes = { workspace = true }
+serde_validate = { workspace = true }
+omni_source_configurations = { workspace = true }
+omni_capabilities = { workspace = true }
+
+[dev-dependencies]
+toml = { workspace = true }
+
+[lints]
+workspace = true
