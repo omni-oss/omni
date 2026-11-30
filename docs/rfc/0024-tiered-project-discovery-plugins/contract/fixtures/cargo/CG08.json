@@ -14,7 +14,7 @@
   "expected": {
     "classification": "declaration_base_is_workspace",
     "claim": {
-      "type": "package_dependency",
+      "type": "package-dependency",
       "source_root": "crates/api",
       "dependency_name": "core",
       "requested": {

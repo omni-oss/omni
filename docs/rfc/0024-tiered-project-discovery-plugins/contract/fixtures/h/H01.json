@@ -6,7 +6,7 @@
   "rfc_excerpt": "H01 | One assigned root `p`, `{root: p, outcome: {accepted: {project: {}}}}` | Structurally valid; final project composition still must succeed",
   "rationale": "An accepted outcome must carry `project`; an empty project is the explicit accepted-empty case and still needs final composition.",
   "input": {
-    "hook": "infer_roots",
+    "hook": "infer-roots",
     "cases": [
       {
         "root": "p",

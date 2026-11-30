@@ -137,9 +137,9 @@ requires the literal/expandable distinction through composition.
 
 ## What the guest can never request
 
-- file content in any hook other than `infer_roots`;
-- content or producer inference from `filter_candidates`' index handle;
-- any manifest read during `resolve_dependencies`;
+- file content in any hook other than `infer-roots`;
+- content or producer inference from `filter-candidates`' index handle;
+- any manifest read during `resolve-dependencies`;
 - claim data outside declared `publishes`/`consumes` intersections and bound
   producers (claim authority is separate from filesystem authority);
 - observation of a root it did not accept;

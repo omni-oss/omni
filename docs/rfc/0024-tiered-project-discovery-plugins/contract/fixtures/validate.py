@@ -408,14 +408,14 @@ def check_claim_ownership(fixture: dict) -> None:
         owner = (claim["publisher_activation"], claim["publisher_root"])
         payload = claim["payload"]
         fingerprint = (owner, json.dumps(payload, sort_keys=True))
-        if payload.get("type") == "package_identity":
+        if payload.get("type") == "package-identity":
             key = (owner, payload["package_system"], payload["project_root"])
             named = (payload.get("name"), payload.get("version"))
             identities.setdefault(key, set()).add(named)
             if len(identities[key]) > 1:
                 if expected.get("error") != "invalid_output":
                     raise CheckError(
-                        f"conflicting package_identity from one publisher at {key} "
+                        f"conflicting package-identity from one publisher at {key} "
                         "must be invalid_output"
                     )
                 return
@@ -652,7 +652,7 @@ def check_dependency_kind_policy(fixture: dict) -> None:
                 kinds & {"dependencies", "devDependencies", "optionalDependencies"}
             )
         edge = included and workspace_local and case.get("target_selected", True)
-        # Every classified declaration keeps its package_dependency claim,
+        # Every classified declaration keeps its package-dependency claim,
         # external or unresolved included; only an admissible workspace-local
         # relationship may also become a project edge.
         claim = resolution is not None

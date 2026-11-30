@@ -25,8 +25,8 @@ with tracked lockfile-assisted inference; never lockfile-only project creation.
    declarations and required-read failures are fatal; tracked negative reads; no manager
    execution.
 4. **Naming and claims:** declared name; fallback to workspace-relative path; no
-   fabricated `package_identity` for the fallback; `package_identity`, membership and
-   `package_dependency` claims.
+   fabricated `package-identity` for the fallback; `package-identity`, membership and
+   `package-dependency` claims.
 5. **Project edges:** local normal/dev/optional deps via ecosystem resolution evidence
    (not name matching), same-name externals, deduped targets, partial-workspace handling
    (retain claim, no invalid edge, bounded notice), peers per spec.

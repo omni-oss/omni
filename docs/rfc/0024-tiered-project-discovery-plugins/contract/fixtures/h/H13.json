@@ -6,7 +6,7 @@
   "rfc_excerpt": "H13 | Two bound slots select one producer; two publishing roots emit equal claims | `all` returns one row per actual owner/payload, with deterministic slot rendering; no per-slot duplication",
   "rationale": "Ownership is (producer activation, assigned publishing root): two slots bound to one producer render once, and byte-identical payloads from two publishing roots stay two rows.",
   "input": {
-    "claim_type": "package_identity",
+    "claim_type": "package-identity",
     "querying_activation": "consumer",
     "bindings": {
       "javascript": "producer",
@@ -27,7 +27,7 @@
         "publisher_activation": "producer",
         "publisher_root": "crates/a",
         "payload": {
-          "type": "package_identity",
+          "type": "package-identity",
           "package_system": "cargo",
           "name": "shared-core",
           "project_root": "crates/shared",
@@ -38,7 +38,7 @@
         "publisher_activation": "producer",
         "publisher_root": "crates/b",
         "payload": {
-          "type": "package_identity",
+          "type": "package-identity",
           "package_system": "cargo",
           "name": "shared-core",
           "project_root": "crates/shared",
@@ -49,7 +49,7 @@
         "publisher_activation": "producer",
         "publisher_root": "crates/a",
         "payload": {
-          "type": "package_identity",
+          "type": "package-identity",
           "package_system": "cargo",
           "name": "shared-core",
           "project_root": "crates/shared",
@@ -64,7 +64,7 @@
         "view": "frontend",
         "root": "crates/a",
         "payload": {
-          "type": "package_identity",
+          "type": "package-identity",
           "package_system": "cargo",
           "name": "shared-core",
           "project_root": "crates/shared",
@@ -75,7 +75,7 @@
         "view": "frontend",
         "root": "crates/b",
         "payload": {
-          "type": "package_identity",
+          "type": "package-identity",
           "package_system": "cargo",
           "name": "shared-core",
           "project_root": "crates/shared",
@@ -96,7 +96,7 @@
           "view": "javascript",
           "root": "crates/a",
           "payload": {
-            "type": "package_identity",
+            "type": "package-identity",
             "package_system": "cargo",
             "name": "shared-core",
             "project_root": "crates/shared",
@@ -107,7 +107,7 @@
           "view": "javascript",
           "root": "crates/b",
           "payload": {
-            "type": "package_identity",
+            "type": "package-identity",
             "package_system": "cargo",
             "name": "shared-core",
             "project_root": "crates/shared",

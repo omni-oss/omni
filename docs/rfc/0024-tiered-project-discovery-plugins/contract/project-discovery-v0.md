@@ -64,12 +64,12 @@ Host-built; a plugin never chooses these values.
 | --------------------- | ------------------------------------------------------------- | -------- | ------------------------------------------------------------------------- |
 | `protocol`            | semver string                                                 | yes      | Negotiated envelope version ([§14.2](../014.00-versioning-compatibility-and-migrations.md#142-negotiation)) |
 | `capability`          | `{name: "project_discovery", api: <semver>}`                  | yes      | `name` is fixed; `api` is negotiated                                      |
-| `hook`                | one of `on_workspace`, `filter_candidates`, `infer_roots`, `resolve_dependencies`, `observe` | yes | Validated against the declared hook set |
+| `hook`                | one of `on-workspace`, `filter-candidates`, `infer-roots`, `resolve-dependencies`, `observe` | yes | Validated against the declared hook set |
 | `invocation_id`       | opaque string                                                 | yes      | Tracing only                                                              |
 | `options`             | map                                                           | yes      | Activation options, schema-validated by the host; `{}` when none          |
 | `negotiated_features` | list of strings                                               | yes      | Empty when none negotiated                                                |
 | `limits`              | finite limits record ([Limits](#limits))                      | yes      | Effective limits for this invocation                                      |
-| `workspace_state`     | `StateValue?`                                                 | no       | Absent initially; read-only after `on_workspace`                          |
+| `workspace_state`     | `StateValue?`                                                 | no       | Absent initially; read-only after `on-workspace`                          |
 
 Response union:
 
@@ -101,10 +101,10 @@ cannot be dropped before validation; order is not significant.
 
 | Hook                   | Request (beyond the envelope)                                                    | Result                                                                                          |
 | ---------------------- | -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `on_workspace`         | `scopes` (static declared input scopes), `markers`                               | `{workspace_state?: StateUpdate, notices?: [Notice]}`                                            |
-| `filter_candidates`    | `roots: [{root, markers, state?}]`, bounded authorized index-query handle        | `{results: [{root, disposition, extra_inputs?, state?: StateUpdate, notices?: [Notice]}]}`        |
-| `infer_roots`          | `roots: [{root, markers, state?}]`, `bindings: {slot -> claim handle}`           | `{results: [{root, outcome, state?: StateUpdate, claims?: [Claim], notices?: [Notice]}]}`        |
-| `resolve_dependencies` | `roots: [{root, state?}]`, claim/catalog query handles                           | `{results: [{root, dependencies?: [RootRef], state?: StateUpdate, notices?: [Notice]}]}`         |
+| `on-workspace`         | `scopes` (static declared input scopes), `markers`                               | `{workspace_state?: StateUpdate, notices?: [Notice]}`                                            |
+| `filter-candidates`    | `roots: [{root, markers, state?}]`, bounded authorized index-query handle        | `{results: [{root, disposition, extra_inputs?, state?: StateUpdate, notices?: [Notice]}]}`        |
+| `infer-roots`          | `roots: [{root, markers, state?}]`, `bindings: {slot -> claim handle}`           | `{results: [{root, outcome, state?: StateUpdate, claims?: [Claim], notices?: [Notice]}]}`        |
+| `resolve-dependencies` | `roots: [{root, state?}]`, claim/catalog query handles                           | `{results: [{root, dependencies?: [RootRef], state?: StateUpdate, notices?: [Notice]}]}`         |
 | `observe`              | bounded final-project and authorized claim/catalog handles                       | `{notices?: [Notice], inspection?: [InspectionEntry]}` — no `state`, projects or edges           |
 
 `state` is always a [`StateUpdate`](#state-notices-and-tracked-reads) and `notices` a
@@ -120,12 +120,12 @@ Field detail:
 | root entry                | `state`          | `StateValue?`             | no       | Committed stage-start root state                                            |
 | root result               | `state`          | `StateUpdate?`            | no       | Defaults `keep`; only for an assigned root                                  |
 | root result               | `notices`        | `[Notice]?`               | no       | Defaults to `[]`; ≤ `max_notices_per_response`                              |
-| `on_workspace` result     | `workspace_state`| `StateUpdate?`            | no       | Seed for the workspace partition; later hooks read it only                  |
-| `filter_candidates` result| `disposition`    | `kept \| declined`        | yes      | One tagged value; no boolean-plus-fields form                                |
-| `filter_candidates` result| `extra_inputs`   | `[InputPath]`             | no       | Narrows/selects declared scopes; never widens them or creates an untracked read |
-| `infer_roots` result      | `outcome`        | `InferenceOutcome`        | yes      | Exactly one of `{accepted: {project}}` or `{declined: {}}`                   |
-| `infer_roots` result      | `claims`         | `[Claim]`                 | no       | Defaults to empty; never implies acceptance                                 |
-| `resolve_dependencies` result | `dependencies` | `[RootRef]`              | no       | Omitted means no new edges, never removal of inferred edges                  |
+| `on-workspace` result     | `workspace_state`| `StateUpdate?`            | no       | Seed for the workspace partition; later hooks read it only                  |
+| `filter-candidates` result| `disposition`    | `kept \| declined`        | yes      | One tagged value; no boolean-plus-fields form                                |
+| `filter-candidates` result| `extra_inputs`   | `[InputPath]`             | no       | Narrows/selects declared scopes; never widens them or creates an untracked read |
+| `infer-roots` result      | `outcome`        | `InferenceOutcome`        | yes      | Exactly one of `{accepted: {project}}` or `{declined: {}}`                   |
+| `infer-roots` result      | `claims`         | `[Claim]`                 | no       | Defaults to empty; never implies acceptance                                 |
+| `resolve-dependencies` result | `dependencies` | `[RootRef]`              | no       | Omitted means no new edges, never removal of inferred edges                  |
 | `observe` result          | `inspection`     | `[InspectionEntry]`       | no       | Bounded scalar entries; see below                                            |
 
 `InferenceOutcome` rules (identical for native types, wire and cache):
@@ -136,9 +136,9 @@ Field detail:
 - `outcome: accepted`, `outcome: false`, a sibling top-level `project`, both outcome
   keys and any untagged shape are `invalid_output`.
 
-### Bounded index-query handle (`filter_candidates`) — (P01 shape)
+### Bounded index-query handle (`filter-candidates`) — (P01 shape)
 
-`filter_candidates` receives an authorized, bounded index view of the shared walk.
+`filter-candidates` receives an authorized, bounded index view of the shared walk.
 It exposes no file contents and no producer inference data.
 
 | Field   | Type                  | Required | Bounds                                                       |
@@ -177,10 +177,10 @@ roots and therefore an empty view initially.
 Both the final-project view and the claim/catalog views handed to `observe` are
 narrowed to that same set: a root is visible only if this activation accepted it and
 it survives as a runnable project. In a claim the exposed subject field is
-`package_identity.project_root`, `workspace_membership.member_root` or
-`package_dependency.source_root`; a visible relationship may name another root, but
+`package-identity.project_root`, `workspace-membership.member_root` or
+`package-dependency.source_root`; a visible relationship may name another root, but
 that root's configuration is not exposed and does not widen the view.
-`resolve_dependencies` keeps the broader root catalog described under
+`resolve-dependencies` keeps the broader root catalog described under
 [Claim and catalog queries](#claim-and-catalog-queries).
 
 #### `FinalProject`
@@ -236,7 +236,7 @@ byte strings and nested records are rejected (`invalid_output`). An entry over
 | `{clear: {}}`          | Remove the partition                                          |
 
 Omission means `keep`; decoding never confuses omitted state with `clear`. Two
-partitions exist: workspace state (written only by the singleton `on_workspace`) and
+partitions exist: workspace state (written only by the singleton `on-workspace`) and
 root state (keyed by root, written only for assigned roots). Later hooks read
 workspace state read-only.
 
@@ -252,7 +252,7 @@ workspace state read-only.
 At most `max_notices_per_response`. Notices are sanitized and redacted by the host.
 Failures are errors, not notices.
 
-### Tracked reads (`infer_roots` only)
+### Tracked reads (`infer-roots` only)
 
 ```yaml
 inputs.read:
@@ -409,9 +409,9 @@ exactly these three variants and no others:
 
 | `type` (discriminator)  | Payload fields                                                                | Detail     |
 | ----------------------- | ----------------------------------------------------------------------------- | ---------- |
-| `package_identity`      | `package_system`, `name`, `project_root`, `version?`                           | [below](#package_identity) |
-| `workspace_membership`  | `package_system`, `workspace_root`, `member_root`                              | [below](#workspace_membership) |
-| `package_dependency`    | `package_system`, `source_root`, `dependency_name`, `requested`, `resolution`   | [below](#package_dependency) |
+| `package-identity`      | `package_system`, `name`, `project_root`, `version?`                           | [below](#package-identity) |
+| `workspace-membership`  | `package_system`, `workspace_root`, `member_root`                              | [below](#workspace-membership) |
+| `package-dependency`    | `package_system`, `source_root`, `dependency_name`, `requested`, `resolution`   | [below](#package-dependency) |
 
 The union is closed. An unknown or missing `type`, a payload field belonging to a
 different variant, or a `type` outside the negotiated capability's claim vocabulary
@@ -419,10 +419,10 @@ is `invalid_output`. `type` is the only variant selector: there is no `schema`,
 `data`, `payload` or opaque `document` field, and no author-registered claim type.
 The per-system table for `requested.source`
 ([Per-system source kinds](#per-system-source-kinds)) governs a nested
-descriptor, not a claim variant. `claims: [Claim]` in an `infer_roots` result and
+descriptor, not a claim variant. `claims: [Claim]` in an `infer-roots` result and
 every `items[].claim` in a claim query use exactly this union.
 
-### `package_identity`
+### `package-identity`
 
 | Field            | Type             | Required | Bounds                                    |
 | ---------------- | ---------------- | -------- | ----------------------------------------- |
@@ -431,19 +431,19 @@ every `items[].claim` in a claim query use exactly this union.
 | `project_root`   | `WorkspacePath`  | yes      | Described root                             |
 | `version`        | string           | no       | Only if known from tracked inputs; ≤ `max_version_bytes` |
 
-Conflict: one publisher cannot publish two `package_identity` claims with the same
+Conflict: one publisher cannot publish two `package-identity` claims with the same
 `(package_system, project_root)` and a different `name` or `version`. The same
 `(package_system, name)` at different roots is valid and returned as an ambiguous
 match.
 
-### `workspace_membership`
+### `workspace-membership`
 
 One relationship per claim, keyed by the full triple
 `(package_system, workspace_root, member_root)`; `.` denotes the workspace root;
 `member_root` may equal `workspace_root`. Membership never creates a project, edge
 or write authority.
 
-### `package_dependency`
+### `package-dependency`
 
 | Field             | Type                            | Required | Notes                                        |
 | ----------------- | ------------------------------- | -------- | -------------------------------------------- |
@@ -504,7 +504,7 @@ results.
 ```yaml
 claims.query: # bulk: up to max_queries_per_call
     queries:
-        - type: package_identity
+        - type: package-identity
           scope: { kind: slot, slot: javascript }   # or {kind: self}, {kind: all}
           where: { name: "@company/shared" }        # exact-match selectors only
           page: { limit: <=max_page_size, cursor?: Cursor }
@@ -520,9 +520,9 @@ result:
 
 | Claim type             | Allowed `where` selectors (optional, exact, ANDed)                                              |
 | ---------------------- | ----------------------------------------------------------------------------------------------- |
-| `package_identity`     | `package_system`, `name`, `project_root`                                                         |
-| `workspace_membership` | `package_system`, `workspace_root`, `member_root`                                                |
-| `package_dependency`   | `package_system`, `source_root`, `dependency_name`, `resolution.kind`, `resolution.project_root` |
+| `package-identity`     | `package_system`, `name`, `project_root`                                                         |
+| `workspace-membership` | `package_system`, `workspace_root`, `member_root`                                                |
+| `package-dependency`   | `package_system`, `source_root`, `dependency_name`, `resolution.kind`, `resolution.project_root` |
 
 Classification of a request, in this order (§6.4):
 
@@ -557,9 +557,9 @@ before present ones; no case folding):
 
 | Type                   | Tuple                                                                   |
 | ---------------------- | ----------------------------------------------------------------------- |
-| `package_identity`     | `(package_system, project_root, name, version?)`                        |
-| `workspace_membership` | `(package_system, workspace_root, member_root)`                         |
-| `package_dependency`   | `(package_system, source_root, dependency_name, requested, resolution)` |
+| `package-identity`     | `(package_system, project_root, name, version?)`                        |
+| `workspace-membership` | `(package_system, workspace_root, member_root)`                         |
+| `package-dependency`   | `(package_system, source_root, dependency_name, requested, resolution)` |
 
 Nested order: `(package_name?, version?, source?)`; source variants sort
 `registry`, `path`, `workspace`, `git`, then their listed field order; resolution
@@ -689,22 +689,22 @@ list precisely so duplicate roots cannot be collapsed by a map before validation
 
 ## Resolution-only participation
 
-A plugin that only implements `resolve_dependencies` declares it explicitly;
-omitting `infer_roots` does not imply it.
+A plugin that only implements `resolve-dependencies` declares it explicitly;
+omitting `infer-roots` does not imply it.
 
 ```yaml
 capabilities:
     - name: project_discovery
       api: ">=0.1.0, <0.2.0"
-      hooks: [resolve_dependencies]
+      hooks: [resolve-dependencies]
       participation:
-          mode: resolution_only
-          roots: all_approved   # or marked; explicit selection, not a read grant
+          mode: resolution-only
+          roots: all-approved   # or marked; explicit selection, not a read grant
 ```
 
-Validated at load: `mode: resolution_only` requires `resolve_dependencies` and
-forbids `infer_roots`; `roots` is required in that mode and is a closed enum of
-`all_approved` and `marked`. Absent `participation` means ordinary inference.
+Validated at load: `mode: resolution-only` requires `resolve-dependencies` and
+forbids `infer-roots`; `roots` is required in that mode and is a closed enum of
+`all-approved` and `marked`. Absent `participation` means ordinary inference.
 Omitted hooks, static markers or queries are not an alternate participation mode.
 
 Admission and filtering, in order:
@@ -712,7 +712,7 @@ Admission and filtering, in order:
 1. **Preliminary root set.** Before any inference, form it from selected explicit
    files and selected marker candidates in the shared walk. For `marked`, intersect
    with this activation's selected marker hits (an adjacent ignored/excluded marker
-   does not count). For `all_approved`, use the preliminary set without requiring a
+   does not count). For `all-approved`, use the preliminary set without requiring a
    marker from this activation. Neither mode enrolls arbitrary paths.
 2. **Root-local exclusions, then this activation's filter.** Apply `base`,
    `replace` and plugin-allowlist exclusions, then invoke the optional filter over
@@ -731,7 +731,7 @@ Admission and filtering, in order:
    bypass final runnable-source/target validation.
 
 Claim-query grants still require bound producers and declared types in either mode.
-`all_approved` is source selection, not workspace-wide claim authority.
+`all-approved` is source selection, not workspace-wide claim authority.
 
 ## Producer/view negotiation
 
@@ -797,8 +797,8 @@ enabled: `max_restarts_per_command` defaults to `0` (§8.1, P01.5).
 | `max_claims_per_root`           | count       | published claims per root      | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
 | `max_claim_bytes`               | bytes       | one claim payload              | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
 | `max_claims_total`              | count       | aggregate accepted claims      | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) (aggregate claim count) |
-| `max_package_name_bytes`        | bytes       | `package_identity.name`        | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
-| `max_version_bytes`             | bytes       | `package_identity.version`     | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
+| `max_package_name_bytes`        | bytes       | `package-identity.name`        | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
+| `max_version_bytes`             | bytes       | `package-identity.version`     | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
 | `max_queries_per_call`          | count       | one bulk query call            | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
 | `max_page_size`                 | count       | one page                       | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
 | `max_page_bytes`                | bytes       | one page's returned items      | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) (page-byte cap) |

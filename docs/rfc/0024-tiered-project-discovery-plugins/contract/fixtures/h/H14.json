@@ -6,7 +6,7 @@
   "rfc_excerpt": "H14 | Two roots have equal package-system/name/version | Stable multiple matches, no guessed local edge",
   "rationale": "Package names are not unique; a name/version match is not resolution evidence, so both rows are returned in stable order and no edge is invented.",
   "input": {
-    "claim_type": "package_identity",
+    "claim_type": "package-identity",
     "querying_activation": "consumer",
     "bindings": {
       "rust": "producer"
@@ -26,7 +26,7 @@
         "publisher_activation": "producer",
         "publisher_root": "crates/b",
         "payload": {
-          "type": "package_identity",
+          "type": "package-identity",
           "package_system": "cargo",
           "name": "core",
           "project_root": "crates/b",
@@ -37,7 +37,7 @@
         "publisher_activation": "producer",
         "publisher_root": "crates/a",
         "payload": {
-          "type": "package_identity",
+          "type": "package-identity",
           "package_system": "cargo",
           "name": "core",
           "project_root": "crates/a",
@@ -52,7 +52,7 @@
         "view": "rust",
         "root": "crates/a",
         "payload": {
-          "type": "package_identity",
+          "type": "package-identity",
           "package_system": "cargo",
           "name": "core",
           "project_root": "crates/a",
@@ -63,7 +63,7 @@
         "view": "rust",
         "root": "crates/b",
         "payload": {
-          "type": "package_identity",
+          "type": "package-identity",
           "package_system": "cargo",
           "name": "core",
           "project_root": "crates/b",

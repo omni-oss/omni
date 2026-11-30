@@ -196,22 +196,22 @@ pub(crate) fn validate_manifest_declarations(
         if participation.mode == ParticipationMode::ResolutionOnly {
             if !capability.hooks.contains(&PluginHook::ResolveDependencies) {
                 return Err(ManifestValidationError::new(format!(
-                    "capability `{}` declares resolution_only participation but \
-                     does not implement `resolve_dependencies`",
+                    "capability `{}` declares resolution-only participation but \
+                     does not implement `resolve-dependencies`",
                     capability.name
                 )));
             }
             if capability.hooks.contains(&PluginHook::InferRoots) {
                 return Err(ManifestValidationError::new(format!(
-                    "capability `{}` declares resolution_only participation and \
-                     must not implement `infer_roots`",
+                    "capability `{}` declares resolution-only participation and \
+                     must not implement `infer-roots`",
                     capability.name
                 )));
             }
             if participation.roots.is_none() {
                 return Err(ManifestValidationError::new(format!(
-                    "capability `{}` declares resolution_only participation but \
-                     is missing required `roots` (`all_approved` or `marked`)",
+                    "capability `{}` declares resolution-only participation but \
+                     is missing required `roots` (`all-approved` or `marked`)",
                     capability.name
                 )));
             }

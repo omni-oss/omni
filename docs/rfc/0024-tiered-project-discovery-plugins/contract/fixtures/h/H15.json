@@ -3,12 +3,12 @@
   "title": "Resolution-only participation loses to a filter decline or replacement",
   "check": "documented_semantics",
   "executable": false,
-  "rfc_excerpt": "H15 | A resolution-only `all_approved` root is filter-declined or `replace` | No resolution assignment, even if another activation accepts it",
+  "rfc_excerpt": "H15 | A resolution-only `all-approved` root is filter-declined or `replace` | No resolution assignment, even if another activation accepts it",
   "rationale": "Root-local base/replace exclusions and this activation's binding filter decline run before assignment and are never revived.",
   "input": {
     "participation": {
-      "mode": "resolution_only",
-      "roots": "all_approved"
+      "mode": "resolution-only",
+      "roots": "all-approved"
     },
     "preliminary_roots": [
       "packages/app",

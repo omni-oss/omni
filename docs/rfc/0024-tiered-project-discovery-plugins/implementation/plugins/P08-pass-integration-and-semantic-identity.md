@@ -49,7 +49,7 @@ Task `P08.5` (deps P08.1, P06.5) implements the cycle-tolerant **impact relation
 only for affected/dependent selection, never scheduling or cycle validation
 ([§4.3](../../004.01-native-ecosystem-adapters.md)):
 
-- Transitive, cycle-safe fixed point over retained `package_dependency` claims
+- Transitive, cycle-safe fixed point over retained `package-dependency` claims
   (resolution `workspace`, no project edge) plus project edges.
 - Conservative fallback when evidence for excluded roots cannot be established: treat
   selected projects related to any excluded root as impacted by a change under any

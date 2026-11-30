@@ -30,8 +30,8 @@ adapter must fail closed on anything its own parser tests do not cover.
 
 | Field                                   | Use                                                                    |
 | --------------------------------------- | ---------------------------------------------------------------------- |
-| `name`                                  | Inferred omni project name (preferred); also the `package_identity` name |
-| `version`                               | `package_identity.version` when present                                 |
+| `name`                                  | Inferred omni project name (preferred); also the `package-identity` name |
+| `version`                               | `package-identity.version` when present                                 |
 | `workspaces` (array, or `{packages: []}`) | Workspace ownership evidence at this root                              |
 | `packageManager`                        | Manager declaration (`<manager>@<version>`), precedence tier 2          |
 | `scripts`                               | Inferred task names → manager invocation                                |
