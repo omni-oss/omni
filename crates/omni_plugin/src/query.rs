@@ -872,6 +872,24 @@ pub fn claim_pipeline(
     rows
 }
 
+/// Runs the claim pipeline for an observe response and then removes rows
+/// whose exposed subject is outside the activation's observation subjects.
+///
+/// Observe callers must use this entry point rather than [`claim_pipeline`] so
+/// a denied root cannot be counted or paged into inspection output.
+pub fn observe_claim_pipeline(
+    raw: Vec<RawClaimRow>,
+    bindings: &BTreeMap<String, String>,
+    auth: &ClaimQueryAuthorization,
+    querying_activation: &str,
+    scope: &ClaimScope,
+) -> Vec<ClaimRow> {
+    let mut rows =
+        claim_pipeline(raw, bindings, auth, querying_activation, scope);
+    retain_observe_subjects(&mut rows, &auth.observation_subjects);
+    rows
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimView {
     pub scope: ClaimScope,
@@ -974,6 +992,44 @@ mod observe_subject_tests {
             &ProjectRootId::try_from("apps/denied".to_owned()).unwrap(),
         );
         retain_observe_subjects(&mut rows, &subjects);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            observe_subject(&rows[0].claim).unwrap().as_str(),
+            "apps/visible"
+        );
+    }
+
+    #[test]
+    fn observe_pipeline_filters_before_returning_rows() {
+        let claim = |root: &str| Claim::PackageIdentity {
+            package_system: PackageSystem::Cargo,
+            name: "pkg".into(),
+            project_root: WorkspacePath::parse(root).unwrap(),
+            version: None,
+        };
+        let row = |root: &str| RawClaimRow {
+            publisher_activation: "act".into(),
+            publisher_root: ProjectRootId::try_from(".".to_owned()).unwrap(),
+            claim: claim(root),
+        };
+        let mut auth = ClaimQueryAuthorization::default();
+        auth.declared_claims
+            .insert(crate::claim::ClaimKind::PackageIdentity);
+        auth.authorized_views.insert(AuthorizedView {
+            claim: crate::claim::ClaimKind::PackageIdentity,
+            view: PublisherView::SelfView {},
+        });
+        auth.observation_subjects.insert(
+            ProjectRootId::try_from("apps/visible".to_owned()).unwrap(),
+        );
+
+        let rows = observe_claim_pipeline(
+            vec![row("apps/visible"), row("apps/denied")],
+            &BTreeMap::new(),
+            &auth,
+            "act",
+            &ClaimScope::SelfView {},
+        );
         assert_eq!(rows.len(), 1);
         assert_eq!(
             observe_subject(&rows[0].claim).unwrap().as_str(),

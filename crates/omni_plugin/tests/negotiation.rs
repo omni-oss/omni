@@ -308,3 +308,41 @@ fn unadvertised_capability_name_fails() {
         Err(NegotiationError::RequiredCapabilityUnsupported { .. })
     ));
 }
+
+#[test]
+fn all_feature_sets_skipping_the_bound_producer_report_the_binding_error() {
+    let mut consumer = activation(
+        "a",
+        ">=1.0.0, <2.0.0",
+        vec![capability("project_discovery", ">=0.1.0", true, &[])],
+    );
+    consumer.slots = vec![SlotRequirement {
+        slot: "js".into(),
+        declared_plugin: "@test/b".into(),
+    }];
+    let mut producer = activation(
+        "b",
+        ">=1.0.0, <2.0.0",
+        vec![capability(
+            "project_discovery",
+            ">=0.1.0",
+            false,
+            &["extra"],
+        )],
+    );
+    producer.plugin_name = "@test/b".into();
+    let mut r = request(
+        host(&[("1.0.0", &["0.1.0"])], &[&[], &[]]),
+        vec![consumer, producer],
+    );
+    r.bindings = vec![BindingRequirement {
+        consumer_activation: "a".into(),
+        slot: "js".into(),
+        producer_activation: "b".into(),
+        producer_name: "@test/b".into(),
+    }];
+    assert!(matches!(
+        negotiate(&r),
+        Err(NegotiationError::SkippedProducerStillBound { .. })
+    ));
+}
