@@ -211,6 +211,7 @@ async fn zero_plugin_selection_matches_the_groundwork_baseline() {
     assert!(
         cache.key_input_files.include.iter().any(|path| {
             path.to_string()
+                .replace('\\', "/")
                 .contains("nested/project-1/project.omni.yaml")
         }),
         "{:?}",

@@ -270,6 +270,20 @@ fn workspace_path_for(root: &Path, dir: &Path) -> Result<WorkspacePath, ()> {
     WorkspacePath::parse(&text).map_err(|_| ())
 }
 
+#[allow(clippy::result_large_err)]
+fn grouped_parent<TSys: ContextSys>(
+    root: &Path,
+    parent: &Path,
+    sys: &TSys,
+) -> Result<PathBuf, ContextError> {
+    let cleaned = path_clean::clean(parent);
+    if cleaned.strip_prefix(root).is_err() {
+        Ok(sys.fs_canonicalize(&cleaned).unwrap_or(cleaned))
+    } else {
+        Ok(cleaned)
+    }
+}
+
 /// Group explicit files and marker hits by canonical parent directory.
 ///
 /// Explicit files are never dropped from loading. A group whose relative path
@@ -294,33 +308,23 @@ pub(crate) fn build_root_index<TSys: ContextSys>(
                 "project file has no parent: {file:?}"
             ))
         })?;
-        let dir = if parent.strip_prefix(canonical_root_dir).is_ok() {
-            parent.to_path_buf()
-        } else {
-            sys.fs_canonicalize(parent)?
-        };
+        let dir = grouped_parent(canonical_root_dir, parent, sys)?;
         groups.entry(dir).or_default().0.push(file);
     }
 
     for hit in discovered.marker_hits {
-        let file = if hit.file.parent().is_some_and(|parent| {
-            parent.strip_prefix(canonical_root_dir).is_ok()
-        }) {
-            hit.file
+        let file = path_clean::clean(&hit.file);
+        let file = if file.strip_prefix(canonical_root_dir).is_err() {
+            sys.fs_canonicalize(&file).unwrap_or(file)
         } else {
-            sys.fs_canonicalize(&hit.file)
-                .unwrap_or_else(|_| hit.file.clone())
+            file
         };
         let parent = file.parent().ok_or_else(|| {
             ContextErrorInner::Internal(format!(
                 "marker file has no parent: {file:?}"
             ))
         })?;
-        let dir = if parent.strip_prefix(canonical_root_dir).is_ok() {
-            parent.to_path_buf()
-        } else {
-            sys.fs_canonicalize(parent)?
-        };
+        let dir = grouped_parent(canonical_root_dir, parent, sys)?;
         groups
             .entry(dir)
             .or_default()
@@ -707,6 +711,31 @@ mod tests {
                 .unwrap_err()
                 .details()
         );
+    }
+
+    #[test]
+    fn parent_segments_in_a_walker_path_do_not_split_a_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("app/package.json"), b"{}").unwrap();
+        let hit = MarkerHit {
+            activation: "js".to_string(),
+            marker: "package.json".to_string(),
+            kind: MarkerKind::Project,
+            file: root.join("app/../app/package.json"),
+        };
+        let raw = build_root_index(
+            DiscoveredProjectPaths {
+                explicit_files: vec![],
+                marker_hits: vec![hit],
+            },
+            &root,
+            &RealSys,
+        )
+        .unwrap();
+        assert_eq!(raw.groups.len(), 1);
+        assert_eq!(raw.groups[0].canonical_dir, root.join("app"));
     }
 
     #[test]

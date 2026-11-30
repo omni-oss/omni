@@ -226,6 +226,12 @@ impl<TSys: ContextSys> ProjectConfigLoader<'_, TSys> {
                 .into(),
             );
         }
+        let mut layer = layer;
+        let bases = enum_map! {
+            Root::Workspace => self.root_dir,
+            Root::Project => dir,
+        };
+        layer.resolve_origin_paths(&bases);
         let id = LayerId::new(format!("inferred:{}", dir.display()));
         LoadedLayer::fileless(id, dir.to_path_buf().into(), layer)
             .finalize_composed()
@@ -462,6 +468,22 @@ mod tests {
             .load_virtual_project(&root, ProjectLayer::default())
             .unwrap_err();
         assert_eq!(error.code(), "workspace.inferred_project_name_missing");
+    }
+
+    #[test]
+    fn virtual_project_resolves_project_origin_paths() {
+        let dir = tmp();
+        let root = dir.path().join("app");
+        let layer: ProjectLayer = serde_json::from_str(
+            r#"{"name":"app","tasks":{"build":{"exec":"x","cache":{"key":{"files":["@project/src/**"]}}}}}"#,
+        )
+        .unwrap();
+        let project = ProjectConfigLoader::new(&RealSys, dir.path())
+            .load_virtual_project(&root, layer)
+            .unwrap();
+        let json = serde_json::to_string(&project.config).unwrap();
+        assert!(!json.contains("@project"), "{json}");
+        assert!(json.contains("src/**"), "{json}");
     }
 
     #[test]
