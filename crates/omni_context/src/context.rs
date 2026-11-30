@@ -13,7 +13,6 @@ use omni_cache::impls::{
 use omni_remote_cache_client::{DefaultRemoteCacheClient, RemoteCacheClient};
 use omni_tracing_subscriber::TracingConfig;
 use owo_colors::OwoColorize as _;
-use sets::UnorderedSet;
 use strum::{EnumDiscriminants, EnumIs, IntoDiscriminant as _};
 use tracing::Level;
 
@@ -396,19 +395,22 @@ impl<TSys: ContextSys> Context<TSys> {
         let loaded =
             self.load_discovered_project_configs(project_paths).await?;
 
-        let discovered = loaded
-            .discovered_paths
-            .iter()
-            .map(|p| p as &Path)
-            .collect::<UnorderedSet<_>>();
+        let discovered =
+            crate::project_config_entry::DiscoveredLocations::from_files(
+                loaded.discovered_paths,
+            );
 
         let entries = loaded
             .configs
             .into_iter()
             .map(|project| {
                 let is_discovered = is_discovered(&project, &discovered);
-                ProjectConfigEntry::from_finalized(project, is_discovered)
-                    .expect("path should be resolved")
+                ProjectConfigEntry::from_finalized(
+                    project,
+                    is_discovered,
+                    self.root_dir(),
+                )
+                .expect("path should be resolved")
             })
             .collect();
 
@@ -503,11 +505,12 @@ impl<TSys: ContextSys> Context<TSys> {
             } else {
                 extractor
             };
-        let extractions = extractor.extract_all(
-            &project_configs,
-            &project_paths,
-            &xt_graph,
-        )?;
+        let discovered =
+            crate::project_config_entry::DiscoveredLocations::from_files(
+                project_paths,
+            );
+        let extractions =
+            extractor.extract_all(&project_configs, &discovered, &xt_graph)?;
 
         tracing::trace!("extacted_project_data");
 

@@ -6,9 +6,9 @@ use std::{
 use derive_new::new;
 use enum_map::enum_map;
 use omni_configurations::{
-    FinalizeError, FinalizedProject, LoadConfigError, LoadConfigErrorKind,
-    LoadedLayer, ProjectLayer, TaskAliasError, TaskExtensionError,
-    types::SingleOrMany,
+    FinalizeError, FinalizedProject, LayerId, LoadConfigError,
+    LoadConfigErrorKind, LoadedLayer, ProjectLayer, TaskAliasError,
+    TaskExtensionError, types::SingleOrMany,
 };
 use omni_core::{ExtensionGraph, ExtensionGraphError};
 use omni_types::{OmniPath, Root};
@@ -201,6 +201,58 @@ impl<'a, TSys: ContextSys> ProjectConfigLoader<'a, TSys> {
     }
 }
 
+impl<TSys: ContextSys> ProjectConfigLoader<'_, TSys> {
+    /// Finalize one fileless project layer at `dir` (R07 identity).
+    ///
+    /// A virtual project has no concrete file, so it cannot resolve an
+    /// `extends` closure; that is rejected. The caller supplies the layer an
+    /// inference provider accepted. The returned project keeps `file == None`
+    /// and `dir` as its real root.
+    #[allow(clippy::result_large_err)]
+    pub fn load_virtual_project(
+        &self,
+        dir: &Path,
+        layer: ProjectLayer,
+    ) -> Result<FinalizedProject, ProjectConfigLoaderError> {
+        let root = dir.to_path_buf();
+        if layer.extends.is_some() {
+            return Err(
+                ProjectConfigLoaderErrorInner::InvalidInferenceControls {
+                    path: root,
+                    message:
+                        "a virtual project cannot use `extends`: it has no config file to resolve the closure"
+                            .to_string(),
+                }
+                .into(),
+            );
+        }
+        let id = LayerId::new(format!("inferred:{}", dir.display()));
+        LoadedLayer::fileless(id, dir.to_path_buf().into(), layer)
+            .finalize_composed()
+            .map_err(|error| match error {
+                FinalizeError::MissingName(_) => {
+                    ProjectConfigLoaderErrorInner::MissingInferredProjectName {
+                        root,
+                    }
+                    .into()
+                }
+                FinalizeError::InvalidInferenceControls { message } => {
+                    ProjectConfigLoaderErrorInner::InvalidInferenceControls {
+                        path: root,
+                        message,
+                    }
+                    .into()
+                }
+                FinalizeError::TaskExtension(error) => error.into(),
+                FinalizeError::TaskAlias(error) => error.into(),
+                error @ FinalizeError::ProvenanceMismatch { .. } => {
+                    ProjectConfigLoaderErrorInner::Internal(error.to_string())
+                        .into()
+                }
+            })
+    }
+}
+
 /// Finalized projects and the extension graph they were composed from.
 #[derive(Debug)]
 pub struct LoadedProjects {
@@ -385,6 +437,47 @@ mod tests {
             .load_project_layers(files)
             .await
             .unwrap()
+    }
+
+    #[test]
+    fn virtual_project_has_a_root_but_no_file() {
+        let dir = tmp();
+        let root = dir.path().join("app");
+        let layer: ProjectLayer =
+            serde_json::from_str(r#"{"name":"app"}"#).unwrap();
+        let project = ProjectConfigLoader::new(&RealSys, dir.path())
+            .load_virtual_project(&root, layer)
+            .unwrap();
+        assert_eq!(project.file, None);
+        assert_eq!(project.dir.path().unwrap(), root);
+        assert_eq!(project.config.name, "app");
+    }
+
+    #[test]
+    fn empty_virtual_project_reports_the_inferred_name_error() {
+        let dir = tmp();
+        let root = dir.path().join("app");
+        let error = ProjectConfigLoader::new(&RealSys, dir.path())
+            .load_virtual_project(&root, ProjectLayer::default())
+            .unwrap_err();
+        assert_eq!(
+            error.code(),
+            "workspace.inferred_project_name_missing"
+        );
+    }
+
+    #[test]
+    fn virtual_project_cannot_extend_a_file() {
+        let dir = tmp();
+        let root = dir.path().join("app");
+        let layer: ProjectLayer = serde_json::from_str(
+            r#"{"name":"app","extends":"base.omni.yaml"}"#,
+        )
+        .unwrap();
+        let error = ProjectConfigLoader::new(&RealSys, dir.path())
+            .load_virtual_project(&root, layer)
+            .unwrap_err();
+        assert_eq!(error.code(), "workspace.invalid_inference_controls");
     }
 
     #[tokio::test]

@@ -1,10 +1,42 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use omni_configurations::{FinalizedProject, ProjectConfiguration};
+use omni_path_utils::{ProjectRootId, WorkspacePath};
 use omni_types::OmniPath;
-use sets::UnorderedSet;
 
 use crate::{ConfigLocation, LogicalProjectKey};
+
+/// The selected project locations of one pass.
+///
+/// A file-backed project is discovered by its concrete file; a fileless
+/// (virtual) project is discovered by its root directory.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct DiscoveredLocations {
+    pub files: Vec<PathBuf>,
+    pub virtual_roots: Vec<PathBuf>,
+}
+
+impl DiscoveredLocations {
+    pub fn from_files(files: Vec<PathBuf>) -> Self {
+        Self {
+            files,
+            virtual_roots: Vec::new(),
+        }
+    }
+
+    pub fn contains(&self, project: &FinalizedProject) -> bool {
+        if let Some(file) = &project.file {
+            let Ok(path) = file.path() else {
+                return false;
+            };
+            return self.files.iter().any(|selected| selected == path);
+        }
+        let Ok(dir) = project.dir.path() else {
+            return false;
+        };
+        self.virtual_roots.iter().any(|root| root == dir)
+    }
+}
 
 /// A loaded project configuration tagged with whether project discovery
 /// found it, as opposed to it being reached only through `extends`.
@@ -30,12 +62,25 @@ impl ProjectConfigEntry {
     pub(crate) fn from_finalized(
         project: FinalizedProject,
         discovered: bool,
+        workspace_root: &Path,
     ) -> Option<Self> {
-        let file = project.file.as_ref()?.path().ok()?.to_path_buf();
+        let location = match &project.file {
+            Some(file) => {
+                ConfigLocation::File(file.path().ok()?.to_path_buf())
+            }
+            None => {
+                let root = project.dir.path().ok()?;
+                let path = WorkspacePath::from_os_path(workspace_root, root)
+                    .ok()?;
+                ConfigLocation::Virtual(LogicalProjectKey::new(
+                    ProjectRootId::new(path),
+                ))
+            }
+        };
         Some(Self {
             config: project.config,
             root_dir: project.dir,
-            location: ConfigLocation::File(file),
+            location,
             discovered,
         })
     }
@@ -71,16 +116,14 @@ impl ProjectConfigEntry {
 
 pub(crate) fn is_discovered(
     project: &FinalizedProject,
-    discovered: &UnorderedSet<&Path>,
+    discovered: &DiscoveredLocations,
 ) -> bool {
-    project.file.as_ref().is_some_and(|file| {
-        discovered.contains(file.path().expect("path should be resolved"))
-    })
+    discovered.contains(project)
 }
 
 pub(crate) fn is_runnable_project(
     project: &FinalizedProject,
-    discovered: &UnorderedSet<&Path>,
+    discovered: &DiscoveredLocations,
 ) -> bool {
     is_runnable(&project.config, is_discovered(project, discovered))
 }
@@ -141,7 +184,9 @@ mod tests {
         .finalize_composed()
         .unwrap();
 
-        let e = ProjectConfigEntry::from_finalized(finalized, true).unwrap();
+        let e =
+            ProjectConfigEntry::from_finalized(finalized, true, Path::new("/w"))
+                .unwrap();
 
         assert_eq!(e.file_path(), Some(Path::new("/w/a/project.omni.yaml")));
         assert_eq!(e.root_dir.path().unwrap(), Path::new("/w/a"));
@@ -149,8 +194,10 @@ mod tests {
     }
 
     #[test]
-    fn fileless_finalized_project_has_no_entry() {
-        let finalized = LoadedLayer::unattributed(
+    fn fileless_finalized_project_becomes_a_virtual_entry() {
+        let finalized = LoadedLayer::fileless(
+            omni_configurations::LayerId::new("test"),
+            PathBuf::from("/w/apps/project").into(),
             serde_json::from_value(serde_json::json!({ "name": "project" }))
                 .unwrap(),
         )
@@ -158,21 +205,37 @@ mod tests {
         .unwrap();
 
         assert_eq!(finalized.file, None);
-        assert!(ProjectConfigEntry::from_finalized(finalized, true).is_none());
+        let entry = ProjectConfigEntry::from_finalized(
+            finalized,
+            true,
+            Path::new("/w"),
+        )
+        .unwrap();
+        assert_eq!(entry.file_path(), None);
+        assert_eq!(
+            entry.location.logical_key().unwrap().to_string(),
+            "project:apps/project"
+        );
     }
 
     #[test]
-    fn fileless_finalized_project_is_not_discovered() {
-        let finalized = LoadedLayer::unattributed(
+    fn fileless_finalized_project_is_discovered_by_its_root() {
+        let finalized = LoadedLayer::fileless(
+            omni_configurations::LayerId::new("test"),
+            PathBuf::from("/w/apps/project").into(),
             serde_json::from_value(serde_json::json!({ "name": "project" }))
                 .unwrap(),
         )
         .finalize_composed()
         .unwrap();
-        let discovered = UnorderedSet::default();
+        let discovered = DiscoveredLocations {
+            files: Vec::new(),
+            virtual_roots: vec![PathBuf::from("/w/apps/project")],
+        };
 
-        assert!(!is_discovered(&finalized, &discovered));
-        assert!(!is_runnable_project(&finalized, &discovered));
+        assert!(is_discovered(&finalized, &discovered));
+        assert!(is_runnable_project(&finalized, &discovered));
+        assert!(!is_discovered(&finalized, &DiscoveredLocations::default()));
     }
 
     #[test]
