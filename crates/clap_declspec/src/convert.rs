@@ -30,11 +30,14 @@ fn convert_arg(
             .iter()
             .map(|s| s.to_string_lossy().to_string())
             .collect::<Vec<_>>(),
-        possible_values: arg
-            .get_possible_values()
-            .iter()
-            .map(|s| s.get_name().to_string())
-            .collect::<Vec<_>>(),
+        possible_values: if arg.get_action().takes_values() {
+            arg.get_possible_values()
+                .iter()
+                .map(|s| s.get_name().to_string())
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        },
         env: arg.get_env().map(|s| s.to_string_lossy().to_string()),
     }
 }
@@ -122,4 +125,45 @@ fn convert_declspec(cmd: &Command) -> CliDeclspec {
 
 pub fn to_decspec(cmd: &Command) -> CliDeclspec {
     convert_declspec(cmd)
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::{Arg, ArgAction, Command};
+
+    use super::to_decspec;
+
+    #[test]
+    fn presence_only_flags_have_no_possible_values() {
+        let cmd = Command::new("test").args([
+            Arg::new("all").long("all").action(ArgAction::SetTrue),
+            Arg::new("color").long("color").action(ArgAction::SetFalse),
+            Arg::new("target")
+                .long("target")
+                .value_parser(["debug", "release"]),
+        ]);
+
+        let declspec = to_decspec(&cmd);
+
+        let all = declspec
+            .opts
+            .iter()
+            .find(|arg| arg.id == "all")
+            .expect("the --all flag is converted");
+        assert!(all.possible_values.is_empty());
+
+        let color = declspec
+            .opts
+            .iter()
+            .find(|arg| arg.id == "color")
+            .expect("the --color flag is converted");
+        assert!(color.possible_values.is_empty());
+
+        let target = declspec
+            .opts
+            .iter()
+            .find(|arg| arg.id == "target")
+            .expect("the --target argument is converted");
+        assert_eq!(target.possible_values, ["debug", "release"]);
+    }
 }

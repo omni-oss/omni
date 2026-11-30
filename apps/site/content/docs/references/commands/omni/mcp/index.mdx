@@ -24,8 +24,6 @@ Serve multiple workspaces, selected by an absolute working_dir per call
 
 - **Required:** No
 
-- **Possible values:** `true`, `false`
-
 ### `--root-dir`
 
 Workspace root directory. When omitted, omni walks up from the current working directory to find an `workspace.omni.yaml` file. MCP clients should set this to the workspace root so the server works correctly regardless of the client's own working directory. It also sets the current dir of the process. Can also be set via the `OMNI_ROOT_DIR` environment variable

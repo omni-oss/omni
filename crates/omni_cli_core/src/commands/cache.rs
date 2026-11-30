@@ -41,7 +41,8 @@ pub enum CacheSubcommands {
         args: PruneArgs,
     },
     #[command(
-        about = "Generate an Ed25519 key pair for signing shared remote cache entries"
+        about = "Generate an Ed25519 key pair for signing shared remote cache entries",
+        long_about = "Generate an Ed25519 key pair for signing shared remote cache entries.\n\nThe private key is printed to standard output once and is never stored by omni. Run this where the output is not logged, and keep the key in the publishing job's secret store, never in the repository."
     )]
     Keygen,
     #[command(about = "Remote cache related commands")]
@@ -313,7 +314,7 @@ pub struct SetupArgs {
         long,
         group = "signing_key_source",
         requires = "signing_key_id",
-        help = "The environment variable that holds the base64 private signing key"
+        help = "The environment variable that holds the base64 private signing key. Needs `--signing-key-id`"
     )]
     pub signing_key_env: Option<String>,
 
@@ -321,7 +322,7 @@ pub struct SetupArgs {
         long,
         group = "signing_key_source",
         requires = "signing_key_id",
-        help = "A file that holds the base64 private signing key"
+        help = "A file that holds the base64 private signing key. Needs `--signing-key-id`"
     )]
     pub signing_key_file: Option<std::path::PathBuf>,
 
