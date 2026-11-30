@@ -107,20 +107,21 @@ use strum::{EnumDiscriminants, IntoDiscriminant as _};
 
 #[derive(Debug, thiserror::Error)]
 #[error("{inner}")]
-pub struct OmniPathError {
-    kind: OmniPathErrorKind,
+pub struct PathError {
+    kind: PathErrorKind,
     #[source]
-    inner: OmniPathErrorInner,
+    inner: PathErrorInner,
 }
 
-#[derive(Debug, thiserror::Error, EnumDiscriminants)]
-#[strum_discriminants(name(OmniPathErrorKind), vis(pub))]
-enum OmniPathErrorInner {
+#[derive(Debug, thiserror::Error, EnumDiscriminants, omni_diagnostic::Diagnostic)]
+#[strum_discriminants(name(PathErrorKind), vis(pub))]
+enum PathErrorInner {
     #[error("path is not resolved")]
+    #[diagnostic(code = "workspace.path_not_resolved")]
     NotResolved,
 }
 
-impl<T: Into<OmniPathErrorInner>> From<T> for OmniPathError {
+impl<T: Into<PathErrorInner>> From<T> for PathError {
     fn from(inner: T) -> Self {
         let inner = inner.into();
         let kind = inner.discriminant();
@@ -132,9 +133,11 @@ impl<T: Into<OmniPathErrorInner>> From<T> for OmniPathError {
 - Mark the inner field `#[source]`, not `#[error(transparent)]`. That keeps the
   inner error in the cause chain, so its diagnostic is still found. A wrapper
   that omits `#[source]` loses the inner diagnostic.
-- Derive `Diagnostic` when the wrapper is user-facing. It has several fields, so
-  `forward` is not available; give the wrapper its own `code` (or `skip`), and
-  the `#[source]` field keeps the inner diagnostic reachable.
+- Derive `Diagnostic` on the inner enum and give each variant a `code`, exactly
+  as in the default shape. The wrapper does not repeat them.
+- Derive `Diagnostic` on the wrapper too only when it has its own user-facing
+  diagnostic; the wrapper has several fields, so `forward` is unavailable and it
+  must declare a `code` or `skip`.
 - Use the stored `kind` in `kind()`; do not re-match the inner enum.
 
 Examples: `crates/omni_types/src/omni_path.rs`,
