@@ -35,6 +35,7 @@ pub struct LoadedContext<TSys: ContextSys = RealSys> {
     env_loader: EnvLoader<TSys>,
     unloaded_context: Context<TSys>,
     extracted: ProjectDataExtractions,
+    project_roots: crate::RootIndex,
 }
 
 impl<TSys: ContextSys> LoadedContext<TSys> {
@@ -94,6 +95,15 @@ impl<TSys: ContextSys> LoadedContext<TSys> {
 
     pub fn projects(&self) -> &[Project] {
         self.extracted.projects.as_slice()
+    }
+
+    /// The classified discovery roots for this pass.
+    ///
+    /// Inferred-only roots are present without a project; the host owns their
+    /// later admission. Classification is produced by the same single walk as
+    /// the projects, so reading it does not walk again.
+    pub fn project_roots(&self) -> &crate::RootIndex {
+        &self.project_roots
     }
 
     pub fn query_projects(&self) -> ProjectQuery<'_> {
