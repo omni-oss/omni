@@ -64,6 +64,12 @@ pub struct RemoteSourcesPruneRequest {
     /// Only checkouts larger than this.
     #[schemars(with = "Option<u64>")]
     pub larger_than: Option<ByteSize>,
+    /// Include checkouts a live workspace registration references when
+    /// `older_than` or `larger_than` is set. The default (`None`, like
+    /// `Some(false)`) skips them; it is invalid with `all` or `unused`, and
+    /// without `older_than` or `larger_than`.
+    #[serde(default)]
+    pub include_referenced: Option<bool>,
     /// Only report what would be deleted.
     pub dry_run: bool,
     /// Restrict the prune to these checkouts (as returned by an earlier dry
@@ -124,10 +130,30 @@ pub struct RemoteSourcesPruneResponse {
     pub failed: Vec<StoreCheckoutFailure>,
 }
 
+/// The core filter a request selects. Kept separate from the handler so the
+/// default for [`RemoteSourcesPruneRequest::include_referenced`] is testable
+/// without a store.
+fn request_filter<'a>(
+    req: &RemoteSourcesPruneRequest,
+    only: Option<&'a [(String, String, String)]>,
+) -> StorePruneFilter<'a> {
+    StorePruneFilter {
+        all: req.all,
+        unused: req.unused,
+        older_than: req.older_than,
+        larger_than: req.larger_than.map(|size| size.as_u64()),
+        only,
+        // Age and size skip referenced checkouts by default (step 5); the flag
+        // opts back into the pre-step-5 selection.
+        include_referenced: req.include_referenced.unwrap_or(false),
+    }
+}
+
 /// Delete checkouts from the shared remote-source store. This is the only
 /// operation that does: install never deletes, because the store may be shared
 /// by many workspaces. A deleted checkout is refetched the next time it is
-/// used.
+/// used. Age and size filters skip checkouts a live workspace registration
+/// references unless the request sets `include_referenced`.
 pub async fn handle_remote_sources_prune<TSys>(
     ctx: &Context<TSys>,
     sys: &TSys,
@@ -142,17 +168,7 @@ where
                 .map(|id| (id.kind.clone(), id.remote.clone(), id.pin.clone()))
                 .collect()
         });
-    let filter = StorePruneFilter {
-        all: req.all,
-        unused: req.unused,
-        older_than: req.older_than,
-        larger_than: req.larger_than.map(|size| size.as_u64()),
-        only: only.as_deref(),
-        // Existing flags keep their behavior: age and size include referenced
-        // checkouts. `--unused` (step 4) is where protection becomes visible.
-        include_referenced: req.older_than.is_some()
-            || req.larger_than.is_some(),
-    };
+    let filter = request_filter(&req, only.as_deref());
     if !filter.has_criteria() {
         eyre::bail!(
             "refusing to prune without a filter: pass --unused, --older-than, \
@@ -481,6 +497,72 @@ mod tests {
         .unwrap();
         assert!(!req.unused);
         assert!(req.older_than.is_none() && req.larger_than.is_none());
+        assert!(req.include_referenced.is_none());
+    }
+
+    #[test]
+    fn a_prune_request_deserializes_include_referenced() {
+        let omitted: RemoteSourcesPruneRequest =
+            serde_json::from_value(serde_json::json!({
+                "all": false,
+                "older_than": {"secs": 60, "nanos": 0},
+                "dry_run": false
+            }))
+            .unwrap();
+        assert!(omitted.include_referenced.is_none());
+
+        let widened: RemoteSourcesPruneRequest =
+            serde_json::from_value(serde_json::json!({
+                "all": false,
+                "older_than": {"secs": 60, "nanos": 0},
+                "include_referenced": true,
+                "dry_run": false
+            }))
+            .unwrap();
+        assert_eq!(widened.include_referenced, Some(true));
+    }
+
+    #[test]
+    fn age_and_size_filters_protect_referenced_checkouts_by_default() {
+        let only =
+            [("git".to_string(), "remote".to_string(), "pin".to_string())];
+        let only = Some(only.as_slice());
+        let include = |req: &RemoteSourcesPruneRequest| {
+            request_filter(req, only).include_referenced
+        };
+
+        let age = RemoteSourcesPruneRequest {
+            older_than: Some(Duration::from_secs(86_400)),
+            ..Default::default()
+        };
+        assert!(!include(&age), "age alone must protect references");
+        assert_eq!(request_filter(&age, only).only, only);
+
+        let size = RemoteSourcesPruneRequest {
+            larger_than: Some(ByteSize(1)),
+            ..Default::default()
+        };
+        assert!(!include(&size), "size alone must protect references");
+
+        let both = RemoteSourcesPruneRequest {
+            older_than: Some(Duration::from_secs(86_400)),
+            larger_than: Some(ByteSize(1)),
+            ..Default::default()
+        };
+        assert!(!include(&both), "age and size must protect references");
+
+        let mut widened = age.clone();
+        widened.include_referenced = Some(true);
+        assert!(include(&widened), "the flag restores the old selection");
+
+        widened.include_referenced = Some(false);
+        assert!(!include(&widened), "an explicit false protects too");
+
+        let reused = RemoteSourcesPruneRequest {
+            unused: true,
+            ..Default::default()
+        };
+        assert!(!include(&reused));
     }
 
     #[test]

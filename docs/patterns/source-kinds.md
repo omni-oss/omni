@@ -58,8 +58,8 @@ not a cross-file rollback mechanism.
 skips leased checkouts (`skipped_in_use`), reclaims the others, and reports removal
 failures instead of hiding them; `prune_store` returns only what was removed. Under
 `--unused` it also skips checkouts a live workspace registration (or the pruning
-workspace's own refs) names, reporting them as `skipped_referenced`; age and size
-filters still include referenced checkouts.
+workspace's own refs) names, reporting them as `skipped_referenced`; `--older-than`
+and `--larger-than` skip them too unless `--include-referenced` is passed.
 Plain `materialize` takes no lease. Lock order within a checkout is remote lock,
 then lease; the store guard is outermost (see below), and the workspace advisory
 lock is never held while waiting on either. Leases bind cooperating omni processes

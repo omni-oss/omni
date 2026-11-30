@@ -17,12 +17,14 @@ results, see [prune a shared worktree cache](/docs/guides/pruning-shared-worktre
 
 - **Leased checkouts.** A running command holds a lease on every checkout it is
   reading. Prune skips it and lists it under "in use".
-- **Referenced checkouts, with `--unused`.** When a workspace installs sources,
+- **Referenced checkouts, with `--unused`, `--older-than` and `--larger-than`.**
+  When a workspace installs sources,
   it writes a small registration into `<store>/workspaces/` pointing at its
-  `refs/` directory. `--unused` reads every live registration and the reference
-  sets it points at, plus the pruning workspace's own `refs/`, and skips a
-  checkout any of them names. It lists these under "referenced by a registered
-  workspace".
+  `refs/` directory. These flags read every live registration and the reference
+  sets it points at, plus the pruning workspace's own `refs/`, and skip a
+  checkout any of them names. They list these under "referenced by a registered
+  workspace". `--include-referenced` widens `--older-than` or `--larger-than`
+  back to the old selection.
 - A registration whose reference directory is missing (a moved or removed
   workspace) is not live for that run; its checkouts become prunable. The
   registration file is kept.
@@ -30,14 +32,19 @@ results, see [prune a shared worktree cache](/docs/guides/pruning-shared-worktre
 ## Flags
 
 - `--unused` selects checkouts that no lease and no live registration protects.
-  It is new; `--all`, `--older-than` and `--larger-than` keep their previous
-  meaning, and age and size **still include referenced checkouts** for now.
+  It is new; `--all` keeps its previous meaning. `--older-than` and
+  `--larger-than` also skip referenced checkouts by default.
+- `--include-referenced` widens `--older-than` or `--larger-than` to referenced
+  checkouts (the pre-step-5 selection). It conflicts with `--all` and `--unused`
+  and requires one of those two filters.
 - `--all` selects every checkout, leased ones included except that a held lease
   is always skipped. Its meaning is unchanged, and it does not read
   registrations. Use it to reclaim a workspace that no longer exists.
 - `--dry-run` lists what would be removed and deletes nothing.
 
-`--unused` conflicts with `--all`, `--older-than` and `--larger-than`.
+`--unused` conflicts with `--all`, `--older-than` and `--larger-than`; a
+`--include-referenced` run needs `--older-than` or `--larger-than` and cannot be
+combined with `--all` or `--unused`.
 
 ## Registrations and the cache
 
@@ -54,10 +61,10 @@ back to leases.
 
 ## Failures and limits
 
-A corrupt, newer-version or unreadable live registration refuses `--unused` (and
-later the consulting age/size runs) instead of guessing: protection fails closed.
-`--all` is the escape hatch. A corrupt registration for a live workspace is
-replaced by that workspace's next write of references; a foreign or
+A corrupt, newer-version or unreadable live registration refuses `--unused`,
+`--older-than` and `--larger-than` instead of guessing: protection fails closed.
+`--include-referenced` and `--all` still run. A corrupt registration for a live
+workspace is replaced by that workspace's next write of references; a foreign or
 relative-named file may need to be deleted by hand under `<store>/workspaces/`.
 
 A `NotFound` reference directory is treated as a removed workspace, so an
@@ -75,9 +82,17 @@ consistent when they share a store.
 
 ## Release notes
 
-`--unused` is new. `--all`, `--older-than` and `--larger-than` are unchanged.
-Older omni versions prune without reading registrations; workspaces register on
-their next write of references. When a store registers workspaces, a lockfile path
-that is not valid UTF-8 cannot be stored faithfully, so any run that writes references
-(install, generator, tool or projection) fails before writing them instead of leaving
-the workspace silently unprotected.
+**Step 4.** `--unused` is new. `--all` is unchanged; at that point `--older-than`
+and `--larger-than` still selected referenced checkouts. Older omni versions prune
+without reading registrations; workspaces register on their next write of
+references. When a store registers workspaces, a lockfile path that is not valid
+UTF-8 cannot be stored faithfully, so any run that writes references (install,
+generator, tool or projection) fails before writing them instead of leaving the
+workspace silently unprotected.
+
+**Step 5 (2026-11-29).** `--older-than` and `--larger-than` now skip checkouts
+referenced by a registered workspace, like `--unused`. Scripts that used them to
+reclaim a workspace's checkouts stop doing so once that workspace has run install,
+with no signal. Pass `--include-referenced` to restore the old selection. These
+two flags now read registrations, so a corrupt or unreadable live registration
+refuses them until it is fixed; `--include-referenced` and `--all` still run.
