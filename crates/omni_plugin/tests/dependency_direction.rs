@@ -9,8 +9,9 @@ const FORBIDDEN_PREFIXES: [&str; 8] = [
     "wasmtime", "wasmer", "rquickjs", "quickjs", "boa", "deno", "rusty_v8",
     "v8",
 ];
-const ALLOWED: [&str; 14] = [
+const ALLOWED: [&str; 15] = [
     "serde",
+    "serde_validate",
     "serde_json",
     "async-trait",
     "semver",

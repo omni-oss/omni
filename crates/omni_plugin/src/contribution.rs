@@ -1,4 +1,11 @@
 //! Project contribution shapes and the documented placeholder payload.
+//!
+//! These are plugin wire DTOs, not host configuration layers. The host's
+//! `ProjectLayer`/`ProjectConfiguration` types carry merge syntax (`Replace`,
+//! `ListConfig`, `DictConfig`) and host-only fields such as `redact` and
+//! `cache.remote`; accepting them at the plugin boundary would widen the
+//! contract. P04.2 owns the restricted contribution types and their lowering
+//! into those host configurations.
 
 use std::collections::BTreeMap;
 

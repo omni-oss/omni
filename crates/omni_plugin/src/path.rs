@@ -11,33 +11,76 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::limits::{LimitProblem, Limits};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PathErrorKind {
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    thiserror::Error,
+    strum::EnumDiscriminants,
+)]
+#[strum_discriminants(name(PathErrorKind), vis(pub))]
+enum PathErrorInner {
+    #[error("path is empty")]
     Empty,
+    #[error("path is too long")]
     TooLong,
+    #[error("path contains a NUL byte")]
     Nul,
+    #[error("path contains a backslash")]
     Backslash,
+    #[error("path starts with a drive prefix")]
     DrivePrefix,
+    #[error("path starts with a scheme prefix")]
     SchemePrefix,
+    #[error("path must be workspace-relative")]
     LeadingSeparator,
+    #[error("path has a trailing separator")]
     TrailingSeparator,
+    #[error("path contains an empty segment")]
     EmptySegment,
+    #[error("path contains a dot segment")]
     DotSegment,
+    #[error("path contains a parent segment")]
     ParentSegment,
+    #[error("path escapes its root")]
     EscapesRoot,
+    #[error("path is not UTF-8")]
     NotUtf8,
+    #[error("path pattern is invalid")]
     InvalidPattern,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("invalid path: {kind:?}")]
+#[error("{inner}")]
 pub struct PathError {
     pub kind: PathErrorKind,
+    #[source]
+    inner: PathErrorInner,
 }
 
 impl PathError {
     fn new(kind: PathErrorKind) -> Self {
-        Self { kind }
+        let inner = match kind {
+            PathErrorKind::Empty => PathErrorInner::Empty,
+            PathErrorKind::TooLong => PathErrorInner::TooLong,
+            PathErrorKind::Nul => PathErrorInner::Nul,
+            PathErrorKind::Backslash => PathErrorInner::Backslash,
+            PathErrorKind::DrivePrefix => PathErrorInner::DrivePrefix,
+            PathErrorKind::SchemePrefix => PathErrorInner::SchemePrefix,
+            PathErrorKind::LeadingSeparator => PathErrorInner::LeadingSeparator,
+            PathErrorKind::TrailingSeparator => {
+                PathErrorInner::TrailingSeparator
+            }
+            PathErrorKind::EmptySegment => PathErrorInner::EmptySegment,
+            PathErrorKind::DotSegment => PathErrorInner::DotSegment,
+            PathErrorKind::ParentSegment => PathErrorInner::ParentSegment,
+            PathErrorKind::EscapesRoot => PathErrorInner::EscapesRoot,
+            PathErrorKind::NotUtf8 => PathErrorInner::NotUtf8,
+            PathErrorKind::InvalidPattern => PathErrorInner::InvalidPattern,
+        };
+        Self { kind, inner }
     }
 }
 
@@ -75,7 +118,9 @@ fn check_forbidden_prefix(value: &str) -> Result<(), PathError> {
     Ok(())
 }
 
-fn map_r02(err: omni_path_utils::WorkspacePathError) -> PathError {
+fn map_utils_workspace_path(
+    err: omni_path_utils::WorkspacePathError,
+) -> PathError {
     use omni_path_utils::WorkspacePathError as E;
     let kind = match err {
         E::Empty => PathErrorKind::Empty,
@@ -118,7 +163,7 @@ impl WorkspacePath {
         check_forbidden_prefix(value)?;
         omni_path_utils::WorkspacePath::parse_with_max_len(value, max_len)
             .map(Self)
-            .map_err(map_r02)
+            .map_err(map_utils_workspace_path)
     }
 
     /// Parses the path grammar without applying a host byte budget.
@@ -134,8 +179,8 @@ impl WorkspacePath {
 
     pub fn from_os_path(root: &Path, path: &Path) -> Result<Self, PathError> {
         let p = omni_path_utils::WorkspacePath::from_os_path(root, path)
-            .map_err(map_r02)?;
-        Self::from_r02(p)
+            .map_err(map_utils_workspace_path)?;
+        Self::from_utils_workspace_path(p)
     }
 
     pub fn from_windows_path(
@@ -143,17 +188,19 @@ impl WorkspacePath {
         path: &str,
     ) -> Result<Self, PathError> {
         let p = omni_path_utils::WorkspacePath::from_windows_path(root, path)
-            .map_err(map_r02)?;
-        Self::from_r02(p)
+            .map_err(map_utils_workspace_path)?;
+        Self::from_utils_workspace_path(p)
     }
 
     pub fn from_unix_path(root: &str, path: &str) -> Result<Self, PathError> {
         let p = omni_path_utils::WorkspacePath::from_unix_path(root, path)
-            .map_err(map_r02)?;
-        Self::from_r02(p)
+            .map_err(map_utils_workspace_path)?;
+        Self::from_utils_workspace_path(p)
     }
 
-    fn from_r02(p: omni_path_utils::WorkspacePath) -> Result<Self, PathError> {
+    fn from_utils_workspace_path(
+        p: omni_path_utils::WorkspacePath,
+    ) -> Result<Self, PathError> {
         check_forbidden_prefix(p.as_str())?;
         Ok(Self(p))
     }
@@ -166,11 +213,11 @@ impl WorkspacePath {
         self.0.is_root()
     }
 
-    pub fn as_r02(&self) -> &omni_path_utils::WorkspacePath {
+    pub fn as_utils_workspace_path(&self) -> &omni_path_utils::WorkspacePath {
         &self.0
     }
 
-    pub fn into_r02(self) -> omni_path_utils::WorkspacePath {
+    pub fn into_utils_workspace_path(self) -> omni_path_utils::WorkspacePath {
         self.0
     }
 
@@ -211,7 +258,7 @@ impl TryFrom<omni_path_utils::WorkspacePath> for WorkspacePath {
     fn try_from(
         value: omni_path_utils::WorkspacePath,
     ) -> Result<Self, Self::Error> {
-        Self::from_r02(value)
+        Self::from_utils_workspace_path(value)
     }
 }
 
@@ -227,6 +274,8 @@ impl fmt::Debug for WorkspacePath {
     }
 }
 
+/// The shared path type has no serde implementation, so this cannot be a
+/// transparent derive; serialize the normalized string directly.
 impl Serialize for WorkspacePath {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(self.as_str())
@@ -241,6 +290,10 @@ impl<'de> Deserialize<'de> for WorkspacePath {
 }
 
 /// Identity of a project root.
+///
+/// Wraps [`omni_path_utils::ProjectRootId`] so the plugin wire grammar and
+/// serde rules apply without adding foreign impls to the shared type. Use the
+/// `*_utils_project_root_id` conversions to cross the boundary.
 #[derive(
     Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Serialize, Deserialize,
 )]
@@ -257,11 +310,13 @@ impl ProjectRootId {
     pub fn as_str(&self) -> &str {
         self.0.as_str()
     }
-    pub fn to_r02(&self) -> omni_path_utils::ProjectRootId {
-        omni_path_utils::ProjectRootId::new(self.0.clone().into_r02())
+    pub fn to_utils_project_root_id(&self) -> omni_path_utils::ProjectRootId {
+        omni_path_utils::ProjectRootId::new(
+            self.0.clone().into_utils_workspace_path(),
+        )
     }
-    pub fn into_r02(self) -> omni_path_utils::ProjectRootId {
-        omni_path_utils::ProjectRootId::new(self.0.into_r02())
+    pub fn into_utils_project_root_id(self) -> omni_path_utils::ProjectRootId {
+        omni_path_utils::ProjectRootId::new(self.0.into_utils_workspace_path())
     }
 }
 
@@ -289,7 +344,7 @@ impl TryFrom<omni_path_utils::ProjectRootId> for ProjectRootId {
 
 impl From<ProjectRootId> for omni_path_utils::ProjectRootId {
     fn from(value: ProjectRootId) -> Self {
-        value.into_r02()
+        value.into_utils_project_root_id()
     }
 }
 

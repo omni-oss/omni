@@ -360,7 +360,7 @@ impl FinalTaskDependency {
             },
             Self::ProjectRoot { project_root, task } => C::ProjectRoot {
                 project_root: omni_path_utils::ProjectRootId::new(
-                    project_root.into_r02(),
+                    project_root.into_utils_workspace_path(),
                 ),
                 task: task.as_str().to_owned(),
                 origin: origin
