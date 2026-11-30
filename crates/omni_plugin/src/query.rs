@@ -22,7 +22,7 @@ use crate::path::{ProjectRootId, WorkspacePath};
     Serialize,
     Deserialize,
 )]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "kebab-case")]
 pub enum QueryStage {
     Filter,
     Inference,
@@ -182,7 +182,7 @@ pub fn pack_page_by_size(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ClaimScope {
     #[serde(rename = "self")]
     SelfView {},
@@ -269,7 +269,7 @@ pub struct ResolutionSelector {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "kebab-case")]
 pub enum DependencyResolutionKind {
     Workspace,
     External,
@@ -311,7 +311,7 @@ pub struct ClaimPublisher {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum PublisherView {
     #[serde(rename = "self")]
     SelfView {},
@@ -649,7 +649,7 @@ pub struct CatalogRoot {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "kebab-case")]
 pub enum ExplicitProjectKind {
     None,
     Project,
@@ -657,7 +657,7 @@ pub enum ExplicitProjectKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "kebab-case")]
 pub enum InferenceMode {
     Extend,
     Replace,

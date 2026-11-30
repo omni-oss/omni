@@ -104,7 +104,7 @@ impl LimitId {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "kebab-case")]
 pub enum LimitScope {
     Root,
     Transport,
@@ -113,7 +113,7 @@ pub enum LimitScope {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "kebab-case")]
 pub enum LimitUnit {
     Bytes,
     Count,

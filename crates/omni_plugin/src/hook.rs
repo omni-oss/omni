@@ -75,7 +75,7 @@ impl Envelope {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "kebab-case")]
 pub enum HookResponse<R> {
     Ok(R),
     Error(Box<ProjectDiscoveryCapabilityError>),
@@ -171,7 +171,7 @@ pub struct FilterCandidatesResult {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "kebab-case")]
 pub enum CandidateDisposition {
     Kept,
     Declined,
@@ -263,7 +263,7 @@ pub struct InferRootsResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "kebab-case")]
 pub enum InferenceOutcome {
     Accepted { project: Box<ProjectContribution> },
     Declined {},

@@ -6,7 +6,7 @@ use crate::limits::{LimitId, Limits, MissingLimit};
 use crate::path::WorkspacePath;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "kebab-case")]
 pub enum NoticeSeverity {
     Info,
     Warning,
