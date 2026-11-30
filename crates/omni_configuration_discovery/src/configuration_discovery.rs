@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -90,7 +91,31 @@ where
         &self,
         walker: &TDirWalker,
     ) -> Result<Vec<PathBuf>, Error> {
-        let mut discovered = vec![];
+        Ok(self
+            .discover_with_walker_and_markers(walker, &[])
+            .await?
+            .config_files)
+    }
+
+    /// One ignore-aware traversal that collects explicit config files and
+    /// marker files whose names match `marker_names`.
+    ///
+    /// The marker names are literal file names compared exactly, like the
+    /// configured config names. A file matching both a config name and a marker
+    /// name is reported only as a config file. Include/exclude patterns and all
+    /// walker filters are the same as [`Self::discover_with_walker`], so a
+    /// marker cannot be selected outside the explicit-file boundary.
+    pub async fn discover_with_walker_and_markers<TDirWalker: DirWalker>(
+        &self,
+        walker: &TDirWalker,
+        marker_names: &[String],
+    ) -> Result<DiscoveredEntries, Error> {
+        let mut config_files = vec![];
+        let mut marker_files = vec![];
+        let marker_names = marker_names
+            .iter()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>();
 
         let matcher = GlobMatcher::from_globs_rooted(
             self.root_dir,
@@ -114,31 +139,51 @@ where
                 continue;
             }
 
-            if matcher.is_match(f.path()) {
-                for file_name in self.config_files {
-                    if *f.file_name().to_string_lossy() == *file_name.as_ref() {
-                        tracing::trace!(
-                            "Found {} config: {:?}",
-                            self.config_name,
-                            f.path()
-                        );
-                        discovered.push(f.path().to_path_buf());
-                        break;
-                    }
+            if !matcher.is_match(f.path()) {
+                continue;
+            }
+
+            let name = f.file_name().to_string_lossy();
+            let mut is_config = false;
+            for file_name in self.config_files {
+                if name == *file_name.as_ref() {
+                    tracing::trace!(
+                        "Found {} config: {:?}",
+                        self.config_name,
+                        f.path()
+                    );
+                    config_files.push(f.path().to_path_buf());
+                    is_config = true;
+                    break;
                 }
+            }
+            if !is_config && marker_names.contains(name.as_ref()) {
+                tracing::trace!("Found marker: {:?}", f.path());
+                marker_files.push(f.path().to_path_buf());
             }
         }
 
         tracing::debug!(
-            "Found {} {} configs in {:?}, walked {} items",
-            discovered.len(),
+            "Found {} {} configs and {} marker files in {:?}, walked {} items",
+            config_files.len(),
             self.config_name,
+            marker_files.len(),
             start_walk_time.elapsed().unwrap_or_default(),
             num_iterations
         );
 
-        Ok(discovered)
+        Ok(DiscoveredEntries {
+            config_files,
+            marker_files,
+        })
     }
+}
+
+/// Explicit config files and marker files from one traversal.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DiscoveredEntries {
+    pub config_files: Vec<PathBuf>,
+    pub marker_files: Vec<PathBuf>,
 }
 
 #[cfg(test)]
@@ -241,6 +286,122 @@ mod tests {
             1,
             "with parent ignores disabled the root's manifest is found"
         );
+    }
+
+    #[tokio::test]
+    async fn markers_are_collected_in_the_same_walk_and_respect_filters() {
+        let root = tempfile::tempdir().unwrap();
+        for dir in ["keep", "gen", "ignored", "!lit"] {
+            std::fs::create_dir_all(root.path().join(dir)).unwrap();
+            std::fs::write(root.path().join(dir).join("project.omni.yaml"), b"name: p\n")
+                .unwrap();
+            std::fs::write(root.path().join(dir).join("package.json"), b"{}")
+                .unwrap();
+        }
+        std::fs::write(root.path().join(".omniignore"), b"/ignored/**\n").unwrap();
+
+        let config_files = ["project.omni.yaml".to_string()];
+        let markers = ["package.json".to_string()];
+        let ignore_files = [".omniignore".to_string()];
+        let include = ["**/*".to_string()];
+        let exclude = ["gen/**".to_string()];
+
+        let discovery = ConfigurationDiscovery::new(
+            root.path(),
+            &include[..],
+            &exclude[..],
+            &config_files[..],
+            &ignore_files[..],
+            "project",
+        );
+        let found = discovery
+            .discover_with_walker_and_markers(
+                &discovery.create_default_dir_walker().unwrap(),
+                &markers,
+            )
+            .await
+            .unwrap();
+
+        let parents = |paths: &[PathBuf]| {
+            paths
+                .iter()
+                .map(|p| {
+                    p.parent()
+                        .unwrap()
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect::<BTreeSet<_>>()
+        };
+        let configs = parents(&found.config_files);
+        let marker_dirs = parents(&found.marker_files);
+        for name in ["keep", "!lit"] {
+            assert!(configs.contains(name), "{name}: {configs:?}");
+            assert!(marker_dirs.contains(name), "{name}: {marker_dirs:?}");
+        }
+        for name in ["gen", "ignored"] {
+            assert!(!configs.contains(name), "{name}: {configs:?}");
+            assert!(!marker_dirs.contains(name), "{name}: {marker_dirs:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_config_name_wins_over_the_same_marker_name() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("project.omni.yaml"), b"name: p\n")
+            .unwrap();
+
+        let config_files = ["project.omni.yaml".to_string()];
+        let markers = ["project.omni.yaml".to_string()];
+        let ignore_files = [".omniignore".to_string()];
+        let include = ["**/*".to_string()];
+        let discovery = ConfigurationDiscovery::new(
+            root.path(),
+            &include[..],
+            &[][..],
+            &config_files[..],
+            &ignore_files[..],
+            "project",
+        );
+        let found = discovery
+            .discover_with_walker_and_markers(
+                &discovery.create_default_dir_walker().unwrap(),
+                &markers,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(found.config_files.len(), 1);
+        assert!(found.marker_files.is_empty());
+    }
+
+    #[tokio::test]
+    async fn empty_markers_preserve_the_existing_discovery_result() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("a")).unwrap();
+        std::fs::write(root.path().join("a/project.omni.yaml"), b"name: a\n")
+            .unwrap();
+        let config_files = ["project.omni.yaml".to_string()];
+        let ignore_files = [".omniignore".to_string()];
+        let include = ["**/*".to_string()];
+        let discovery = ConfigurationDiscovery::new(
+            root.path(),
+            &include[..],
+            &[][..],
+            &config_files[..],
+            &ignore_files[..],
+            "project",
+        );
+        let walker = discovery.create_default_dir_walker().unwrap();
+        let old = discovery.discover_with_walker(&walker).await.unwrap();
+        let new = discovery
+            .discover_with_walker_and_markers(&walker, &[])
+            .await
+            .unwrap();
+        assert_eq!(old, new.config_files);
+        assert!(new.marker_files.is_empty());
     }
 
     #[tokio::test]
