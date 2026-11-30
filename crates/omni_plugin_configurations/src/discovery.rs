@@ -43,7 +43,7 @@ pub struct DiscoveryScope {
     Eq,
     Default,
 )]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "kebab-case")]
 pub enum DiscoveryStage {
     /// Every stage.
     #[default]

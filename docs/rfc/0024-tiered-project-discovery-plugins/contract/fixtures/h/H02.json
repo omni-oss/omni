@@ -6,7 +6,7 @@
   "rfc_excerpt": "H02 | `{root: p, outcome: {declined: {}}, claims: [valid supporting claim]}` | Valid decline; no project or resolution eligibility",
   "rationale": "Tags decide acceptance; supporting claims, state and notices are separately allowed and never imply a project or resolution eligibility.",
   "input": {
-    "hook": "infer_roots",
+    "hook": "infer-roots",
     "cases": [
       {
         "root": "p",
@@ -17,7 +17,7 @@
           },
           "claims": [
             {
-              "type": "workspace_membership",
+              "type": "workspace-membership",
               "package_system": "cargo",
               "workspace_root": "p",
               "member_root": "p/crates/core"

@@ -6,7 +6,7 @@
   "rfc_excerpt": "H03 | Declined payload contains `project`, or a sibling top-level `project`, or both outcome tags | `invalid_output`, even if explicit layers would replace it",
   "rationale": "The outcome is exactly one tagged object; extra project data or two tags is a boundary error, never silently ignored.",
   "input": {
-    "hook": "infer_roots",
+    "hook": "infer-roots",
     "cases": [
       {
         "root": "p",

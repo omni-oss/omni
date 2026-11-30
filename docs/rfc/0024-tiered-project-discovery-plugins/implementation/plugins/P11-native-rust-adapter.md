@@ -16,8 +16,8 @@ Cargo tasks, without invoking Cargo, rustup or any toolchain.
 1. **Package vs aggregate classification:** package roots become candidates; aggregate/
    virtual workspace manifests are declined for projects but publish workspace-
    membership claims. Handle default-members and nested workspaces.
-2. **Identity claims:** `package_identity` (system `cargo`), membership,
-   `package_dependency` with structured registry/path/workspace/git request forms and
+2. **Identity claims:** `package-identity` (system `cargo`), membership,
+   `package-dependency` with structured registry/path/workspace/git request forms and
    combined version+path requests; no fabricated versions.
 3. **Project edges:** confirmed workspace-local **normal and build** deps (including
    optional/target-specific, no platform/feature pruning); dev-only omitted but kept as

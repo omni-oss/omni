@@ -36,7 +36,7 @@ anything outside the rules below fails closed.
 | A root `Cargo.toml` with both `[package]` and `[workspace]`                               | Root package **and** workspace owner                                    |
 | A member manifest reached only through an excluded or missing path                       | Not a member; no claim, no inference                                    |
 
-- Membership is published as one `workspace_membership` claim per
+- Membership is published as one `workspace-membership` claim per
   `(cargo, workspace_root, member_root)` pair ([Claims](../project-discovery-v0.md#claims)).
 - `default-members` never enrolls a root that `members`/`exclude` did not, and never
   narrows membership.
@@ -47,7 +47,7 @@ anything outside the rules below fails closed.
 
 ## Package identity
 
-- `package_identity.name` is `[package] name`; `version` is `[package] version` when
+- `package-identity.name` is `[package] name`; `version` is `[package] version` when
   known. `workspace = true` inheritance resolves from `[workspace.package]` through
   tracked workspace-manifest evidence; if it cannot be resolved, omit `version`
   rather than fabricate one.

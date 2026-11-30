@@ -71,7 +71,7 @@ impl PluginManifest {
 #[derive(
     Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq, Hash,
 )]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "kebab-case")]
 pub enum PluginRuntime {
     Wasm,
     Native,
@@ -81,7 +81,7 @@ pub enum PluginRuntime {
 #[derive(
     Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq, Hash,
 )]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "kebab-case")]
 pub enum PluginHook {
     OnWorkspace,
     FilterCandidates,
@@ -94,7 +94,7 @@ pub enum PluginHook {
 #[derive(
     Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq, Hash,
 )]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "kebab-case")]
 pub enum ClaimKind {
     PackageIdentity,
     WorkspaceMembership,
@@ -128,7 +128,7 @@ pub struct Participation {
     pub mode: ParticipationMode,
 
     /// The roots this participation applies to. Required for
-    /// `resolution_only`; validated at load.
+    /// `resolution-only`; validated at load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roots: Option<ParticipationRoots>,
 }
@@ -138,7 +138,7 @@ pub struct Participation {
 #[derive(
     Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq,
 )]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "kebab-case")]
 pub enum ParticipationMode {
     ResolutionOnly,
 }
@@ -147,7 +147,7 @@ pub enum ParticipationMode {
 #[derive(
     Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq,
 )]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "kebab-case")]
 pub enum ParticipationRoots {
     AllApproved,
     Marked,

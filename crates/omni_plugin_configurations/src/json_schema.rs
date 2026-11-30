@@ -3,11 +3,15 @@
 //! The type is an untagged builtin/external enum whose external arms flatten a
 //! shared entry base and carry a shared `source` tag. Schemars' derive cannot
 //! describe that combination as three closed arms with the shared fields
-//! inlined, so the schema is written explicitly, mirroring
+//! inlined: deriving it emits an `anyOf` over `BuiltinPluginSource` and a
+//! `$defs/SourceConfig` reference instead of one flat `oneOf`, so the published
+//! schema is written explicitly, mirroring
 //! `omni_projection_configurations/src/json_schema.rs`.
 //!
-//! The schema narrows `local.path` to a single string while the shared serde
-//! type still accepts `SingleOrMany`; static validation rejects the list form.
+//! The schema also narrows `local.path` to a single string while the shared
+//! serde type still accepts `SingleOrMany`; static validation rejects the list
+//! form. A derived schema advertises `string | array`, contradicting the
+//! documented "one literal directory" rule.
 
 use schemars::{JsonSchema, Schema, generate::SchemaGenerator};
 use serde_json::{Map, Value, json};

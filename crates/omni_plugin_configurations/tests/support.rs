@@ -1,5 +1,6 @@
 use omni_diagnostic::Diagnostic;
 use omni_plugin_configurations::{
+    ClaimKind, DiscoveryStage, ParticipationMode, ParticipationRoots,
     PluginFeatureSupport, PluginHook, PluginRuntime, PluginSourceConfiguration,
     UnsupportedPluginFeature, validate_enabled_support,
 };
@@ -83,8 +84,51 @@ fn runtime_and_hook_wire_names_are_closed() {
     );
     assert_eq!(
         serde_json::to_string(&PluginHook::ResolveDependencies).unwrap(),
-        "\"resolve_dependencies\""
+        "\"resolve-dependencies\""
     );
     assert!(serde_json::from_str::<PluginRuntime>("\"python\"").is_err());
     assert!(serde_json::from_str::<PluginHook>("\"explode\"").is_err());
+}
+
+#[test]
+fn multi_word_wire_names_use_kebab_case() {
+    let hooks = [
+        (PluginHook::OnWorkspace, "on-workspace"),
+        (PluginHook::FilterCandidates, "filter-candidates"),
+        (PluginHook::InferRoots, "infer-roots"),
+        (PluginHook::ResolveDependencies, "resolve-dependencies"),
+    ];
+    for (hook, wire) in hooks {
+        assert_eq!(serde_json::to_value(hook).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_value::<PluginHook>(wire.into()).unwrap(),
+            hook
+        );
+    }
+
+    let claims = [
+        (ClaimKind::PackageIdentity, "package-identity"),
+        (ClaimKind::WorkspaceMembership, "workspace-membership"),
+        (ClaimKind::PackageDependency, "package-dependency"),
+    ];
+    for (claim, wire) in claims {
+        assert_eq!(serde_json::to_value(claim).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_value::<ClaimKind>(wire.into()).unwrap(),
+            claim
+        );
+    }
+
+    assert_eq!(
+        serde_json::to_value(ParticipationMode::ResolutionOnly).unwrap(),
+        "resolution-only"
+    );
+    assert_eq!(
+        serde_json::to_value(ParticipationRoots::AllApproved).unwrap(),
+        "all-approved"
+    );
+    assert_eq!(
+        serde_json::to_value(DiscoveryStage::FilterCandidates).unwrap(),
+        "filter-candidates"
+    );
 }

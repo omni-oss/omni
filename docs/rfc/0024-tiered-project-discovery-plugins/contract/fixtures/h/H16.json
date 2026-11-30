@@ -7,7 +7,7 @@
   "rationale": "After complete inference the kept preliminary set is intersected with explicit or accepted project existence; claims and filter state are not existence.",
   "input": {
     "participation": {
-      "mode": "resolution_only",
+      "mode": "resolution-only",
       "roots": "marked"
     },
     "preliminary_roots": [
@@ -16,7 +16,7 @@
     "explicit_projects": [],
     "inference_acceptances": [],
     "supporting_claims_at_root": [
-      "workspace_membership"
+      "workspace-membership"
     ],
     "filter_state_at_root": "kept"
   },

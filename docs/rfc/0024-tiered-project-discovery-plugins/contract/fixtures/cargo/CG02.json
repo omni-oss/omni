@@ -3,7 +3,7 @@
   "title": "Cargo dependency-kind policy: normal/build edges, dev claims",
   "check": "dependency_kind_policy",
   "executable": true,
-  "rfc_excerpt": "§4.3: confirmed workspace-local normal and build dependencies may contribute omni project edges; development-only dependencies do not contribute automatic project edges ... Preserve them as bounded `package_dependency` claims (resolution `workspace`, concrete root, no project edge).",
+  "rfc_excerpt": "§4.3: confirmed workspace-local normal and build dependencies may contribute omni project edges; development-only dependencies do not contribute automatic project edges ... Preserve them as bounded `package-dependency` claims (resolution `workspace`, concrete root, no project edge).",
   "rationale": "The category decides: normal/build always contribute an edge, a dev-only relationship keeps a claim plus a notice, and an external target keeps its claim without an edge or a notice.",
   "input": {
     "package_system": "cargo",

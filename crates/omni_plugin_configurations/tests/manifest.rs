@@ -27,9 +27,9 @@ const SECTION_5: &str = r#"{
       "api": ">=0.1.0, <0.2.0",
       "required": true,
       "requires_features": [],
-      "hooks": ["on_workspace", "filter_candidates", "infer_roots", "resolve_dependencies"],
+      "hooks": ["on-workspace", "filter-candidates", "infer-roots", "resolve-dependencies"],
       "claims": {
-        "publishes": ["package_identity"],
+        "publishes": ["package-identity"],
         "consumes": []
       }
     }
@@ -169,7 +169,7 @@ fn with_participation(participation: serde_json::Value) -> String {
         "capabilities": [{
             "name": "project_discovery",
             "api": ">=0.1.0, <0.2.0",
-            "hooks": ["resolve_dependencies"],
+            "hooks": ["resolve-dependencies"],
             "participation": participation,
         }],
     }))
@@ -179,8 +179,8 @@ fn with_participation(participation: serde_json::Value) -> String {
 #[test]
 fn resolution_only_participation_parses_and_validates() {
     let manifest = parse(&with_participation(serde_json::json!({
-        "mode": "resolution_only",
-        "roots": "all_approved",
+        "mode": "resolution-only",
+        "roots": "all-approved",
     })));
     let participation =
         manifest.capabilities[0].participation.as_ref().unwrap();
@@ -192,32 +192,32 @@ fn resolution_only_participation_parses_and_validates() {
 #[test]
 fn resolution_only_requires_resolve_dependencies() {
     let json = with_participation(serde_json::json!({
-        "mode": "resolution_only",
+        "mode": "resolution-only",
         "roots": "marked",
     }))
-    .replace("resolve_dependencies", "infer_roots");
+    .replace("resolve-dependencies", "infer-roots");
     let err = validate_err(&json);
-    assert!(err.contains("resolve_dependencies"), "{err}");
+    assert!(err.contains("resolve-dependencies"), "{err}");
 }
 
 #[test]
 fn resolution_only_forbids_infer_roots() {
     let json = with_participation(serde_json::json!({
-        "mode": "resolution_only",
+        "mode": "resolution-only",
         "roots": "marked",
     }))
     .replace(
-        r#""hooks":["resolve_dependencies"]"#,
-        r#""hooks":["resolve_dependencies","infer_roots"]"#,
+        r#""hooks":["resolve-dependencies"]"#,
+        r#""hooks":["resolve-dependencies","infer-roots"]"#,
     );
     let err = validate_err(&json);
-    assert!(err.contains("infer_roots"), "{err}");
+    assert!(err.contains("infer-roots"), "{err}");
 }
 
 #[test]
 fn resolution_only_requires_roots() {
     let err = validate_err(&with_participation(serde_json::json!({
-        "mode": "resolution_only",
+        "mode": "resolution-only",
     })));
     assert!(err.contains("roots"), "{err}");
 }
@@ -237,7 +237,7 @@ fn absent_participation_is_ordinary_inference() {
 #[test]
 fn participation_roots_are_a_closed_enum() {
     let err = serde_json::from_str::<PluginManifest>(&with_participation(
-        serde_json::json!({"mode": "resolution_only", "roots": "some"}),
+        serde_json::json!({"mode": "resolution-only", "roots": "some"}),
     ))
     .expect_err("unknown roots mode");
     assert!(err.to_string().contains("unknown variant"), "{err}");

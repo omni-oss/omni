@@ -21,8 +21,8 @@ and typed capability registration with negotiation. No engine dependency.
 2. Separate typed handlers per capability (no single `capability_id()`); a registry
    that validates declared hooks against the handler's supported set (misspelled names,
    inconsistent exports are errors).
-3. Request/result types for `on_workspace`, `filter_candidates`, `infer_roots`,
-   `resolve_dependencies`, `observe`, including tagged `accepted`/`declined` inference
+3. Request/result types for `on-workspace`, `filter-candidates`, `infer-roots`,
+   `resolve-dependencies`, `observe`, including tagged `accepted`/`declined` inference
    results and the resolution-only declaration.
 4. `ProjectContribution` shape (generic over/placeholder for the contribution payload).
    **Task P03.2** wires in the restricted contribution types once P04.2 lands; P04.2
