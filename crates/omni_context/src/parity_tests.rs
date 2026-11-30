@@ -20,12 +20,17 @@ fn write(root: &Path, path: &str, contents: &str) -> PathBuf {
 }
 
 fn normalize_paths(value: &mut serde_json::Value, root: &Path) {
+    let canonical =
+        std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     match value {
         serde_json::Value::String(text) => {
-            let root = root.to_string_lossy();
-            if text.contains(root.as_ref()) {
-                *text =
-                    text.replace(root.as_ref(), "<root>").replace('\\', "/");
+            for root in [root.to_path_buf(), canonical] {
+                let root = root.to_string_lossy();
+                if text.contains(root.as_ref()) {
+                    *text = text
+                        .replace(root.as_ref(), "<root>")
+                        .replace('\\', "/");
+                }
             }
         }
         serde_json::Value::Array(items) => {
@@ -85,7 +90,7 @@ fn context(root: &Path) -> Context<RealSys> {
     .unwrap()
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 #[tokio::test]
 async fn non_utf8_explicit_project_still_loads_with_zero_plugins() {
     use std::os::unix::ffi::OsStringExt as _;

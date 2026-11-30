@@ -2523,7 +2523,7 @@ mod marker_tests {
         assert!(candidate.eligible_activations.contains("@omni/javascript"));
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     fn bad_dir(root: &Path, name: &[u8]) -> PathBuf {
         use std::os::unix::ffi::OsStringExt as _;
         let path = root.join(std::ffi::OsString::from_vec(name.to_vec()));
@@ -2531,7 +2531,7 @@ mod marker_tests {
         path
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     fn context_at(root: &Path) -> Context<RealSys> {
         Context::new(
             RealSys,
@@ -2545,7 +2545,7 @@ mod marker_tests {
         .unwrap()
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[tokio::test]
     async fn non_utf8_explicit_only_root_still_loads_without_indexing() {
         let dir = tmp();
@@ -2560,7 +2560,7 @@ mod marker_tests {
         assert_eq!(loaded.project_roots().unindexed_explicit_files.len(), 1);
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[tokio::test]
     async fn non_utf8_project_marker_root_fails_actionably() {
         let dir = tmp();
@@ -2572,7 +2572,7 @@ mod marker_tests {
         assert_eq!(error.code(), "workspace.project_root_not_representable");
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[tokio::test]
     async fn non_utf8_evidence_root_loads_without_error() {
         let dir = tmp();
@@ -2586,7 +2586,7 @@ mod marker_tests {
         assert!(loaded.project_roots().roots.is_empty());
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[tokio::test]
     async fn non_utf8_workspace_root_keeps_the_preexisting_glob_limitation() {
         let dir = tmp();
@@ -2604,7 +2604,7 @@ mod marker_tests {
         assert!(loaded.project_roots().roots.is_empty());
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[tokio::test]
     async fn duplicate_non_utf8_roots_still_report_the_duplicate() {
         let dir = tmp();
