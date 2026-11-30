@@ -232,6 +232,12 @@ pub enum NegotiationError {
         slot: String,
         producer: String,
     },
+    #[error("binding-producer-has-no-discovery")]
+    BindingProducerHasNoDiscovery {
+        consumer: String,
+        slot: String,
+        producer: String,
+    },
 }
 
 fn normalize_features(features: &[String]) -> Vec<String> {
@@ -413,6 +419,7 @@ fn try_candidate(
     }
 
     let mut best: Option<(usize, usize, NegotiatedSession)> = None;
+    let mut binding_error: Option<NegotiationError> = None;
     for feature_set in &feature_sets {
         let provided: BTreeSet<&String> = feature_set.0.iter().collect();
         if !required_features.iter().all(|f| provided.contains(f)) {
@@ -484,17 +491,39 @@ fn try_candidate(
                 capabilities: selected,
             });
         }
+        let mut invalid_binding = None;
         for binding in &request.bindings {
             if skipped.iter().any(|s| {
                 s.activation_id == binding.producer_activation
                     && s.name == "project_discovery"
             }) {
-                return Err(NegotiationError::SkippedProducerStillBound {
+                invalid_binding =
+                    Some(NegotiationError::SkippedProducerStillBound {
+                        consumer: binding.consumer_activation.clone(),
+                        slot: binding.slot.clone(),
+                        producer: binding.producer_activation.clone(),
+                    });
+                break;
+            }
+            let producer_selected = activations.iter().any(|activation| {
+                activation.activation_id == binding.producer_activation
+                    && activation.capabilities.iter().any(|capability| {
+                        capability.name == "project_discovery"
+                    })
+            });
+            if !producer_selected {
+                return Err(NegotiationError::BindingProducerHasNoDiscovery {
                     consumer: binding.consumer_activation.clone(),
                     slot: binding.slot.clone(),
                     producer: binding.producer_activation.clone(),
                 });
             }
+        }
+        if let Some(error) = invalid_binding {
+            if binding_error.is_none() {
+                binding_error = Some(error);
+            }
+            continue;
         }
         skipped.sort_by(|a, b| {
             a.activation_id

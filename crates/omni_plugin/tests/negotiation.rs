@@ -226,3 +226,69 @@ fn binding_identity_is_checked() {
         Err(NegotiationError::IncompatibleBinding { .. })
     ));
 }
+
+#[test]
+fn binding_producer_must_select_project_discovery() {
+    let mut consumer = activation(
+        "a",
+        ">=1.0.0, <2.0.0",
+        vec![capability("project_discovery", ">=0.1.0", true, &[])],
+    );
+    consumer.slots = vec![SlotRequirement {
+        slot: "js".into(),
+        declared_plugin: "@test/b".into(),
+    }];
+    let mut producer = activation("b", ">=1.0.0, <2.0.0", vec![]);
+    producer.plugin_name = "@test/b".into();
+    let mut r = request(
+        host(&[("1.0.0", &["0.1.0"])], &[&[]]),
+        vec![consumer, producer],
+    );
+    r.bindings = vec![BindingRequirement {
+        consumer_activation: "a".into(),
+        slot: "js".into(),
+        producer_activation: "b".into(),
+        producer_name: "@test/b".into(),
+    }];
+    let err = negotiate(&r).unwrap_err();
+    assert!(
+        matches!(err, NegotiationError::BindingProducerHasNoDiscovery { .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn skipped_producer_in_one_feature_set_does_not_abort_others() {
+    let mut consumer = activation(
+        "a",
+        ">=1.0.0, <2.0.0",
+        vec![capability("project_discovery", ">=0.1.0", true, &[])],
+    );
+    consumer.slots = vec![SlotRequirement {
+        slot: "js".into(),
+        declared_plugin: "@test/b".into(),
+    }];
+    let mut producer = activation(
+        "b",
+        ">=1.0.0, <2.0.0",
+        vec![capability(
+            "project_discovery",
+            ">=0.1.0",
+            false,
+            &["extra"],
+        )],
+    );
+    producer.plugin_name = "@test/b".into();
+    let mut r = request(
+        host(&[("1.0.0", &["0.1.0"])], &[&[], &["extra"]]),
+        vec![consumer, producer],
+    );
+    r.bindings = vec![BindingRequirement {
+        consumer_activation: "a".into(),
+        slot: "js".into(),
+        producer_activation: "b".into(),
+        producer_name: "@test/b".into(),
+    }];
+    let session = negotiate(&r).unwrap();
+    assert_eq!(session.features, vec!["extra".to_owned()]);
+}

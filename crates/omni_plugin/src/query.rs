@@ -784,6 +784,31 @@ pub fn render_all_view(
         .map(|slot| PublisherView::Slot { slot: slot.clone() })
 }
 
+/// The subject an observe view exposes for a claim, per the contract.
+pub fn observe_subject(claim: &Claim) -> Option<&WorkspacePath> {
+    match claim {
+        Claim::PackageIdentity { project_root, .. } => Some(project_root),
+        Claim::WorkspaceMembership { member_root, .. } => Some(member_root),
+        Claim::PackageDependency { source_root, .. } => Some(source_root),
+    }
+}
+
+/// Drops observe rows whose exposed subject is outside the accepted views.
+/// This is the observe-only narrowing; other claim queries are authorized by
+/// producer view instead.
+pub fn retain_observe_subjects(
+    rows: &mut Vec<ClaimRow>,
+    subjects: &HashSet<ProjectRootId>,
+) {
+    rows.retain(|row| {
+        observe_subject(&row.claim)
+            .and_then(|path| {
+                ProjectRootId::try_from(path.as_str().to_owned()).ok()
+            })
+            .is_some_and(|root| subjects.contains(&root))
+    });
+}
+
 pub fn claim_pipeline(
     mut raw: Vec<RawClaimRow>,
     bindings: &BTreeMap<String, String>,
@@ -905,6 +930,46 @@ mod tests {
                 expected: changed
             }
             .is_valid()
+        );
+    }
+}
+
+#[cfg(test)]
+mod observe_subject_tests {
+    use super::*;
+
+    #[test]
+    fn observe_rows_are_narrowed_to_subjects() {
+        let allowed =
+            ProjectRootId::try_from("apps/visible".to_owned()).unwrap();
+        let denied = ProjectRootId::try_from("apps/denied".to_owned()).unwrap();
+        let claim = |root: &str| Claim::PackageIdentity {
+            package_system: PackageSystem::Cargo,
+            name: "pkg".into(),
+            project_root: WorkspacePath::parse(root).unwrap(),
+            version: None,
+        };
+        let row = |root: &str| ClaimRow {
+            publisher: ClaimPublisher {
+                view: PublisherView::SelfView {},
+                root: ProjectRootId::try_from(".".to_owned()).unwrap(),
+            },
+            claim: claim(root),
+        };
+        let mut rows = vec![row("apps/visible"), row("apps/denied")];
+        let mut subjects = HashSet::new();
+        subjects.insert(allowed);
+        subjects.insert(denied);
+        retain_observe_subjects(&mut rows, &subjects);
+        assert_eq!(rows.len(), 2);
+        subjects.remove(
+            &ProjectRootId::try_from("apps/denied".to_owned()).unwrap(),
+        );
+        retain_observe_subjects(&mut rows, &subjects);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            observe_subject(&rows[0].claim).unwrap().as_str(),
+            "apps/visible"
         );
     }
 }
