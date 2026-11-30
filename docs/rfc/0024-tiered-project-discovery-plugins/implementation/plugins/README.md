@@ -15,7 +15,7 @@ cache-eligibility fixes (B01, B04, F05) come before everything here.
 ### Phase A: contract, configuration and composition (no runtime)
 
 P01, P02 and P05 are done, together with the P04.1 `inference` controls P05
-needs. P01's [contract](../../contract/README.md) closes the specification gaps
+needs ([#223](https://github.com/omni-oss/omni/pull/223)). P01's [contract](../../contract/README.md) closes the specification gaps
 with executable fixtures and adapter specs; P02 adds `omni_plugin_configurations`
 and the `plugins` workspace key; P05 adds marker indexing, root classification
 and the virtual-loading seam. P03 and the rest of P04 remain pending. P01.5's [budget-accounting design](P01.5-budget-accounting.md)
