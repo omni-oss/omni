@@ -7,6 +7,12 @@ use serde::{Deserialize, Serialize};
 use crate::limits::{LimitId, LimitProblem, Limits};
 use crate::path::{DeclaredRelativePath, ProjectRootId, WorkspacePath};
 
+/// The closed package-system vocabulary of the claim contract.
+///
+/// This is part of `project-discovery-v0`, not adapter registration: the
+/// contract fixes `npm | cargo` and requires unknown values to be rejected.
+/// `omni_plugin` stays runtime- and adapter-neutral; it owns the wire
+/// vocabulary that claims carry, not the Cargo/npm implementations.
 #[derive(
     Debug,
     Clone,
