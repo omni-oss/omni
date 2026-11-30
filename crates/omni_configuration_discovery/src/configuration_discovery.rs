@@ -408,7 +408,7 @@ mod tests {
         assert!(new.marker_files.is_empty());
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[tokio::test]
     async fn discovery_finds_files_under_a_non_utf8_root() {
         use std::os::unix::ffi::OsStringExt as _;

@@ -24,7 +24,7 @@ fn normalize_paths(value: &mut serde_json::Value, root: &Path) {
         std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     match value {
         serde_json::Value::String(text) => {
-            for root in [root.to_path_buf(), canonical] {
+            for root in [canonical, root.to_path_buf()] {
                 let root = root.to_string_lossy();
                 if text.contains(root.as_ref()) {
                     *text = text
@@ -109,6 +109,7 @@ async fn non_utf8_explicit_project_still_loads_with_zero_plugins() {
     assert_eq!(loaded.project_roots().unindexed_explicit_files.len(), 1);
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
 fn context_at(root: &Path) -> Context<RealSys> {
     context(root)
 }
