@@ -41,10 +41,10 @@ use crate::{
     CacheEnabledSource, CacheKeyConfiguration, CacheScope, ContributorId,
     DeclarationSource, Declared, FieldOverride, FieldPath, LayerId,
     LoadConfigError, MetaConfiguration, Origin, OverrideLocation, OverrideTier,
-    ProjectConfiguration, ProjectEnvConfiguration, RedactConfiguration,
-    TaskConfiguration, TaskConfigurationLongForm, TaskDependencyConfiguration,
-    TaskEnvConfiguration, TaskOutputConfiguration, Tracked, apply_tracked,
-    resolve_plugin_tier, utils,
+    ProjectConfiguration, ProjectEnvConfiguration, ProjectInferenceLayer,
+    RedactConfiguration, TaskConfiguration, TaskConfigurationLongForm,
+    TaskDependencyConfiguration, TaskEnvConfiguration, TaskOutputConfiguration,
+    Tracked, apply_tracked, resolve_plugin_tier, utils,
 };
 
 #[derive(
@@ -1226,6 +1226,14 @@ pub struct ProjectLayer {
     #[merge(strategy = config_utils::presence::replace_present)]
     pub extends: Presence<SingleOrMany<OmniPath>>,
 
+    /// Inference controls of the concrete file. Plain `replace` merge on the
+    /// presence is deliberate: the descendant layer's value, including an
+    /// absent value, wins, so a base's controls are never inherited
+    /// (RFC 0024 §7.1).
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::replace)]
+    pub inference: Presence<ProjectInferenceLayer>,
+
     /// Required only once layers are finalized, not when one is parsed.
     #[serde(default, skip_serializing_if = "Presence::is_absent")]
     #[merge(strategy = config_utils::presence::replace_present)]
@@ -1800,6 +1808,8 @@ pub enum FinalizeError {
     TaskExtension(#[from] crate::TaskExtensionError),
     #[error(transparent)]
     TaskAlias(#[from] crate::TaskAliasError),
+    #[error("invalid inference controls: {message}")]
+    InvalidInferenceControls { message: String },
     #[error(
         "internal error: replayed `cache.enabled` provenance disagrees with the merged value for task `{task}`"
     )]
@@ -1896,6 +1906,13 @@ impl LoadedLayer {
             ..
         } = self;
         let side_slots = SideSlots::fold(side_decls);
+        if let Presence::Value(inference) = &layer.inference {
+            inference
+                .validate()
+                .map_err(|message| FinalizeError::InvalidInferenceControls {
+                    message,
+                })?;
+        }
         if layer.name.is_absent() {
             return Err(MissingProjectName.into());
         }
@@ -2374,6 +2391,11 @@ impl ProjectLayer {
         Ok(ProjectConfiguration {
             base: self.base,
             extends: self.extends.into_value(),
+            inference: self
+                .inference
+                .into_value()
+                .unwrap_or_default()
+                .finalize(),
             name: self.name.into_value().ok_or(MissingProjectName)?,
             description: self.description.into_value().flatten(),
             dependencies: self

@@ -181,6 +181,12 @@ impl<'a, TSys: ContextSys> ProjectConfigLoader<'a, TSys> {
                             task,
                         }
                     }
+                    FinalizeError::InvalidInferenceControls { message } => {
+                        ProjectConfigLoaderErrorInner::InvalidInferenceControls {
+                            path,
+                            message,
+                        }
+                    }
                     e @ FinalizeError::ProvenanceMismatch { .. } => {
                         ProjectConfigLoaderErrorInner::Internal(e.to_string())
                     }
@@ -321,6 +327,29 @@ pub(crate) enum ProjectConfigLoaderErrorInner {
         task: String,
     },
 
+    /// A project's inference controls are invalid.
+    #[error("invalid inference controls in {path}: {message}", path = path.display())]
+    #[diagnostic(
+        code = "workspace.invalid_inference_controls",
+        hint = "fix the `inference` block in {path:?}; `inference.plugins` is invalid with `mode: replace`, and a virtual project cannot use `extends`"
+    )]
+    InvalidInferenceControls {
+        #[diagnostic(detail)]
+        path: PathBuf,
+        message: String,
+    },
+
+    /// An inferred virtual project has no name.
+    #[error("inferred project at {root} has no name", root = root.display())]
+    #[diagnostic(
+        code = "workspace.inferred_project_name_missing",
+        hint = "enable an inference plugin that supplies a project name for {root:?}, or add a project configuration file"
+    )]
+    MissingInferredProjectName {
+        #[diagnostic(detail)]
+        root: PathBuf,
+    },
+
     /// A discovered project configuration file does not exist.
     #[error("project configuration file does not exist: {path}", path = path.display())]
     #[diagnostic(
@@ -338,6 +367,7 @@ mod tests {
     use std::fs;
 
     use merge::Merge as _;
+    use omni_diagnostic::Diagnostic as _;
     use system_traits::impls::RealSys;
 
     use super::*;
@@ -355,6 +385,22 @@ mod tests {
             .load_project_layers(files)
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn replace_with_an_allowlist_fails_through_the_loader() {
+        let dir = tmp();
+        let root = dir.path();
+        let file = write(
+            root,
+            "app/project.omni.yaml",
+            "name: app\ninference: {mode: replace, plugins: [js]}\n",
+        );
+        let error = ProjectConfigLoader::new(&RealSys, root)
+            .load_project_configs(&[file])
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "workspace.invalid_inference_controls");
     }
 
     #[tokio::test]
