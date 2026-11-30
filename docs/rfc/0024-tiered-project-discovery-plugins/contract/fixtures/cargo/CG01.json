@@ -1,0 +1,52 @@
+{
+  "id": "CG01",
+  "title": "Cargo workspace roots, members and `default-members`",
+  "check": "documented_semantics",
+  "executable": false,
+  "rfc_excerpt": "§4.3: `@omni/rust` discovers Cargo projects from `Cargo.toml`, including workspace membership and local dependency edges ... The rule does not turn a Cargo aggregate workspace manifest into a package.",
+  "rationale": "Membership comes from `members`/`exclude`/`default-members` and tracked evidence; the virtual workspace root stays an aggregate manifest, not a package project.",
+  "input": {
+    "workspace_manifest": {
+      "workspace": {
+        "members": [
+          "crates/*",
+          "tools/cli"
+        ],
+        "exclude": [
+          "crates/legacy"
+        ],
+        "default-members": [
+          "crates/core"
+        ]
+      }
+    },
+    "member_manifests": [
+      "crates/core/Cargo.toml (package core)",
+      "crates/api/Cargo.toml (package api)",
+      "tools/cli/Cargo.toml (package omni-cli)",
+      "crates/legacy/Cargo.toml (package legacy)"
+    ]
+  },
+  "expected": {
+    "classification": "membership_claims_only",
+    "membership_claims": [
+      [
+        "crates/core",
+        "."
+      ],
+      [
+        "crates/api",
+        "."
+      ],
+      [
+        "tools/cli",
+        "."
+      ]
+    ],
+    "documented_consequences": [
+      "`default-members` selects commands, not workspace membership",
+      "an aggregate workspace root is declined with membership claims, not accepted as a project",
+      "membership never creates a project edge or write authority"
+    ]
+  }
+}

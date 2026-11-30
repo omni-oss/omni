@@ -1,0 +1,29 @@
+{
+  "id": "JS08",
+  "title": "Manager detection never executes installs, scripts or version probes",
+  "check": "documented_semantics",
+  "executable": false,
+  "rfc_excerpt": "§4.3: package-manager detection selects task commands without running installs or scripts during discovery ... Detections uses only authorized tracked reads, misses and membership observations; never execute a manager, version probe, install or script to decide.",
+  "rationale": "Detection is a pure function of tracked manifest/membership evidence; no process, network or environment authority exists on this path.",
+  "input": {
+    "evidence": [
+      "@project/package.json",
+      "@workspace/pnpm-lock.yaml",
+      "membership observation"
+    ],
+    "forbidden_actions": [
+      "spawn manager",
+      "run install",
+      "run script",
+      "network probe",
+      "version probe"
+    ]
+  },
+  "expected": {
+    "classification": "read_only_detection",
+    "documented_consequences": [
+      "an unsupported selected declaration or unreadable required input does not fall through to npm",
+      "no manager invocation or fallback guess is allowed during discovery"
+    ]
+  }
+}

@@ -1,0 +1,68 @@
+{
+  "id": "H02",
+  "title": "Decline with supporting claims, state and notices",
+  "check": "inference_outcome",
+  "executable": true,
+  "rfc_excerpt": "H02 | `{root: p, outcome: {declined: {}}, claims: [valid supporting claim]}` | Valid decline; no project or resolution eligibility",
+  "rationale": "Tags decide acceptance; supporting claims, state and notices are separately allowed and never imply a project or resolution eligibility.",
+  "input": {
+    "hook": "infer_roots",
+    "cases": [
+      {
+        "root": "p",
+        "result": {
+          "root": "p",
+          "outcome": {
+            "declined": {}
+          },
+          "claims": [
+            {
+              "type": "workspace_membership",
+              "package_system": "cargo",
+              "workspace_root": "p",
+              "member_root": "p/crates/core"
+            }
+          ]
+        }
+      },
+      {
+        "root": "p",
+        "result": {
+          "root": "p",
+          "outcome": {
+            "declined": {}
+          },
+          "state": {
+            "replace": {
+              "version": 1,
+              "bytes": ""
+            }
+          },
+          "notices": [
+            {
+              "code": "aggregate_workspace_root",
+              "severity": "info",
+              "message": "membership published; root declined"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "expected": {
+    "cases": [
+      {
+        "classification": "valid",
+        "reason": null
+      },
+      {
+        "classification": "valid",
+        "reason": null
+      }
+    ],
+    "documented_consequences": [
+      "a decline grants no project fragment and no resolution eligibility",
+      "supporting claims stay bounded, typed and owned by the publishing activation/root"
+    ]
+  }
+}

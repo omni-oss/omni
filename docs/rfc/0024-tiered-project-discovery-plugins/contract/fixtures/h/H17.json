@@ -1,0 +1,26 @@
+{
+  "id": "H17",
+  "title": "Explicit-only root eligibility under `all_approved` versus `marked`",
+  "check": "documented_semantics",
+  "executable": false,
+  "rfc_excerpt": "H17 | A selected explicit-only root has no activation marker | Eligible under `all_approved`, not under `marked`, subject to exclusions",
+  "rationale": "`marked` intersects the preliminary set with this activation's selected marker hits; `all_approved` uses the preliminary selected set without needing its own marker.",
+  "input": {
+    "root": "tools/explicit-only",
+    "explicit_file_kind": "project",
+    "activation_marker_hits": [],
+    "participation_modes": [
+      "all_approved",
+      "marked"
+    ]
+  },
+  "expected": {
+    "classification": "mode_dependent_eligibility",
+    "all_approved": "eligible",
+    "marked": "ineligible",
+    "documented_consequences": [
+      "an adjacent ignored or excluded marker does not count as a marker hit",
+      "neither mode enrolls arbitrary paths, and root-local exclusions still apply"
+    ]
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "id": "CG05",
+  "title": "Initial Cargo task set and deferred inference",
+  "check": "documented_semantics",
+  "executable": false,
+  "rfc_excerpt": "§4.3: for accepted Cargo package roots, initially infer `build`, `check` and `test` tasks using the corresponding ordinary Cargo subcommands ... Automatic `fmt` and `clippy` inference is deferred.",
+  "rationale": "The initial set is exactly build/check/test with no automatic omni task dependencies and no `cache.enabled` value; fmt/clippy/run/bench/clean are out.",
+  "input": {
+    "accepted_roots": [
+      "crates/core"
+    ],
+    "ambient_tools": {
+      "rustfmt": true,
+      "clippy": true
+    }
+  },
+  "expected": {
+    "classification": "task_set_build_check_test",
+    "inferred_tasks": [
+      "build",
+      "check",
+      "test"
+    ],
+    "documented_consequences": [
+      "missing tools fail through ordinary execution, never discovery-time installation",
+      "no automatic upstream `build` relationship is inferred",
+      "built-in adapters emit no `cache.enabled` value"
+    ]
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "id": "CG09",
+  "title": "Optional, target-specific and repeated included relationships",
+  "check": "documented_semantics",
+  "executable": false,
+  "rfc_excerpt": "§4.3: within the included normal/build categories, infer confirmed workspace-local relationships regardless of optionality or target-specific conditions ... Do not prune them using the discovery machine's current platform, guessed task arguments or default-feature assumptions ... Repeated relationships to the same resolved root normalize to one project edge.",
+  "rationale": "The graph is conservatively over-inclusive: optionality and target conditions do not prune edges, and duplicates collapse to one.",
+  "input": {
+    "cases": [
+      {
+        "declaration": "core = { path = \"../core\", optional = true }",
+        "kind": "normal"
+      },
+      {
+        "declaration": "[target.'cfg(windows)'.dependencies]\nwinapi = { path = \"../win\" }",
+        "kind": "normal"
+      },
+      {
+        "declaration": "core = { path = \"../core\" } repeated in normal and build",
+        "kind": "normal+build"
+      }
+    ],
+    "host_platform": "linux"
+  },
+  "expected": {
+    "classification": "no_platform_pruning",
+    "documented_consequences": [
+      "the resulting graph may over-include projects in affected selection; document, do not claim precision",
+      "conditional/optional edges still obey target-existence and cycle validation",
+      "discovery does not execute Cargo to determine activation"
+    ]
+  }
+}

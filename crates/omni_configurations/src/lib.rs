@@ -38,6 +38,7 @@ pub use layer::*;
 pub use meta_configuration::*;
 pub use notices::PluginOverride;
 pub use omni_config_types as types;
+pub use omni_plugin_configurations::*;
 pub use omni_source_configurations::*;
 pub use ordered::*;
 pub use overrides::{FieldOverride, FieldPath, OverrideLocation, OverrideTier};

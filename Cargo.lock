@@ -7228,6 +7228,7 @@ dependencies = [
  "omni_glob_config",
  "omni_notice",
  "omni_path_utils",
+ "omni_plugin_configurations",
  "omni_projection_configurations",
  "omni_redact",
  "omni_retry_config",
@@ -7924,6 +7925,23 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "omni_plugin_configurations"
+version = "0.1.0"
+dependencies = [
+ "maps",
+ "omni_capabilities",
+ "omni_codes",
+ "omni_diagnostic",
+ "omni_source_configurations",
+ "schemars",
+ "serde",
+ "serde_json",
+ "serde_validate",
+ "thiserror 2.0.21",
+ "toml",
 ]
 
 [[package]]

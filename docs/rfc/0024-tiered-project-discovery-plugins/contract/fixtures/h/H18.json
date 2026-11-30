@@ -1,0 +1,38 @@
+{
+  "id": "H18",
+  "title": "Observation of a root the activation did not accept is denied",
+  "check": "query_classification",
+  "executable": true,
+  "rfc_excerpt": "H18 | Observation asks for the final config of a root the activation did not accept | Denied; visible edge references are not a wider config grant",
+  "rationale": "The observation view is narrowed to this activation's accepted roots that survive as runnable projects; a visible relationship exposes no other project's configuration.",
+  "input": {
+    "cases": [
+      {
+        "api": "observe",
+        "subject_authorized": false,
+        "page_limit": 10,
+        "subject_reached_by_visible_edge": true
+      },
+      {
+        "api": "observe",
+        "subject_authorized": true,
+        "page_limit": 10,
+        "subject_reached_by_visible_edge": true
+      }
+    ]
+  },
+  "expected": {
+    "cases": [
+      {
+        "classification": "claim_access_denied"
+      },
+      {
+        "classification": "ok"
+      }
+    ],
+    "documented_consequences": [
+      "claim bindings neither grant nor constrain the separate observation view",
+      "observation exposes composed configuration, not the environment, dotenv values or other private state"
+    ]
+  }
+}

@@ -1,0 +1,77 @@
+{
+  "id": "H06",
+  "title": "OS path constructors after verified containment",
+  "check": "workspace_path",
+  "executable": true,
+  "rfc_excerpt": "H06 | OS path `C:\\\\repo\\\\p\\\\q` under workspace `C:\\\\repo` versus `/repo/p/q` under `/repo` | Constructors yield `p/q` after verified containment, not native prefixes",
+  "rationale": "Native absolute paths and their platform rendering are access details; the stored identity is the contained workspace-relative suffix.",
+  "input": {
+    "kind": "workspace_path",
+    "workspace_root": "C:\\repo",
+    "cases": [
+      {
+        "kind": "os_constructor",
+        "workspace_root": "C:\\repo",
+        "native": "C:\\repo\\p\\q",
+        "accept": true,
+        "normalized": "p/q"
+      },
+      {
+        "kind": "os_constructor",
+        "workspace_root": "/repo",
+        "native": "/repo/p/q",
+        "accept": true,
+        "normalized": "p/q"
+      },
+      {
+        "kind": "os_constructor",
+        "workspace_root": "C:\\repo",
+        "native": "C:\\repo",
+        "accept": true,
+        "normalized": "."
+      },
+      {
+        "kind": "os_constructor",
+        "workspace_root": "C:\\repo",
+        "native": "D:\\other\\p",
+        "accept": false,
+        "reason": "escapes_root"
+      },
+      {
+        "kind": "os_constructor",
+        "workspace_root": "C:\\repo",
+        "native": "C:\\repo\\..\\etc",
+        "accept": false,
+        "reason": "parent_segment"
+      }
+    ]
+  },
+  "expected": {
+    "cases": [
+      {
+        "accept": true,
+        "normalized": "p/q"
+      },
+      {
+        "accept": true,
+        "normalized": "p/q"
+      },
+      {
+        "accept": true,
+        "normalized": "."
+      },
+      {
+        "accept": false,
+        "reason": "escapes_root"
+      },
+      {
+        "accept": false,
+        "reason": "parent_segment"
+      }
+    ],
+    "documented_consequences": [
+      "drive, UNC and verbatim prefixes are removed only after containment is proven",
+      "containment is re-established at access time; this conversion grants no I/O authority"
+    ]
+  }
+}

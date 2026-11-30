@@ -1,0 +1,53 @@
+{
+  "id": "CG03",
+  "title": "Partial Cargo workspace: excluded member keeps evidence",
+  "check": "partial_workspace",
+  "executable": true,
+  "rfc_excerpt": "§4.3 (partial workspaces, both adapters): emit a project edge only to a root that is a selected project in the final catalog ... retain the relationship as claim evidence (resolution `workspace`, concrete root, no edge) instead of an edge that final target validation would reject, and surface a bounded notice.",
+  "rationale": "The same partial-workspace rule applies to Cargo; the fixture pins the adapter-independent outcome.",
+  "input": {
+    "cases": [
+      {
+        "selected_projects": [
+          "crates/app"
+        ],
+        "confirmed_local_dependencies": [
+          "crates/lib"
+        ]
+      },
+      {
+        "selected_projects": [
+          "crates/app",
+          "crates/lib"
+        ],
+        "confirmed_local_dependencies": [
+          "crates/lib"
+        ]
+      }
+    ]
+  },
+  "expected": {
+    "cases": [
+      {
+        "edges": [],
+        "retained_claims": [
+          "crates/lib"
+        ],
+        "notice": true,
+        "invalid_project_edge": false
+      },
+      {
+        "edges": [
+          "crates/lib"
+        ],
+        "retained_claims": [],
+        "notice": false,
+        "invalid_project_edge": false
+      }
+    ],
+    "documented_consequences": [
+      "no discovery failure is raised for the excluded member",
+      "final runnable-target validation still applies to the surviving edge"
+    ]
+  }
+}

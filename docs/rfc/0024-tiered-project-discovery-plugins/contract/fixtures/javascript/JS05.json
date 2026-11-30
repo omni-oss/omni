@@ -1,0 +1,109 @@
+{
+  "id": "JS05",
+  "title": "Inferred script commands are structured literal argv",
+  "check": "literal_argv",
+  "executable": true,
+  "rfc_excerpt": "§4.3: infer JavaScript script commands through the selected package manager's explicit script-runner mechanism ... Use structured argv and manager-specific argument/separator rules so raw script names, including option-looking or delimiter-containing names, cannot become shell syntax or unintended manager flags.",
+  "rationale": "Every ecosystem-derived operand is one `literal` operand carried unchanged; raw strings and expression operands are rejected.",
+  "input": {
+    "cases": [
+      {
+        "script": "build",
+        "manager": "pnpm",
+        "argv": [
+          {
+            "literal": "pnpm"
+          },
+          {
+            "literal": "run"
+          },
+          {
+            "literal": "build"
+          }
+        ]
+      },
+      {
+        "script": "check:translations",
+        "manager": "npm",
+        "argv": [
+          {
+            "literal": "npm"
+          },
+          {
+            "literal": "run"
+          },
+          {
+            "literal": "check:translations"
+          }
+        ]
+      },
+      {
+        "script": "--watch",
+        "manager": "yarn",
+        "argv": [
+          {
+            "literal": "yarn"
+          },
+          {
+            "literal": "run"
+          },
+          {
+            "literal": "--"
+          },
+          {
+            "literal": "--watch"
+          }
+        ]
+      },
+      {
+        "script": "build",
+        "manager": "pnpm",
+        "argv": [
+          "pnpm",
+          "run",
+          "build"
+        ]
+      },
+      {
+        "script": "build",
+        "manager": "pnpm",
+        "argv": [
+          {
+            "literal": "pnpm"
+          },
+          {
+            "literal": "run"
+          },
+          {
+            "expr": "{{ args.script }}"
+          }
+        ]
+      }
+    ]
+  },
+  "expected": {
+    "cases": [
+      {
+        "classification": "valid"
+      },
+      {
+        "classification": "valid"
+      },
+      {
+        "classification": "valid"
+      },
+      {
+        "classification": "invalid_output"
+      },
+      {
+        "classification": "invalid_output"
+      }
+    ],
+    "documented_consequences": [
+      "the script body is never copied into omni `exec`",
+      "the manager's own environment, executable lookup and lifecycle behavior still apply at execution",
+      "an option-looking script name never becomes a manager flag",
+      "the exact per-manager separator form for an option-looking name is confirmed by the adapter's execution fixtures, never guessed"
+    ]
+  }
+}

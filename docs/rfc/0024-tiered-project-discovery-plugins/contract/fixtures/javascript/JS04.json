@@ -1,0 +1,70 @@
+{
+  "id": "JS04",
+  "title": "Partial workspace: excluded local dependency keeps evidence",
+  "check": "partial_workspace",
+  "executable": true,
+  "rfc_excerpt": "§4.3: emit a project edge only to a root that is a selected project in the final catalog ... When project selection excludes a confirmed local dependency, retain the relationship as claim evidence (resolution `workspace`, concrete root, no edge) ... and surface a bounded notice.",
+  "rationale": "Final target validation would reject an edge to an unselected project, so the relationship is retained as claim evidence plus a bounded notice.",
+  "input": {
+    "cases": [
+      {
+        "selected_projects": [
+          "packages/app"
+        ],
+        "confirmed_local_dependencies": [
+          "packages/lib"
+        ]
+      },
+      {
+        "selected_projects": [
+          "packages/app",
+          "packages/lib"
+        ],
+        "confirmed_local_dependencies": [
+          "packages/lib"
+        ]
+      },
+      {
+        "selected_projects": [
+          "packages/app",
+          "tools/explicit-only"
+        ],
+        "confirmed_local_dependencies": [
+          "tools/explicit-only"
+        ]
+      }
+    ]
+  },
+  "expected": {
+    "cases": [
+      {
+        "edges": [],
+        "retained_claims": [
+          "packages/lib"
+        ],
+        "notice": true,
+        "invalid_project_edge": false
+      },
+      {
+        "edges": [
+          "packages/lib"
+        ],
+        "retained_claims": [],
+        "notice": false,
+        "invalid_project_edge": false
+      },
+      {
+        "edges": [
+          "tools/explicit-only"
+        ],
+        "retained_claims": [],
+        "notice": false,
+        "invalid_project_edge": false
+      }
+    ],
+    "documented_consequences": [
+      "a selected explicit-only project is a valid edge target",
+      "the retained claim seeds impact selection without creating a project node"
+    ]
+  }
+}

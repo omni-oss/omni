@@ -1,0 +1,36 @@
+{
+  "id": "H01",
+  "title": "Accepted inference result carrying an empty project",
+  "check": "inference_outcome",
+  "executable": true,
+  "rfc_excerpt": "H01 | One assigned root `p`, `{root: p, outcome: {accepted: {project: {}}}}` | Structurally valid; final project composition still must succeed",
+  "rationale": "An accepted outcome must carry `project`; an empty project is the explicit accepted-empty case and still needs final composition.",
+  "input": {
+    "hook": "infer_roots",
+    "cases": [
+      {
+        "root": "p",
+        "result": {
+          "root": "p",
+          "outcome": {
+            "accepted": {
+              "project": {}
+            }
+          }
+        }
+      }
+    ]
+  },
+  "expected": {
+    "cases": [
+      {
+        "classification": "valid",
+        "reason": null
+      }
+    ],
+    "documented_consequences": [
+      "the root stays subject to final composition, defaults and runnable validation",
+      "acceptance alone never creates an executable task or a final project name"
+    ]
+  }
+}

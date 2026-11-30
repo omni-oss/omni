@@ -1,0 +1,55 @@
+{
+  "id": "H19",
+  "title": "Tracked missing lockfile followed by creation",
+  "check": "tracked_read",
+  "executable": true,
+  "rfc_excerpt": "H19 | Authorized `inputs.read` of an absent optional lockfile, then the file is created | Tracked `missing` success initially; dependent cache reuse invalidated after creation",
+  "rationale": "Expected absence is a successful tracked observation and creation later invalidates reuse of the dependent result.",
+  "input": {
+    "address": "@workspace/pnpm-lock.yaml",
+    "cases": [
+      {
+        "phase": "initial",
+        "authorized": true,
+        "exists": false,
+        "kind": null
+      },
+      {
+        "phase": "revalidate",
+        "authorized": true,
+        "exists": true,
+        "kind": "file",
+        "previous": "missing"
+      },
+      {
+        "phase": "revalidate",
+        "authorized": true,
+        "exists": false,
+        "kind": null,
+        "previous": "missing"
+      }
+    ]
+  },
+  "expected": {
+    "cases": [
+      {
+        "classification": "missing"
+      },
+      {
+        "classification": "created"
+      },
+      {
+        "classification": "unchanged"
+      }
+    ],
+    "reuse_valid_after": [
+      false,
+      false,
+      true
+    ],
+    "documented_consequences": [
+      "the missing record names the normalized requested address",
+      "the adapter decides whether absence is fatal for its supported inference"
+    ]
+  }
+}

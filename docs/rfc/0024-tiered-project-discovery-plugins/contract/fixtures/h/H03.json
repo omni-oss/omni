@@ -1,0 +1,79 @@
+{
+  "id": "H03",
+  "title": "Declined payload, sibling project and double-tagged outcomes",
+  "check": "inference_outcome",
+  "executable": true,
+  "rfc_excerpt": "H03 | Declined payload contains `project`, or a sibling top-level `project`, or both outcome tags | `invalid_output`, even if explicit layers would replace it",
+  "rationale": "The outcome is exactly one tagged object; extra project data or two tags is a boundary error, never silently ignored.",
+  "input": {
+    "hook": "infer_roots",
+    "cases": [
+      {
+        "root": "p",
+        "result": {
+          "root": "p",
+          "outcome": {
+            "declined": {
+              "project": {}
+            }
+          }
+        }
+      },
+      {
+        "root": "p",
+        "result": {
+          "root": "p",
+          "outcome": {
+            "declined": {}
+          },
+          "project": {
+            "name": "p"
+          }
+        }
+      },
+      {
+        "root": "p",
+        "result": {
+          "root": "p",
+          "outcome": {
+            "accepted": {
+              "project": {}
+            },
+            "declined": {}
+          }
+        }
+      },
+      {
+        "root": "p",
+        "result": {
+          "root": "p",
+          "outcome": "accepted"
+        }
+      }
+    ]
+  },
+  "expected": {
+    "cases": [
+      {
+        "classification": "invalid_output",
+        "reason": "declined_payload"
+      },
+      {
+        "classification": "invalid_output",
+        "reason": "unknown_field"
+      },
+      {
+        "classification": "invalid_output",
+        "reason": "two_outcome_tags"
+      },
+      {
+        "classification": "invalid_output",
+        "reason": "untagged_outcome"
+      }
+    ],
+    "documented_consequences": [
+      "a rejected pass publishes no reusable record and no notice",
+      "explicit layers cannot repair an invalid inference result"
+    ]
+  }
+}

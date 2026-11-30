@@ -1,0 +1,80 @@
+{
+  "id": "H14",
+  "title": "Equal package identities at two roots stay an ambiguous match",
+  "check": "claim_ownership",
+  "executable": true,
+  "rfc_excerpt": "H14 | Two roots have equal package-system/name/version | Stable multiple matches, no guessed local edge",
+  "rationale": "Package names are not unique; a name/version match is not resolution evidence, so both rows are returned in stable order and no edge is invented.",
+  "input": {
+    "claim_type": "package_identity",
+    "querying_activation": "consumer",
+    "bindings": {
+      "rust": "producer"
+    },
+    "scope": {
+      "kind": "all"
+    },
+    "order_by": [
+      "package_system",
+      "project_root",
+      "name",
+      "version"
+    ],
+    "resolution_confirmed": false,
+    "claims": [
+      {
+        "publisher_activation": "producer",
+        "publisher_root": "crates/b",
+        "payload": {
+          "type": "package_identity",
+          "package_system": "cargo",
+          "name": "core",
+          "project_root": "crates/b",
+          "version": "0.3.0"
+        }
+      },
+      {
+        "publisher_activation": "producer",
+        "publisher_root": "crates/a",
+        "payload": {
+          "type": "package_identity",
+          "package_system": "cargo",
+          "name": "core",
+          "project_root": "crates/a",
+          "version": "0.3.0"
+        }
+      }
+    ]
+  },
+  "expected": {
+    "rows": [
+      {
+        "view": "rust",
+        "root": "crates/a",
+        "payload": {
+          "type": "package_identity",
+          "package_system": "cargo",
+          "name": "core",
+          "project_root": "crates/a",
+          "version": "0.3.0"
+        }
+      },
+      {
+        "view": "rust",
+        "root": "crates/b",
+        "payload": {
+          "type": "package_identity",
+          "package_system": "cargo",
+          "name": "core",
+          "project_root": "crates/b",
+          "version": "0.3.0"
+        }
+      }
+    ],
+    "local_edge_inferred": false,
+    "documented_consequences": [
+      "an ambiguous match is returned explicitly in stable order, never collapsed",
+      "the adapter must use resolution evidence before emitting a project edge"
+    ]
+  }
+}

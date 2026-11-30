@@ -1,0 +1,31 @@
+{
+  "id": "H16",
+  "title": "Kept resolution-only candidate with all inference declining",
+  "check": "documented_semantics",
+  "executable": false,
+  "rfc_excerpt": "H16 | A kept resolution-only candidate has no explicit project and all inference declines | Drops from resolution; supporting claims/state cannot restore it",
+  "rationale": "After complete inference the kept preliminary set is intersected with explicit or accepted project existence; claims and filter state are not existence.",
+  "input": {
+    "participation": {
+      "mode": "resolution_only",
+      "roots": "marked"
+    },
+    "preliminary_roots": [
+      "packages/candidate"
+    ],
+    "explicit_projects": [],
+    "inference_acceptances": [],
+    "supporting_claims_at_root": [
+      "workspace_membership"
+    ],
+    "filter_state_at_root": "kept"
+  },
+  "expected": {
+    "classification": "drops_from_resolution",
+    "assigned_resolution_roots": [],
+    "documented_consequences": [
+      "an all-declined root without an explicit project drops out even if claims exist",
+      "a declined inference result still cannot smuggle project fragments or edges"
+    ]
+  }
+}

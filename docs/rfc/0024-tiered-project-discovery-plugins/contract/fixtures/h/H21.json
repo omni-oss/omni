@@ -1,0 +1,47 @@
+{
+  "id": "H21",
+  "title": "No authorized view versus a declared view with zero rows",
+  "check": "query_classification",
+  "executable": true,
+  "rfc_excerpt": "H21 | Supported type in `all` has no authorized view versus a declared authorized view with zero rows | First is `claim_access_denied`; second is successful empty output",
+  "rationale": "Authorization cannot be inferred from an empty data set, but a declared and authorized view with no matching claims is a successful empty page.",
+  "input": {
+    "cases": [
+      {
+        "api": "claims.query",
+        "type_supported": true,
+        "type_declared": true,
+        "scope": {
+          "kind": "all"
+        },
+        "authorized_views": 0,
+        "page_limit": 10
+      },
+      {
+        "api": "claims.query",
+        "type_supported": true,
+        "type_declared": true,
+        "scope": {
+          "kind": "all"
+        },
+        "authorized_views": 1,
+        "page_limit": 10
+      }
+    ]
+  },
+  "expected": {
+    "cases": [
+      {
+        "classification": "claim_access_denied"
+      },
+      {
+        "classification": "ok"
+      }
+    ],
+    "empty_page_is_success": true,
+    "documented_consequences": [
+      "paging, counts and negative results reveal nothing about denied claims",
+      "a well-formed selector for an absent root/name returns no match, not an existence error"
+    ]
+  }
+}
