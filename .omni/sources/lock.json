@@ -9,12 +9,12 @@
       },
       "https://github.com/cs-clarence/swe-skills": {
         "main": {
-          "pin": "e7827e5447c4c32d14b1a49aedd946a22c29e47f"
+          "pin": "4d6230c613ff5cf44d3ee44a9300890eeee6e5c8"
         }
       },
       "https://github.com/cursor/plugins.git": {
         "main": {
-          "pin": "005d8f6e8ec057b738adcd08a08b30db0478402d"
+          "pin": "837719080ab799afe01f1ed142f0feb64a6302bf"
         }
       },
       "https://github.com/mattpocock/skills.git": {
