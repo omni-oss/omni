@@ -481,7 +481,10 @@ mod tests {
         let project = ProjectConfigLoader::new(&RealSys, dir.path())
             .load_virtual_project(&root, layer)
             .unwrap();
-        let json = serde_json::to_string(&project.config).unwrap();
+        let json = serde_json::to_string(&project.config)
+            .unwrap()
+            .replace("\\\\", "/")
+            .replace('\\', "/");
         assert!(!json.contains("@project"), "{json}");
         assert!(json.contains("src/**"), "{json}");
     }
