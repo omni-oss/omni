@@ -583,6 +583,17 @@ impl<TSys: ContextSys> Context<TSys> {
         Ok(discovered)
     }
 
+    /// Test-only access to the finalized projects so the parity test can pin
+    /// the normalized config and task cache without a second walk.
+    #[cfg(test)]
+    #[allow(clippy::result_large_err)]
+    pub(crate) async fn finalized_projects_for_parity(
+        &self,
+    ) -> Result<Vec<FinalizedProject>, ContextError> {
+        let paths = self.discover_project_paths().await?;
+        Ok(self.load_discovered_project_configs(paths).await?.configs)
+    }
+
     fn canonical_cache_dir(&self) -> PathBuf {
         self.sys
             .fs_canonicalize(&self.cache_dir)
@@ -602,6 +613,17 @@ impl<TSys: ContextSys> Context<TSys> {
             &self.sys,
         )?;
 
+        let enabled_activations =
+            enabled_activation_ids(&self.workspace.plugins);
+        let raw = build_root_index(
+            DiscoveredProjectPaths {
+                explicit_files: discovered_paths.clone(),
+                marker_hits,
+            },
+            self.root_dir(),
+            &self.sys,
+        )?;
+
         let LoadedProjects {
             projects,
             extension_graph,
@@ -609,24 +631,12 @@ impl<TSys: ContextSys> Context<TSys> {
             .load_project_configs(&discovered_paths)
             .await?;
 
-        let enabled_activations =
-            enabled_activation_ids(&self.workspace.plugins);
-        let root_index =
-            if marker_hits.is_empty() && enabled_activations.is_empty() {
-                // Zero-plugin fast path: no marker candidates and no activation
-                // can use a classified root, so do no index work at all.
-                RootIndex::default()
-            } else {
-                let raw = build_root_index(
-                    DiscoveredProjectPaths {
-                        explicit_files: discovered_paths.clone(),
-                        marker_hits,
-                    },
-                    self.root_dir(),
-                    &self.sys,
-                )?;
-                classify_roots(raw, &projects, &enabled_activations, &self.sys)?
-            };
+        crate::project_discovery::validate_inference_allowlists(
+            &projects,
+            &discovered_paths,
+            &enabled_activations,
+        )?;
+        let root_index = classify_roots(raw, &projects, &self.sys)?;
 
         Ok(LoadedProjectConfigs {
             configs: projects,
@@ -2192,6 +2202,18 @@ mod walk_count_tests {
         walk_count::reset();
         ctx.into_loaded_definitions_only().await.unwrap();
         assert_eq!(walk_count::take(), 1, "into_loaded_definitions_only");
+
+        let walker = dir_walker::impls::IgnoreRealDirWalker::new_with_config(
+            dir_walker::impls::IgnoreRealDirWalkerConfig::builder()
+                .standard_filters(true)
+                .build(),
+        );
+        walk_count::reset();
+        context(tmp.path())
+            .into_loaded_with_walker(&walker)
+            .await
+            .unwrap();
+        assert_eq!(walk_count::take(), 1, "into_loaded_with_walker");
     }
 }
 
@@ -2594,6 +2616,90 @@ mod marker_tests {
         workspace(root, r#"["**"]"#, "[]");
         let error = context_at(root).into_loaded().await.unwrap_err();
         assert_eq!(error.code(), "workspace.duplicate_project_files");
+    }
+
+    #[tokio::test]
+    async fn an_explicitly_empty_projects_include_selects_no_markers() {
+        let dir = tmp();
+        let root = dir.path();
+        write(root, "app/package.json", "{}");
+        let loaded = context(root, "[]", js()).into_loaded().await.unwrap();
+        assert!(loaded.project_roots().roots.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_root_level_explicit_file_and_marker_classify_as_extend() {
+        let dir = tmp();
+        let root = dir.path();
+        write(root, "project.omni.yaml", "name: root\n");
+        write(root, "package.json", "{}");
+        let loaded = context(root, r#"["**"]"#, js())
+            .into_loaded()
+            .await
+            .unwrap();
+        let candidate = &loaded.project_roots().roots[0];
+        assert_eq!(candidate.root.to_string(), ".");
+        assert_eq!(candidate.kind, RootKind::Extend);
+    }
+
+    #[tokio::test]
+    async fn two_activations_declaring_the_same_marker_yield_two_hits() {
+        let dir = tmp();
+        let root = dir.path();
+        write(root, "app/package.json", "{}");
+        let plugins = r#"
+  - source: builtin
+    name: "@omni/javascript"
+    id: a
+  - source: builtin
+    name: "@omni/javascript"
+    id: b
+"#;
+        let loaded = context(root, r#"["**"]"#, plugins)
+            .into_loaded()
+            .await
+            .unwrap();
+        let candidate = &loaded.project_roots().roots[0];
+        assert_eq!(candidate.markers.len(), 2);
+        assert!(candidate.eligible_activations.contains("a"));
+        assert!(candidate.eligible_activations.contains("b"));
+    }
+
+    #[tokio::test]
+    async fn unknown_allowlist_ids_fail_with_zero_plugins() {
+        let dir = tmp();
+        let root = dir.path();
+        write(
+            root,
+            "app/project.omni.yaml",
+            "name: app\ninference: {plugins: [\"missing\"]}\n",
+        );
+        let error = context(root, r#"["**"]"#, "[]")
+            .into_loaded()
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "workspace.inference_plugin_not_enabled");
+    }
+
+    #[tokio::test]
+    async fn a_base_allowlist_does_not_fail_the_concrete_project() {
+        let dir = tmp();
+        let root = dir.path();
+        write(
+            root,
+            "app/base.omni.yaml",
+            "name: base\nbase: true\ninference: {plugins: [\"missing\"]}\n",
+        );
+        write(
+            root,
+            "app/project.omni.yaml",
+            "name: app\nextends: base.omni.yaml\n",
+        );
+        let loaded = context(root, r#"["**"]"#, "[]")
+            .into_loaded()
+            .await
+            .unwrap();
+        assert_eq!(loaded.projects().len(), 1);
     }
 
     #[tokio::test]

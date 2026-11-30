@@ -452,12 +452,13 @@ mod tests {
         std::fs::write(root.path().join("project.omni.yaml"), b"name: real\n")
             .unwrap();
 
-        // A manifest reachable only through a symlinked directory.
+        // A manifest and marker reachable only through a symlinked directory.
         std::fs::write(
             external.path().join("project.omni.yaml"),
             b"name: hidden\n",
         )
         .unwrap();
+        std::fs::write(external.path().join("package.json"), b"{}").unwrap();
         let link = root.path().join("linked");
         #[cfg(unix)]
         std::os::unix::fs::symlink(external.path(), &link).unwrap();
@@ -473,18 +474,30 @@ mod tests {
             &ignore_files[..],
             "project",
         );
-        let found = discovery.discover().await.unwrap();
+        let found = discovery
+            .discover_with_walker_and_markers(
+                &discovery.create_default_dir_walker().unwrap(),
+                &["package.json".to_string()],
+            )
+            .await
+            .unwrap();
 
         assert_eq!(
-            found.len(),
+            found.config_files.len(),
             1,
             "only the real manifest is discovered, not the symlinked one: {found:?}"
         );
         assert!(
+            found.marker_files.is_empty(),
+            "a marker under a symlinked directory is not discovered: {found:?}"
+        );
+        assert!(
             found
+                .config_files
                 .iter()
+                .chain(found.marker_files.iter())
                 .all(|p| !p.to_string_lossy().contains("linked")),
-            "a manifest inside a symlinked directory must not be discovered: {found:?}"
+            "nothing inside a symlinked directory is discovered: {found:?}"
         );
     }
 }

@@ -89,6 +89,11 @@ pub const BUILTINS: &[BuiltinPlugin] = &[
     },
 ];
 
+/// The compiled-in builtin registry.
+pub fn builtins() -> &'static [BuiltinPlugin] {
+    BUILTINS
+}
+
 /// Find a builtin by canonical name.
 pub fn find(name: &str) -> Option<&'static BuiltinPlugin> {
     BUILTINS.iter().find(|plugin| plugin.name == name)

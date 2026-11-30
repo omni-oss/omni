@@ -18,8 +18,33 @@ fn write(root: &Path, path: &str, contents: &str) -> PathBuf {
     path
 }
 
+fn normalize_paths(value: &mut serde_json::Value, root: &Path) {
+    match value {
+        serde_json::Value::String(text) => {
+            let root = root.to_string_lossy();
+            if text.contains(root.as_ref()) {
+                *text =
+                    text.replace(root.as_ref(), "<root>").replace('\\', "/");
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                normalize_paths(item, root);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for value in map.values_mut() {
+                normalize_paths(value, root);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn relative(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
+    let root =
+        std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    path.strip_prefix(&root)
         .unwrap_or(path)
         .to_string_lossy()
         .replace('\\', "/")
@@ -57,6 +82,29 @@ fn context(root: &Path) -> Context<RealSys> {
         Some(root.join(".cache")),
     )
     .unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn non_utf8_explicit_project_still_loads_with_zero_plugins() {
+    use std::os::unix::ffi::OsStringExt as _;
+
+    let dir = tmp();
+    let root = dir.path();
+    let bad = root.join(std::ffi::OsString::from_vec(b"bad\xff".to_vec()));
+    std::fs::create_dir_all(&bad).unwrap();
+    std::fs::write(bad.join("project.omni.yaml"), "name: bad\n").unwrap();
+    write(root, "workspace.omni.yaml", "projects: [\"**\"]\n");
+    let context = context_at(root);
+    let loaded = context.into_loaded().await.unwrap();
+
+    assert_eq!(loaded.projects().len(), 1);
+    assert!(loaded.project_roots().roots.is_empty());
+    assert_eq!(loaded.project_roots().unindexed_explicit_files.len(), 1);
+}
+
+fn context_at(root: &Path) -> Context<RealSys> {
+    context(root)
 }
 
 #[tokio::test]
@@ -128,7 +176,46 @@ async fn zero_plugin_selection_matches_the_groundwork_baseline() {
             .unwrap();
     assert_eq!(paths.len(), 3);
 
+    let finalized = context.finalized_projects_for_parity().await.unwrap();
+    let mut normalized = finalized
+        .iter()
+        .map(|project| {
+            let mut config = serde_json::to_value(&project.config).unwrap();
+            normalize_paths(&mut config, root);
+            let mut cache = serde_json::to_value(&project.task_cache).unwrap();
+            normalize_paths(&mut cache, root);
+            (project.config.name.clone(), config, cache)
+        })
+        .collect::<Vec<_>>();
+    normalized.sort_by(|a, b| a.0.cmp(&b.0));
+    let normalized = serde_json::to_value(&normalized).unwrap();
+    if std::env::var_os("UPDATE_PARITY").is_some() {
+        std::fs::write(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/test_fixtures/zero_plugin_parity.json"
+            ),
+            serde_json::to_string_pretty(&normalized).unwrap(),
+        )
+        .unwrap();
+    }
+    let expected: serde_json::Value = serde_json::from_str(include_str!(
+        "../test_fixtures/zero_plugin_parity.json"
+    ))
+    .unwrap();
+    assert_eq!(normalized, expected, "finalized config/task_cache parity");
+
     let loaded = context.into_loaded().await.unwrap();
+    let cache = loaded.get_cache_info("p1", "build").unwrap();
+    assert!(
+        cache.key_input_files.include.iter().any(|path| {
+            path.to_string()
+                .contains("nested/project-1/project.omni.yaml")
+        }),
+        "{:?}",
+        cache.key_input_files
+    );
+
     let mut projects = loaded
         .projects()
         .iter()
@@ -148,4 +235,54 @@ async fn zero_plugin_selection_matches_the_groundwork_baseline() {
             ("p2".to_string(), vec![]),
         ]
     );
+}
+
+#[tokio::test]
+async fn zero_plugin_classification_and_config_snapshot() {
+    let dir = tmp();
+    let root = dir.path();
+    fixture(root);
+    let context = context(root);
+
+    let loaded = context.clone().into_loaded().await.unwrap();
+    let mut kinds = loaded
+        .project_roots()
+        .roots
+        .iter()
+        .map(|root| (root.root.to_string(), root.kind))
+        .collect::<Vec<_>>();
+    kinds.sort();
+    assert_eq!(
+        kinds,
+        vec![
+            ("extend".to_string(), crate::RootKind::ExplicitOnly),
+            (
+                "nested/project-1".to_string(),
+                crate::RootKind::ExplicitOnly
+            ),
+            (
+                "nested/project-2".to_string(),
+                crate::RootKind::ExplicitOnly
+            ),
+        ]
+    );
+
+    let finalized = context.finalized_projects_for_parity().await.unwrap();
+    let mut normalized = finalized
+        .iter()
+        .map(|project| {
+            let mut config = serde_json::to_value(&project.config).unwrap();
+            normalize_paths(&mut config, root);
+            let mut cache = serde_json::to_value(&project.task_cache).unwrap();
+            normalize_paths(&mut cache, root);
+            (project.config.name.clone(), config, cache)
+        })
+        .collect::<Vec<_>>();
+    normalized.sort_by(|a, b| a.0.cmp(&b.0));
+    let normalized = serde_json::to_value(&normalized).unwrap();
+    let expected: serde_json::Value = serde_json::from_str(include_str!(
+        "../test_fixtures/zero_plugin_parity.json"
+    ))
+    .unwrap();
+    assert_eq!(normalized, expected);
 }

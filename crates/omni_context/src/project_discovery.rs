@@ -195,7 +195,7 @@ impl DiscoveredProjectPaths {
 }
 
 /// How a discovered root participates in project selection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RootKind {
     /// A project marker with no explicit file and no accepted inference yet.
     InferredOnly,
@@ -378,10 +378,46 @@ pub(crate) fn build_root_index<TSys: ContextSys>(
 
 /// Apply the §6.1/§7.1 root classification to the grouped roots.
 #[allow(clippy::result_large_err)]
+pub(crate) fn validate_inference_allowlists(
+    projects: &[FinalizedProject],
+    discovered_files: &[PathBuf],
+    enabled_activations: &BTreeSet<String>,
+) -> Result<(), ContextError> {
+    let discovered = discovered_files.iter().collect::<BTreeSet<_>>();
+    for project in projects {
+        if project.config.inference.plugins.is_empty() {
+            continue;
+        }
+        let Some(file) = &project.file else {
+            continue;
+        };
+        let path = file.path().map_err(|error| {
+            ContextErrorInner::Internal(format!(
+                "project config path is unresolved: {error}"
+            ))
+        })?;
+        // Only the concrete discovered file owns inference controls; a base
+        // reached through `extends` must not fail the load for a stale id.
+        if !discovered.contains(&path.to_path_buf()) {
+            continue;
+        }
+        for plugin in &project.config.inference.plugins {
+            if !enabled_activations.contains(plugin) {
+                return Err(ContextErrorInner::InferencePluginNotEnabled {
+                    path: path.to_path_buf(),
+                    plugin: plugin.clone(),
+                }
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::result_large_err)]
 pub(crate) fn classify_roots<TSys: ContextSys>(
     raw: RawRootIndex,
     projects: &[FinalizedProject],
-    enabled_activations: &BTreeSet<String>,
     sys: &TSys,
 ) -> Result<RootIndex, ContextError> {
     let mut by_file = BTreeMap::new();
@@ -418,18 +454,6 @@ pub(crate) fn classify_roots<TSys: ContextSys>(
             }
             None => None,
         };
-
-        if let (Some(file), Some(project)) = (&explicit_file, project) {
-            for plugin in &project.config.inference.plugins {
-                if !enabled_activations.contains(plugin) {
-                    return Err(ContextErrorInner::InferencePluginNotEnabled {
-                        path: file.clone(),
-                        plugin: plugin.clone(),
-                    }
-                    .into());
-                }
-            }
-        }
 
         let has_project_marker = group
             .marker_hits
@@ -487,12 +511,6 @@ pub enum DiscoveredPath {
     Real {
         #[new(into)]
         file: PathBuf,
-    },
-    /// A project with no config file. No discovery source produces these yet.
-    #[allow(unused)]
-    Virtual {
-        #[new(into)]
-        dir: PathBuf,
     },
 }
 
@@ -730,15 +748,7 @@ mod tests {
         )
         .unwrap();
 
-        let classify = |raw| {
-            classify_roots(
-                raw,
-                &[],
-                &["js".to_string()].into_iter().collect(),
-                &RealSys,
-            )
-            .unwrap()
-        };
+        let classify = |raw| classify_roots(raw, &[], &RealSys).unwrap();
         assert_eq!(classify(forward), classify(reversed));
         let index = classify(
             build_root_index(

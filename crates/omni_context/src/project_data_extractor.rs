@@ -978,7 +978,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let layer: ProjectLayer = serde_json::from_str(
-            r#"{"name":"app","tasks":{"build":{"exec":"echo hi"}}}"#,
+            r#"{"name":"app","tasks":{"build":{"exec":"echo hi","cache":{"key":{"files":["src/**"]}}}}}"#,
         )
         .unwrap();
         let finalized = LoadedLayer::fileless(
@@ -1010,7 +1010,7 @@ mod tests {
         assert_eq!(extracted.projects.len(), 1);
         let info = extracted.cache_infos.get("app", "build").unwrap();
         assert!(
-            info.key_input_files.include.is_empty(),
+            !info.key_input_files.include.is_empty(),
             "{:?}",
             info.key_input_files
         );

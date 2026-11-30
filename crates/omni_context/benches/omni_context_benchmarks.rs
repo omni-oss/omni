@@ -67,6 +67,17 @@ async fn load_entries(ws_dir: &Path) {
         .expect("can't load project entries");
 }
 
+fn add_js_manifests(dir: &Path) {
+    let packages = dir.join("packages");
+    for entry in std::fs::read_dir(packages).expect("packages dir") {
+        let entry = entry.expect("package entry");
+        if entry.path().is_dir() {
+            std::fs::write(entry.path().join("package.json"), "{}")
+                .expect("package.json");
+        }
+    }
+}
+
 fn discovery_benchmarks(c: &mut criterion::Criterion) {
     let rt = tokio::runtime::Runtime::new().expect("Can't create runtime");
     let mut group = c.benchmark_group("discovery");
@@ -80,6 +91,9 @@ fn discovery_benchmarks(c: &mut criterion::Criterion) {
             .expect("Can't generate projects");
         if let Some(plugin) = plugin {
             add_builtin_plugin(dir.path(), plugin);
+            if plugin == "@omni/javascript" {
+                add_js_manifests(dir.path());
+            }
         }
         group.bench_with_input(
             BenchmarkId::from_parameter(case),
