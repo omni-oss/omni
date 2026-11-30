@@ -1,0 +1,707 @@
+//! Envelope, hook requests/results and response validation.
+
+use std::collections::BTreeMap;
+
+use omni_plugin_configurations::PluginHook;
+use semver::Version;
+use serde::{Deserialize, Serialize};
+
+use crate::claim::Claim;
+use crate::contribution::{ProjectContribution, RootRef};
+use crate::error::ProjectDiscoveryCapabilityError;
+use crate::limits::{LimitExceededDetail, LimitId, Limits};
+use crate::notice::Notice;
+use crate::path::{InputPath, PathPattern, ProjectRootId, WorkspacePath};
+use crate::query::PageQuery;
+use crate::state::{StateSnapshot, StateUpdate, StateValue};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CapabilityId {
+    pub name: String,
+    pub api: Version,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Envelope {
+    pub protocol: Version,
+    pub capability: CapabilityId,
+    pub hook: PluginHook,
+    pub invocation_id: String,
+    #[serde(
+        default,
+        deserialize_with = "crate::json::strict_map::deserialize"
+    )]
+    pub options: BTreeMap<String, crate::json::StrictJson>,
+    pub negotiated_features: Vec<String>,
+    pub limits: Limits,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_state: Option<StateValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum HookError {
+    #[error("wrong-capability-name")]
+    WrongCapabilityName { found: String },
+    #[error("wrong-hook")]
+    WrongHook {
+        expected: PluginHook,
+        found: PluginHook,
+    },
+    #[error("missing-required-limit")]
+    MissingRequiredLimit { limit: LimitId },
+    #[error("state-mismatch")]
+    StateMismatch,
+    #[error("state-too-large")]
+    StateTooLarge { observed: u64, configured: u64 },
+}
+
+impl Envelope {
+    pub fn validate(&self) -> Result<(), HookError> {
+        if self.capability.name != "project_discovery" {
+            return Err(HookError::WrongCapabilityName {
+                found: self.capability.name.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    pub fn validate_hook(&self, expected: PluginHook) -> Result<(), HookError> {
+        if self.hook != expected {
+            return Err(HookError::WrongHook {
+                expected,
+                found: self.hook,
+            });
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookResponse<R> {
+    Ok(R),
+    Error(Box<ProjectDiscoveryCapabilityError>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OnWorkspaceRequest {
+    pub envelope: Envelope,
+    #[serde(default)]
+    pub scopes: Vec<InputScope>,
+    #[serde(default)]
+    pub markers: Vec<WorkspacePath>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct InputScope {
+    pub include: Vec<PathPattern>,
+    pub exclude: Vec<PathPattern>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OnWorkspaceResult {
+    #[serde(default)]
+    pub workspace_state: StateUpdate,
+    #[serde(default)]
+    pub notices: Vec<Notice>,
+}
+
+impl OnWorkspaceResult {
+    pub fn unchanged() -> Self {
+        Self {
+            workspace_state: StateUpdate::Keep {},
+            notices: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CandidateRoot {
+    pub root: ProjectRootId,
+    #[serde(default)]
+    pub markers: Vec<WorkspacePath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<StateValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilterCandidatesRequest {
+    pub envelope: Envelope,
+    pub roots: Vec<CandidateRoot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilterCandidatesResponse {
+    pub results: Vec<FilterCandidatesResult>,
+}
+
+impl FilterCandidatesResponse {
+    pub fn keep_all(req: &FilterCandidatesRequest) -> Self {
+        Self {
+            results: req
+                .roots
+                .iter()
+                .map(|root| FilterCandidatesResult {
+                    root: root.root.clone(),
+                    disposition: CandidateDisposition::Kept,
+                    extra_inputs: Vec::new(),
+                    state: StateUpdate::Keep {},
+                    notices: Vec::new(),
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilterCandidatesResult {
+    pub root: ProjectRootId,
+    pub disposition: CandidateDisposition,
+    #[serde(default)]
+    pub extra_inputs: Vec<InputPath>,
+    #[serde(default)]
+    pub state: StateUpdate,
+    #[serde(default)]
+    pub notices: Vec<Notice>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateDisposition {
+    Kept,
+    Declined,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InferenceRoot {
+    pub root: ProjectRootId,
+    #[serde(default)]
+    pub markers: Vec<WorkspacePath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<StateValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ClaimHandle(String);
+
+impl ClaimHandle {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for ClaimHandle {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl std::fmt::Display for ClaimHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InferRootsRequest {
+    pub envelope: Envelope,
+    pub roots: Vec<InferenceRoot>,
+    #[serde(
+        default,
+        deserialize_with = "crate::json::strict_map::deserialize"
+    )]
+    pub bindings: BTreeMap<String, ClaimHandle>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InferRootsResponse {
+    pub results: Vec<InferRootsResult>,
+}
+
+impl InferRootsResponse {
+    pub fn decline_all(req: &InferRootsRequest) -> Self {
+        Self {
+            results: req
+                .roots
+                .iter()
+                .map(|root| InferRootsResult {
+                    root: root.root.clone(),
+                    outcome: InferenceOutcome::Declined {},
+                    state: StateUpdate::Keep {},
+                    claims: Vec::new(),
+                    notices: Vec::new(),
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InferRootsResult {
+    pub root: ProjectRootId,
+    pub outcome: InferenceOutcome,
+    #[serde(default)]
+    pub state: StateUpdate,
+    #[serde(default)]
+    pub claims: Vec<Claim>,
+    #[serde(default)]
+    pub notices: Vec<Notice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InferenceOutcome {
+    Accepted { project: Box<ProjectContribution> },
+    Declined {},
+}
+
+impl<'de> Deserialize<'de> for InferenceOutcome {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        let mut object = crate::strict::decode_strict(d)?;
+        object
+            .reject_unknown(&["accepted", "declined"])
+            .map_err(D::Error::custom)?;
+        let accepted = object.take("accepted");
+        let declined = object.take("declined");
+        match (accepted, declined) {
+            (Some(_), Some(_)) => Err(D::Error::custom("two_outcome_tags")),
+            (None, None) => Err(D::Error::custom("untagged_outcome")),
+            (Some(accepted), None) => {
+                let value = accepted.into_value();
+                let payload = value
+                    .as_object()
+                    .ok_or_else(|| D::Error::custom("accepted_not_object"))?;
+                if payload.len() != 1 || !payload.contains_key("project") {
+                    return Err(D::Error::custom("accepted_keys"));
+                }
+                let project =
+                    serde_json::from_value(payload["project"].clone())
+                        .map_err(D::Error::custom)?;
+                Ok(Self::Accepted {
+                    project: Box::new(project),
+                })
+            }
+            (None, Some(declined)) => {
+                let value = declined.into_value();
+                let payload = value
+                    .as_object()
+                    .ok_or_else(|| D::Error::custom("declined_not_object"))?;
+                if !payload.is_empty() {
+                    return Err(D::Error::custom("declined_payload"));
+                }
+                Ok(Self::Declined {})
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolutionRoot {
+    pub root: ProjectRootId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<StateValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolveDependenciesRequest {
+    pub envelope: Envelope,
+    pub roots: Vec<ResolutionRoot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolveDependenciesResponse {
+    pub results: Vec<ResolveDependenciesResult>,
+}
+
+impl ResolveDependenciesResponse {
+    pub fn unchanged(req: &ResolveDependenciesRequest) -> Self {
+        Self {
+            results: req
+                .roots
+                .iter()
+                .map(|root| ResolveDependenciesResult {
+                    root: root.root.clone(),
+                    dependencies: Vec::new(),
+                    state: StateUpdate::Keep {},
+                    notices: Vec::new(),
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolveDependenciesResult {
+    pub root: ProjectRootId,
+    #[serde(default)]
+    pub dependencies: Vec<RootRef>,
+    #[serde(default)]
+    pub state: StateUpdate,
+    #[serde(default)]
+    pub notices: Vec<Notice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObserveRequest {
+    pub envelope: Envelope,
+    #[serde(default)]
+    pub queries: Vec<PageQuery>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObserveResponse {
+    #[serde(default)]
+    pub notices: Vec<Notice>,
+    #[serde(default)]
+    pub inspection: Vec<InspectionEntry>,
+}
+
+impl ObserveResponse {
+    pub fn empty() -> Self {
+        Self {
+            notices: Vec::new(),
+            inspection: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InspectionEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<ProjectRootId>,
+    pub key: String,
+    pub value: InspectionValue,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum InspectionValue {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    String(String),
+    Null,
+}
+
+impl Eq for InspectionValue {}
+
+impl Serialize for InspectionValue {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Bool(v) => s.serialize_bool(*v),
+            Self::Int(v) => s.serialize_i64(*v),
+            Self::Float(v) => s.serialize_f64(*v),
+            Self::String(v) => s.serialize_str(v),
+            Self::Null => s.serialize_unit(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for InspectionValue {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = InspectionValue;
+            fn expecting(
+                &self,
+                f: &mut std::fmt::Formatter<'_>,
+            ) -> std::fmt::Result {
+                f.write_str("a scalar inspection value")
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(InspectionValue::Bool(v))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(InspectionValue::Int(v))
+            }
+            fn visit_u64<E: serde::de::Error>(
+                self,
+                v: u64,
+            ) -> Result<Self::Value, E> {
+                i64::try_from(v)
+                    .map(InspectionValue::Int)
+                    .map_err(|_| E::custom("inspection integer out of range"))
+            }
+            fn visit_f64<E: serde::de::Error>(
+                self,
+                v: f64,
+            ) -> Result<Self::Value, E> {
+                if v.is_finite() {
+                    Ok(InspectionValue::Float(v))
+                } else {
+                    Err(E::custom("non-finite float"))
+                }
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(InspectionValue::String(v.to_owned()))
+            }
+            fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+                Ok(InspectionValue::String(v))
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(InspectionValue::Null)
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(InspectionValue::Null)
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum OutputError {
+    #[error("missing-result")]
+    MissingResult { root: ProjectRootId },
+    #[error("duplicate-result")]
+    DuplicateResult { root: ProjectRootId },
+    #[error("unassigned-result")]
+    UnassignedResult { root: ProjectRootId },
+    #[error("invalid-declined-payload")]
+    InvalidDeclinedPayload,
+    #[error("missing-project")]
+    MissingProject,
+    #[error("untagged-outcome")]
+    UntaggedOutcome,
+    #[error("extra-outcome-tag")]
+    ExtraOutcomeTag,
+    #[error("both-response-keys")]
+    BothResponseKeys,
+    #[error("unknown-field")]
+    UnknownField { field: String },
+    #[error("duplicate-key")]
+    DuplicateKey { key: String },
+    #[error("duplicate-alias")]
+    DuplicateAlias { field: String },
+    #[error("missing-tag")]
+    MissingTag,
+    #[error("unknown-tag")]
+    UnknownTag { tag: String },
+    #[error("non-literal-operand")]
+    NonLiteralOperand { index: usize },
+    #[error("shell-is-not-argv")]
+    ShellIsNotArgv,
+    #[error("state-too-large")]
+    StateTooLarge { observed: u64, configured: u64 },
+    #[error("claim-count-too-large")]
+    ClaimCountTooLarge { observed: u64, configured: u64 },
+    #[error("claim-too-large")]
+    ClaimTooLarge { observed: u64, configured: u64 },
+    #[error("claims-total-too-large")]
+    ClaimsTotalTooLarge { observed: u64, configured: u64 },
+    #[error("notice-count-too-large")]
+    NoticeCountTooLarge { observed: u64, configured: u64 },
+    #[error("task-name-too-long")]
+    TaskNameTooLong { observed: u64, configured: u64 },
+    #[error("too-many-queries")]
+    TooManyQueries { count: usize, max: u64 },
+    #[error("too-many-page-items")]
+    TooManyPageItems { count: usize, max: u64 },
+    #[error("page-too-large")]
+    PageTooLarge { observed: u64, configured: u64 },
+    #[error("empty-page-with-next")]
+    EmptyPageWithNext,
+    #[error("too-many-inspection-entries")]
+    TooManyInspectionEntries { count: usize, max: u64 },
+    #[error("inspection-value-too-large")]
+    InspectionValueTooLarge { len: u64, max: u64 },
+    #[error("extra-input-outside-scope")]
+    ExtraInputOutsideScope { path: InputPath },
+    #[error("unauthorized-inspection-root")]
+    UnauthorizedInspectionRoot { root: ProjectRootId },
+    #[error("empty-inspection-key")]
+    EmptyInspectionKey,
+    #[error("unauthorized-subject")]
+    UnauthorizedSubject { subject: ProjectRootId },
+    #[error("missing-limit")]
+    MissingLimit { limit: LimitId },
+    #[error("limit-exceeded")]
+    LimitExceeded(LimitExceededDetail),
+    #[error("non-finite-float")]
+    NonFiniteFloat,
+}
+
+pub fn validate_root_coverage(
+    assigned: &[ProjectRootId],
+    reported: &[ProjectRootId],
+) -> Result<(), OutputError> {
+    let mut seen = std::collections::HashSet::new();
+    for root in reported {
+        if !seen.insert(root) {
+            return Err(OutputError::DuplicateResult { root: root.clone() });
+        }
+        if !assigned.contains(root) {
+            return Err(OutputError::UnassignedResult { root: root.clone() });
+        }
+    }
+    for root in assigned {
+        if !seen.contains(root) {
+            return Err(OutputError::MissingResult { root: root.clone() });
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_envelope_state(
+    envelope: &Envelope,
+    assigned: &[ProjectRootId],
+    roots: &[crate::services::RootStateMirror],
+    snapshot: &StateSnapshot,
+    limits: &Limits,
+) -> Result<(), HookError> {
+    if let Some(state) = &envelope.workspace_state {
+        state.validate(limits).map_err(|problem| match problem {
+            crate::limits::LimitProblem::Missing { limit } => {
+                HookError::MissingRequiredLimit { limit }
+            }
+            crate::limits::LimitProblem::Exceeded(violation) => {
+                HookError::StateTooLarge {
+                    observed: violation.observed,
+                    configured: violation.configured,
+                }
+            }
+        })?;
+    }
+    if envelope.workspace_state != snapshot.workspace {
+        return Err(HookError::StateMismatch);
+    }
+    let mut seen = std::collections::HashSet::new();
+    if roots.len() != assigned.len() {
+        return Err(HookError::StateMismatch);
+    }
+    for mirror in roots {
+        if !seen.insert(mirror.root.clone()) {
+            return Err(HookError::StateMismatch);
+        }
+        if !assigned.contains(&mirror.root) {
+            return Err(HookError::StateMismatch);
+        }
+        if mirror.state != snapshot.roots.get(&mirror.root).cloned() {
+            return Err(HookError::StateMismatch);
+        }
+        if let Some(state) = &mirror.state {
+            state.validate(limits).map_err(|problem| match problem {
+                crate::limits::LimitProblem::Missing { limit } => {
+                    HookError::MissingRequiredLimit { limit }
+                }
+                crate::limits::LimitProblem::Exceeded(violation) => {
+                    HookError::StateTooLarge {
+                        observed: violation.observed,
+                        configured: violation.configured,
+                    }
+                }
+            })?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_coverage_h04() {
+        let p = ProjectRootId::new(WorkspacePath::parse("p").unwrap());
+        let q = ProjectRootId::new(WorkspacePath::parse("q").unwrap());
+        let other = ProjectRootId::new(WorkspacePath::parse("other").unwrap());
+        assert!(
+            validate_root_coverage(
+                &[p.clone(), q.clone()],
+                std::slice::from_ref(&p)
+            )
+            .is_err()
+        );
+        assert!(
+            validate_root_coverage(
+                &[p.clone(), q.clone()],
+                &[p.clone(), p.clone()]
+            )
+            .is_err()
+        );
+        assert!(
+            validate_root_coverage(
+                &[p.clone(), q.clone()],
+                &[p.clone(), q.clone(), other]
+            )
+            .is_err()
+        );
+        assert!(
+            validate_root_coverage(&[p.clone(), q.clone()], &[q, p]).is_ok()
+        );
+    }
+}
+
+#[cfg(test)]
+mod state_tests {
+    use super::*;
+
+    #[test]
+    fn state_mirrors_reject_duplicates() {
+        let p = ProjectRootId::new(WorkspacePath::parse("p").unwrap());
+        let q = ProjectRootId::new(WorkspacePath::parse("q").unwrap());
+        let envelope = Envelope {
+            protocol: Version::new(0, 1, 0),
+            capability: CapabilityId {
+                name: "project_discovery".into(),
+                api: Version::new(0, 1, 0),
+            },
+            hook: PluginHook::InferRoots,
+            invocation_id: "i".into(),
+            options: BTreeMap::new(),
+            negotiated_features: vec![],
+            limits: Limits::new(),
+            workspace_state: None,
+        };
+        let snapshot = StateSnapshot::default();
+        let roots = vec![
+            crate::services::RootStateMirror {
+                root: p.clone(),
+                state: None,
+            },
+            crate::services::RootStateMirror {
+                root: p.clone(),
+                state: None,
+            },
+        ];
+        assert!(matches!(
+            validate_envelope_state(
+                &envelope,
+                &[p, q],
+                &roots,
+                &snapshot,
+                &Limits::new()
+            ),
+            Err(HookError::StateMismatch)
+        ));
+    }
+}

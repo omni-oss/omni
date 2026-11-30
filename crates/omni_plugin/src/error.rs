@@ -1,0 +1,308 @@
+//! Typed discovery errors and transport-overflow classification.
+
+use serde::{Deserialize, Serialize};
+
+use crate::limits::{
+    LimitExceededDetail, LimitId, LimitScope, LimitUnit, Limits, MissingLimit,
+};
+use crate::path::{ProjectRootId, WorkspacePath};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorKind {
+    MalformedInput,
+    UnsupportedInput,
+    ContradictoryEvidence,
+    AmbiguousEvidence,
+    Internal,
+    ClaimAccessDenied,
+    ReadDenied,
+    InvalidCursor,
+    InputUnavailable,
+    InvalidQuery,
+    LimitExceeded,
+    InvalidOutput,
+    Timeout,
+    Cancelled,
+}
+
+impl ErrorKind {
+    pub fn is_plugin_origin(self) -> bool {
+        matches!(
+            self,
+            Self::MalformedInput
+                | Self::UnsupportedInput
+                | Self::ContradictoryEvidence
+                | Self::AmbiguousEvidence
+                | Self::Internal
+        )
+    }
+
+    pub fn is_host_origin(self) -> bool {
+        !self.is_plugin_origin()
+    }
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error,
+)]
+#[error("{message}")]
+#[serde(deny_unknown_fields)]
+pub struct ProjectDiscoveryCapabilityError {
+    pub kind: ErrorKind,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<ProjectRootId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<WorkspacePath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<ErrorDetail>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
+pub type ProjectDiscoveryError = ProjectDiscoveryCapabilityError;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ErrorDetail {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<LimitId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<LimitScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<LimitUnit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configured: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_index: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub io_class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline: Option<String>,
+}
+
+impl ErrorDetail {
+    pub fn limit_exceeded(detail: &LimitExceededDetail) -> Self {
+        Self {
+            limit: Some(detail.limit),
+            scope: Some(detail.scope),
+            unit: Some(detail.unit),
+            configured: Some(detail.configured),
+            observed: Some(detail.observed),
+            attempt: detail.attempt,
+            ..Self::default()
+        }
+    }
+
+    pub fn invalid_query(query_index: Option<u32>) -> Self {
+        Self {
+            query_index,
+            ..Self::default()
+        }
+    }
+
+    pub fn invalid_cursor(position: Option<u64>) -> Self {
+        Self {
+            position,
+            ..Self::default()
+        }
+    }
+
+    pub fn claim_access_denied(subject: Option<String>) -> Self {
+        Self {
+            subject,
+            ..Self::default()
+        }
+    }
+
+    pub fn read_denied(subject: Option<String>) -> Self {
+        Self {
+            subject,
+            ..Self::default()
+        }
+    }
+
+    pub fn input_unavailable(io_class: Option<String>) -> Self {
+        Self {
+            io_class,
+            ..Self::default()
+        }
+    }
+
+    pub fn timeout(deadline: Option<String>) -> Self {
+        Self {
+            deadline,
+            ..Self::default()
+        }
+    }
+
+    pub fn cancelled(deadline: Option<String>) -> Self {
+        Self {
+            deadline,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ErrorValidation {
+    #[error("guest-kind-is-host-origin")]
+    GuestKindIsHostOrigin(ErrorKind),
+    #[error("host-kind-is-plugin-origin")]
+    HostKindIsPluginOrigin(ErrorKind),
+    #[error("guest-detail-forbidden")]
+    GuestDetailForbidden,
+    #[error("guest-format-not-allowed")]
+    GuestFormatNotAllowed(ErrorKind),
+    #[error("root-not-assigned")]
+    RootNotAssigned(ProjectRootId),
+    #[error("limit-exceeded-detail-required")]
+    LimitExceededDetailRequired,
+    #[error("detail-mismatch")]
+    DetailMismatch(ErrorKind),
+    #[error("empty-message")]
+    EmptyMessage,
+    #[error("message-too-long")]
+    MessageTooLong { len: usize, max: usize },
+}
+
+impl ProjectDiscoveryCapabilityError {
+    pub fn validate_guest(
+        &self,
+        assigned_roots: &[ProjectRootId],
+        limits: &Limits,
+    ) -> Result<(), ErrorValidation> {
+        if self.kind.is_host_origin() {
+            return Err(ErrorValidation::GuestKindIsHostOrigin(self.kind));
+        }
+        if self.detail.is_some() {
+            return Err(ErrorValidation::GuestDetailForbidden);
+        }
+        if self
+            .root
+            .as_ref()
+            .is_some_and(|root| !assigned_roots.contains(root))
+        {
+            return Err(ErrorValidation::RootNotAssigned(
+                self.root.clone().expect("checked"),
+            ));
+        }
+        if (self.format.is_some() || self.version.is_some())
+            && !matches!(
+                self.kind,
+                ErrorKind::MalformedInput | ErrorKind::UnsupportedInput
+            )
+        {
+            return Err(ErrorValidation::GuestFormatNotAllowed(self.kind));
+        }
+        if self.message.is_empty() {
+            return Err(ErrorValidation::EmptyMessage);
+        }
+        if let Ok(max) = limits.require(LimitId::MaxNoticeBytes)
+            && self.message.len() as u64 > max
+        {
+            return Err(ErrorValidation::MessageTooLong {
+                len: self.message.len(),
+                max: max as usize,
+            });
+        }
+        Ok(())
+    }
+
+    pub fn validate_host(
+        &self,
+        _limits: &Limits,
+    ) -> Result<(), ErrorValidation> {
+        if self.kind.is_plugin_origin() {
+            return Err(ErrorValidation::HostKindIsPluginOrigin(self.kind));
+        }
+        if self.kind == ErrorKind::LimitExceeded {
+            let detail = self
+                .detail
+                .as_ref()
+                .ok_or(ErrorValidation::LimitExceededDetailRequired)?;
+            if detail.limit.is_none()
+                || detail.scope.is_none()
+                || detail.unit.is_none()
+                || detail.configured.is_none()
+                || detail.observed.is_none()
+            {
+                return Err(ErrorValidation::LimitExceededDetailRequired);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransportFailure {
+    HostAggregateOverflow { detail: LimitExceededDetail },
+    HostLimitExceeded(LimitExceededDetail),
+    GuestReported { kind: ErrorKind, message: String },
+}
+
+impl TransportFailure {
+    pub fn permits_split(&self) -> bool {
+        matches!(
+            self,
+            Self::HostAggregateOverflow { detail } if detail.scope == LimitScope::Transport
+        )
+    }
+
+    pub fn publishes_partial(&self) -> bool {
+        false
+    }
+}
+
+impl From<MissingLimit> for ProjectDiscoveryCapabilityError {
+    fn from(value: MissingLimit) -> Self {
+        Self {
+            kind: ErrorKind::InvalidOutput,
+            message: format!("missing limit `{}`", value.limit.as_str()),
+            root: None,
+            path: None,
+            detail: None,
+            format: None,
+            version: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_only_for_host_aggregate_transport() {
+        let detail = LimitExceededDetail {
+            limit: LimitId::MaxOutputBytes,
+            scope: LimitScope::Transport,
+            unit: LimitUnit::Bytes,
+            configured: 10,
+            observed: 11,
+            attempt: None,
+        };
+        assert!(
+            TransportFailure::HostAggregateOverflow { detail }.permits_split()
+        );
+        assert!(!TransportFailure::HostLimitExceeded(detail).permits_split());
+        assert!(
+            !TransportFailure::GuestReported {
+                kind: ErrorKind::LimitExceeded,
+                message: "too big".into()
+            }
+            .permits_split()
+        );
+    }
+}

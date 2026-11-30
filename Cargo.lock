@@ -7930,6 +7930,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "omni_plugin"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "globset",
+ "omni_configurations",
+ "omni_path_utils",
+ "omni_plugin_configurations",
+ "omni_task_output_logs",
+ "semver 1.0.28",
+ "serde",
+ "serde_json",
+ "strum 0.28.0",
+ "thiserror 2.0.21",
+ "toml",
+]
+
+[[package]]
 name = "omni_plugin_builtins"
 version = "0.1.0"
 dependencies = [
@@ -10560,6 +10579,10 @@ name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
+dependencies = [
+ "serde",
+ "serde_core",
+]
 
 [[package]]
 name = "semver-parser"
