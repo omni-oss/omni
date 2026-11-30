@@ -545,6 +545,7 @@ impl<TSys: ContextSys> Context<TSys> {
     }
 
     /// The one discovery path shared by every `Context` entry point.
+    #[allow(clippy::result_large_err)]
     async fn discover_project_paths_with<TDirWalker: DirWalker>(
         &self,
         walker: &TDirWalker,
@@ -610,23 +611,22 @@ impl<TSys: ContextSys> Context<TSys> {
 
         let enabled_activations =
             enabled_activation_ids(&self.workspace.plugins);
-        let root_index = if marker_hits.is_empty()
-            && enabled_activations.is_empty()
-        {
-            // Zero-plugin fast path: no marker candidates and no activation
-            // can use a classified root, so do no index work at all.
-            RootIndex::default()
-        } else {
-            let raw = build_root_index(
-                DiscoveredProjectPaths {
-                    explicit_files: discovered_paths.clone(),
-                    marker_hits,
-                },
-                self.root_dir(),
-                &self.sys,
-            )?;
-            classify_roots(raw, &projects, &enabled_activations, &self.sys)?
-        };
+        let root_index =
+            if marker_hits.is_empty() && enabled_activations.is_empty() {
+                // Zero-plugin fast path: no marker candidates and no activation
+                // can use a classified root, so do no index work at all.
+                RootIndex::default()
+            } else {
+                let raw = build_root_index(
+                    DiscoveredProjectPaths {
+                        explicit_files: discovered_paths.clone(),
+                        marker_hits,
+                    },
+                    self.root_dir(),
+                    &self.sys,
+                )?;
+                classify_roots(raw, &projects, &enabled_activations, &self.sys)?
+            };
 
         Ok(LoadedProjectConfigs {
             configs: projects,
@@ -2312,11 +2312,7 @@ mod marker_tests {
     async fn base_template_at_a_marker_root_is_not_runnable() {
         let dir = tmp();
         let root = dir.path();
-        write(
-            root,
-            "app/project.omni.yaml",
-            "name: app\nbase: true\n",
-        );
+        write(root, "app/project.omni.yaml", "name: app\nbase: true\n");
         write(root, "app/package.json", "{}");
         let loaded = context(root, r#"["**"]"#, js())
             .into_loaded()
@@ -2381,7 +2377,9 @@ mod marker_tests {
             .map(|root| (root.root.to_string(), root.kind))
             .collect::<Vec<_>>();
         assert!(kinds.contains(&(".".to_string(), RootKind::EvidenceOnly)));
-        assert!(kinds.contains(&("packages/a".to_string(), RootKind::InferredOnly)));
+        assert!(
+            kinds.contains(&("packages/a".to_string(), RootKind::InferredOnly))
+        );
     }
 
     #[tokio::test]
@@ -2549,10 +2547,7 @@ mod marker_tests {
         std::fs::write(bad.join("package.json"), "{}").unwrap();
         workspace(root, r#"["**"]"#, js());
         let error = context_at(root).into_loaded().await.unwrap_err();
-        assert_eq!(
-            error.code(),
-            "workspace.project_root_not_representable"
-        );
+        assert_eq!(error.code(), "workspace.project_root_not_representable");
     }
 
     #[cfg(unix)]
@@ -2594,7 +2589,8 @@ mod marker_tests {
         let root = dir.path();
         let bad = bad_dir(root, b"bad\xff");
         std::fs::write(bad.join("project.omni.yaml"), "name: a\n").unwrap();
-        std::fs::write(bad.join("project.omni.json"), r#"{"name":"b"}"#).unwrap();
+        std::fs::write(bad.join("project.omni.json"), r#"{"name":"b"}"#)
+            .unwrap();
         workspace(root, r#"["**"]"#, "[]");
         let error = context_at(root).into_loaded().await.unwrap_err();
         assert_eq!(error.code(), "workspace.duplicate_project_files");
@@ -2614,9 +2610,6 @@ mod marker_tests {
             .into_loaded()
             .await
             .unwrap_err();
-        assert_eq!(
-            error.code(),
-            "workspace.inference_plugin_not_enabled"
-        );
+        assert_eq!(error.code(), "workspace.inference_plugin_not_enabled");
     }
 }

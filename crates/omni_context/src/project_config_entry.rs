@@ -17,6 +17,7 @@ pub(crate) struct DiscoveredLocations {
 }
 
 impl DiscoveredLocations {
+    #[allow(dead_code)]
     pub fn from_files(files: Vec<PathBuf>) -> Self {
         Self {
             files: files.into_iter().collect(),
@@ -24,6 +25,7 @@ impl DiscoveredLocations {
         }
     }
 
+    #[allow(dead_code)]
     pub fn new(files: Vec<PathBuf>, virtual_roots: Vec<PathBuf>) -> Self {
         Self {
             files: files.into_iter().collect(),
@@ -72,13 +74,11 @@ impl ProjectConfigEntry {
         workspace_root: &Path,
     ) -> Option<Self> {
         let location = match &project.file {
-            Some(file) => {
-                ConfigLocation::File(file.path().ok()?.to_path_buf())
-            }
+            Some(file) => ConfigLocation::File(file.path().ok()?.to_path_buf()),
             None => {
                 let root = project.dir.path().ok()?;
-                let path = WorkspacePath::from_os_path(workspace_root, root)
-                    .ok()?;
+                let path =
+                    WorkspacePath::from_os_path(workspace_root, root).ok()?;
                 ConfigLocation::Virtual(LogicalProjectKey::new(
                     ProjectRootId::new(path),
                 ))
@@ -191,9 +191,12 @@ mod tests {
         .finalize_composed()
         .unwrap();
 
-        let e =
-            ProjectConfigEntry::from_finalized(finalized, true, Path::new("/w"))
-                .unwrap();
+        let e = ProjectConfigEntry::from_finalized(
+            finalized,
+            true,
+            Path::new("/w"),
+        )
+        .unwrap();
 
         assert_eq!(e.file_path(), Some(Path::new("/w/a/project.omni.yaml")));
         assert_eq!(e.root_dir.path().unwrap(), Path::new("/w/a"));
@@ -230,16 +233,14 @@ mod tests {
         let file_backed = LoadedLayer::from_file(
             PathBuf::from("/w/a/project.omni.yaml").into(),
             PathBuf::from("/w/a").into(),
-            serde_json::from_value(serde_json::json!({ "name": "a" }))
-                .unwrap(),
+            serde_json::from_value(serde_json::json!({ "name": "a" })).unwrap(),
         )
         .finalize_composed()
         .unwrap();
         let virtual_project = LoadedLayer::fileless(
             omni_configurations::LayerId::new("test"),
             PathBuf::from("/w/b").into(),
-            serde_json::from_value(serde_json::json!({ "name": "b" }))
-                .unwrap(),
+            serde_json::from_value(serde_json::json!({ "name": "b" })).unwrap(),
         )
         .finalize_composed()
         .unwrap();
@@ -250,10 +251,12 @@ mod tests {
 
         assert!(locations.contains(&file_backed));
         assert!(locations.contains(&virtual_project));
-        assert!(!DiscoveredLocations::from_files(vec![
-            PathBuf::from("/w/a/project.omni.yaml")
-        ])
-        .contains(&virtual_project));
+        assert!(
+            !DiscoveredLocations::from_files(vec![PathBuf::from(
+                "/w/a/project.omni.yaml"
+            )])
+            .contains(&virtual_project)
+        );
     }
 
     #[test]
@@ -261,14 +264,17 @@ mod tests {
         let finalized = LoadedLayer::fileless(
             omni_configurations::LayerId::new("test"),
             PathBuf::from("/elsewhere/b").into(),
-            serde_json::from_value(serde_json::json!({ "name": "b" }))
-                .unwrap(),
+            serde_json::from_value(serde_json::json!({ "name": "b" })).unwrap(),
         )
         .finalize_composed()
         .unwrap();
         assert!(
-            ProjectConfigEntry::from_finalized(finalized, true, Path::new("/w"))
-                .is_none()
+            ProjectConfigEntry::from_finalized(
+                finalized,
+                true,
+                Path::new("/w")
+            )
+            .is_none()
         );
     }
 

@@ -9,7 +9,15 @@ use serde::{Deserialize, Serialize};
 
 /// How an explicit project file participates in inference.
 #[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema,
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum InferenceMode {
@@ -21,7 +29,9 @@ pub enum InferenceMode {
 }
 
 /// The effective inference controls of a concrete project file.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectInferenceConfiguration {
     #[serde(default)]
@@ -106,9 +116,10 @@ mod tests {
 
     #[test]
     fn modes_parse_and_default_to_extend() {
-        let layer: ProjectLayer =
-            serde_json::from_str(r#"{"name":"p","inference":{"mode":"replace"}}"#)
-                .unwrap();
+        let layer: ProjectLayer = serde_json::from_str(
+            r#"{"name":"p","inference":{"mode":"replace"}}"#,
+        )
+        .unwrap();
         assert_eq!(
             layer.inference.into_value().unwrap().finalize().mode,
             InferenceMode::Replace
@@ -154,8 +165,9 @@ mod tests {
 
     #[test]
     fn schema_contains_inference_controls() {
-        let schema = serde_json::to_string(&schemars::schema_for!(ProjectLayer))
-            .unwrap();
+        let schema =
+            serde_json::to_string(&schemars::schema_for!(ProjectLayer))
+                .unwrap();
         assert!(schema.contains("inference"));
         assert!(schema.contains("replace"));
     }

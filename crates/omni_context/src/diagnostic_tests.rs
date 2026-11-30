@@ -191,6 +191,7 @@ mod end_to_end {
 
     use omni_diagnostic::{Audience, find};
 
+    #[allow(clippy::result_large_err)]
     fn context(
         root: &std::path::Path,
     ) -> Result<Context<system_traits::impls::RealSys>, crate::ContextError>
@@ -260,9 +261,8 @@ mod end_to_end {
         )
         .unwrap();
 
-        let err = context(root)
-            .err()
-            .expect("an out-of-bounds limit must not load");
+        let err =
+            context(root).expect_err("an out-of-bounds limit must not load");
         let r = eyre::Report::new(err);
         let d = find(&r).expect("diagnostic");
         assert_eq!(d.code(), "workspace.invalid_containment");
@@ -288,8 +288,7 @@ mod end_to_end {
             .unwrap();
 
         let err = context(root)
-            .err()
-            .expect("a malformed workspace config must not load");
+            .expect_err("a malformed workspace config must not load");
         let r = eyre::Report::new(err);
         let d = find(&r).expect("diagnostic");
         assert_eq!(d.code(), "workspace.config_load_failed");

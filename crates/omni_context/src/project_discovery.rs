@@ -129,7 +129,10 @@ impl<'a> ProjectDiscovery<'a> {
         let mut by_name: BTreeMap<&str, Vec<&MarkerDeclaration>> =
             BTreeMap::new();
         for marker in &self.markers {
-            by_name.entry(marker.marker.as_str()).or_default().push(marker);
+            by_name
+                .entry(marker.marker.as_str())
+                .or_default()
+                .push(marker);
         }
 
         let mut marker_hits = Vec::new();
@@ -254,10 +257,7 @@ struct RawRootGroup {
 /// The conversion deliberately strips the canonical workspace root first:
 /// `WorkspacePath::from_os_path` refuses a non-UTF-8 root string, but a
 /// non-UTF-8 workspace root can still contain UTF-8 project directories.
-fn workspace_path_for(
-    root: &Path,
-    dir: &Path,
-) -> Result<WorkspacePath, ()> {
+fn workspace_path_for(root: &Path, dir: &Path) -> Result<WorkspacePath, ()> {
     let relative = dir.strip_prefix(root).map_err(|_| ())?;
     if relative.as_os_str().is_empty() {
         return Ok(WorkspacePath::root());
@@ -302,11 +302,9 @@ pub(crate) fn build_root_index<TSys: ContextSys>(
     }
 
     for hit in discovered.marker_hits {
-        let file = if hit
-            .file
-            .parent()
-            .is_some_and(|parent| parent.strip_prefix(canonical_root_dir).is_ok())
-        {
+        let file = if hit.file.parent().is_some_and(|parent| {
+            parent.strip_prefix(canonical_root_dir).is_ok()
+        }) {
             hit.file
         } else {
             sys.fs_canonicalize(&hit.file)
@@ -322,10 +320,11 @@ pub(crate) fn build_root_index<TSys: ContextSys>(
         } else {
             sys.fs_canonicalize(parent)?
         };
-        groups.entry(dir).or_default().1.push(MarkerHit {
-            file,
-            ..hit
-        });
+        groups
+            .entry(dir)
+            .or_default()
+            .1
+            .push(MarkerHit { file, ..hit });
     }
 
     let mut raw = RawRootIndex::default();
@@ -347,7 +346,9 @@ pub(crate) fn build_root_index<TSys: ContextSys>(
                     let path = explicit_files
                         .first()
                         .cloned()
-                        .or_else(|| marker_hits.first().map(|hit| hit.file.clone()))
+                        .or_else(|| {
+                            marker_hits.first().map(|hit| hit.file.clone())
+                        })
                         .unwrap_or(canonical_dir);
                     return Err(
                         ContextErrorInner::ProjectRootNotRepresentable { path }
@@ -404,8 +405,9 @@ pub(crate) fn classify_roots<TSys: ContextSys>(
         let project = match &explicit_file {
             Some(file) => {
                 let project = by_file.get(file).copied().or_else(|| {
-                    let canonical =
-                        sys.fs_canonicalize(file).unwrap_or_else(|_| file.clone());
+                    let canonical = sys
+                        .fs_canonicalize(file)
+                        .unwrap_or_else(|_| file.clone());
                     by_file.get(&canonical).copied()
                 });
                 Some(project.ok_or_else(|| {
@@ -448,7 +450,8 @@ pub(crate) fn classify_roots<TSys: ContextSys>(
 
         let mut eligible_activations = BTreeSet::new();
         if matches!(kind, RootKind::InferredOnly | RootKind::Extend) {
-            let allowlist = project.map(|project| &project.config.inference.plugins);
+            let allowlist =
+                project.map(|project| &project.config.inference.plugins);
             for hit in &group.marker_hits {
                 if hit.kind != MarkerKind::Project {
                     continue;
@@ -754,5 +757,4 @@ mod tests {
         );
         assert_eq!(index.roots[0].kind, RootKind::InferredOnly);
     }
-
 }

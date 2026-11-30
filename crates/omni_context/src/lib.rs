@@ -12,6 +12,8 @@ mod extracted_data_validator;
 mod loaded_context;
 mod logical_project;
 mod maybe_loaded;
+#[cfg(test)]
+mod parity_tests;
 mod project_config_entry;
 mod project_config_loader;
 mod project_data_extractor;
@@ -20,8 +22,6 @@ mod project_hasher;
 mod project_query;
 mod sources_resolution;
 mod sys;
-#[cfg(test)]
-mod parity_tests;
 #[cfg(test)]
 mod test_fixture;
 mod utils;
@@ -36,9 +36,7 @@ pub use logical_project::{ConfigLocation, LogicalProjectKey};
 pub use maybe_loaded::*;
 pub use project_config_entry::ProjectConfigEntry;
 pub use project_data_extractor::CacheEnabledFacts;
-pub use project_discovery::{
-    MarkerHit, RootCandidate, RootIndex, RootKind,
-};
+pub use project_discovery::{MarkerHit, RootCandidate, RootIndex, RootKind};
 pub use sources_resolution::SourcesDirectorySource;
 pub use sys::*;
 pub use utils::{EnvVarsMap, EnvVarsOsMap};

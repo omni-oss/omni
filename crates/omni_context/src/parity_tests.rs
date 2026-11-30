@@ -26,27 +26,15 @@ fn relative(root: &Path, path: &Path) -> String {
 }
 
 fn fixture(root: &Path) {
-    write(
-        root,
-        "workspace.omni.yaml",
-        "projects: [\"**\"]\n",
-    );
+    write(root, "workspace.omni.yaml", "projects: [\"**\"]\n");
     write(
         root,
         "nested/project-1/project.omni.yaml",
         "name: p1\ntasks:\n  build:\n    exec: echo p1\n",
     );
-    write(
-        root,
-        "nested/project-2/project.omni.yaml",
-        "name: p2\n",
-    );
+    write(root, "nested/project-2/project.omni.yaml", "name: p2\n");
     // A base reached only through `extends`: not a discovered concrete file.
-    write(
-        root,
-        "base/base.omni.yaml",
-        "name: base\nbase: true\n",
-    );
+    write(root, "base/base.omni.yaml", "name: base\nbase: true\n");
     write(
         root,
         "extend/project.omni.yaml",
@@ -121,10 +109,8 @@ async fn zero_plugin_selection_matches_the_groundwork_baseline() {
         "the base is loaded through extends but is not a selected project"
     );
     assert!(
-        entries
-            .iter()
-            .all(|entry| entry.config.name != "ignored"
-                && entry.config.name != "cached")
+        entries.iter().all(|entry| entry.config.name != "ignored"
+            && entry.config.name != "cached")
     );
 
     // The zero-marker wrapper still returns exactly the explicit files.
@@ -135,12 +121,11 @@ async fn zero_plugin_selection_matches_the_groundwork_baseline() {
             .build(),
     );
     let include = ["**".to_string()];
-    let paths = crate::project_discovery::ProjectDiscovery::new(
-        root, &include, &[],
-    )
-    .discover_project_files_with_walker(&walker)
-    .await
-    .unwrap();
+    let paths =
+        crate::project_discovery::ProjectDiscovery::new(root, &include, &[])
+            .discover_project_files_with_walker(&walker)
+            .await
+            .unwrap();
     assert_eq!(paths.len(), 3);
 
     let loaded = context.into_loaded().await.unwrap();
@@ -150,11 +135,7 @@ async fn zero_plugin_selection_matches_the_groundwork_baseline() {
         .map(|project| {
             (
                 project.name.clone(),
-                project
-                    .tasks
-                    .keys()
-                    .cloned()
-                    .collect::<Vec<_>>(),
+                project.tasks.keys().cloned().collect::<Vec<_>>(),
             )
         })
         .collect::<Vec<_>>();

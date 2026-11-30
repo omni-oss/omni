@@ -461,10 +461,7 @@ mod tests {
         let error = ProjectConfigLoader::new(&RealSys, dir.path())
             .load_virtual_project(&root, ProjectLayer::default())
             .unwrap_err();
-        assert_eq!(
-            error.code(),
-            "workspace.inferred_project_name_missing"
-        );
+        assert_eq!(error.code(), "workspace.inferred_project_name_missing");
     }
 
     #[test]

@@ -293,12 +293,16 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         for dir in ["keep", "gen", "ignored", "!lit"] {
             std::fs::create_dir_all(root.path().join(dir)).unwrap();
-            std::fs::write(root.path().join(dir).join("project.omni.yaml"), b"name: p\n")
-                .unwrap();
+            std::fs::write(
+                root.path().join(dir).join("project.omni.yaml"),
+                b"name: p\n",
+            )
+            .unwrap();
             std::fs::write(root.path().join(dir).join("package.json"), b"{}")
                 .unwrap();
         }
-        std::fs::write(root.path().join(".omniignore"), b"/ignored/**\n").unwrap();
+        std::fs::write(root.path().join(".omniignore"), b"/ignored/**\n")
+            .unwrap();
 
         let config_files = ["project.omni.yaml".to_string()];
         let markers = ["package.json".to_string()];

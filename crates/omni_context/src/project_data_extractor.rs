@@ -1,7 +1,4 @@
-use std::{
-    path::Path,
-    sync::Arc,
-};
+use std::{path::Path, sync::Arc};
 
 use config_utils::ListConfig;
 use derive_new::new;
@@ -197,7 +194,7 @@ impl<'a, TSys: EnvCacheSys> ProjectDataExtractor<'a, TSys> {
 
         let filtered = project_configs
             .iter()
-            .filter(|p| is_runnable_project(p, &project_paths));
+            .filter(|p| is_runnable_project(p, project_paths));
         // Lower every task before any environment is loaded, so an invalid
         // reference fails without running command substitutions.
         let project_roots =
@@ -789,7 +786,11 @@ mod tests {
             false,
             &workspace,
         )
-        .extract_all(&finalized, &DiscoveredLocations::from_files(discovered), &graph)
+        .extract_all(
+            &finalized,
+            &DiscoveredLocations::from_files(discovered),
+            &graph,
+        )
     }
 
     #[test]
@@ -963,8 +964,7 @@ mod tests {
         assert_eq!(acyclic.count(), 3);
 
         let cyclic = graph(r#","dependencies":["app#run"]"#)
-            .err()
-            .expect("a cycle closed through a root reference");
+            .expect_err("a cycle closed through a root reference");
         assert_eq!(
             cyclic.kind(),
             omni_core::TaskExecutionGraphErrorKind::CycleDetected
@@ -991,7 +991,8 @@ mod tests {
         let graph = ExtensionGraph::new();
         let workspace: WorkspaceConfiguration =
             serde_json::from_str(r#"{"projects":["**"]}"#).unwrap();
-        let mut env_loader = EnvLoader::new(RealSys, root.to_path_buf(), vec![]);
+        let mut env_loader =
+            EnvLoader::new(RealSys, root.to_path_buf(), vec![]);
         let extracted = ProjectDataExtractor::new(
             &RealSys,
             root,
@@ -1001,10 +1002,7 @@ mod tests {
         )
         .extract_all(
             &[finalized],
-            &DiscoveredLocations::new(
-                Vec::new(),
-                vec![root.to_path_buf()],
-            ),
+            &DiscoveredLocations::new(Vec::new(), vec![root.to_path_buf()]),
             &graph,
         )
         .unwrap();
@@ -1056,7 +1054,11 @@ mod tests {
             false,
             &workspace,
         )
-        .extract_all(&[finalized], &DiscoveredLocations::from_files(vec![PathBuf::from(file)]), &graph)
+        .extract_all(
+            &[finalized],
+            &DiscoveredLocations::from_files(vec![PathBuf::from(file)]),
+            &graph,
+        )
         .unwrap();
         let infos = &extracted.cache_infos;
 
@@ -1137,7 +1139,11 @@ mod tests {
             false,
             &workspace,
         )
-        .extract_all(&[finalized], &DiscoveredLocations::from_files(vec![PathBuf::from(file)]), &graph)
+        .extract_all(
+            &[finalized],
+            &DiscoveredLocations::from_files(vec![PathBuf::from(file)]),
+            &graph,
+        )
         .unwrap();
 
         let tags = |task: &str| {
@@ -1233,7 +1239,11 @@ mod tests {
             extractor
         };
         extractor
-            .extract_all(&[finalized], &DiscoveredLocations::from_files(vec![file]), &graph)
+            .extract_all(
+                &[finalized],
+                &DiscoveredLocations::from_files(vec![file]),
+                &graph,
+            )
             .unwrap();
         env_loader.get_cached(&project_dir)
     }
@@ -1361,7 +1371,11 @@ mod tests {
             false,
             &workspace,
         )
-        .extract_all(&finalized, &DiscoveredLocations::from_files(files), &graph)
+        .extract_all(
+            &finalized,
+            &DiscoveredLocations::from_files(files),
+            &graph,
+        )
         .unwrap();
 
         let env = |p: &str, t: &str| {
@@ -1417,7 +1431,11 @@ mod tests {
             false,
             &workspace,
         )
-        .extract_all(&[finalized], &DiscoveredLocations::from_files(vec![file]), &graph)
+        .extract_all(
+            &[finalized],
+            &DiscoveredLocations::from_files(vec![file]),
+            &graph,
+        )
         .unwrap();
         let project = &data.projects[0];
         assert_eq!(project.aliases.resolve("compile"), Some("build-native"));
@@ -1472,7 +1490,11 @@ mod tests {
             false,
             &workspace,
         )
-        .extract_all(&[finalized], &DiscoveredLocations::from_files(vec![root.join(app)]), &graph)
+        .extract_all(
+            &[finalized],
+            &DiscoveredLocations::from_files(vec![root.join(app)]),
+            &graph,
+        )
         .unwrap();
         let rel = |p: &OmniPath| {
             p.path()
@@ -1492,7 +1514,7 @@ mod tests {
                     .key_input_files
                     .include
                     .iter()
-                    .map(|g| rel(g))
+                    .map(rel)
                     .collect::<Vec<_>>();
                 // The project's own file is pushed last, after the closure
                 // (whose order is hash-random), so its position is stable
@@ -1509,7 +1531,7 @@ mod tests {
                     .key_input_files
                     .exclude
                     .iter()
-                    .map(|g| rel(g))
+                    .map(rel)
                     .collect::<Vec<_>>();
                 exclude.sort();
                 (task.to_string(), include, exclude, info.key_defaults)
@@ -1661,7 +1683,11 @@ mod tests {
             false,
             &workspace,
         )
-        .extract_all(&[finalized], &DiscoveredLocations::from_files(vec![root.join(app)]), &graph)
+        .extract_all(
+            &[finalized],
+            &DiscoveredLocations::from_files(vec![root.join(app)]),
+            &graph,
+        )
         .unwrap();
         let project = data.projects.iter().find(|p| p.name == "app").unwrap();
         let no_env = Map::default();
@@ -1761,9 +1787,11 @@ mod tests {
     }
 
     fn keep(_: &mut Vec<OmniPath>) {}
+    #[allow(clippy::ptr_arg)]
     fn reverse(v: &mut Vec<OmniPath>) {
         v.reverse();
     }
+    #[allow(clippy::ptr_arg)]
     fn rotate(v: &mut Vec<OmniPath>) {
         if !v.is_empty() {
             v.rotate_left(1);

@@ -45,7 +45,8 @@ mod tests {
 
     #[test]
     fn marker_declarations_are_stable_data() {
-        let declaration = MarkerDeclaration::new("js", "package.json", MarkerKind::Project);
+        let declaration =
+            MarkerDeclaration::new("js", "package.json", MarkerKind::Project);
         assert_eq!(declaration.activation, "js");
         assert_eq!(declaration.marker, "package.json");
         assert_eq!(declaration.kind, MarkerKind::Project);
