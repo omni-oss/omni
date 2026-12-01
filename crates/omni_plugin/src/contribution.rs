@@ -118,7 +118,6 @@ pub struct TaskContribution {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(
-        alias = "if",
         with = "crate::json::strict_value_opt",
         skip_serializing_if = "Option::is_none"
     )]
@@ -227,7 +226,7 @@ mod tests {
     #[test]
     fn task_alias_duplicate_and_unknown() {
         let ok: Result<TaskContribution, _> =
-            serde_json::from_str(r#"{"base":true,"if":false}"#);
+            serde_json::from_str(r#"{"base":true,"enabled":false}"#);
         assert!(ok.is_ok());
         let dup: Result<TaskContribution, _> =
             serde_json::from_str(r#"{"enabled":false,"if":false}"#);
@@ -238,6 +237,9 @@ mod tests {
         let command_alias: Result<TaskContribution, _> =
             serde_json::from_str(r#"{"command":["pnpm"]}"#);
         assert!(command_alias.is_err());
+        let condition_alias: Result<TaskContribution, _> =
+            serde_json::from_str(r#"{"if":false}"#);
+        assert!(condition_alias.is_err());
     }
 
     #[test]

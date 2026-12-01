@@ -43,9 +43,9 @@ Restated from [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-quer
 - Fixed-schema records reject unknown fields. Typed dictionaries (`options`, `meta`,
   argument maps, task names) accept their declared key/value domain, not arbitrary
   record fields.
-- All decoded maps reject duplicate keys. Record field aliases such as task
-  `if`/`enabled` or `command`/`exec` name one field: supplying both is a
-  duplicate-field error, not two operations.
+- All decoded maps reject duplicate keys. Plugin contributions use the canonical
+  field names `exec` and `enabled`; user-config aliases (`command`, `if`) are not
+  part of the plugin wire and are rejected as unknown fields.
 - Every value obeys its bounds at the boundary, before expansion into host
   structures. `StateValue.bytes` is opaque and is never inspected as host records.
 - A response is `{ok: <result>}` or `{error: ProjectDiscoveryCapabilityError}`. Any
@@ -318,13 +318,13 @@ project/task settings and the origin-aware enablement tiers resolve.
 | Field           | Type                                  | Required | Notes                                                       |
 | --------------- | ------------------------------------- | -------- | ----------------------------------------------------------- |
 | `base`          | bool                                  | no       | Declaration-local task template, not project base            |
-| `exec`          | `Command`                             | no       | Alias `command` refers to this field                         |
+| `exec`          | `Command`                             | no       | Canonical command field; no plugin alias                     |
 | `retry_exec`    | `Command`                             | no       | —                                                            |
 | `args`          | map                                   | no       | Typed dictionary; values are JSON, never executed here        |
 | `dependencies`  | `{append: [TaskRef]}`                 | no       | —                                                            |
 | `with`          | `{append: [TaskRef]}`                 | no       | —                                                            |
 | `description`   | string                                | no       | —                                                            |
-| `enabled`       | bool \| expression                    | no       | Ordinary `if` alias; evaluated only for selected execution    |
+| `enabled`       | bool \| expression                    | no       | Evaluated only for selected execution                         |
 | `interactive`   | bool                                  | no       | —                                                            |
 | `persistent`    | bool                                  | no       | —                                                            |
 | `extends`       | `[LocalTaskName]`                     | no       | Same activation, post-composition resolution                  |
@@ -335,7 +335,7 @@ project/task settings and the origin-aware enablement tiers resolve.
 | `max_retries`   | u8                                    | no       | —                                                              |
 | `retry_interval`| duration string                       | no       | —                                                              |
 
-`enabled`/`if` is distinct from `cache.enabled` and never runs during discovery.
+`enabled` is distinct from `cache.enabled` and never runs during discovery.
 `base`/`extends` keep the ordinary declaration-local template and same-activation
 inheritance rules; templates get neither executable nodes nor automatic aliases.
 Task `redact`, aliases, host/security fields and task `cache.remote` remain excluded.
