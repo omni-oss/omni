@@ -102,7 +102,6 @@ pub struct CachePlaceholder {
 pub struct TaskContribution {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base: Option<bool>,
-    #[serde(alias = "command")]
     pub exec: Option<Command>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_exec: Option<Command>,
@@ -236,6 +235,9 @@ mod tests {
         let unknown: Result<TaskContribution, _> =
             serde_json::from_str(r#"{"redact":{}}"#);
         assert!(unknown.is_err());
+        let command_alias: Result<TaskContribution, _> =
+            serde_json::from_str(r#"{"command":["pnpm"]}"#);
+        assert!(command_alias.is_err());
     }
 
     #[test]
