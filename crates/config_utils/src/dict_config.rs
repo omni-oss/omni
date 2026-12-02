@@ -1,7 +1,7 @@
 use std::marker::PhantomData;
 
 use maps::Map;
-use strum::{EnumDiscriminants, IntoDiscriminant as _};
+use strum::{EnumDiscriminants, EnumIs, IntoDiscriminant as _};
 
 use crate::{AsInner, AsInnerMut, IntoInner, ToInner, merge::Merge};
 
@@ -102,6 +102,7 @@ impl<T: Merge> DictConfigProfile<T> for DefaultDictConfigProfile {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, EnumDiscriminants)]
+#[strum_discriminants(name(DictConfigKind), vis(pub), derive(EnumIs))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
@@ -533,21 +534,23 @@ impl<T, P: DictConfigProfile<T>> DictConfig<T, P> {
     }
 
     #[inline(always)]
+    pub fn kind(&self) -> DictConfigKind {
+        self.repr.discriminant()
+    }
+
+    #[inline(always)]
     pub fn is_value(&self) -> bool {
-        matches!(self.repr.discriminant(), DictConfigReprDiscriminants::Value)
+        self.kind().is_value()
     }
 
     #[inline(always)]
     pub fn is_merge(&self) -> bool {
-        matches!(self.repr.discriminant(), DictConfigReprDiscriminants::Merge)
+        self.kind().is_merge()
     }
 
     #[inline(always)]
     pub fn is_replace(&self) -> bool {
-        matches!(
-            self.repr.discriminant(),
-            DictConfigReprDiscriminants::Replace
-        )
+        self.kind().is_replace()
     }
 
     #[inline(always)]

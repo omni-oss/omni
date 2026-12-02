@@ -1,6 +1,6 @@
 use std::marker::PhantomData;
 
-use strum::{EnumDiscriminants, IntoDiscriminant as _};
+use strum::{EnumDiscriminants, EnumIs, IntoDiscriminant as _};
 
 use crate::{
     AsInner, AsInnerMut, IntoInner, MergeDecision, ToInner, merge::Merge,
@@ -34,6 +34,7 @@ impl<T: Merge> ListConfigProfile<T> for DefaultListConfigProfile {
 #[derive(
     Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord, EnumDiscriminants,
 )]
+#[strum_discriminants(name(ListConfigKind), vis(pub), derive(EnumIs))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
@@ -269,33 +270,28 @@ impl<T, P: ListConfigProfile<T>> ListConfig<T, P> {
         self.as_vec().clone()
     }
 
+    pub fn kind(&self) -> ListConfigKind {
+        self.repr.discriminant()
+    }
+
     pub fn is_value(&self) -> bool {
-        matches!(self.repr.discriminant(), ListConfigReprDiscriminants::Value)
+        self.kind().is_value()
     }
 
     pub fn is_merge(&self) -> bool {
-        matches!(self.repr.discriminant(), ListConfigReprDiscriminants::Merge)
+        self.kind().is_merge()
     }
 
     pub fn is_append(&self) -> bool {
-        matches!(
-            self.repr.discriminant(),
-            ListConfigReprDiscriminants::Append
-        )
+        self.kind().is_append()
     }
 
     pub fn is_prepend(&self) -> bool {
-        matches!(
-            self.repr.discriminant(),
-            ListConfigReprDiscriminants::Prepend
-        )
+        self.kind().is_prepend()
     }
 
     pub fn is_replace(&self) -> bool {
-        matches!(
-            self.repr.discriminant(),
-            ListConfigReprDiscriminants::Replace
-        )
+        self.kind().is_replace()
     }
 }
 
