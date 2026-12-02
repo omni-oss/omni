@@ -1028,6 +1028,7 @@ mod tests {
         assert_eq!(a.to_map_inner(), map!["a" => 1]);
     }
 
+    #[cfg(feature = "schemars")]
     #[test]
     fn schema_names_are_deterministic_per_element_and_profile() {
         use schemars::JsonSchema;

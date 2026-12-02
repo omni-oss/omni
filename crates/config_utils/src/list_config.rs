@@ -620,6 +620,7 @@ mod tests {
         assert_eq!(merged.as_vec(), &[NotMerge(2)]);
     }
 
+    #[cfg(feature = "schemars")]
     #[test]
     fn schema_names_use_the_element_name() {
         use schemars::JsonSchema;
