@@ -194,7 +194,7 @@ fn an_unrelated_explicit_override_leaves_the_contributors_value() {
         project_contributions(),
         vec![explicit(
             "app/project.yaml",
-            r#"{"name":"web","tasks":{"t":"echo"}}"#,
+            r#"{"name":"web","tasks":{"t":{"exec":"echo"}}}"#,
         )],
     );
     assert_eq!(description(&p), "web native");
@@ -300,7 +300,7 @@ fn same_key_tasks_compose_like_ordinary_layers() {
     let docs = [
         r#"{"tasks":{"t":{"exec":"a","description":"da","dependencies":{"append":["x"]}}}}"#,
         r#"{"tasks":{"t":{"exec":"b","description":"db"}}}"#,
-        r#"{"tasks":{"t":"short"}}"#,
+        r#"{"tasks":{"t":{"exec":"short"}}}"#,
     ];
     let contributions = || {
         vec![
@@ -332,7 +332,7 @@ fn without_contributors_the_result_is_the_plain_fold() {
         vec![
             explicit(
                 "lib/base.yaml",
-                r#"{"name":"a","cache":{"enabled":true},"tasks":{"t":"x"}}"#,
+                r#"{"name":"a","cache":{"enabled":true},"tasks":{"t":{"exec":"x"}}}"#,
             ),
             explicit("app/p.yaml", r#"{"cache":{"remote":false}}"#),
         ]
@@ -400,7 +400,11 @@ fn destructive_or_host_owned_forms_are_rejected_by_field() {
             "cache.output.files",
         ),
         (r#"{"redact":{}}"#, "redact"),
-        (r#"{"tasks":{"replace":{"t":"x"}}}"#, "tasks"),
+        (r#"{"tasks":{"replace":{"t":{"exec":"x"}}}}"#, "tasks"),
+        (
+            r#"{"tasks":{"t":{"exec":"x","inherit":false}}}"#,
+            "tasks.t.inherit",
+        ),
         (
             r#"{"tasks":{"t":{"exec":"x","args":{"replace":{}}}}}"#,
             "tasks.t.args",
@@ -462,7 +466,7 @@ fn with_decl(decl: EnabledDecl, contributor: &str) -> Contribution {
 fn a_declaration_for_an_unknown_task_or_alias_is_an_error() {
     let task = explicit(
         "app/project.yaml",
-        r#"{"name":"web","tasks":{"t":"x","a":{"alias":"t"}}}"#,
+        r#"{"name":"web","tasks":{"t":{"exec":"x"},"a":{"alias":"t"}}}"#,
     );
     for name in ["missing", "a"] {
         let decl = emitted("p", EnabledScope::Task(name.into()), true);
@@ -490,7 +494,10 @@ fn a_declaration_carrying_another_contributors_origin_is_an_error() {
 }
 
 fn tasked() -> LoadedLayer {
-    explicit("app/project.yaml", r#"{"name":"web","tasks":{"t":"x"}}"#)
+    explicit(
+        "app/project.yaml",
+        r#"{"name":"web","tasks":{"t":{"exec":"x"}}}"#,
+    )
 }
 
 fn decided(
@@ -532,7 +539,7 @@ fn c01_through_the_entry_point() {
     // An authored project value beats a plugin task value (row 7).
     let authored = explicit(
         "app/project.yaml",
-        r#"{"name":"web","cache":{"enabled":false},"tasks":{"t":"x"}}"#,
+        r#"{"name":"web","cache":{"enabled":false},"tasks":{"t":{"exec":"x"}}}"#,
     );
     assert_eq!(
         decided(
@@ -548,7 +555,7 @@ fn c01_through_the_entry_point() {
 fn an_applied_task_value_from_a_contributor_beats_an_explicit_project_value() {
     let authored = explicit(
         "app/project.yaml",
-        r#"{"name":"web","cache":{"enabled":false},"tasks":{"t":"x"}}"#,
+        r#"{"name":"web","cache":{"enabled":false},"tasks":{"t":{"exec":"x"}}}"#,
     );
     let decl = applied("apply/a.yaml", EnabledScope::Task("t".into()), true);
     assert_eq!(
@@ -616,12 +623,12 @@ fn a_contribution_layer_that_was_already_composed_is_still_guarded() {
 
 #[test]
 fn a_declaration_for_a_task_dropped_by_an_explicit_layer_is_ignored() {
-    let mut c = contribution("p", r#"{"tasks":{"t":"x"}}"#);
+    let mut c = contribution("p", r#"{"tasks":{"t":{"exec":"x"}}}"#);
     c.enabled
         .push(emitted("p", EnabledScope::Task("t".into()), true));
     let dropped = explicit(
         "app/project.yaml",
-        r#"{"name":"web","tasks":{"replace":{"u":"y"}}}"#,
+        r#"{"name":"web","tasks":{"replace":{"u":{"exec":"y"}}}}"#,
     );
     let p = compose(&["p"], vec![c], vec![dropped]);
     assert!(!p.task_cache_enabled.contains_key("t"));
@@ -651,7 +658,7 @@ fn plugin_decls(task: &str) -> Vec<Contribution> {
 fn an_explicit_tasks_replace_discards_contributor_task_declarations() {
     let replaced = explicit(
         "app/project.yaml",
-        r#"{"name":"web","tasks":{"replace":{"t":"x"}}}"#,
+        r#"{"name":"web","tasks":{"replace":{"t":{"exec":"x"}}}}"#,
     );
     assert_eq!(
         decided(&["a", "b"], plugin_decls("t"), vec![replaced]),
@@ -662,20 +669,44 @@ fn an_explicit_tasks_replace_discards_contributor_task_declarations() {
 #[test]
 fn an_explicit_alias_discards_contributor_task_declarations_for_that_name() {
     let mut contributions = plugin_decls("t");
-    contributions[0].layer =
-        serde_json::from_str::<ProjectLayer>(r#"{"tasks":{"t":"x","u":"y"}}"#)
-            .unwrap();
+    contributions[0].layer = serde_json::from_str::<ProjectLayer>(
+        r#"{"tasks":{"t":{"exec":"x"},"u":{"exec":"y"}}}"#,
+    )
+    .unwrap();
     let aliased = explicit(
         "app/project.yaml",
         r#"{"name":"web","tasks":{"t":{"alias":"u"}}}"#,
     );
     // Declaring `t` again afterwards starts fresh: the earlier contributor
     // declarations about `t` are gone, not revived.
-    let again = explicit("app/again.yaml", r#"{"tasks":{"t":"z"}}"#);
+    let again = explicit("app/again.yaml", r#"{"tasks":{"t":{"exec":"z"}}}"#);
     assert_eq!(
         decided(&["a", "b"], contributions, vec![aliased, again]),
         (true, CacheEnabledSource::HostFallback)
     );
+}
+
+#[test]
+fn a_fresh_reset_drops_contributor_task_declarations_for_that_name() {
+    let reset = explicit(
+        "app/project.yaml",
+        r#"{"name":"web","tasks":{"t":{"inherit":false,"exec":"fresh"}}}"#,
+    );
+    assert_eq!(
+        decided(&["a", "b"], plugin_decls("t"), vec![reset]),
+        (true, CacheEnabledSource::HostFallback)
+    );
+}
+
+#[test]
+fn a_suppressed_task_drops_contributor_task_declarations_and_the_task() {
+    let suppressed = explicit(
+        "app/project.yaml",
+        r#"{"name":"web","tasks":{"t":{"inherit":false}}}"#,
+    );
+    let p = compose(&["a", "b"], plugin_decls("t"), vec![suppressed]);
+    assert!(!p.config.tasks.as_map().contains_key("t"));
+    assert!(!p.task_cache_enabled.contains_key("t"));
 }
 
 #[test]
@@ -686,7 +717,7 @@ fn project_scope_declarations_survive_an_explicit_tasks_replace() {
         .push(emitted("b", EnabledScope::Project, false));
     let replaced = explicit(
         "app/project.yaml",
-        r#"{"name":"web","tasks":{"replace":{"t":"x"}}}"#,
+        r#"{"name":"web","tasks":{"replace":{"t":{"exec":"x"}}}}"#,
     );
     assert_eq!(
         decided(&["a", "b"], contributions, vec![replaced]),
@@ -698,7 +729,7 @@ fn project_scope_declarations_survive_an_explicit_tasks_replace() {
 fn an_unrelated_explicit_tasks_change_keeps_contributor_task_declarations() {
     let other = explicit(
         "app/project.yaml",
-        r#"{"name":"web","tasks":{"t":"x","u":"y"}}"#,
+        r#"{"name":"web","tasks":{"t":{"exec":"x"},"u":{"exec":"y"}}}"#,
     );
     assert_eq!(
         decided(&["a", "b"], plugin_decls("t"), vec![other]),

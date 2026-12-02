@@ -7,7 +7,6 @@
 
 use std::collections::HashSet;
 
-use config_utils::DictConfig;
 use maps::{Map, OrderedMap};
 use omni_core::TaskAliases;
 use omni_types::{ReferenceSurface, TaskReference};
@@ -15,7 +14,7 @@ use thiserror::Error;
 
 omni_codes::prefixes!("task_alias");
 
-use crate::TaskLayer;
+use crate::{TaskEntries, TaskLayer};
 
 /// Decode a same-project reference operand (an `extends` entry or an alias
 /// target) to a raw task name.
@@ -45,9 +44,7 @@ pub(crate) fn decode_same_project_reference(
 
 /// Remove every alias entry from `tasks` and return `(alias, target spelling)`
 /// in declaration order.
-pub(crate) fn take_aliases(
-    tasks: &mut DictConfig<TaskLayer>,
-) -> Vec<(String, String)> {
+pub(crate) fn take_aliases(tasks: &mut TaskEntries) -> Vec<(String, String)> {
     let map = tasks.as_map_mut();
     let names = map
         .iter()

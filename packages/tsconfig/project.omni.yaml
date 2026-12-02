@@ -14,7 +14,10 @@ cache:
         - with-paths.json
 
 tasks:
-  publish: bun publish --tolerate-republish
+  publish:
+    exec: bun publish --tolerate-republish
+    dependencies:
+      - "^publish"
   test:
     exec: ""
     dependencies:

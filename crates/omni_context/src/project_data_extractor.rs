@@ -103,7 +103,7 @@ fn lower_tasks(
         .tasks
         .iter()
         .map(|(task_name, task)| {
-            let lowered = task.clone().into_long_form(task_name).into_task(
+            let lowered = task.clone().into_task(
                 |field, root, target, origin| {
                     roots.resolve(root, target).map_err(|reason| {
                         ProjectDataExtractorErrorInner::InvalidTaskRootReference {
@@ -740,11 +740,14 @@ mod tests {
             origin: origin.clone(),
         };
         app.update_layer(|layer| {
-            let TaskLayer::LongForm(template) =
-                &mut layer.tasks.as_mut().unwrap().as_map_mut()["template"]
+            let TaskLayer::Normal(declarations) =
+                &mut layer.tasks.as_map_mut()["template"]
             else {
                 panic!("expected a normal task template");
             };
+            let template = declarations
+                .first_task_mut()
+                .expect("a parsed task has one declaration");
             template.dependencies =
                 Some(ListConfig::append(vec![reference("build")]));
             template.with = Some(ListConfig::append(vec![reference("watch")]));
@@ -792,7 +795,7 @@ mod tests {
     fn inherited_root_dependencies_and_with_follow_the_final_project_name() {
         for name in ["shared", "renamed-shared"] {
             let json = format!(
-                r#"{{"name":"{name}","tasks":{{"build":"echo","watch":"echo"}}}}"#
+                r#"{{"name":"{name}","tasks":{{"build":{{"exec":"echo"}},"watch":{{"exec":"echo"}}}}}}"#
             );
             let data = root_reference_fixture(
                 &[("project.omni.yaml", &json, true)],
@@ -846,7 +849,7 @@ mod tests {
         let missing_task = root_reference_fixture(
             &[(
                 "project.omni.yaml",
-                r#"{"name":"renamed","tasks":{"build":"echo","watch":{"base":true}}}"#,
+                r#"{"name":"renamed","tasks":{"build":{"exec":"echo"},"watch":{"base":true}}}"#,
                 true,
             )],
             EXTENDS_TEMPLATE,
@@ -905,7 +908,7 @@ mod tests {
         assert_eq!(
             check(&[(
                 "project.omni.yaml",
-                r#"{"name":"shared","tasks":{"build":"echo","watch":"echo"}}"#,
+                r#"{"name":"shared","tasks":{"build":{"exec":"echo"},"watch":{"exec":"echo"}}}"#,
                 true,
             )]),
             ProjectDataExtractorErrorKind::CommandExpansion,
@@ -918,12 +921,12 @@ mod tests {
             &[
                 (
                     "first.omni.yaml",
-                    r#"{"name":"first","tasks":{"build":"echo"}}"#,
+                    r#"{"name":"first","tasks":{"build":{"exec":"echo"}}}"#,
                     true,
                 ),
                 (
                     "second.omni.yaml",
-                    r#"{"name":"second","tasks":{"build":"echo"}}"#,
+                    r#"{"name":"second","tasks":{"build":{"exec":"echo"}}}"#,
                     true,
                 ),
             ],
@@ -941,7 +944,7 @@ mod tests {
     fn lowered_root_references_reach_the_real_task_graph_and_its_cycle_check() {
         let graph = |back_edge: &str| {
             let shared = format!(
-                r#"{{"name":"shared","tasks":{{"build":{{"exec":"echo"{back_edge}}},"watch":"echo"}}}}"#
+                r#"{{"name":"shared","tasks":{{"build":{{"exec":"echo"{back_edge}}},"watch":{{"exec":"echo"}}}}}}"#
             );
             let data = root_reference_fixture(
                 &[("project.omni.yaml", &shared, true)],
@@ -979,7 +982,7 @@ mod tests {
         let file = file.to_str().unwrap();
         std::fs::write(
             file,
-            "name: app\ncache:\n  enabled: false\ntasks:\n  inherits: echo\n  own:\n    exec: x\n    cache:\n      enabled: true\n",
+            "name: app\ncache:\n  enabled: false\ntasks:\n  inherits:\n    exec: echo\n  own:\n    exec: x\n    cache:\n      enabled: true\n",
         )
         .unwrap();
         let layer = layer(file, &[]).with_layer(
@@ -1060,7 +1063,7 @@ mod tests {
         };
         let mut composed = declare(
             r#"{"name":"app","meta":{"tags":["project"]},"tasks":{
-                "plain":"echo",
+                "plain":{"exec":"echo"},
                 "own":{"exec":"x","meta":{"tags":{"replace":[]}}}}}"#,
         );
         composed.merge(declare(
@@ -1116,7 +1119,8 @@ mod tests {
         let env = project_env
             .map(|vars| format!(r#","env":{{"vars":{vars}}}"#))
             .unwrap_or_default();
-        let json = format!(r#"{{"name":"app","tasks":{{"t":"x"}}{env}}}"#);
+        let json =
+            format!(r#"{{"name":"app","tasks":{{"t":{{"exec":"x"}}}}{env}}}"#);
         let layer = layer(file.to_str().unwrap(), &[])
             .with_layer(serde_json::from_str::<ProjectLayer>(&json).unwrap());
         let graph = ExtensionGraph::from_nodes(vec![layer.clone()]).unwrap();
@@ -1305,7 +1309,7 @@ mod tests {
             serde_json::from_value::<ProjectLayer>(serde_json::json!({
                 "name": "app",
                 "tasks": {
-                    "build-native": "make",
+                    "build-native": {"exec": "make"},
                     "compile": { "alias": "build-native" },
                     "t": { "dependencies": ["compile"] }
                 }

@@ -134,7 +134,7 @@ fn an_unrelated_explicit_override_masks_nothing() {
     let all = overrides(
         &["frontend", "native"],
         project(),
-        vec![explicit(r#"{"name":"web","tasks":{"t":"echo"}}"#)],
+        vec![explicit(r#"{"name":"web","tasks":{"t":{"exec":"echo"}}}"#)],
     );
     assert!(all.iter().all(|o| !o.masked_by_explicit));
 }
@@ -283,7 +283,7 @@ fn cache_key_defaults_are_tracked() {
 }
 
 fn tasked() -> LoadedLayer {
-    explicit(r#"{"name":"w","tasks":{"t":"x"}}"#)
+    explicit(r#"{"name":"w","tasks":{"t":{"exec":"x"}}}"#)
 }
 
 #[test]
@@ -318,8 +318,9 @@ fn a_tier_difference_is_not_an_override() {
 fn authored_values_mask_a_plugin_cache_enabled_override() {
     let task = |n, v| with_enabled(n, EnabledScope::Task("t".into()), v, None);
     let pair = || vec![task("a", true), task("b", false)];
-    let explicit_project =
-        explicit(r#"{"name":"w","cache":{"enabled":true},"tasks":{"t":"x"}}"#);
+    let explicit_project = explicit(
+        r#"{"name":"w","cache":{"enabled":true},"tasks":{"t":{"exec":"x"}}}"#,
+    );
     let all = overrides(&["a", "b"], pair(), vec![explicit_project]);
     assert!(all[0].masked_by_explicit);
     let explicit_task = explicit(
@@ -357,7 +358,7 @@ fn applied_values_are_compared_among_themselves() {
         &["a", "b"],
         vec![applied("a", true), applied("b", false)],
         vec![explicit(
-            r#"{"name":"w","cache":{"enabled":true},"tasks":{"t":"x"}}"#,
+            r#"{"name":"w","cache":{"enabled":true},"tasks":{"t":{"exec":"x"}}}"#,
         )],
     );
     assert!(masked[0].masked_by_explicit);
@@ -472,7 +473,9 @@ fn an_explicit_tasks_replace_masks_task_cache_enabled_overrides() {
     let all = overrides(
         &["a", "b"],
         vec![task("a", true), task("b", false)],
-        vec![explicit(r#"{"name":"w","tasks":{"replace":{"t":"x"}}}"#)],
+        vec![explicit(
+            r#"{"name":"w","tasks":{"replace":{"t":{"exec":"x"}}}}"#,
+        )],
     );
     assert!(all[0].masked_by_explicit);
 }
@@ -524,13 +527,38 @@ fn an_explicit_additive_list_masks_unless_it_merges_into_a_list() {
 fn an_explicit_alias_masks_task_cache_enabled_overrides() {
     let task = |n, v| with_enabled(n, EnabledScope::Task("t".into()), v, None);
     let mut a = task("a", true);
-    a.layer =
-        serde_json::from_str::<ProjectLayer>(r#"{"tasks":{"t":"x","u":"y"}}"#)
-            .unwrap();
+    a.layer = serde_json::from_str::<ProjectLayer>(
+        r#"{"tasks":{"t":{"exec":"x"},"u":{"exec":"y"}}}"#,
+    )
+    .unwrap();
     let all = overrides(
         &["a", "b"],
         vec![a, task("b", false)],
         vec![explicit(r#"{"name":"w","tasks":{"t":{"alias":"u"}}}"#)],
+    );
+    assert!(all[0].masked_by_explicit);
+}
+
+#[test]
+fn an_explicit_fresh_reset_masks_task_cache_enabled_overrides() {
+    let task = |n, v| with_enabled(n, EnabledScope::Task("t".into()), v, None);
+    let all = overrides(
+        &["a", "b"],
+        vec![task("a", true), task("b", false)],
+        vec![explicit(
+            r#"{"name":"w","tasks":{"t":{"inherit":false,"exec":"x"}}}"#,
+        )],
+    );
+    assert!(all[0].masked_by_explicit);
+}
+
+#[test]
+fn an_explicit_suppression_masks_task_cache_enabled_overrides() {
+    let task = |n, v| with_enabled(n, EnabledScope::Task("t".into()), v, None);
+    let all = overrides(
+        &["a", "b"],
+        vec![task("a", true), task("b", false)],
+        vec![explicit(r#"{"name":"w","tasks":{"t":{"inherit":false}}}"#)],
     );
     assert!(all[0].masked_by_explicit);
 }

@@ -15,7 +15,10 @@ dependencies:
   - "@omni-oss/tsconfig"
 
 tasks:
-  publish: bun publish --tolerate-republish
+  publish:
+    exec: bun publish --tolerate-republish
+    dependencies:
+      - "^publish"
   test:
     exec: bun x vitest run ./src
     dependencies:

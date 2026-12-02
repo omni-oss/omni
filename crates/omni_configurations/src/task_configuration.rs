@@ -14,12 +14,18 @@ use crate::{CacheConfiguration, MetaConfiguration};
 
 use super::{TaskDependencyConfiguration, TaskReferenceOrigin};
 
+/// The finalized, runnable task value.
+///
+/// A task declaration is long-form only: this is the same shape the authored
+/// layer task uses, minus composition directives such as `alias` and
+/// `inherit`. `TaskConfigurationLongForm` is kept as an alias for callers that
+/// used the former wrapper name.
 #[derive(
     Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Validate,
 )]
 #[serde(deny_unknown_fields)]
 #[garde(allow_unvalidated)]
-pub struct TaskConfigurationLongForm {
+pub struct TaskConfiguration {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub base: bool,
 
@@ -92,6 +98,9 @@ pub struct TaskConfigurationLongForm {
     pub retry: Option<RetryConfiguration>,
 }
 
+/// The former name of [`TaskConfiguration`], kept as a re-export for callers.
+pub type TaskConfigurationLongForm = TaskConfiguration;
+
 fn validate_retry(
     value: &Option<RetryConfiguration>,
     _ctx: &(),
@@ -119,7 +128,7 @@ fn default_interactive() -> Option<Replace<bool>> {
     None
 }
 
-impl Default for TaskConfigurationLongForm {
+impl Default for TaskConfiguration {
     fn default() -> Self {
         Self {
             base: false,
@@ -143,41 +152,6 @@ impl Default for TaskConfigurationLongForm {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema, Validate)]
-#[serde(untagged)]
-#[garde(allow_unvalidated)]
-pub enum TaskConfiguration {
-    ShortForm(CommandConfig),
-    LongForm(Box<TaskConfigurationLongForm>),
-}
-
-impl<'a> Deserialize<'a> for TaskConfiguration {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'a>,
-    {
-        use omni_serde_validators::tera_expr::validate_str;
-        serde_untagged::UntaggedEnumVisitor::new()
-            .string(|s| {
-                validate_str(&s).map_err(serde::de::Error::custom)?;
-                Ok(TaskConfiguration::ShortForm(CommandConfig::Shell(
-                    s.to_string(),
-                )))
-            })
-            .seq(|seq| {
-                let items: Vec<String> = seq.deserialize()?;
-                for item in &items {
-                    validate_str(item).map_err(serde::de::Error::custom)?;
-                }
-                Ok(TaskConfiguration::ShortForm(CommandConfig::Argv(items)))
-            })
-            .map(|long_form| {
-                long_form.deserialize().map(TaskConfiguration::LongForm)
-            })
-            .deserialize(deserializer)
-    }
-}
-
 #[derive(
     Debug,
     Clone,
@@ -197,17 +171,7 @@ pub struct TaskEnvConfiguration {
 }
 
 impl TaskConfiguration {
-    pub fn short_form(command: impl Into<CommandConfig>) -> Self {
-        Self::ShortForm(command.into())
-    }
-
-    pub fn long_form(long_form: TaskConfigurationLongForm) -> Self {
-        Self::LongForm(Box::new(long_form))
-    }
-}
-
-impl TaskConfigurationLongForm {
-    /// Lower this long-form configuration into an executable [`Task`].
+    /// Lower this configuration into an executable [`Task`].
     /// The caller resolves root references against the finalized runnable
     /// projects, given the field (`dependencies` or `with`) and contributor.
     pub fn into_task<E>(
@@ -219,7 +183,7 @@ impl TaskConfigurationLongForm {
             &TaskReferenceOrigin,
         ) -> Result<String, E>,
     ) -> Result<Task, E> {
-        let TaskConfigurationLongForm {
+        let TaskConfiguration {
             exec: command,
             retry_exec: retry_command,
             dependencies,
@@ -259,89 +223,40 @@ impl TaskConfigurationLongForm {
             retry.unwrap_or_default(),
         ))
     }
-}
-
-impl TaskConfiguration {
-    /// Canonical long-form expansion of this task.
-    ///
-    /// A short-form task `X: cmd` expands to
-    /// `{ exec: cmd, dependencies: ["^X"] }` — preserving the implicit upstream
-    /// self-dependency that short-form tasks carry (see [`Self::get_task`]).
-    /// Long-form tasks are returned unchanged. This is the single source of
-    /// truth for short-form semantics: [`Self::get_task`] routes through it, so
-    /// a short-form task and its long-form expansion are equal by construction.
-    pub fn into_long_form(self, name: &str) -> TaskConfigurationLongForm {
-        match self {
-            TaskConfiguration::LongForm(long_form) => *long_form,
-            TaskConfiguration::ShortForm(command) => {
-                TaskConfigurationLongForm {
-                    exec: Some(Replace::new(command)),
-                    dependencies: ListConfig::append(vec![
-                        TaskDependencyConfiguration::Upstream {
-                            task: name.to_string(),
-                        },
-                    ]),
-                    ..Default::default()
-                }
-            }
-        }
-    }
 
     /// Lower a task without a project catalog. Internal root references require
-    /// [`TaskConfigurationLongForm::into_task`] with a resolver instead.
-    pub fn get_task(&self, name: &str) -> Result<Task, UnresolvedTaskRoot> {
-        self.clone()
-            .into_long_form(name)
-            .into_task(|_, root, task, _| {
-                Err(UnresolvedTaskRoot {
-                    root: root.clone(),
-                    task: task.to_owned(),
-                })
+    /// [`TaskConfiguration::into_task`] with a resolver instead.
+    pub fn get_task(&self, _name: &str) -> Result<Task, UnresolvedTaskRoot> {
+        self.clone().into_task(|_, root, task, _| {
+            Err(UnresolvedTaskRoot {
+                root: root.clone(),
+                task: task.to_owned(),
             })
+        })
     }
 
     pub fn cache(&self) -> Option<&CacheConfiguration> {
-        match self {
-            TaskConfiguration::ShortForm(_) => None,
-            TaskConfiguration::LongForm(long_form) => Some(&long_form.cache),
-        }
+        Some(&self.cache)
     }
 
     pub fn output_logs(&self) -> Option<&OutputLogsConfiguration> {
-        match self {
-            TaskConfiguration::ShortForm(_) => None,
-            TaskConfiguration::LongForm(long_form) => {
-                long_form.output_logs.as_ref()
-            }
-        }
+        self.output_logs.as_ref()
     }
 
     pub fn args(&self) -> Option<&DictConfig<DynValue>> {
-        match self {
-            TaskConfiguration::ShortForm(_) => None,
-            TaskConfiguration::LongForm(long_form) => Some(&long_form.args),
-        }
+        Some(&self.args)
     }
 
     pub fn redact(&self) -> Option<&crate::RedactConfiguration> {
-        match self {
-            TaskConfiguration::ShortForm(_) => None,
-            TaskConfiguration::LongForm(long_form) => Some(&long_form.redact),
-        }
+        Some(&self.redact)
     }
 
     pub fn env(&self) -> Option<&TaskEnvConfiguration> {
-        match self {
-            TaskConfiguration::ShortForm(_) => None,
-            TaskConfiguration::LongForm(long_form) => Some(&long_form.env),
-        }
+        Some(&self.env)
     }
 
     pub fn meta(&self) -> Option<&MetaConfiguration> {
-        match self {
-            TaskConfiguration::ShortForm(_) => None,
-            TaskConfiguration::LongForm(long_form) => Some(&long_form.meta),
-        }
+        Some(&self.meta)
     }
 }
 
@@ -354,9 +269,9 @@ pub struct UnresolvedTaskRoot {
     task: String,
 }
 
-impl Merge for TaskConfigurationLongForm {
+impl Merge for TaskConfiguration {
     fn merge(&mut self, other: Self) {
-        let TaskConfigurationLongForm {
+        let TaskConfiguration {
             base: b_base,
             extends: b_extends,
             dependencies: b_dep,
@@ -406,18 +321,6 @@ impl Merge for TaskConfigurationLongForm {
     }
 }
 
-impl Merge for TaskConfiguration {
-    fn merge(&mut self, other: Self) {
-        use TaskConfiguration::{LongForm as Lf, ShortForm as Sf};
-        match (self, other) {
-            (Lf(a), Lf(b)) => a.merge(*b),
-            (this @ Lf { .. }, other @ Sf(..))
-            | (this @ Sf { .. }, other @ Lf { .. })
-            | (this @ Sf { .. }, other @ Sf { .. }) => *this = other,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -427,175 +330,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_merge_short_form() {
-        let mut a =
-            TaskConfiguration::ShortForm(CommandConfig::Shell("a".to_string()));
-        let b =
-            TaskConfiguration::ShortForm(CommandConfig::Shell("b".to_string()));
-
-        a.merge(b);
-
-        assert_eq!(
-            a,
-            TaskConfiguration::ShortForm(CommandConfig::Shell("b".to_string()))
+    fn shorthand_string_input_is_rejected() {
+        assert!(
+            serde_json::from_str::<TaskConfiguration>(r#""echo hi""#).is_err()
         );
     }
 
     #[test]
-    fn test_short_form_string_is_shell_sequence_is_argv() {
-        let shell: TaskConfiguration =
-            serde_json::from_str(r#""echo hi""#).unwrap();
-        assert_eq!(
-            shell,
-            TaskConfiguration::ShortForm(CommandConfig::Shell(
-                "echo hi".to_string()
-            ))
-        );
-
-        let argv: TaskConfiguration =
-            serde_json::from_str(r#"["echo", "a b"]"#).unwrap();
-        assert_eq!(
-            argv,
-            TaskConfiguration::ShortForm(CommandConfig::Argv(vec![
-                "echo".to_string(),
-                "a b".to_string(),
-            ]))
+    fn shorthand_sequence_input_is_rejected() {
+        assert!(
+            serde_json::from_str::<TaskConfiguration>(r#"["echo", "hi"]"#)
+                .is_err()
         );
     }
 
-    /// The canonical long-form expansion of a short-form shell task must be
-    /// `{ exec: cmd, dependencies: ["^<name>"] }`, including the implicit
-    /// upstream self-dependency that short-form tasks carry.
     #[test]
-    fn test_short_form_into_long_form_shell() {
-        let short = TaskConfiguration::ShortForm(CommandConfig::Shell(
-            "cargo build".to_string(),
-        ));
-
-        let expected = TaskConfigurationLongForm {
-            exec: Some(Replace::new(CommandConfig::Shell(
-                "cargo build".to_string(),
-            ))),
-            dependencies: ListConfig::append(vec![
-                TaskDependencyConfiguration::Upstream {
-                    task: "build".to_string(),
-                },
-            ]),
-            ..Default::default()
-        };
-
-        assert_eq!(short.into_long_form("build"), expected);
-    }
-
-    #[test]
-    fn test_short_form_into_long_form_argv() {
-        let short = TaskConfiguration::ShortForm(CommandConfig::Argv(vec![
-            "cargo".to_string(),
-            "build".to_string(),
-        ]));
-
-        let expected = TaskConfigurationLongForm {
-            exec: Some(Replace::new(CommandConfig::Argv(vec![
-                "cargo".to_string(),
-                "build".to_string(),
-            ]))),
-            dependencies: ListConfig::append(vec![
-                TaskDependencyConfiguration::Upstream {
-                    task: "build".to_string(),
-                },
-            ]),
-            ..Default::default()
-        };
-
-        assert_eq!(short.into_long_form("build"), expected);
-    }
-
-    /// `into_long_form` must be the identity on long-form tasks.
-    #[test]
-    fn test_long_form_into_long_form_is_identity() {
-        let long_form = TaskConfigurationLongForm {
-            exec: Some(Replace::new(CommandConfig::Shell(
-                "cargo test".to_string(),
-            ))),
-            dependencies: ListConfig::value(vec![
-                TaskDependencyConfiguration::Own {
-                    task: "build".to_string(),
-                },
-            ]),
-            ..Default::default()
-        };
-
-        let task = TaskConfiguration::long_form(long_form.clone());
-
-        assert_eq!(task.into_long_form("test"), long_form);
-    }
-
-    /// Hard-requirement gate: a short-form task and its long-form expansion must
-    /// lower to an identical `Task`. This proves auto-promotion (which reuses
-    /// `into_long_form`) is behavior-preserving.
-    #[test]
-    fn test_short_form_get_task_equals_long_form_expansion() {
-        for command in [
-            CommandConfig::Shell("cargo build".to_string()),
-            CommandConfig::Argv(vec!["cargo".to_string(), "build".to_string()]),
-        ] {
-            let short = TaskConfiguration::ShortForm(command.clone());
-
-            let expanded =
-                TaskConfiguration::long_form(TaskConfigurationLongForm {
-                    exec: Some(Replace::new(command)),
-                    dependencies: ListConfig::append(vec![
-                        TaskDependencyConfiguration::Upstream {
-                            task: "build".to_string(),
-                        },
-                    ]),
-                    ..Default::default()
-                });
-
-            assert_eq!(
-                short.get_task("build").unwrap(),
-                expanded.get_task("build").unwrap(),
-                "short-form and its long-form expansion must lower identically"
-            );
-        }
-    }
-
-    /// The implicit upstream self-dependency must survive lowering.
-    #[test]
-    fn test_short_form_get_task_has_implicit_upstream_dependency() {
-        let short = TaskConfiguration::ShortForm(CommandConfig::Shell(
-            "cargo build".to_string(),
-        ));
-
-        let task = short.get_task("build").unwrap();
-
+    fn object_task_input_parses() {
+        let task: TaskConfiguration =
+            serde_json::from_str(r#"{"exec": "echo hi"}"#).unwrap();
         assert_eq!(
-            task.dependencies,
-            vec![omni_core::TaskDependency::Upstream {
-                task: "build".to_string(),
-            }],
+            task.exec,
+            Some(Replace::new(CommandConfig::Shell("echo hi".into())))
         );
     }
 
-    /// A naive `{ exec: cmd }` long form (no dependencies) must NOT equal the
-    /// short-form lowering — guards against a regression that drops the implicit
-    /// upstream dependency.
     #[test]
-    fn test_short_form_not_equal_to_bare_exec_long_form() {
-        let short = TaskConfiguration::ShortForm(CommandConfig::Shell(
-            "cargo build".to_string(),
-        ));
-
-        let bare = TaskConfiguration::long_form(TaskConfigurationLongForm {
-            exec: Some(Replace::new(CommandConfig::Shell(
-                "cargo build".to_string(),
-            ))),
-            ..Default::default()
-        });
-
-        assert_ne!(
-            short.get_task("build").unwrap(),
-            bare.get_task("build").unwrap()
+    fn command_alias_parses() {
+        let task: TaskConfiguration =
+            serde_json::from_str(r#"{"command": "echo hi"}"#).unwrap();
+        assert_eq!(
+            task.exec,
+            Some(Replace::new(CommandConfig::Shell("echo hi".into())))
         );
     }
 
@@ -604,7 +369,7 @@ mod tests {
         let root = ProjectRootId::new(
             omni_path_utils::WorkspacePath::parse("packages/shared").unwrap(),
         );
-        let config = TaskConfiguration::long_form(TaskConfigurationLongForm {
+        let config = TaskConfiguration {
             with: ListConfig::append(vec![
                 TaskDependencyConfiguration::ProjectRoot {
                     project_root: root.clone(),
@@ -616,7 +381,7 @@ mod tests {
                 },
             ]),
             ..Default::default()
-        });
+        };
         assert_eq!(
             config.get_task("run"),
             Err(UnresolvedTaskRoot {
@@ -639,11 +404,11 @@ mod tests {
                 file: None,
             },
         };
-        let config = TaskConfiguration::long_form(TaskConfigurationLongForm {
+        let config = TaskConfiguration {
             dependencies: ListConfig::append(vec![reference("build")]),
             with: ListConfig::append(vec![reference("watch")]),
             ..Default::default()
-        });
+        };
         let json = serde_json::to_string(&config).unwrap();
         assert!(json.contains("$internal_project_root"), "{json}");
         assert!(json.contains("build") && json.contains("watch"), "{json}");
@@ -656,7 +421,7 @@ mod tests {
             task: "task1".to_string(),
         };
 
-        let mut a = TaskConfiguration::long_form(TaskConfigurationLongForm {
+        let mut a = TaskConfiguration {
             exec: Some(Replace::new(CommandConfig::Shell("a".to_string()))),
             dependencies: ListConfig::value(vec![a_tdc.clone()]),
             description: Some(Replace::new(String::from("a description"))),
@@ -675,14 +440,14 @@ mod tests {
                 ..Default::default()
             }),
             ..Default::default()
-        });
+        };
 
         let b_tdc = TaskDependencyConfiguration::ExplicitProject {
             project: "project1".to_string(),
             task: "task2".to_string(),
         };
 
-        let b = TaskConfiguration::long_form(TaskConfigurationLongForm {
+        let b = TaskConfiguration {
             exec: Some(Replace::new(CommandConfig::Shell("b".to_string()))),
             dependencies: ListConfig::append(vec![b_tdc.clone()]),
             description: None,
@@ -701,7 +466,7 @@ mod tests {
                 ..Default::default()
             }),
             ..Default::default()
-        });
+        };
 
         a.merge(b);
 
@@ -713,7 +478,7 @@ mod tests {
 
         assert_eq!(
             a,
-            TaskConfiguration::long_form(TaskConfigurationLongForm {
+            TaskConfiguration {
                 exec: Some(Replace::new(CommandConfig::Shell("b".to_string()))),
                 dependencies: ListConfig::append(vec![a_tdc, b_tdc]),
                 description: Some(Replace::new(String::from("a description"))),
@@ -732,7 +497,7 @@ mod tests {
                     ..Default::default()
                 }),
                 ..Default::default()
-            })
+            }
         );
     }
 
@@ -742,14 +507,14 @@ mod tests {
             LogsDisplay, OutputLogsConfiguration, OutputLogsSplit,
         };
 
-        let mut a = TaskConfiguration::long_form(TaskConfigurationLongForm {
+        let mut a = TaskConfiguration {
             output_logs: Some(OutputLogsConfiguration::Uniform(
                 LogsDisplay::Failed,
             )),
             ..Default::default()
-        });
+        };
 
-        let b = TaskConfiguration::long_form(TaskConfigurationLongForm {
+        let b = TaskConfiguration {
             output_logs: Some(OutputLogsConfiguration::Split(
                 OutputLogsSplit {
                     new: Some(LogsDisplay::All),
@@ -757,7 +522,7 @@ mod tests {
                 },
             )),
             ..Default::default()
-        });
+        };
 
         a.merge(b);
 
@@ -768,16 +533,8 @@ mod tests {
     }
 
     #[test]
-    fn test_output_logs_short_form_is_none() {
-        let short = TaskConfiguration::ShortForm(CommandConfig::Shell(
-            "echo hi".to_string(),
-        ));
-        assert!(short.output_logs().is_none());
-    }
-
-    #[test]
     fn test_task_long_form_rejects_unknown_field() {
-        let result = serde_json::from_str::<TaskConfigurationLongForm>(
+        let result = serde_json::from_str::<TaskConfiguration>(
             r#"{"exec": "echo hi", "bogus": 1}"#,
         );
         assert!(result.is_err());
@@ -803,14 +560,11 @@ mod tests {
 
     #[test]
     fn test_long_form_deserializes_base_and_single_extends() {
-        let task: TaskConfiguration = serde_json::from_str(
+        let long: TaskConfiguration = serde_json::from_str(
             r#"{"exec": "echo hi", "base": true, "extends": "other"}"#,
         )
         .unwrap();
 
-        let TaskConfiguration::LongForm(long) = task else {
-            panic!("should be long form");
-        };
         assert!(long.base);
         assert_eq!(
             long.extends,
@@ -822,34 +576,28 @@ mod tests {
     fn test_merge_extends_cleared_with_empty_list() {
         // An explicit empty list is the escape hatch to clear an inherited
         // `extends` (omission/null inherits instead).
-        let mut a = TaskConfiguration::long_form(TaskConfigurationLongForm {
+        let mut a = TaskConfiguration {
             extends: Some(SingleOrMany::Single("x".to_string())),
             ..Default::default()
-        });
+        };
 
-        let b = TaskConfiguration::long_form(TaskConfigurationLongForm {
+        let b = TaskConfiguration {
             extends: Some(SingleOrMany::Many(vec![])),
             ..Default::default()
-        });
+        };
 
         a.merge(b);
 
-        let TaskConfiguration::LongForm(long) = a else {
-            panic!("should be long form");
-        };
-        assert_eq!(long.extends, Some(SingleOrMany::Many(vec![])));
+        assert_eq!(a.extends, Some(SingleOrMany::Many(vec![])));
     }
 
     #[test]
     fn test_long_form_deserializes_extends_list() {
-        let task: TaskConfiguration = serde_json::from_str(
+        let long: TaskConfiguration = serde_json::from_str(
             r#"{"exec": "echo hi", "extends": ["a", "b"]}"#,
         )
         .unwrap();
 
-        let TaskConfiguration::LongForm(long) = task else {
-            panic!("should be long form");
-        };
         assert!(!long.base);
         assert_eq!(
             long.extends,
@@ -859,39 +607,26 @@ mod tests {
 
     #[test]
     fn test_long_form_defaults_base_false_extends_none() {
-        let task: TaskConfiguration =
+        let long: TaskConfiguration =
             serde_json::from_str(r#"{"exec": "echo hi"}"#).unwrap();
 
-        let TaskConfiguration::LongForm(long) = task else {
-            panic!("should be long form");
-        };
         assert!(!long.base);
         assert_eq!(long.extends, None);
     }
 
     #[test]
-    fn test_short_form_string_has_no_base_or_extends() {
-        // A bare string stays short form and carries no base/extends: declaring
-        // either requires the map (long) form.
-        let task: TaskConfiguration =
-            serde_json::from_str(r#""echo hi""#).unwrap();
-        assert!(matches!(task, TaskConfiguration::ShortForm(_)));
-    }
-
-    #[test]
     fn test_long_form_base_extends_round_trip() {
-        let original =
-            TaskConfiguration::long_form(TaskConfigurationLongForm {
-                base: true,
-                extends: Some(SingleOrMany::Many(vec![
-                    "a".to_string(),
-                    "b".to_string(),
-                ])),
-                exec: Some(Replace::new(CommandConfig::Shell(
-                    "echo hi".to_string(),
-                ))),
-                ..Default::default()
-            });
+        let original = TaskConfiguration {
+            base: true,
+            extends: Some(SingleOrMany::Many(vec![
+                "a".to_string(),
+                "b".to_string(),
+            ])),
+            exec: Some(Replace::new(CommandConfig::Shell(
+                "echo hi".to_string(),
+            ))),
+            ..Default::default()
+        };
 
         let json = serde_json::to_string(&original).unwrap();
         let round_tripped: TaskConfiguration =
@@ -905,47 +640,41 @@ mod tests {
         // `extends` must survive when the overriding layer does not specify it,
         // so partially overriding a task never silently drops its inherited
         // task extension.
-        let mut a = TaskConfiguration::long_form(TaskConfigurationLongForm {
+        let mut a = TaskConfiguration {
             base: true,
             extends: Some(SingleOrMany::Single("x".to_string())),
             ..Default::default()
-        });
+        };
 
-        let b = TaskConfiguration::long_form(TaskConfigurationLongForm {
+        let b = TaskConfiguration {
             base: false,
             extends: None,
             ..Default::default()
-        });
+        };
 
         a.merge(b);
 
-        let TaskConfiguration::LongForm(long) = a else {
-            panic!("should be long form");
-        };
         // `base` is still replaced wholesale by the overriding layer.
-        assert!(!long.base);
+        assert!(!a.base);
         // `extends` is retained because the override omitted it.
-        assert_eq!(long.extends, Some(SingleOrMany::Single("x".to_string())));
+        assert_eq!(a.extends, Some(SingleOrMany::Single("x".to_string())));
     }
 
     #[test]
     fn test_merge_extends_replaced_when_override_present() {
         // When the override provides its own `extends`, it replaces the base's.
-        let mut a = TaskConfiguration::long_form(TaskConfigurationLongForm {
+        let mut a = TaskConfiguration {
             extends: Some(SingleOrMany::Single("x".to_string())),
             ..Default::default()
-        });
+        };
 
-        let b = TaskConfiguration::long_form(TaskConfigurationLongForm {
+        let b = TaskConfiguration {
             extends: Some(SingleOrMany::Single("y".to_string())),
             ..Default::default()
-        });
+        };
 
         a.merge(b);
 
-        let TaskConfiguration::LongForm(long) = a else {
-            panic!("should be long form");
-        };
-        assert_eq!(long.extends, Some(SingleOrMany::Single("y".to_string())));
+        assert_eq!(a.extends, Some(SingleOrMany::Single("y".to_string())));
     }
 }

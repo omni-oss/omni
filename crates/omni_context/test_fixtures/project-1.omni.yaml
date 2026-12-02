@@ -11,7 +11,10 @@ tasks:
       - project-2#list
       - build
 
-  build: echo "build"
+  build:
+    exec: echo "build"
+    dependencies:
+      - "^build"
 
 dependencies:
   - project-2

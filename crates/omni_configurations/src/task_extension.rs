@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 
-use config_utils::DictConfig;
 use maps::OrderedMap;
 use merge::Merge;
 use omni_config_types::SingleOrMany;
@@ -13,7 +12,9 @@ use thiserror::Error;
 
 omni_codes::prefixes!("task_extension");
 
-use crate::{TaskLayer, task_alias::decode_same_project_reference};
+use crate::{
+    TaskEntries, TaskLayer, task_alias::decode_same_project_reference,
+};
 
 #[derive(Debug, Clone)]
 struct TaskExtensionNode<T> {
@@ -84,7 +85,7 @@ fn resolve_nodes<T: Merge + Clone + std::fmt::Debug>(
 /// name. When no task declares `base` or `extends`, the map is left untouched
 /// and `false` is returned.
 pub(crate) fn resolve_task_layer_extensions(
-    tasks: &mut DictConfig<TaskLayer>,
+    tasks: &mut TaskEntries,
     aliases: &OrderedMap<String, String>,
 ) -> Result<bool, TaskExtensionError> {
     if !tasks.values().any(TaskLayer::needs_extension_resolution) {
@@ -95,7 +96,7 @@ pub(crate) fn resolve_task_layer_extensions(
         tasks
             .iter()
             .filter_map(|(name, task)| {
-                let task = task.clone().into_declarations(name)?;
+                let task = task.clone().into_declarations()?;
                 Some(decode_extends(name, task.extends(), aliases).map(
                     |extends| TaskExtensionNode {
                         name: name.clone(),
@@ -116,7 +117,7 @@ pub(crate) fn resolve_task_layer_extensions(
             continue;
         }
 
-        map.insert(node.name, TaskLayer::Composed(node.task));
+        map.insert(node.name, TaskLayer::Normal(node.task));
     }
     Ok(true)
 }
@@ -228,8 +229,7 @@ mod tests {
 
     use crate::{
         FinalizeError, FinalizedProject, LoadedLayer, ProjectLayer,
-        TaskConfiguration, TaskConfigurationLongForm,
-        TaskDependencyConfiguration, TaskExtensionErrorKind,
+        TaskConfigurationLongForm, TaskExtensionErrorKind,
     };
 
     fn compose(tasks: &str) -> Result<FinalizedProject, FinalizeError> {
@@ -261,7 +261,6 @@ mod tests {
             .get(name)
             .expect("task should be present")
             .clone()
-            .into_long_form(name)
     }
 
     fn shell(command: &str) -> Option<Replace<CommandConfig>> {
@@ -270,12 +269,9 @@ mod tests {
 
     #[test]
     fn test_fast_path_is_no_op() {
-        let p = resolve(r#"{"a":"echo a","b":{"exec":"echo b"}}"#);
+        let p = resolve(r#"{"a":{"exec":"echo a"},"b":{"exec":"echo b"}}"#);
 
-        assert!(matches!(
-            p.config.tasks.as_map().get("a"),
-            Some(TaskConfiguration::ShortForm(_))
-        ));
+        assert_eq!(get_long(&p, "a").exec, shell("echo a"));
         assert_eq!(get_long(&p, "b").exec, shell("echo b"));
     }
 
@@ -392,18 +388,18 @@ mod tests {
     }
 
     #[test]
-    fn test_extending_short_form_base_is_lossless() {
+    fn test_extending_long_form_base_is_lossless() {
         let p = resolve(
-            r#"{"a":"echo a",
+            r#"{"a":{"exec":"echo a","dependencies":["^a"]},
             "derived":{"extends":"a","env":{"vars":{"B":"2"}}}}"#,
         );
 
         let derived = get_long(&p, "derived");
         assert_eq!(derived.exec, shell("echo a"));
-        // The short-form target's implicit upstream self-dependency survives.
+        // An explicit upstream self-dependency on the extended task survives.
         assert!(derived.dependencies.to_vec().iter().any(|d| matches!(
             d,
-            TaskDependencyConfiguration::Upstream { task } if task == "a"
+            crate::TaskDependencyConfiguration::Upstream { task } if task == "a"
         )));
     }
 }

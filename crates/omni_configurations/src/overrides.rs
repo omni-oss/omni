@@ -153,6 +153,7 @@ struct Masks {
     /// and replaces any other value.
     meta_list_at: BTreeSet<Vec<String>>,
     tasks_aliased: BTreeSet<String>,
+    tasks_reset: BTreeSet<String>,
     key_defaults: bool,
     logs_new: bool,
     logs_cached: bool,
@@ -223,16 +224,16 @@ impl Masks {
                 masks.logs_new |= split.new.is_some();
                 masks.logs_cached |= split.cached.is_some();
             }
-            if let Some(tasks) = &layer.tasks {
-                masks.tasks_replaced |=
-                    matches!(tasks, DictConfig::Replace { .. });
-                for (name, task) in tasks.as_map() {
-                    if matches!(task, TaskLayer::Alias(_)) {
-                        masks.tasks_aliased.insert(name.clone());
-                    }
-                    if task.declares_cache_enabled() {
-                        masks.explicit_tasks_enabled.insert(name.clone());
-                    }
+            masks.tasks_replaced |= layer.tasks.is_replace();
+            for (name, task) in layer.tasks.as_map() {
+                if matches!(task, TaskLayer::Alias(_)) {
+                    masks.tasks_aliased.insert(name.clone());
+                }
+                if task.resets_inheritance() {
+                    masks.tasks_reset.insert(name.clone());
+                }
+                if task.declares_cache_enabled() {
+                    masks.explicit_tasks_enabled.insert(name.clone());
                 }
             }
         }
@@ -288,11 +289,13 @@ impl Masks {
                         || self.authored_tasks_enabled.contains(task)
                         || self.tasks_replaced
                         || self.tasks_aliased.contains(task)
+                        || self.tasks_reset.contains(task)
                 }
                 OverrideTier::Applied => {
                     self.explicit_tasks_enabled.contains(task)
                         || self.tasks_replaced
                         || self.tasks_aliased.contains(task)
+                        || self.tasks_reset.contains(task)
                 }
             },
         }

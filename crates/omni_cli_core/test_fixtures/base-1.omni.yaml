@@ -3,4 +3,7 @@ name: base-1
 base: true
 
 tasks:
-  from-base-1: echo "from base-1"
+  from-base-1:
+    exec: echo "from base-1"
+    dependencies:
+      - "^from-base-1"

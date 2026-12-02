@@ -490,7 +490,8 @@ Resolved in this plan:
 
 ## Status
 
-Ready for implementation pending approval. Revised to remove shorthand entirely, keep the scope
-host-only, and keep `inherit` layer-only to match `alias`. Presence-aware fields and full
-eager-merge removal are moved to the [R10 follow-up](R10-presence-aware-layer-fields.md). No
+Implemented on `feat/r09-task-merge-simplification`: shorthand is rejected, the task
+representation is one long-form shape, `TaskInput` / `TaskLayer` / `TaskMap` own the task
+map, and layer-only `inherit` is consumed during composition. Presence-aware fields and full
+eager-merge removal remain in the [R10 follow-up](R10-presence-aware-layer-fields.md). No
 migration tool. PR #227 is untouched.

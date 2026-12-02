@@ -2345,8 +2345,8 @@ async fn local_source_manifests_still_honor_workspace_ignores() {
 fn project_config_response_with_root_references_serializes() {
     use config_utils::{DictConfig, ListConfig};
     use omni_configurations::{
-        ProjectConfiguration, TaskConfiguration, TaskConfigurationLongForm,
-        TaskDependencyConfiguration, TaskReferenceOrigin,
+        ProjectConfiguration, TaskConfiguration, TaskDependencyConfiguration,
+        TaskReferenceOrigin,
     };
     use omni_path_utils::{ProjectRootId, WorkspacePath};
 
@@ -2365,11 +2365,11 @@ fn project_config_response_with_root_references_serializes() {
     config.tasks = DictConfig::value(
         [(
             "run".to_string(),
-            TaskConfiguration::long_form(TaskConfigurationLongForm {
+            TaskConfiguration {
                 dependencies: ListConfig::append(vec![reference("build")]),
                 with: ListConfig::append(vec![reference("watch")]),
                 ..Default::default()
-            }),
+            },
         )]
         .into_iter()
         .collect(),

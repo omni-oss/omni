@@ -229,6 +229,24 @@ tasks:
       deps: [R08.2],
       touches: [cache-store],
     }
+  R09:
+    {
+      title: "Simplify host task merging: object-only tasks and layer inherit",
+      parent: R09,
+      kind: code,
+      size: L,
+      deps: [R04.3, R05],
+      touches: [config-types, loader, extractor, planner, docs],
+    }
+  R10:
+    {
+      title: "Presence-aware layer fields and removal of eager merge",
+      parent: R10,
+      kind: code,
+      size: L,
+      deps: [R09],
+      touches: [config-types, loader, extractor],
+    }
 
   # ---------- Features ----------
   F01:
