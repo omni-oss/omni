@@ -5,9 +5,9 @@ description: "Release note (pre-v1): string and list task shorthands are rejecte
 
 Task values in `project.omni.yaml` must be objects. The string shorthand
 (`build: cargo build`) and the argv-list shorthand
-(`build: [cargo, build]`) are rejected with a diagnostic that shows the object
-form. There is no migration tool or compatibility shim; this is an intentional
-pre-v1 break.
+(`build: [cargo, build]`) are rejected as invalid shapes; the schema documents
+the accepted form. There is no migration tool or compatibility shim; this is an
+intentional pre-v1 break.
 
 ```yaml
 tasks:

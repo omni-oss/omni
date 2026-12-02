@@ -338,8 +338,7 @@ impl TaskDeclarations {
 /// An authored task entry: a normal task object or an alias object.
 ///
 /// This is the serde/schema type for files. Task declarations are object-only;
-/// the former string and sequence shorthands are rejected with a targeted
-/// diagnostic instead of being converted silently.
+/// anything else is an ordinary serde type error.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum TaskInput {
@@ -375,54 +374,96 @@ impl TaskInput {
     }
 }
 
+/// A map that first yields an already-read key, then continues with the rest.
+struct PeekedMap<'de, A: serde::de::MapAccess<'de>> {
+    first: Option<String>,
+    rest: A,
+    _marker: std::marker::PhantomData<&'de ()>,
+}
+
+impl<'de, A: serde::de::MapAccess<'de>> serde::de::MapAccess<'de>
+    for PeekedMap<'de, A>
+{
+    type Error = A::Error;
+
+    fn next_key_seed<K>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, Self::Error>
+    where
+        K: serde::de::DeserializeSeed<'de>,
+    {
+        use serde::de::IntoDeserializer as _;
+        match self.first.take() {
+            Some(key) => {
+                seed.deserialize(key.into_deserializer()).map(Some).map_err(
+                    |e: serde::de::value::Error| serde::de::Error::custom(e),
+                )
+            }
+            None => self.rest.next_key_seed(seed),
+        }
+    }
+
+    fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
+    where
+        V: serde::de::DeserializeSeed<'de>,
+    {
+        self.rest.next_value_seed(seed)
+    }
+}
+
 impl<'de> Deserialize<'de> for TaskInput {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
-        use serde::de::Error as _;
-        let value = serde_json::Value::deserialize(deserializer)?;
-        match &value {
-            serde_json::Value::Object(map) => {
-                if map.contains_key("alias") {
-                    if map.len() != 1 {
-                        let other = map
-                            .keys()
-                            .filter(|key| key.as_str() != "alias")
-                            .map(|key| format!("`{key}`"))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        return Err(D::Error::custom(format!(
-                            "an alias entry holds only `alias`, found {other} beside it"
+        struct TaskInputVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for TaskInputVisitor {
+            type Value = TaskInput;
+
+            fn expecting(
+                &self,
+                formatter: &mut std::fmt::Formatter,
+            ) -> std::fmt::Result {
+                formatter.write_str("a task object or alias object")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<TaskInput, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                use serde::de::Error as _;
+                let Some(first) = map.next_key::<String>()? else {
+                    return TaskLongFormLayer::deserialize(
+                        serde::de::value::MapAccessDeserializer::new(map),
+                    )
+                    .map(|task| TaskInput::Task(Box::new(task)));
+                };
+                if first == "alias" {
+                    let target: String = map.next_value()?;
+                    if let Some(other) = map.next_key::<String>()? {
+                        return Err(A::Error::custom(format!(
+                            "an alias entry holds only `alias`, found `{other}` beside it"
                         )));
                     }
-                    serde_json::from_value(value)
-                        .map(TaskInput::Alias)
-                        .map_err(D::Error::custom)
-                } else {
-                    serde_json::from_value(value)
-                        .map(|task| TaskInput::Task(Box::new(task)))
-                        .map_err(D::Error::custom)
+                    return Ok(TaskInput::Alias(TaskAliasLayer {
+                        alias: target,
+                    }));
                 }
+                let peeked = PeekedMap {
+                    first: Some(first),
+                    rest: map,
+                    _marker: std::marker::PhantomData,
+                };
+                TaskLongFormLayer::deserialize(
+                    serde::de::value::MapAccessDeserializer::new(peeked),
+                )
+                .map(|task| TaskInput::Task(Box::new(task)))
             }
-            serde_json::Value::String(command) => {
-                Err(D::Error::custom(format!(
-                    "task declarations must be objects; write `{{ exec: {} }}`, and add `dependencies: [\"^<name>\"]` only if the old implicit upstream dependency was intended",
-                    serde_json::to_string(command)
-                        .unwrap_or_else(|_| "\"...\"".into())
-                )))
-            }
-            serde_json::Value::Array(_) => {
-                let argv = serde_json::to_string(&value)
-                    .unwrap_or_else(|_| "[\"...\"]".into());
-                Err(D::Error::custom(format!(
-                    "task declarations must be objects; write `{{ exec: {argv} }}`, and add `dependencies: [\"^<name>\"]` only if the old implicit upstream dependency was intended"
-                )))
-            }
-            _ => Err(D::Error::custom(
-                "task declarations must be objects: write `{ exec: ... }` or `{ alias: ... }`",
-            )),
         }
+
+        deserializer.deserialize_map(TaskInputVisitor)
     }
 }
 
@@ -1071,7 +1112,7 @@ fn parse_task_map(entries: Vec<(String, RawValue)>) -> Result<TaskMap, String> {
             else {
                 unreachable!("checked above")
             };
-            let map = parse_task_input_entries(inner, true)?;
+            let map = parse_task_input_entries(inner)?;
             return Ok(TaskMap(Some(if operator == "merge" {
                 TaskEntries::Merge { merge: map }
             } else {
@@ -1080,13 +1121,12 @@ fn parse_task_map(entries: Vec<(String, RawValue)>) -> Result<TaskMap, String> {
         }
     }
     Ok(TaskMap(Some(TaskEntries::Value(parse_task_input_entries(
-        entries, false,
+        entries,
     )?))))
 }
 
 fn parse_task_input_entries(
     entries: Vec<(String, RawValue)>,
-    in_envelope: bool,
 ) -> Result<maps::Map<String, TaskLayer>, String> {
     let mut normalized: maps::Map<String, TaskLayer> = maps::Map::default();
     let mut spelled: maps::Map<String, String> = maps::Map::default();
@@ -1099,17 +1139,7 @@ fn parse_task_input_entries(
         }
         spelled.insert(name.clone(), key.clone());
         let input = serde_json::from_value::<TaskInput>(value.into_json())
-            .map_err(|error| {
-                let reserved = !in_envelope
-                    && (key == "merge" || key == "replace");
-                if reserved {
-                    format!(
-                        "task `{key}`: {error}; a task named `{key}` must be declared inside the `{key}` envelope, for example `tasks: {{ {key}: {{ {key}: {{ exec: ... }} }} }}`"
-                    )
-                } else {
-                    format!("task `{key}`: {error}")
-                }
-            })?;
+            .map_err(|error| format!("task `{key}`: {error}"))?;
         normalized.insert(name, input.into_layer());
     }
     Ok(normalized)
@@ -2401,14 +2431,17 @@ mod tests {
     }
 
     #[test]
-    fn reserved_task_names_show_the_outer_envelope_in_the_hint() {
+    fn reserved_task_names_still_reject_shorthand_values() {
         let error = serde_json::from_str::<ProjectLayer>(
             r#"{"tasks":{"merge":"echo"}}"#,
         )
         .unwrap_err()
         .to_string();
-        assert!(error.contains("inside the `merge` envelope"), "{error}");
-        assert!(error.contains("tasks: { merge: { merge:"), "{error}");
+        assert!(error.contains("task `merge`"), "{error}");
+        assert!(
+            error.contains("expected a task object or alias object"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -2460,23 +2493,16 @@ mod tests {
     }
 
     #[test]
-    fn shorthand_task_values_are_rejected_with_a_hint() {
-        for (json, hint) in [
-            (
-                r#"{"tasks":{"build":"cargo build"}}"#,
-                "exec: \"cargo build\"",
-            ),
-            (
-                r#"{"tasks":{"build":["cargo","build"]}}"#,
-                "exec: [\"cargo\",\"build\"]",
-            ),
+    fn shorthand_task_values_are_rejected_as_invalid_shapes() {
+        for json in [
+            r#"{"tasks":{"build":"cargo build"}}"#,
+            r#"{"tasks":{"build":["cargo","build"]}}"#,
         ] {
             let error = serde_json::from_str::<ProjectLayer>(json).unwrap_err();
             let message = error.to_string();
             assert!(message.contains("task `build`"), "{message}");
-            assert!(message.contains(hint), "{message}");
             assert!(
-                message.contains("dependencies: [\"^<name>\"]"),
+                message.contains("expected a task object or alias object"),
                 "{message}"
             );
         }

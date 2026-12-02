@@ -161,7 +161,10 @@ fn shorthand_values_are_rejected_at_parse() {
             .unwrap_err()
             .to_string();
         assert!(error.contains("task `t`"), "{error}");
-        assert!(error.contains("exec"), "{error}");
+        assert!(
+            error.contains("expected a task object or alias object"),
+            "{error}"
+        );
     }
 }
 

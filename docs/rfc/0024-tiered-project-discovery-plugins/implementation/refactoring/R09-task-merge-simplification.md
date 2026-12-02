@@ -11,7 +11,7 @@
 | Kind | **Large.** The change removes a public task syntax, removes a runtime task variant, changes merge, extension, schema and provenance, and rewrites in-repo configs, tests and docs. Most code is in `omni_configurations`, but the blast radius is workspace-wide. |
 | Risk tier | **High.** Task declarations are a public configuration contract and feed execution and cache identity. Removing shorthand also removes the implicit upstream self-dependency. This is a deliberate pre-v1 break, not a compatible addition. |
 | How much changes | `crates/omni_configurations` layer/task types, parser, merge, extension and schema; `crates/omni_api` project schema; `crates/omni_context` finalization/tests; in-repo `project.omni.yaml` files; site guides; RFC fixtures. |
-| How much is unknown | Bounded. Main unknowns: the exact targeted parse diagnostic and which in-repo shorthand tasks intended the implicit `^self` dependency. Each is answerable by search and tests. |
+| How much is unknown | Bounded. Main unknown: which in-repo shorthand tasks intended the implicit `^self` dependency. It is answerable by search and tests. |
 | How hard it is to undo | Code-revertible. No persistent data migration and no migration tool. Existing shorthand will fail to parse after the change; that is the intended break. Reverting restores the syntax. |
 | People and time | One implementer plus an independent reviewer for the High-risk slices; roughly 1–2 weeks. |
 | Execution shape | Remove shorthand and collapse the task shape in one PR with its test/config migration; add `inherit`; update docs/fixtures; integrate. Broad checks run once at integration. |
@@ -34,8 +34,8 @@ Aliases stay a separate declaration kind.
 
 **Done means**
 
-- `tasks: { build: "cmd" }` and `tasks: { build: ["cmd", "arg"] }` are rejected with a targeted
-  diagnostic. Only object task declarations are accepted.
+- `tasks: { build: "cmd" }` and `tasks: { build: ["cmd", "arg"] }` are rejected as invalid
+  shapes. Only object task declarations are accepted.
 - `TaskLayer::ShortForm` and `TaskConfiguration::ShortForm` no longer exist. Composition,
   extension and finalization see one normal-task shape.
 - The implicit upstream self-dependency is gone. A task that wants `^name` declares it
@@ -127,8 +127,8 @@ per field; this plan keeps the current behavior until then.
 
 | Input | Result |
 | --- | --- |
-| `tasks: { build: "cargo build" }` | Parse error with a hint to write `{ exec: "cargo build" }` and add `dependencies: ["^build"]` only if the old upstream behavior was intended. |
-| `tasks: { build: ["cargo", "build"] }` | Parse error with the same hint, using the argv form `exec: ["cargo", "build"]`. |
+| `tasks: { build: "cargo build" }` | Parse error; no migration hint. |
+| `tasks: { build: ["cargo", "build"] }` | Parse error; no migration hint. |
 | `tasks: { build: { exec: "cargo build" } }` | Valid. No implicit dependency. |
 | `tasks: { build: { command: "cargo build" } }` | Valid; `command` remains the alias for `exec`. |
 | `tasks: { build: {} }` | Valid commandless task, as today. |
@@ -212,7 +212,7 @@ so the published schema is readable.
 
 1. **Remove shorthand entirely.** Delete the string/sequence parser branches, `ShortForm`
    variants and `short_form` constructor. Make the task deserializer object-only and return a
-   targeted error for the old forms.
+   normal invalid-shape error for the old forms.
 2. **Collapse the task type.** Composition, extension and finalization operate on the long-form
    shape. `TaskConfiguration` becomes the plain long-form struct; the enum is removed.
 3. **Remove the implicit dependency.** Delete the `^<declared name>` expansion and every test
@@ -237,7 +237,7 @@ so the published schema is readable.
   drop the form itself, not just its merge behavior.
 - **Auto-convert shorthand to `{ exec, dependencies: ["^name"] }` during parsing.** This is a
   silent compatibility shim and preserves behavior without telling the author. Rejected: no
-  migration path is wanted, and a targeted parse error is safer.
+  migration path is wanted, and a parse error is safer.
 - **Keep the implicit `^self` dependency as a default for long-form tasks.** That invents a new
   implicit behavior for every task and makes commandless aggregate tasks surprising. Rejected.
 - **Remove `extends` and use `inherit` for both axes.** Loses template reuse, breaks C06/C07 and
@@ -282,7 +282,7 @@ that R10 does not cover.
   diamond/dedup correctly.
 - **Drop `tasks: { merge | replace }` envelopes:** loses the project-wide escape hatch and the
   disambiguation for operator-named tasks.
-- **Auto-convert shorthand:** rejected above; a targeted parse error is safer.
+- **Auto-convert shorthand:** rejected above; a parse error is safer.
 - **A generic `Field<T>` abstraction for merge strategies:** would replace attribute-level
   `replace`/`replace_if_some`/`option::recurse` with another indirection. Prefer the typed
   `Inherit` mode and explicit comments/tests where the distinction matters.
@@ -337,9 +337,8 @@ not load until its own configs and tests are updated. Those stay in one PR.
 
 - Delete `TaskLayer::ShortForm`, `TaskConfiguration::ShortForm`, `TaskConfiguration::short_form`
   and the short-form accessors that return `None`.
-- Make the task deserializer object-only. Add a targeted diagnostic for strings and sequences:
-  name the task key, offer `{ exec: ... }`, and mention explicit `dependencies: ["^name"]` when
-  the old upstream behavior was intended.
+- Make the task deserializer object-only. Strings and sequences fail as ordinary invalid
+  shapes; the authored schema documents the accepted object form.
 - Remove the `^<name>` expansion from layer composition and eager lowering.
 - Collapse `TaskConfiguration` to the plain long-form struct; remove the enum. Keep a minimal
   long-form `Merge` implementation so `DictConfig<TaskConfiguration>` still satisfies the current
@@ -359,7 +358,7 @@ not load until its own configs and tests are updated. Those stay in one PR.
   extension/composition tests and replace them with long-form equivalents.
 - **Check:** the full relevant cargo checks above, plus a repo-wide search for the removed
   syntax in `*.omni.yaml` and docs.
-- **Risk:** broad but mechanical. The targeted parse error prevents silent loss of the implicit
+- **Risk:** broad but mechanical. The parse rejection prevents silent loss of the implicit
   dependency. `TaskMap` is the part to review most carefully because it centralizes the merge.
   This is the largest and riskiest slice.
 - **Undo:** revert the commit; no data change.
@@ -407,8 +406,7 @@ not load until its own configs and tests are updated. Those stay in one PR.
 
 ### Shorthand removal
 
-1. String shorthand and sequence shorthand are rejected with a diagnostic naming the task and
-   the object form.
+1. String shorthand and sequence shorthand are rejected as invalid shapes.
 2. Object tasks with `exec` and with `command` parse and load.
 3. An empty object task is still valid and commandless.
 4. No implicit `^self` edge is added to an object task.
@@ -449,7 +447,7 @@ not load until its own configs and tests are updated. Those stay in one PR.
 ## Migration impact
 
 - **No migration tool and no compatibility shim.** Existing shorthand fails to parse with a
-  targeted diagnostic. That is the intended pre-v1 break.
+  parse error. That is the intended pre-v1 break.
 - **In-repo configs and docs** are updated in the same change so the repository loads and the
   examples stay accurate.
 - **Execution behavior:** tasks that relied on the implicit upstream self-dependency must add
@@ -467,7 +465,7 @@ not load until its own configs and tests are updated. Those stay in one PR.
 
 | Risk | Likelihood | Impact | Mitigation |
 | --- | --- | --- | --- |
-| A user's shorthand is silently converted and loses `^self` | Low if rejected | Silent execution change | Reject with a targeted error; never auto-convert. |
+| A user's shorthand is silently converted and loses `^self` | Low if rejected | Silent execution change | Reject with a parse error; never auto-convert. |
 | In-repo shorthand is missed, breaking the workspace | Medium | Load failure | Repo-wide search plus a test that parses all repo configs. |
 | Removing `TaskConfiguration::ShortForm` breaks a downstream compile | Medium | API break | It is a deliberate break; update all workspace callers; record the change. |
 | `inherit` leaks into the finalized type or output | Low | A finalized config carries a composition directive | Keep it on `TaskLongFormLayer` only; drop it at finalization; fixtures 10 and 11. |
