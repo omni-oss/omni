@@ -93,7 +93,10 @@ describe("+hash @e2e (workspace & project hashing)", () => {
 
         ws.write("app/project.omni.yaml", {
             name: "app",
-            tasks: { build: 'echo "changed"', test: 'echo "test app"' },
+            tasks: {
+                build: { exec: 'echo "changed"' },
+                test: { exec: 'echo "test app"' },
+            },
         });
 
         const after = await runOmni(["hash", "-r", "project", "app"], {

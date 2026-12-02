@@ -916,7 +916,7 @@ describe("+run @e2e (empty and NUL names are rejected at ingress)", () => {
 
     it("rejects an empty project name, naming the project directory", async () => {
         const result = await run({
-            p: { name: "", tasks: { ok: "echo ok" } },
+            p: { name: "", tasks: { ok: { exec: "echo ok" } } },
         });
         expect(result).toHaveFailed();
         expect(`${result.stdout}\n${result.stderr}`).toContain(
@@ -926,7 +926,10 @@ describe("+run @e2e (empty and NUL names are rejected at ingress)", () => {
 
     it("rejects an empty task name, naming the project", async () => {
         const result = await run({
-            p: { name: "p", tasks: { ok: "echo ok", "": "echo empty" } },
+            p: {
+                name: "p",
+                tasks: { ok: { exec: "echo ok" }, "": { exec: "echo empty" } },
+            },
         });
         expect(result).toHaveFailed();
         expect(`${result.stdout}\n${result.stderr}`).toContain(
@@ -936,7 +939,13 @@ describe("+run @e2e (empty and NUL names are rejected at ingress)", () => {
 
     it("rejects a NUL in a task name", async () => {
         const result = await run({
-            p: { name: "p", tasks: { ok: "echo ok", "t\u0000u": "echo nul" } },
+            p: {
+                name: "p",
+                tasks: {
+                    ok: { exec: "echo ok" },
+                    "t\u0000u": { exec: "echo nul" },
+                },
+            },
         });
         expect(result).toHaveFailed();
         expect(`${result.stdout}\n${result.stderr}`).toContain(

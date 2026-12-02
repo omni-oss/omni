@@ -5,9 +5,10 @@
  * is behavior-preserving for graphs built from configuration.
  *
  * Re-pinned once, for the cache key version and effective-task leaves (RFC 0024
- * F06.3). That is the only change: the previous literals reproduce exactly with
- * those two leaves switched off, so the alias rework is still behavior
- * preserving. The `pins the pre-alias digest` titles are kept for that reason.
+ * F06.3), then again for R09 object-only task declarations. The task shape and
+ * the explicit upstream edge now hash from the object form rather than the
+ * removed shorthand. The `pins the pre-alias digest` titles are kept to show
+ * the alias rework itself was behavior-preserving.
  * Previous values (project, workspace) in the order of `shapes`:
  * 3M9DWKis..., ENLb7XWm...; 4ZiG86Vx..., GZWXMkWs...; 8gHuiuWe..., Gp2MLnbo...;
  * ERnE44bi..., 42fp2pps...; EGPmChrH..., 7uEjX3hs...; (null), GFCktRQT...;
@@ -22,7 +23,15 @@ function shape(def: Record<string, unknown>) {
     return makeWorkspace({
         workspace: { projects: ["**"] },
         projects: {
-            up: { name: "up", tasks: { x: 'echo "x"' } },
+            up: {
+                name: "up",
+                tasks: {
+                    x: {
+                        exec: 'echo "x"',
+                        dependencies: { append: ["^x"] },
+                    },
+                },
+            },
             down: {
                 name: "down",
                 dependencies: ["up"],
@@ -46,50 +55,50 @@ const shapes: Array<{
     {
         label: "dependency `^x` then explicit `up#x`",
         def: { dependencies: ["^x", "up#x"] },
-        project: "8gCiuzZVYfT89qp8a7ckP1DVr2Y9H2h3yGDGZcnELMPT",
-        workspace: "2ARH9nBtbPZxANVFNAxTQTuv494B1EKNKHX1iuTCNabd",
+        project: "9yHj7i8E61KQP3EQWAiBJzcc5DkXKJCm4jjMv4ZqpT9j",
+        workspace: "6TnpSTDxGcw4SASCL1oRye5Vx277qUoCmBiroHZ3HhWY",
     },
     {
         label: "dependency explicit `up#x` then `^x`",
         def: { dependencies: ["up#x", "^x"] },
-        project: "3KepXMKVJiUata82zz1EAzYB95TgQUgKtakbP5fmrMhk",
-        workspace: "3QqiQhdi62qZaQoApnZvHn7ZiWbVZ2vwh9DqeE2NQjXi",
+        project: "53GAiiQMqUvqpw9WNB7C3gw2szUDWnPWfvqVRvbDwZG8",
+        workspace: "7WsW8mXA3Pu68HmmwGHc9fGF84VRfbdnZWdnrxQX53HC",
     },
     {
         label: "explicit-only duplicate dependency",
         def: { dependencies: ["up#x", "up#x"] },
-        project: "BgBQL16cKSGD4vvY8Z6DHP9PwUFScCWDB3wVtmk66ekU",
-        workspace: "2viq91uv6X6tY7cRMhgjo8kU81siq2S8kQx447QhgVVo",
+        project: "Gd1Ahzdj5imVyqye2Yq7haDQX96CpJTeyq1C4nFk5DVq",
+        workspace: "3XzDxWZCvQed6qzrKMiVQr3L9xgZJQySYkpRboomgGfs",
     },
     {
         label: "single explicit dependency",
         def: { dependencies: ["up#x"] },
-        project: "4SsEjyFtMTugs9k9oUbTR2uBLA5E1E381o1d7F8uvazg",
-        workspace: "9LyZrTi5gWJ7tUFnzrDUwv8CL8T1sPQjz2RajhAzEBq8",
+        project: "4L65yb7F5xWJdZDa1vNMPDcPwxtXMtDU9dByuRkq65fd",
+        workspace: "gq9kv8VqajfPicsdxgUMfFiXKqjavDdLYTfVdJxxzZN",
     },
     {
         label: "`with` explicit `up#x` and `^x`",
         def: { with: ["up#x", "^x"] },
         project: "9ssx3zcUAQ8XgEUwN6fpXGecXTNAnV1f7CM29bvUWyXY",
-        workspace: "2nhR1xAg9x72VAWEgWcgiuHjbMR9CSaii6oQvnEqnQBJ",
+        workspace: "CHcZg28H3kBP4azPpEi9WRxHBuoRGnFwannybJ5krtxD",
     },
     {
         label: "`with: up#x` plus dependency `^x`",
         def: { with: ["up#x"], dependencies: ["^x"] },
         project: null,
-        workspace: "8XKHCHSvd9T8HkVZUUkhUcFNF91rfPPYkL2jC2b1iMhh",
+        workspace: "GzPkdZe3gUoVPiKhefaCiSyEwCfnDxFbj9XrEKvfucp7",
     },
     {
         label: "`with: ^x` plus dependency `up#x`",
         def: { with: ["^x"], dependencies: ["up#x"] },
         project: null,
-        workspace: "5KvZcyMXZAcNYi9sekFi3eD1hCTiyxZYJh3NZ7J1S1hZ",
+        workspace: "9h9rSM1dSy4bh7tvErgMYS2Xw2CUHG4fAwrWfACAeNMt",
     },
     {
         label: "`with: ^x` plus dependency `^x`",
         def: { with: ["^x"], dependencies: ["^x"] },
         project: null,
-        workspace: "HJyo22JZGLi8oCPP7HEPqxetpafZxCekepK7vpJ8XwQd",
+        workspace: "5PsLqEhwp7mCwjs9VNzhmpzbJ11Q58nsgbkkGCPV52sH",
     },
 ];
 

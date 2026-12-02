@@ -19,9 +19,9 @@ function spec(): WorkspaceSpec {
             "svc/app": {
                 name: "app",
                 tasks: {
-                    "*": 'echo "star"',
-                    build: 'echo "b"',
-                    test: 'echo "t"',
+                    "*": { exec: 'echo "star"' },
+                    build: { exec: 'echo "b"' },
+                    test: { exec: 'echo "t"' },
                 },
             },
         },
@@ -319,9 +319,18 @@ function multiSpec(): WorkspaceSpec {
     return {
         workspace: { projects: ["**"] },
         projects: {
-            "svc/app": { name: "app", tasks: { build: 'echo "build-app"' } },
-            "svc/app2": { name: "app2", tasks: { build: 'echo "build-app2"' } },
-            "svc/lib": { name: "lib", tasks: { build: 'echo "build-lib"' } },
+            "svc/app": {
+                name: "app",
+                tasks: { build: { exec: 'echo "build-app"' } },
+            },
+            "svc/app2": {
+                name: "app2",
+                tasks: { build: { exec: 'echo "build-app2"' } },
+            },
+            "svc/lib": {
+                name: "lib",
+                tasks: { build: { exec: 'echo "build-lib"' } },
+            },
         },
     };
 }

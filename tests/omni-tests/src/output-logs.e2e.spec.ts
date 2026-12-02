@@ -20,7 +20,7 @@ function okSpec(): WorkspaceSpec {
     return {
         workspace: { projects: ["**"] },
         projects: {
-            app: { name: "app", tasks: { build: 'echo "OUT-MARK"' } },
+            app: { name: "app", tasks: { build: { exec: 'echo "OUT-MARK"' } } },
         },
     };
 }
@@ -32,7 +32,7 @@ function failSpec(): WorkspaceSpec {
         projects: {
             app: {
                 name: "app",
-                tasks: { build: 'sh -c "echo FAIL-MARK; exit 1"' },
+                tasks: { build: { exec: 'sh -c "echo FAIL-MARK; exit 1"' } },
             },
         },
     };
@@ -178,7 +178,7 @@ describe("+run @output-logs (config + flag precedence)", () => {
                 app: {
                     name: "app",
                     output_logs: "all",
-                    tasks: { build: 'echo "OUT-MARK"' },
+                    tasks: { build: { exec: 'echo "OUT-MARK"' } },
                 },
             },
         });
@@ -218,7 +218,7 @@ describe("+run @output-logs (config + flag precedence)", () => {
                 app: {
                     name: "app",
                     output_logs: "never",
-                    tasks: { build: 'echo "OUT-MARK"' },
+                    tasks: { build: { exec: 'echo "OUT-MARK"' } },
                 },
             },
         });

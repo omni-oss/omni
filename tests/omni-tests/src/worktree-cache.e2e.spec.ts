@@ -27,7 +27,7 @@ async function fixture() {
                 "cache:",
                 "  key: { defaults: false, files: ['build.cjs', 'input.txt'] }",
                 "  output: { files: ['artifact.txt'] }",
-                "tasks: { build: 'node build.cjs' }",
+                "tasks: { build: { exec: 'node build.cjs' } }",
             ].join("\n"),
             "primary/app/input.txt": "aaaa",
             "primary/app/build.cjs": [
@@ -230,7 +230,7 @@ describe("automatic Git worktree cache sharing", { tags: ["caching"] }, () => {
             name: "app",
             cache: { key: { defaults: false, files: ["input.txt"] } },
             tasks: {
-                source: "node -e \"console.log('source')\"",
+                source: { exec: "node -e \"console.log('source')\"" },
                 aggregate: { dependencies: ["source"] },
                 build: { exec: "node build.cjs", dependencies: ["aggregate"] },
             },
@@ -368,7 +368,7 @@ describe("automatic Git worktree cache sharing", { tags: ["caching"] }, () => {
                     ws.write("linked/app/project.omni.yaml", {
                         name: "app",
                         env: { vars },
-                        tasks: { build: "node build.cjs" },
+                        tasks: { build: { exec: "node build.cjs" } },
                     });
                     break;
                 case "task":

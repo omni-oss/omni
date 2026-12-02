@@ -80,7 +80,10 @@ describe("cache paths outside the project", { tags: ["caching"] }, () => {
         async ({ pattern, setup }) => {
             const ws = makeWorkspace({
                 projects: {
-                    app: { name: "app", tasks: { build: "node build.cjs" } },
+                    app: {
+                        name: "app",
+                        tasks: { build: { exec: "node build.cjs" } },
+                    },
                 },
                 files: {
                     "app/build.cjs": 'console.log("executed build");',
@@ -96,7 +99,7 @@ describe("cache paths outside the project", { tags: ["caching"] }, () => {
                         files: ["build.cjs", pattern(ws, "input.txt")],
                     },
                 },
-                tasks: { build: "node build.cjs" },
+                tasks: { build: { exec: "node build.cjs" } },
             });
 
             const before = await projectHash(ws.cwd);
@@ -130,7 +133,9 @@ describe("cache paths outside the project", { tags: ["caching"] }, () => {
                     app: {
                         name: "app",
                         tasks: {
-                            build: "node build.cjs ../shared/artifact.txt",
+                            build: {
+                                exec: "node build.cjs ../shared/artifact.txt",
+                            },
                         },
                     },
                 },
@@ -143,7 +148,9 @@ describe("cache paths outside the project", { tags: ["caching"] }, () => {
                     key: { defaults: false, files: ["build.cjs"] },
                     output: { files: [pattern(ws, "artifact.txt")] },
                 },
-                tasks: { build: "node build.cjs ../shared/artifact.txt" },
+                tasks: {
+                    build: { exec: "node build.cjs ../shared/artifact.txt" },
+                },
             });
 
             const first = await runOmni(["run", "build"], { cwd: ws.cwd });
@@ -184,7 +191,11 @@ describe("cache paths outside the project", { tags: ["caching"] }, () => {
                     key: { defaults: false, files: ["build.cjs", external] },
                     output: { files: [external] },
                 },
-                tasks: { build: "node build.cjs ../../external/artifact.txt" },
+                tasks: {
+                    build: {
+                        exec: "node build.cjs ../../external/artifact.txt",
+                    },
+                },
             });
 
             const before = await projectHash(cwd);

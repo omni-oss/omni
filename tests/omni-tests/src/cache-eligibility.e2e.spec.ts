@@ -22,7 +22,7 @@ function appSpec(enabled: boolean): WorkspaceSpec {
                 // Keep the config file out of the cache key so flipping
                 // `enabled` is the only change between the two runs.
                 cache: { enabled, key: { defaults: false, files: ["src/**"] } },
-                tasks: { build: 'echo "built"' },
+                tasks: { build: { exec: 'echo "built"' } },
             },
         },
         files: { "app/src/a.txt": "a\n" },
@@ -87,7 +87,7 @@ function layeredGlobSpec(): WorkspaceSpec {
                 cache: {
                     key: { files: { include: { append: ["extra/**"] } } },
                 },
-                tasks: { build: 'echo "build"' },
+                tasks: { build: { exec: 'echo "build"' } },
             },
         },
         files: {
@@ -133,8 +133,8 @@ describe("+config @e2e (B03 strict operator envelopes)", () => {
                 app: {
                     name: "app",
                     tasks: {
-                        merge: { build: 'echo "build"' },
-                        hidden: 'echo "hidden"',
+                        merge: { build: { exec: 'echo "build"' } },
+                        hidden: { exec: 'echo "hidden"' },
                     },
                 },
             },
@@ -152,7 +152,7 @@ describe("+config @e2e (B03 strict operator envelopes)", () => {
             projects: {
                 app: {
                     name: "app",
-                    tasks: { merge: { replace: 'echo "replaced"' } },
+                    tasks: { merge: { replace: { exec: 'echo "replaced"' } } },
                 },
             },
         });
@@ -222,7 +222,7 @@ describe("+cache @cache @e2e (B04 uncached dependency demotion)", () => {
     it("a commandless aggregate node is transparent", async () => {
         const { second } = await runTwice(
             {
-                gen: 'echo "gen"',
+                gen: { exec: 'echo "gen"' },
                 agg: { dependencies: ["gen"] },
                 build: { exec: 'echo "build"', dependencies: ["agg"] },
             },
@@ -249,10 +249,10 @@ describe("+cache @cache @e2e (B04 uncached dependency demotion)", () => {
     it("cached dependencies and unrelated tasks keep hitting", async () => {
         const { second } = await runTwice(
             {
-                gen: 'echo "gen"',
+                gen: { exec: 'echo "gen"' },
                 build: { exec: 'echo "build"', dependencies: ["gen"] },
                 other: UNCACHED,
-                free: 'echo "free"',
+                free: { exec: 'echo "free"' },
             },
             "build",
         );

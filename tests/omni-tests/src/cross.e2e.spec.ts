@@ -26,8 +26,8 @@ describe("+cross @output (stream separation)", () => {
         const ws = makeWorkspace({
             workspace: { projects: ["**"] },
             projects: {
-                alpha: { name: "alpha", tasks: { build: "true" } },
-                beta: { name: "beta", tasks: { build: "true" } },
+                alpha: { name: "alpha", tasks: { build: { exec: "true" } } },
+                beta: { name: "beta", tasks: { build: { exec: "true" } } },
             },
         });
 
@@ -54,7 +54,7 @@ describe("+cross @exitcode (exit codes)", () => {
             projects: {
                 app: {
                     name: "app",
-                    tasks: { ok: "true", bad: "false" },
+                    tasks: { ok: { exec: "true" }, bad: { exec: "false" } },
                 },
             },
         });
@@ -88,7 +88,9 @@ describe("+cross @config (root discovery)", () => {
     it("finds the workspace root from a nested subdirectory", async () => {
         const ws = makeWorkspace({
             workspace: { projects: ["**"] },
-            projects: { app: { name: "app", tasks: { build: "true" } } },
+            projects: {
+                app: { name: "app", tasks: { build: { exec: "true" } } },
+            },
             files: { "app/deep/deeper/.keep": "" },
         });
 
@@ -136,7 +138,7 @@ describe("+cross @perf (large workspace)", () => {
         const projects: Record<string, FileContent> = {};
         for (let i = 0; i < PROJECT_COUNT; i++) {
             const name = `proj-${String(i).padStart(3, "0")}`;
-            projects[name] = { name, tasks: { build: "true" } };
+            projects[name] = { name, tasks: { build: { exec: "true" } } };
         }
         const ws = makeWorkspace({
             workspace: { projects: ["**"] },
@@ -212,7 +214,7 @@ describe("+cross @output (global flags + run filters)", () => {
                 },
                 other: {
                     name: "other",
-                    tasks: { build: 'echo "OTHER-MARKER"' },
+                    tasks: { build: { exec: 'echo "OTHER-MARKER"' } },
                 },
             },
         });
@@ -290,7 +292,10 @@ describe("+cross @cli (task selector matching)", () => {
         const ws = makeWorkspace({
             workspace: { projects: ["**"] },
             projects: {
-                app: { name: "app", tasks: { build: 'echo "BUILT"' } },
+                app: {
+                    name: "app",
+                    tasks: { build: { exec: 'echo "BUILT"' } },
+                },
             },
         });
 
@@ -336,7 +341,7 @@ describe("+cross @output (unicode round-trip)", () => {
             projects: {
                 app: {
                     name: projectName,
-                    tasks: { greet: `echo "${taskOutput}"` },
+                    tasks: { greet: { exec: `echo "${taskOutput}"` } },
                 },
             },
         });
@@ -377,7 +382,7 @@ describe("+cross @cli (many args + long values)", () => {
             projects: {
                 app: {
                     name: "app",
-                    tasks: { greet: `echo "${template}"` },
+                    tasks: { greet: { exec: `echo "${template}"` } },
                 },
             },
         };

@@ -17,8 +17,8 @@ function twoProjectSpec(): WorkspaceSpec {
     return {
         workspace: { projects: ["**"] },
         projects: {
-            "apps/app": { name: "app", tasks: { noop: "echo noop" } },
-            other: { name: "other", tasks: { noop: "echo noop" } },
+            "apps/app": { name: "app", tasks: { noop: { exec: "echo noop" } } },
+            other: { name: "other", tasks: { noop: { exec: "echo noop" } } },
         },
     };
 }
@@ -168,12 +168,15 @@ function overlappingFiltersSpec(): WorkspaceSpec {
     return {
         workspace: { projects: ["**"] },
         projects: {
-            "apps/app": { name: "app", tasks: { noop: "echo noop" } },
+            "apps/app": { name: "app", tasks: { noop: { exec: "echo noop" } } },
             "tools/app-tool": {
                 name: "app-tool",
-                tasks: { noop: "echo noop" },
+                tasks: { noop: { exec: "echo noop" } },
             },
-            "apps/other": { name: "other", tasks: { noop: "echo noop" } },
+            "apps/other": {
+                name: "other",
+                tasks: { noop: { exec: "echo noop" } },
+            },
         },
     };
 }
@@ -217,12 +220,12 @@ describe("+exec @e2e (meta filter)", () => {
                 app: {
                     name: "app",
                     meta: { tier: "fast" },
-                    tasks: { noop: "echo noop" },
+                    tasks: { noop: { exec: "echo noop" } },
                 },
                 other: {
                     name: "other",
                     meta: { tier: "slow" },
-                    tasks: { noop: "echo noop" },
+                    tasks: { noop: { exec: "echo noop" } },
                 },
             },
         });
@@ -245,7 +248,7 @@ describe("+exec @e2e (arg injection)", () => {
         const ws = makeWorkspace({
             workspace: { projects: ["**"] },
             projects: {
-                app: { name: "app", tasks: { noop: "echo noop" } },
+                app: { name: "app", tasks: { noop: { exec: "echo noop" } } },
             },
         });
 
@@ -275,9 +278,9 @@ describe("+exec @perf (max concurrency)", () => {
         const ws = makeWorkspace({
             workspace: { projects: ["**"] },
             projects: {
-                a: { name: "a", tasks: { noop: "echo noop" } },
-                b: { name: "b", tasks: { noop: "echo noop" } },
-                c: { name: "c", tasks: { noop: "echo noop" } },
+                a: { name: "a", tasks: { noop: { exec: "echo noop" } } },
+                b: { name: "b", tasks: { noop: { exec: "echo noop" } } },
+                c: { name: "c", tasks: { noop: { exec: "echo noop" } } },
             },
         });
 
@@ -297,8 +300,11 @@ describe("+exec @output (result file)", () => {
         const ws = makeWorkspace({
             workspace: { projects: ["**"] },
             projects: {
-                app: { name: "app", tasks: { noop: "echo noop" } },
-                other: { name: "other", tasks: { noop: "echo noop" } },
+                app: { name: "app", tasks: { noop: { exec: "echo noop" } } },
+                other: {
+                    name: "other",
+                    tasks: { noop: { exec: "echo noop" } },
+                },
             },
         });
 

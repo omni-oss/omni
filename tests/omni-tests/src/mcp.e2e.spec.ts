@@ -117,8 +117,14 @@ function twoProjectSpec(): WorkspaceSpec {
     return {
         workspace: { projects: ["**"] },
         projects: {
-            alpha: { name: "alpha", tasks: { build: 'echo "alpha build"' } },
-            beta: { name: "beta", tasks: { build: 'echo "beta build"' } },
+            alpha: {
+                name: "alpha",
+                tasks: { build: { exec: 'echo "alpha build"' } },
+            },
+            beta: {
+                name: "beta",
+                tasks: { build: { exec: 'echo "beta build"' } },
+            },
         },
     };
 }
@@ -131,8 +137,14 @@ function splitLayoutSpec(): WorkspaceSpec {
     return {
         workspace: { projects: ["apps/**"] },
         projects: {
-            "apps/alpha": { name: "alpha", tasks: { build: 'echo "alpha"' } },
-            "libs/beta": { name: "beta", tasks: { build: 'echo "beta"' } },
+            "apps/alpha": {
+                name: "alpha",
+                tasks: { build: { exec: 'echo "alpha"' } },
+            },
+            "libs/beta": {
+                name: "beta",
+                tasks: { build: { exec: 'echo "beta"' } },
+            },
         },
     };
 }
@@ -148,7 +160,7 @@ function loggingTaskSpec(): WorkspaceSpec {
         projects: {
             app: {
                 name: "app",
-                tasks: { build: `node -e "console.log('OUT-MARK')"` },
+                tasks: { build: { exec: `node -e "console.log('OUT-MARK')"` } },
             },
         },
     };
@@ -167,7 +179,9 @@ function failingTaskSpec(): WorkspaceSpec {
             app: {
                 name: "app",
                 tasks: {
-                    build: `node -e "console.log('FAIL-MARK'); process.exit(1)"`,
+                    build: {
+                        exec: `node -e "console.log('FAIL-MARK'); process.exit(1)"`,
+                    },
                 },
             },
         },
@@ -192,7 +206,9 @@ function cachedLoggingTaskSpec(): WorkspaceSpec {
             app: {
                 name: "app",
                 tasks: {
-                    build: `node -e "const fs=require('fs');const p='../nonce.txt';let n=0;try{n=Number(fs.readFileSync(p,'utf8'))||0}catch(e){}n++;fs.writeFileSync(p,String(n));console.log('RUN-MARK-'+n)"`,
+                    build: {
+                        exec: `node -e "const fs=require('fs');const p='../nonce.txt';let n=0;try{n=Number(fs.readFileSync(p,'utf8'))||0}catch(e){}n++;fs.writeFileSync(p,String(n));console.log('RUN-MARK-'+n)"`,
+                    },
                 },
             },
         },
@@ -212,7 +228,9 @@ function failsOnceTaskSpec(): WorkspaceSpec {
             app: {
                 name: "app",
                 tasks: {
-                    build: `node -e "const fs=require('fs');const p='../nonce.txt';let n=0;try{n=Number(fs.readFileSync(p,'utf8'))||0}catch(e){}n++;fs.writeFileSync(p,String(n));console.log('RUN-MARK-'+n);process.exit(n===1?1:0)"`,
+                    build: {
+                        exec: `node -e "const fs=require('fs');const p='../nonce.txt';let n=0;try{n=Number(fs.readFileSync(p,'utf8'))||0}catch(e){}n++;fs.writeFileSync(p,String(n));console.log('RUN-MARK-'+n);process.exit(n===1?1:0)"`,
+                    },
                 },
             },
         },
@@ -1409,8 +1427,8 @@ describe(
             ws.write("app/project.omni.yaml", {
                 name: "app",
                 tasks: {
-                    build: 'echo "modified build"',
-                    test: 'echo "test app"',
+                    build: { exec: 'echo "modified build"' },
+                    test: { exec: 'echo "test app"' },
                 },
             });
 

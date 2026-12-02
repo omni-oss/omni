@@ -1553,7 +1553,10 @@ function multiSlotGeneratorSpec(): WorkspaceSpec {
             generators: [{ source: "local", path: "generators/**" }],
         },
         projects: {
-            app: { name: "app", tasks: { build: 'echo "build app"' } },
+            app: {
+                name: "app",
+                tasks: { build: { exec: 'echo "build app"' } },
+            },
             "generators/multi/generator.omni.yaml": {
                 name: "multi",
                 description: "scaffolds two greeting files",

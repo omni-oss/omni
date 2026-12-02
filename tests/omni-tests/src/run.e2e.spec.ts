@@ -52,7 +52,9 @@ describe("+run @exitcode (failure handling)", () => {
     it("a failing task yields a non-zero exit", async () => {
         const ws = makeWorkspace({
             workspace: { projects: ["**"] },
-            projects: { app: { name: "app", tasks: { bad: "false" } } },
+            projects: {
+                app: { name: "app", tasks: { bad: { exec: "false" } } },
+            },
         });
 
         const result = await runOmni(["run", "bad"], { cwd: ws.cwd });
@@ -130,7 +132,10 @@ describe("+run @e2e (dependencies)", () => {
                         },
                     },
                 },
-                lib: { name: "lib", tasks: { build: 'echo "LIB-BUILD"' } },
+                lib: {
+                    name: "lib",
+                    tasks: { build: { exec: 'echo "LIB-BUILD"' } },
+                },
             },
         });
 
@@ -190,8 +195,8 @@ describe("+run @e2e (dependency syntaxes)", () => {
                 lib: {
                     name: "lib",
                     tasks: {
-                        build: 'echo "LIB-BUILD"',
-                        compile: 'echo "LIB-COMPILE"',
+                        build: { exec: 'echo "LIB-BUILD"' },
+                        compile: { exec: 'echo "LIB-COMPILE"' },
                     },
                 },
             },
@@ -241,7 +246,7 @@ describe("+run @e2e (dependency syntaxes)", () => {
                     name: "app",
                     tasks: {
                         sib: { exec: 'echo "MAIN-SIB"', with: ["withsib"] },
-                        withsib: 'echo "WITH-SIB"',
+                        withsib: { exec: 'echo "WITH-SIB"' },
                     },
                 },
             },
@@ -326,7 +331,7 @@ describe("+run @e2e (on-failure)", () => {
                 app: {
                     name: "app",
                     tasks: {
-                        base: "false",
+                        base: { exec: "false" },
                         dependent: {
                             exec: 'echo "DEPENDENT-RAN"',
                             dependencies: ["base"],
@@ -598,20 +603,20 @@ describe("+run @e2e (filter + dependency combinations)", () => {
                 "app-one": {
                     name: "app-one",
                     tasks: {
-                        build: 'echo "ONE-BUILD"',
-                        test: 'echo "ONE-TEST"',
+                        build: { exec: 'echo "ONE-BUILD"' },
+                        test: { exec: 'echo "ONE-TEST"' },
                     },
                 },
                 "app-two": {
                     name: "app-two",
                     tasks: {
-                        build: 'echo "TWO-BUILD"',
-                        test: 'echo "TWO-TEST"',
+                        build: { exec: 'echo "TWO-BUILD"' },
+                        test: { exec: 'echo "TWO-TEST"' },
                     },
                 },
                 other: {
                     name: "other",
-                    tasks: { build: 'echo "OTHER-BUILD"' },
+                    tasks: { build: { exec: 'echo "OTHER-BUILD"' } },
                 },
             },
         });
@@ -645,7 +650,10 @@ describe("+run @cache (force + cache flag combinations)", () => {
         const ws = makeWorkspace({
             workspace: { projects: ["**"] },
             projects: {
-                app: { name: "app", tasks: { build: 'echo "BUILD-MARK"' } },
+                app: {
+                    name: "app",
+                    tasks: { build: { exec: 'echo "BUILD-MARK"' } },
+                },
             },
         });
 
@@ -673,7 +681,10 @@ describe("+run @cache (force + cache flag combinations)", () => {
         const ws = makeWorkspace({
             workspace: { projects: ["**"] },
             projects: {
-                app: { name: "app", tasks: { build: 'echo "BUILD-MARK"' } },
+                app: {
+                    name: "app",
+                    tasks: { build: { exec: 'echo "BUILD-MARK"' } },
+                },
             },
         });
 
@@ -702,9 +713,9 @@ describe("+run @e2e (on-failure with independent tasks)", () => {
                 app: {
                     name: "app",
                     tasks: {
-                        first: 'echo "FIRST-RAN"',
-                        bad: "false",
-                        last: 'echo "LAST-RAN"',
+                        first: { exec: 'echo "FIRST-RAN"' },
+                        bad: { exec: "false" },
+                        last: { exec: 'echo "LAST-RAN"' },
                     },
                 },
             },
@@ -738,7 +749,9 @@ describe("+run @output (dry-run + result file)", () => {
                 app: {
                     name: "app",
                     tasks: {
-                        build: `node -e "require('fs').writeFileSync('dry-ran.txt', 'DRY-MARK')"`,
+                        build: {
+                            exec: `node -e "require('fs').writeFileSync('dry-ran.txt', 'DRY-MARK')"`,
+                        },
                     },
                 },
             },
@@ -816,7 +829,7 @@ describe("+run @e2e (template context)", () => {
             projects: {
                 app: {
                     name: "app",
-                    tasks: { greet: 'echo "<{{ env.GREETING }}>"' },
+                    tasks: { greet: { exec: 'echo "<{{ env.GREETING }}>"' } },
                 },
             },
         });
@@ -838,7 +851,7 @@ describe("+run @e2e (template context)", () => {
             projects: {
                 app: {
                     name: "app",
-                    tasks: { plat: 'echo "OS:[{{ platform.os }}]"' },
+                    tasks: { plat: { exec: 'echo "OS:[{{ platform.os }}]"' } },
                 },
             },
         });

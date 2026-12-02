@@ -32,7 +32,7 @@ function spec(): WorkspaceSpec {
             app: {
                 name: "app",
                 cache: { key: { defaults: false, files: ["src/**"] } },
-                tasks: { build: 'echo "built"' },
+                tasks: { build: { exec: 'echo "built"' } },
             },
         },
         files: { "app/src/a.txt": "a\n" },

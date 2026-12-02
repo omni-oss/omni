@@ -19,8 +19,8 @@ export function singleProjectSpec(): WorkspaceSpec {
             app: {
                 name: "app",
                 tasks: {
-                    build: 'echo "build app"',
-                    test: 'echo "test app"',
+                    build: { exec: 'echo "build app"' },
+                    test: { exec: 'echo "test app"' },
                 },
             },
         },
@@ -43,15 +43,15 @@ export function dependencyChainSpec(): WorkspaceSpec {
                         exec: 'echo "run project-1"',
                         dependencies: ["project-2#list", "build"],
                     },
-                    build: 'echo "build project-1"',
+                    build: { exec: 'echo "build project-1"' },
                 },
                 dependencies: ["project-2"],
             },
             "project-2": {
                 name: "project-2",
                 tasks: {
-                    list: 'echo "list project-2"',
-                    build: 'echo "build project-2"',
+                    list: { exec: 'echo "list project-2"' },
+                    build: { exec: 'echo "build project-2"' },
                 },
             },
         },
@@ -75,9 +75,12 @@ export function mixedProjectConfigsSpec(): WorkspaceSpec {
                     "../tpl/project.omni.yaml",
                     "../../shared/base.omni.yaml",
                 ],
-                tasks: { build: 'echo "app"' },
+                tasks: { build: { exec: 'echo "app"' } },
             },
-            "apps/lib": { name: "lib", tasks: { build: 'echo "lib"' } },
+            "apps/lib": {
+                name: "lib",
+                tasks: { build: { exec: 'echo "lib"' } },
+            },
             "apps/tpl": { name: "tpl", base: true },
             "shared/base.omni.yaml": { name: "shared-base", base: true },
         },
@@ -95,12 +98,12 @@ export function extendsSpec(): WorkspaceSpec {
             "base.omni.yaml": {
                 name: "base",
                 base: true,
-                tasks: { "from-base": 'echo "from base"' },
+                tasks: { "from-base": { exec: 'echo "from base"' } },
             },
             child: {
                 name: "child",
                 extends: ["../base.omni.yaml"],
-                tasks: { own: 'echo "own task"' },
+                tasks: { own: { exec: 'echo "own task"' } },
             },
         },
     };
@@ -117,19 +120,19 @@ export function multiFormatProjectsSpec(): WorkspaceSpec {
         projects: {
             "yaml-app/project.omni.yaml": {
                 name: "yaml-app",
-                tasks: { greet: 'echo "hello from yaml"' },
+                tasks: { greet: { exec: 'echo "hello from yaml"' } },
             },
             "yml-app/project.omni.yml": {
                 name: "yml-app",
-                tasks: { greet: 'echo "hello from yml"' },
+                tasks: { greet: { exec: 'echo "hello from yml"' } },
             },
             "json-app/project.omni.json": {
                 name: "json-app",
-                tasks: { greet: 'echo "hello from json"' },
+                tasks: { greet: { exec: 'echo "hello from json"' } },
             },
             "toml-app/project.omni.toml": {
                 name: "toml-app",
-                tasks: { greet: 'echo "hello from toml"' },
+                tasks: { greet: { exec: 'echo "hello from toml"' } },
             },
         },
     };
@@ -199,7 +202,10 @@ export function scaffoldGeneratorSpec(): WorkspaceSpec {
             generators: [{ source: "local", path: "generators/**" }],
         },
         projects: {
-            app: { name: "app", tasks: { build: 'echo "build app"' } },
+            app: {
+                name: "app",
+                tasks: { build: { exec: 'echo "build app"' } },
+            },
             "generators/scaffold/generator.omni.yaml": {
                 name: "scaffold",
                 description: "scaffolds a greeting file",

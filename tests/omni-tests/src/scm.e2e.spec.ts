@@ -44,7 +44,7 @@ describe("+scm @scm (enabling scm filtering)", () => {
         const ws = makeWorkspace({
             workspace: { projects: ["**"] },
             projects: {
-                app: { name: "app", tasks: { build: "echo build" } },
+                app: { name: "app", tasks: { build: { exec: "echo build" } } },
             },
         });
 
@@ -61,7 +61,7 @@ describe("+scm @scm (enabling scm filtering)", () => {
         const ws = makeWorkspace({
             workspace: { projects: ["**"] },
             projects: {
-                app: { name: "app", tasks: { build: "echo build" } },
+                app: { name: "app", tasks: { build: { exec: "echo build" } } },
             },
         });
 
@@ -82,7 +82,7 @@ describe("+scm @scm (enabling scm filtering)", () => {
         const ws = makeWorkspace({
             workspace: { projects: ["**"] },
             projects: {
-                app: { name: "app", tasks: { build: "echo build" } },
+                app: { name: "app", tasks: { build: { exec: "echo build" } } },
             },
         });
 
@@ -251,7 +251,7 @@ describe("+scm @scm @exitcode (non-git workspace)", () => {
         const ws = makeWorkspace({
             workspace: { projects: ["**"] },
             projects: {
-                app: { name: "app", tasks: { build: "echo build" } },
+                app: { name: "app", tasks: { build: { exec: "echo build" } } },
             },
         });
 
