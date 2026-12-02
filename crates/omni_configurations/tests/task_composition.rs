@@ -67,7 +67,7 @@ fn long_over_long_merges_fieldwise() {
     ]);
     assert_eq!(t.exec, shell("b"));
     assert_eq!(t.enabled, Some(false.into()));
-    let vars = t.env.vars.unwrap().to_map_to_inner();
+    let vars = t.env.vars.to_map_to_inner();
     assert_eq!(vars.len(), 2);
 }
 
@@ -109,7 +109,7 @@ fn dictionary_replace_discards_the_base_entries() {
         &doc(r#"{"exec":"a","env":{"vars":{"A":"1"}}}"#),
         &doc(r#"{"env":{"vars":{"replace":{"B":"2"}}}}"#),
     ]);
-    let vars = t.env.vars.unwrap().to_map_to_inner();
+    let vars = t.env.vars.to_map_to_inner();
     assert_eq!(vars.len(), 1);
     assert_eq!(vars.get("B"), Some(&"2".to_string()));
 }
@@ -133,7 +133,7 @@ fn extends_works_over_long_form_only_tasks() {
     ];
     let t = task(&[&docs[0], &docs[1]]);
     assert_eq!(t.exec, shell("plain"));
-    assert!(t.env.vars.is_some());
+    assert!(!t.env.vars.as_map().is_empty());
     assert!(deps(&t).is_empty());
 }
 
@@ -177,7 +177,7 @@ fn operator_named_tasks_need_an_envelope_and_object_value() {
     assert!(
         valid
             .tasks
-            .as_ref()
+            .as_value()
             .unwrap()
             .as_map()
             .contains_key("replace")
@@ -202,11 +202,13 @@ fn alias(target: &str) -> TaskLayer {
 fn with_task(t: TaskLayer) -> LoadedLayer {
     let mut l = LoadedLayer::default();
     l.update_layer(|layer| {
+        layer.tasks = config_utils::Presence::Value(
+            TaskMap::value_with_profile(Default::default()),
+        );
         layer
             .tasks
-            .get_or_insert_with(|| {
-                TaskMap::value_with_profile(Default::default())
-            })
+            .as_value_mut()
+            .unwrap()
             .as_map_mut()
             .insert("t".to_string(), t);
     });
@@ -216,13 +218,13 @@ fn with_task(t: TaskLayer) -> LoadedLayer {
 fn effective(base: TaskLayer, over: TaskLayer) -> TaskLayer {
     let mut l = with_task(base);
     l.merge(with_task(over));
-    l.layer().tasks.as_ref().unwrap().as_map()["t"].clone()
+    l.layer().tasks.as_value().unwrap().as_map()["t"].clone()
 }
 
 fn normal(json: &str) -> TaskLayer {
     let layer: ProjectLayer =
         serde_json::from_str(&project(&[&format!(r#""t":{json}"#)])).unwrap();
-    layer.tasks.as_ref().unwrap().as_map()["t"].clone()
+    layer.tasks.as_value().unwrap().as_map()["t"].clone()
 }
 
 #[test]
@@ -246,7 +248,7 @@ fn mixed_alias_and_task_declarations_are_rejected_at_parse() {
 fn an_alias_only_entry_parses() {
     let layer: ProjectLayer =
         serde_json::from_str(&project(&[r#""t":{"alias":"x"}"#])).unwrap();
-    assert_eq!(layer.tasks.as_ref().unwrap().as_map()["t"], alias("x"));
+    assert_eq!(layer.tasks.as_value().unwrap().as_map()["t"], alias("x"));
 }
 
 #[test]
@@ -300,12 +302,7 @@ fn inherit_false_with_another_field_starts_fresh() {
         &project(&[r#""t":{"inherit":false,"exec":"new"}"#]),
     ]);
     assert_eq!(t.exec, shell("new"));
-    assert!(
-        t.env
-            .vars
-            .as_ref()
-            .is_none_or(|vars| vars.as_map().is_empty())
-    );
+    assert!(t.env.vars.as_map().is_empty());
     assert!(deps(&t).is_empty());
     assert_eq!(t.cache.enabled, None);
 }
@@ -445,12 +442,7 @@ fn a_recomposed_layer_does_not_keep_an_active_inherit_marker() {
     let t = merged.config.tasks.as_map()["t"].clone();
     assert_eq!(t.exec, shell("first"));
     assert_eq!(t.description, Some(Replace::new("d".to_string())));
-    assert!(
-        t.env
-            .vars
-            .as_ref()
-            .is_none_or(|vars| vars.as_map().is_empty())
-    );
+    assert!(t.env.vars.as_map().is_empty());
 }
 
 #[test]

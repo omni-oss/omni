@@ -288,7 +288,7 @@ mod tests {
         assert!(!derived.base);
         assert_eq!(derived.extends, None);
 
-        let vars = derived.env.vars.as_ref().expect("env vars").to_map_inner();
+        let vars = derived.env.vars.to_map_inner();
         assert_eq!(vars.get("A").map(String::as_str), Some("1"));
         assert_eq!(vars.get("B").map(String::as_str), Some("2"));
     }

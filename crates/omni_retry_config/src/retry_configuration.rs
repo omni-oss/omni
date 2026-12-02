@@ -222,6 +222,79 @@ impl RetryConfiguration {
     }
 }
 
+/// The layering counterpart of [`RetryConfiguration`].
+///
+/// Every field is optional in the eager type, so every layer field is
+/// `Presence<Option<...>>`: omission inherits and `null` clears.
+#[derive(
+    Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema, Merge,
+)]
+#[serde(deny_unknown_fields)]
+pub struct RetryLayer {
+    #[serde(
+        default,
+        skip_serializing_if = "config_utils::Presence::is_absent"
+    )]
+    #[merge(strategy = config_utils::presence::replace_nullable)]
+    pub max_retries: config_utils::Presence<Option<Replace<u8>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "config_utils::Presence::is_absent"
+    )]
+    #[merge(strategy = config_utils::presence::replace_nullable)]
+    pub strategy: config_utils::Presence<Option<Replace<RetryStrategy>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "config_utils::Presence::is_absent"
+    )]
+    #[merge(strategy = config_utils::presence::replace_nullable)]
+    pub base: config_utils::Presence<Option<Replace<ConfigDuration>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "config_utils::Presence::is_absent"
+    )]
+    #[merge(strategy = config_utils::presence::replace_nullable)]
+    pub max_delay: config_utils::Presence<Option<Replace<ConfigDuration>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "config_utils::Presence::is_absent"
+    )]
+    #[merge(strategy = config_utils::presence::replace_nullable)]
+    pub jitter: config_utils::Presence<Option<Replace<JitterConfiguration>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "config_utils::Presence::is_absent"
+    )]
+    #[merge(strategy = config_utils::presence::replace_nullable)]
+    pub step: config_utils::Presence<Option<Replace<ConfigDuration>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "config_utils::Presence::is_absent"
+    )]
+    #[merge(strategy = config_utils::presence::replace_nullable)]
+    pub factor: config_utils::Presence<Option<Replace<f64>>>,
+}
+
+impl RetryLayer {
+    /// The only layer-to-eager conversion.
+    pub fn into_config(self) -> RetryConfiguration {
+        RetryConfiguration {
+            max_retries: self.max_retries.into_value().flatten(),
+            strategy: self.strategy.into_value().flatten(),
+            base: self.base.into_value().flatten(),
+            max_delay: self.max_delay.into_value().flatten(),
+            jitter: self.jitter.into_value().flatten(),
+            step: self.step.into_value().flatten(),
+            factor: self.factor.into_value().flatten(),
+        }
+    }
+
+    /// Checks this layer before it is folded into an eager configuration.
+    pub fn check_layer(&self) -> Result<(), RetryConfigurationError> {
+        self.clone().into_config().check_layer()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,5 +386,31 @@ mod tests {
                 .check_layer()
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn layer_keeps_absent_null_and_value_distinct() {
+        let absent: RetryLayer = serde_json::from_str("{}").unwrap();
+        assert!(absent.max_retries.is_absent());
+
+        let cleared: RetryLayer =
+            serde_json::from_str(r#"{"max_retries":null}"#).unwrap();
+        assert_eq!(cleared.max_retries, config_utils::Presence::Value(None));
+
+        let value: RetryLayer =
+            serde_json::from_str(r#"{"max_retries":3}"#).unwrap();
+        assert_eq!(
+            value.max_retries,
+            config_utils::Presence::Value(Some(Replace::new(3)))
+        );
+        assert!(value.clone().into_config().check_layer().is_ok());
+    }
+
+    #[test]
+    fn layer_null_clears_an_earlier_value() {
+        let mut layer: RetryLayer =
+            serde_json::from_str(r#"{"max_retries":3}"#).unwrap();
+        layer.merge(serde_json::from_str(r#"{"max_retries":null}"#).unwrap());
+        assert!(layer.max_retries.into_value().unwrap().is_none());
     }
 }

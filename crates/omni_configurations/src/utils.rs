@@ -1,4 +1,4 @@
-use config_utils::ListConfig;
+use config_utils::{DictConfig, DictConfigProfile, ListConfig};
 use merge::Merge;
 use omni_config_types::MergeSingleOrMany;
 use omni_glob_config::MergeGlobConfig;
@@ -6,6 +6,16 @@ use omni_glob_config::MergeGlobConfig;
 #[inline(always)]
 pub fn default_true() -> bool {
     true
+}
+
+/// Serialization predicate for env vars: an absent or empty non-`replace`
+/// dictionary is omitted, while `replace: {}` is meaningful and emitted.
+#[inline(always)]
+pub fn dict_config_is_empty<T, P>(dict: &DictConfig<T, P>) -> bool
+where
+    P: DictConfigProfile<T>,
+{
+    dict.is_empty()
 }
 
 #[inline(always)]

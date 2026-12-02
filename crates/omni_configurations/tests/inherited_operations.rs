@@ -87,7 +87,7 @@ fn a_replace_survives_a_later_append_across_task_inheritance() {
     assert_eq!(names(&task.with), ["new"]);
     let args = task.args.to_map();
     assert_eq!(args["items"].clone().into_json(), json!(["new"]));
-    let vars = task.env.vars.unwrap().to_map_to_inner();
+    let vars = task.env.vars.to_map_to_inner();
     assert_eq!(vars.len(), 1);
     assert_eq!(vars["C"], "3");
 }

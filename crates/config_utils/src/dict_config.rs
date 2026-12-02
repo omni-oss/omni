@@ -101,6 +101,22 @@ impl<T: Merge> DictConfigProfile<T> for DefaultDictConfigProfile {
     }
 }
 
+/// A replace-only dictionary profile for finalized values whose element does
+/// not implement [`Merge`]. It is the eager counterpart of
+/// [`DefaultDictConfigProfile`]: entries are replaced, never merged.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EagerDictConfigProfile;
+
+impl<T> DictConfigProfile<T> for EagerDictConfigProfile {
+    fn merge_entry(
+        _key: &str,
+        _base: Option<&mut T>,
+        incoming: T,
+    ) -> MergeDecision<T> {
+        MergeDecision::Replace(incoming)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, EnumDiscriminants)]
 #[strum_discriminants(name(DictConfigKind), vis(pub), derive(EnumIs))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -191,7 +207,13 @@ where
     P: DictConfigProfile<T>,
 {
     fn schema_name() -> std::borrow::Cow<'static, str> {
-        P::schema_name().unwrap_or_else(|| "DictConfig".into())
+        P::schema_name().unwrap_or_else(|| {
+            format!(
+                "DictConfigOf{}",
+                <T as schemars::JsonSchema>::schema_name()
+            )
+            .into()
+        })
     }
 
     fn schema_id() -> std::borrow::Cow<'static, str> {
@@ -462,6 +484,13 @@ impl<T: Merge> Default for DictConfig<T, DefaultDictConfigProfile> {
     }
 }
 
+impl<T> Default for DictConfig<T, EagerDictConfigProfile> {
+    #[inline(always)]
+    fn default() -> Self {
+        Self::value_with_profile(maps::map![])
+    }
+}
+
 impl<T, P: DictConfigProfile<T>> DictConfig<T, P> {
     #[inline(always)]
     pub fn value_with_profile(value: Map<String, T>) -> Self {
@@ -505,6 +534,23 @@ impl<T: Merge> DictConfig<T, DefaultDictConfigProfile> {
     }
 }
 
+impl<T> DictConfig<T, EagerDictConfigProfile> {
+    #[inline(always)]
+    pub fn eager_value(value: Map<String, T>) -> Self {
+        Self::value_with_profile(value)
+    }
+
+    #[inline(always)]
+    pub fn eager_merge(merge: Map<String, T>) -> Self {
+        Self::merge_with_profile(merge)
+    }
+
+    #[inline(always)]
+    pub fn eager_replace(replace: Map<String, T>) -> Self {
+        Self::replace_with_profile(replace)
+    }
+}
+
 impl<T, P: DictConfigProfile<T>> DictConfig<T, P> {
     #[inline(always)]
     pub fn as_map(&self) -> &Map<String, T> {
@@ -536,6 +582,19 @@ impl<T, P: DictConfigProfile<T>> DictConfig<T, P> {
     #[inline(always)]
     pub fn kind(&self) -> DictConfigKind {
         self.repr.discriminant()
+    }
+
+    /// Whether the dictionary serializes as an empty configuration.
+    ///
+    /// This is true for an empty value or `merge` map but never for a
+    /// `replace: {}` form, whose operator is meaningful and must be emitted.
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool {
+        match &self.repr {
+            DictConfigRepr::Value(items) => items.is_empty(),
+            DictConfigRepr::Merge { merge } => merge.is_empty(),
+            DictConfigRepr::Replace { .. } => false,
+        }
     }
 
     #[inline(always)]
@@ -967,5 +1026,51 @@ mod tests {
         a.merge(DictConfig::merge(map_replace!["a" => 1]));
         assert!(a.is_merge());
         assert_eq!(a.to_map_inner(), map!["a" => 1]);
+    }
+
+    #[test]
+    fn schema_names_are_deterministic_per_element_and_profile() {
+        use schemars::JsonSchema;
+
+        let default_name =
+            <DictConfig<Replace<String>> as JsonSchema>::schema_name();
+        let eager_name =
+            <DictConfig<Replace<String>, EagerDictConfigProfile> as JsonSchema>::schema_name();
+        assert!(default_name.starts_with("DictConfigOf"), "{default_name}");
+        assert_eq!(default_name, eager_name);
+        assert_ne!(
+            <DictConfig<Replace<String>> as JsonSchema>::schema_id(),
+            <DictConfig<Replace<String>, EagerDictConfigProfile> as JsonSchema>::schema_id()
+        );
+    }
+
+    #[test]
+    fn eager_profile_defaults_without_merge() {
+        #[derive(Debug, Clone, Default, PartialEq, Eq)]
+        struct NotMerge {
+            value: i32,
+        }
+
+        let empty: DictConfig<NotMerge, EagerDictConfigProfile> =
+            DictConfig::default();
+        assert!(empty.is_empty());
+        assert!(empty.is_value());
+
+        let mut merged: DictConfig<NotMerge, EagerDictConfigProfile> =
+            DictConfig::eager_value(maps::Map::default());
+        merged.merge(DictConfig::eager_value(maps::map![
+            "a".to_string() => NotMerge { value: 1 }
+        ]));
+        assert_eq!(merged.as_map()["a"], NotMerge { value: 1 });
+    }
+
+    #[test]
+    fn is_empty_never_treats_replace_as_empty() {
+        let value: DictConfig<Replace<String>> =
+            DictConfig::value(maps::Map::default());
+        assert!(value.is_empty());
+        let replace: DictConfig<Replace<String>> =
+            DictConfig::replace(maps::Map::default());
+        assert!(!replace.is_empty());
     }
 }

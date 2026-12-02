@@ -158,13 +158,127 @@ impl<T: Merge + Clone> Merge for MergeGlobConfig<T> {
     }
 }
 
+/// The layering counterpart of [`MergeGlobConfig`].
+///
+/// Each side keeps its presence: an omitted side contributes nothing, while an
+/// explicit side carries a [`MergeSingleOrMany`] layering form. `null` at the
+/// side level is rejected, so clearing a side uses `replace: []`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "serde", serde(untagged))]
+#[cfg_attr(feature = "schemars", schemars(untagged))]
+pub enum MergeGlobLayer<T: Merge> {
+    Single(T),
+    Many(MergeSingleOrMany<T>),
+    IncludeAndExclude {
+        #[cfg_attr(
+            feature = "serde",
+            serde(
+                default,
+                skip_serializing_if = "config_utils::Presence::is_absent"
+            )
+        )]
+        include: config_utils::Presence<MergeSingleOrMany<T>>,
+        #[cfg_attr(
+            feature = "serde",
+            serde(
+                default,
+                skip_serializing_if = "config_utils::Presence::is_absent"
+            )
+        )]
+        exclude: config_utils::Presence<MergeSingleOrMany<T>>,
+    },
+}
+
+impl<T: Merge> MergeGlobLayer<T> {
+    /// The two sides as presence values: `Single` and `Many` fold into the
+    /// include side and leave the exclude side absent.
+    fn into_sides(
+        self,
+    ) -> (
+        config_utils::Presence<MergeSingleOrMany<T>>,
+        config_utils::Presence<MergeSingleOrMany<T>>,
+    ) {
+        use config_utils::Presence;
+        match self {
+            Self::Single(t) => (
+                Presence::Value(MergeSingleOrMany::Single(t)),
+                Presence::Absent,
+            ),
+            Self::Many(m) => (Presence::Value(m), Presence::Absent),
+            Self::IncludeAndExclude { include, exclude } => (include, exclude),
+        }
+    }
+
+    /// Finalize into the eager [`MergeGlobConfig`]. This is the only
+    /// layer-to-eager conversion.
+    pub fn into_config(self) -> MergeGlobConfig<T> {
+        match self {
+            Self::Single(t) => MergeGlobConfig::Single(t),
+            Self::Many(m) => MergeGlobConfig::Many(m),
+            Self::IncludeAndExclude { include, exclude } => {
+                MergeGlobConfig::IncludeAndExclude {
+                    include: include.into_value(),
+                    exclude: exclude.into_value(),
+                }
+            }
+        }
+    }
+
+    /// Normalize both sides directly, for consumers that only need patterns.
+    pub fn normalize(self) -> GlobPatterns<T> {
+        self.into_config().normalize()
+    }
+
+    /// Mutable access to every pattern on both sides.
+    pub fn iter_mut(&mut self) -> Box<dyn Iterator<Item = &mut T> + '_> {
+        match self {
+            Self::Single(t) => Box::new(std::slice::from_mut(t).iter_mut()),
+            Self::Many(m) => Box::new(m.iter_mut()),
+            Self::IncludeAndExclude { include, exclude } => {
+                let includes = match include {
+                    config_utils::Presence::Absent => None,
+                    config_utils::Presence::Value(side) => Some(side),
+                };
+                let excludes = match exclude {
+                    config_utils::Presence::Absent => None,
+                    config_utils::Presence::Value(side) => Some(side),
+                };
+                Box::new(
+                    includes
+                        .into_iter()
+                        .flat_map(|s| s.iter_mut())
+                        .chain(excludes.into_iter().flat_map(|s| s.iter_mut())),
+                )
+            }
+        }
+    }
+}
+
+impl<T: Merge + Clone> Merge for MergeGlobLayer<T> {
+    fn merge(&mut self, other: Self) {
+        use config_utils::presence;
+        let this =
+            std::mem::replace(self, Self::Many(MergeSingleOrMany::empty()));
+        let (mut si, mut se) = this.into_sides();
+        let (oi, oe) = other.into_sides();
+        presence::merge_present(&mut si, oi);
+        presence::merge_present(&mut se, oe);
+        *self = Self::IncludeAndExclude {
+            include: si,
+            exclude: se,
+        };
+    }
+}
+
 #[cfg(feature = "serde")]
 mod de {
     use omni_config_types::{MergeSingleOrMany, SingleOrMany};
     use serde::de::DeserializeOwned;
     use serde_json::{Map, Value};
 
-    use crate::{GlobConfig, MergeGlobConfig};
+    use crate::{GlobConfig, MergeGlobConfig, MergeGlobLayer};
 
     fn reject_unknown_keys(obj: &Map<String, Value>) -> Result<(), String> {
         for key in obj.keys() {
@@ -277,6 +391,70 @@ mod de {
                         .map_err(serde::de::Error::custom)
                 })
                 .deserialize(deserializer)
+        }
+    }
+
+    impl<'de, T> serde::Deserialize<'de> for MergeGlobLayer<T>
+    where
+        T: DeserializeOwned + merge::Merge,
+    {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            serde_untagged::UntaggedEnumVisitor::new()
+                .string(|s| {
+                    serde_json::from_value(Value::String(s.to_owned()))
+                        .map(MergeGlobLayer::Single)
+                        .map_err(serde::de::Error::custom)
+                })
+                .seq(|s| {
+                    s.deserialize::<Vec<T>>().map(|v| {
+                        MergeGlobLayer::Many(MergeSingleOrMany::from_vec(v))
+                    })
+                })
+                .map(|m| {
+                    let value: Value = m.deserialize()?;
+                    merge_glob_layer_from_object(value)
+                        .map_err(serde::de::Error::custom)
+                })
+                .deserialize(deserializer)
+        }
+    }
+
+    fn merge_glob_layer_from_object<T>(
+        value: Value,
+    ) -> Result<MergeGlobLayer<T>, String>
+    where
+        T: DeserializeOwned + merge::Merge,
+    {
+        use config_utils::Presence;
+
+        let obj = value
+            .as_object()
+            .ok_or_else(|| "expected a mapping".to_string())?;
+        if obj.contains_key("include") || obj.contains_key("exclude") {
+            reject_unknown_keys(obj)?;
+            let side =
+                |key: &str| -> Result<Presence<MergeSingleOrMany<T>>, String> {
+                    match obj.get(key) {
+                        Some(Value::Null) => Err(format!(
+                            "`{key}` cannot be null; use `replace: []` to clear it"
+                        )),
+                        Some(v) => serde_path_to_error::deserialize(v.clone())
+                            .map(Presence::Value)
+                            .map_err(|e| e.to_string()),
+                        None => Ok(Presence::Absent),
+                    }
+                };
+            Ok(MergeGlobLayer::IncludeAndExclude {
+                include: side("include")?,
+                exclude: side("exclude")?,
+            })
+        } else {
+            serde_path_to_error::deserialize::<_, MergeSingleOrMany<T>>(value)
+                .map(MergeGlobLayer::Many)
+                .map_err(|e| e.to_string())
         }
     }
 }
@@ -547,5 +725,45 @@ mod tests {
             serde_json::to_string(&cfg).unwrap(),
             r#"{"include":["a/**"]}"#
         );
+    }
+
+    type Layer = MergeGlobLayer<config_utils::Replace<String>>;
+
+    #[test]
+    fn layer_sides_keep_presence_and_reject_null() {
+        let absent: Layer =
+            serde_json::from_str(r#"{"exclude": ["x"]}"#).unwrap();
+        assert!(matches!(
+            absent,
+            MergeGlobLayer::IncludeAndExclude {
+                include: config_utils::Presence::Absent,
+                exclude: config_utils::Presence::Value(_)
+            }
+        ));
+        assert!(serde_json::from_str::<Layer>(r#"{"include": null}"#).is_err());
+        assert!(serde_json::from_str::<Layer>(r#"{"exclude": null}"#).is_err());
+    }
+
+    #[test]
+    fn layer_bare_append_keeps_the_other_side() {
+        let base: Layer = serde_json::from_str(BASE).unwrap();
+        let overlay: Layer =
+            serde_json::from_str(r#"{"append": ["extra/**"]}"#).unwrap();
+        let mut base = base;
+        base.merge(overlay);
+        let patterns = base.normalize();
+        assert_eq!(patterns.include.len(), 2);
+        assert_eq!(patterns.exclude, vec![r("src/gen/**")]);
+    }
+
+    #[test]
+    fn layer_replace_clears_only_its_side() {
+        let mut base: Layer = serde_json::from_str(BASE).unwrap();
+        base.merge(
+            serde_json::from_str(r#"{"include": {"replace": []}}"#).unwrap(),
+        );
+        let patterns = base.normalize();
+        assert!(patterns.include.is_empty());
+        assert_eq!(patterns.exclude, vec![r("src/gen/**")]);
     }
 }

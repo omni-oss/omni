@@ -8,15 +8,15 @@
 
 use std::collections::{HashMap, HashSet};
 
-use config_utils::{DictConfig, ListConfig};
+use config_utils::{DictConfig, ListConfig, Presence};
 use merge::Merge;
-use omni_config_types::MergeSingleOrMany;
-use omni_glob_config::MergeGlobConfig;
+use omni_config_types::{MergeSingleOrMany, SingleOrMany};
+use omni_glob_config::MergeGlobLayer;
 use omni_types::OmniPath;
 
 use crate::{
     CacheLayer, ContributorId, DeclarationSource, EnabledDecl, LoadedLayer,
-    ProjectLayer, TaskLayer, TaskLongFormLayer,
+    OutputLogsLayer, ProjectLayer, TaskLayer, TaskLongFormLayer,
 };
 
 /// One contributor's finished contribution.
@@ -174,7 +174,7 @@ pub fn compose_ordered(
 fn declared_task_names(layer: &ProjectLayer) -> Vec<String> {
     layer
         .tasks
-        .as_ref()
+        .as_value()
         .into_iter()
         .flat_map(|tasks| tasks.as_map().iter())
         .filter(|(_, task)| !matches!(task, TaskLayer::Alias(_)))
@@ -199,25 +199,39 @@ impl Guard<'_> {
         })
     }
 
+    fn no_clear<T>(
+        &self,
+        field: &str,
+        value: &Presence<Option<T>>,
+    ) -> Result<(), ComposeError> {
+        if matches!(value, Presence::Value(None)) {
+            self.forbid(field, "contributors cannot clear a field with `null`")
+        } else {
+            Ok(())
+        }
+    }
+
     fn list<T: Merge>(
         &self,
         field: &str,
-        list: &Option<ListConfig<T>>,
+        list: &Presence<ListConfig<T>>,
     ) -> Result<(), ComposeError> {
         match list {
-            None => Ok(()),
-            Some(list) if list.is_append() => Ok(()),
-            Some(_) => self.forbid(field, "lists must use the `append` form"),
+            Presence::Absent => Ok(()),
+            Presence::Value(list) if list.is_append() => Ok(()),
+            Presence::Value(_) => {
+                self.forbid(field, "lists must use the `append` form")
+            }
         }
     }
 
     fn dict<T: Merge>(
         &self,
         field: &str,
-        dict: &Option<DictConfig<T>>,
+        dict: &Presence<DictConfig<T>>,
     ) -> Result<(), ComposeError> {
         match dict {
-            Some(dict) if dict.is_replace() => {
+            Presence::Value(dict) if dict.is_replace() => {
                 self.forbid(field, "`replace` would erase other contributors")
             }
             _ => Ok(()),
@@ -238,46 +252,56 @@ impl Guard<'_> {
     fn glob<T: Merge>(
         &self,
         field: &str,
-        glob: &Option<MergeGlobConfig<T>>,
+        glob: &Presence<MergeGlobLayer<T>>,
     ) -> Result<(), ComposeError> {
         match glob {
-            None => Ok(()),
-            Some(MergeGlobConfig::Single(_)) => {
+            Presence::Absent => Ok(()),
+            Presence::Value(MergeGlobLayer::Single(_)) => {
                 self.forbid(field, "a bare pattern must use the `append` form")
             }
-            Some(MergeGlobConfig::Many(side)) => self.side(field, side),
-            Some(MergeGlobConfig::IncludeAndExclude { include, exclude }) => {
-                include
-                    .iter()
-                    .chain(exclude.iter())
-                    .try_for_each(|side| self.side(field, side))
+            Presence::Value(MergeGlobLayer::Many(side)) => {
+                self.side(field, side)
             }
+            Presence::Value(MergeGlobLayer::IncludeAndExclude {
+                include,
+                exclude,
+            }) => include
+                .as_value()
+                .into_iter()
+                .chain(exclude.as_value())
+                .try_for_each(|side| self.side(field, side)),
         }
     }
 
     fn cache(
         &self,
         scope: &str,
-        cache: &Option<CacheLayer>,
+        cache: &Presence<CacheLayer>,
     ) -> Result<(), ComposeError> {
-        let Some(cache) = cache else { return Ok(()) };
-        if cache.enabled.is_some() {
+        let Some(cache) = cache.as_value() else {
+            return Ok(());
+        };
+        if cache.enabled.is_present() {
             return self.forbid(
                 &format!("{scope}cache.enabled"),
                 "declare it as a typed `cache.enabled` declaration",
             );
         }
-        if cache.remote.is_some() {
+        if cache.remote.is_present() {
             return self.forbid(
                 &format!("{scope}cache.remote"),
                 "only explicit configuration sets it",
             );
         }
-        if let Some(key) = &cache.key {
+        if let Some(key) = cache.key.as_value() {
+            self.no_clear(
+                &format!("{scope}cache.key.defaults"),
+                &key.defaults,
+            )?;
             self.list(&format!("{scope}cache.key.env"), &key.env)?;
             self.glob(&format!("{scope}cache.key.files"), &key.files)?;
         }
-        if let Some(output) = &cache.output {
+        if let Some(output) = cache.output.as_value() {
             self.glob(&format!("{scope}cache.output.files"), &output.files)?;
         }
         Ok(())
@@ -295,16 +319,55 @@ impl Guard<'_> {
                 "contributors cannot reset or suppress tasks",
             );
         }
+        if matches!(&task.extends, Presence::Value(SingleOrMany::Many(items)) if items.is_empty())
+        {
+            return self.forbid(
+                &format!("{scope}extends"),
+                "contributors cannot clear `extends`",
+            );
+        }
+        self.no_clear(&format!("{scope}exec"), &task.exec)?;
+        self.no_clear(&format!("{scope}retry_exec"), &task.retry_exec)?;
+        self.no_clear(&format!("{scope}description"), &task.description)?;
+        self.no_clear(&format!("{scope}enabled"), &task.enabled)?;
+        self.no_clear(&format!("{scope}interactive"), &task.interactive)?;
+        self.no_clear(&format!("{scope}persistent"), &task.persistent)?;
+        self.no_clear(&format!("{scope}output_logs"), &task.output_logs)?;
+        if let Presence::Value(Some(OutputLogsLayer::Split(split))) =
+            &task.output_logs
+        {
+            self.no_clear(&format!("{scope}output_logs.new"), &split.new)?;
+            self.no_clear(
+                &format!("{scope}output_logs.cached"),
+                &split.cached,
+            )?;
+        }
+        self.no_clear(&format!("{scope}retry"), &task.retry)?;
+        if let Presence::Value(Some(retry)) = &task.retry {
+            self.no_clear(
+                &format!("{scope}retry.max_retries"),
+                &retry.max_retries,
+            )?;
+            self.no_clear(&format!("{scope}retry.strategy"), &retry.strategy)?;
+            self.no_clear(&format!("{scope}retry.base"), &retry.base)?;
+            self.no_clear(
+                &format!("{scope}retry.max_delay"),
+                &retry.max_delay,
+            )?;
+            self.no_clear(&format!("{scope}retry.jitter"), &retry.jitter)?;
+            self.no_clear(&format!("{scope}retry.step"), &retry.step)?;
+            self.no_clear(&format!("{scope}retry.factor"), &retry.factor)?;
+        }
         self.dict(&format!("{scope}args"), &task.args)?;
         self.list(&format!("{scope}dependencies"), &task.dependencies)?;
         self.list(&format!("{scope}with"), &task.with)?;
-        if task.redact.is_some() {
+        if task.redact.is_present() {
             return self.forbid(&format!("{scope}redact"), "host-owned");
         }
-        if let Some(env) = &task.env {
+        if let Presence::Value(env) = &task.env {
             self.dict(&format!("{scope}env.vars"), &env.vars)?;
         }
-        if let Some(meta) = &task.meta {
+        if let Presence::Value(meta) = &task.meta {
             self.dict_value(&format!("{scope}meta"), &meta.0)?;
         }
         self.cache(&scope, &task.cache)
@@ -328,18 +391,30 @@ fn guard(contribution: &Contribution) -> Result<(), ComposeError> {
         contributor: contribution.id.as_str(),
     };
     let layer = &contribution.layer;
+    if matches!(&layer.extends, Presence::Value(SingleOrMany::Many(items)) if items.is_empty())
+    {
+        return g.forbid("extends", "contributors cannot clear `extends`");
+    }
+    g.no_clear("description", &layer.description)?;
+    g.no_clear("output_logs", &layer.output_logs)?;
+    if let Presence::Value(Some(OutputLogsLayer::Split(split))) =
+        &layer.output_logs
+    {
+        g.no_clear("output_logs.new", &split.new)?;
+        g.no_clear("output_logs.cached", &split.cached)?;
+    }
     g.list("dependencies", &layer.dependencies)?;
-    if let Some(env) = &layer.env {
+    if let Presence::Value(env) = &layer.env {
         g.dict("env.vars", &env.vars)?;
     }
-    if let Some(meta) = &layer.meta {
+    if let Presence::Value(meta) = &layer.meta {
         g.dict_value("meta", &meta.0)?;
     }
-    if layer.redact.is_some() {
+    if layer.redact.is_present() {
         return g.forbid("redact", "host-owned");
     }
     g.cache("", &layer.cache)?;
-    if let Some(tasks) = &layer.tasks {
+    if let Some(tasks) = layer.tasks.as_value() {
         if tasks.is_replace() {
             return g
                 .forbid("tasks", "`replace` would erase other contributors");

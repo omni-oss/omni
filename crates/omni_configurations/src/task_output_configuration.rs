@@ -1,4 +1,3 @@
-use merge::Merge;
 use omni_glob_config::MergeGlobConfig;
 use omni_types::OmniPath;
 use schemars::JsonSchema;
@@ -14,7 +13,6 @@ use serde::{Deserialize, Serialize};
     Serialize,
     Deserialize,
     JsonSchema,
-    Merge,
 )]
 #[serde(deny_unknown_fields)]
 pub struct TaskOutputConfiguration {
@@ -26,7 +24,6 @@ pub struct TaskOutputConfiguration {
     pub files: MergeGlobConfig<OmniPath>,
 
     #[serde(default = "super::utils::default_true")]
-    #[merge(strategy = config_utils::replace)]
     pub logs: bool,
 }
 

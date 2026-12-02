@@ -348,9 +348,7 @@ fn explicit_chain_with_host_fallback() {
     "dependencies": {
       "append": []
     },
-    "env": {
-      "vars": {}
-    },
+    "env": {},
     "meta": {},
     "name": "a",
     "redact": {},
@@ -454,9 +452,7 @@ fn explicit_chain_with_fileless_layer_and_alias() {
     "dependencies": {
       "append": []
     },
-    "env": {
-      "vars": {}
-    },
+    "env": {},
     "meta": {},
     "name": "a",
     "redact": {},

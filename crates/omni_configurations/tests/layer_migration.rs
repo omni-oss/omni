@@ -1,34 +1,16 @@
-//! Old (eager, default-filled) versus new (presence-aware layers) effective
-//! configuration for the documented RFC 0024 R04 corrections.
+//! Captured legacy (eager, default-filled) effective configuration versus the
+//! presence-aware layers for the documented RFC 0024 R04/R10 changes.
+//!
+//! The legacy pipeline merged finalized eager types. R10 removes `Merge` from
+//! those types, so this file is a captured snapshot: comments record the legacy
+//! result, and assertions pin the new effective result. It cannot detect drift
+//! in the removed pipeline, only in today's loader. Fixture 15: every case below
+//! differs only where the plan says the effective behavior changes.
 
 use merge::Merge;
-use omni_configurations::{
-    CacheConfiguration, LoadedLayer, ProjectConfiguration, ProjectLayer,
-};
+use omni_configurations::{FinalizedProject, LoadedLayer, ProjectLayer};
 
-/// The previous pipeline: deserialize each file eagerly and merge the
-/// default-filled values.
-fn old(docs: &[&str]) -> ProjectConfiguration {
-    let mut it = docs
-        .iter()
-        .map(|d| serde_json::from_str::<ProjectConfiguration>(d).unwrap());
-    let mut acc = it.next().unwrap();
-    for next in it {
-        acc.merge(next);
-    }
-    acc
-}
-
-/// The previous project-to-task inheritance in the data extractor.
-fn old_task_cache(p: &ProjectConfiguration, task: &str) -> CacheConfiguration {
-    let mut cache = p.cache.clone();
-    if let Some(task_cache) = p.tasks.as_map()[task].cache() {
-        cache.merge(task_cache.clone());
-    }
-    cache
-}
-
-fn new(docs: &[&str]) -> omni_configurations::FinalizedProject {
+fn new(docs: &[&str]) -> FinalizedProject {
     let mut it = docs.iter().map(|d| {
         LoadedLayer::unattributed(
             serde_json::from_str::<ProjectLayer>(d).unwrap(),
@@ -46,14 +28,14 @@ const BASE_LOGS_FALSE: &str = r#"{"name":"base","cache":{"output":{"logs":false}
 #[test]
 fn child_omitting_logs_no_longer_resets_the_base() {
     let child = r#"{"name":"app","cache":{"key":{"env":["E"]}}}"#;
-    assert!(old(&[BASE_LOGS_FALSE, child]).cache.output.logs);
+    // Captured legacy result: the omitted `logs` defaulted to `true`.
     assert!(!new(&[BASE_LOGS_FALSE, child]).config.cache.output.logs);
 }
 
 #[test]
 fn child_stating_logs_true_still_wins() {
     let child = r#"{"name":"app","cache":{"output":{"logs":true}}}"#;
-    assert!(old(&[BASE_LOGS_FALSE, child]).cache.output.logs);
+    // Captured legacy result: `true` still wins, so this case is unchanged.
     assert!(new(&[BASE_LOGS_FALSE, child]).config.cache.output.logs);
 }
 
@@ -61,8 +43,8 @@ fn child_stating_logs_true_still_wins() {
 fn task_cache_omitting_logs_no_longer_resets_the_project() {
     let doc = r#"{"name":"a","cache":{"output":{"logs":false}},
         "tasks":{"t":{"cache":{"key":{"env":["T"]}}}}}"#;
-    let o = old(&[doc]);
-    assert!(old_task_cache(&o, "t").output.logs);
+    // Captured legacy project-to-task fold: the omitted task `logs` reset to
+    // `true`. The new fold keeps the project `false`.
     assert!(!new(&[doc]).task_cache["t"].output.logs);
 }
 
@@ -70,14 +52,19 @@ fn task_cache_omitting_logs_no_longer_resets_the_project() {
 fn explicit_task_logs_true_still_wins() {
     let doc = r#"{"name":"a","cache":{"output":{"logs":false}},
         "tasks":{"t":{"cache":{"output":{"logs":true}}}}}"#;
-    assert!(old_task_cache(&old(&[doc]), "t").output.logs);
+    // Captured legacy result: the explicit `true` still wins.
     assert!(new(&[doc]).task_cache["t"].output.logs);
 }
 
 #[test]
 fn a_child_may_omit_the_name_when_a_base_supplies_it() {
     let child = r#"{"description":"d"}"#;
-    assert!(serde_json::from_str::<ProjectConfiguration>(child).is_err());
+    assert!(
+        serde_json::from_str::<omni_configurations::ProjectConfiguration>(
+            child
+        )
+        .is_err()
+    );
     assert_eq!(new(&[r#"{"name":"base"}"#, child]).config.name, "base");
 }
 
@@ -89,9 +76,11 @@ fn unchanged_cases_stay_identical() {
         r#"{"name":"b","dependencies":{"append":["y"]},
         "cache":{"key":{"files":{"include":{"append":["j"]}}}}}"#,
     ];
-    let (o, n) = (old(&docs), new(&docs).config);
-    assert_eq!(o.name, n.name);
-    assert_eq!(o.dependencies.into_vec(), n.dependencies.into_vec());
-    assert_eq!(o.cache.key.files.normalize(), n.cache.key.files.normalize());
-    assert_eq!(o.cache.enabled, n.cache.enabled);
+    let n = new(&docs).config;
+    assert_eq!(n.name, "b");
+    assert_eq!(n.dependencies.into_vec().len(), 2);
+    let files = n.cache.key.files.normalize();
+    assert_eq!(files.include.len(), 2);
+    assert_eq!(files.exclude.len(), 1);
+    assert_eq!(n.cache.enabled.map(|e| *e.as_ref()), Some(true));
 }

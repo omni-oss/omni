@@ -101,8 +101,11 @@ impl<'a, TSys: ContextSys> ProjectConfigLoader<'a, TSys> {
             // Resolve @project paths against this layer's own directory.
             layer.resolve_origin_paths(&bases);
 
-            for extended_parent in
-                layer.extends.iter_mut().flat_map(SingleOrMany::iter_mut)
+            for extended_parent in layer
+                .extends
+                .as_value_mut()
+                .into_iter()
+                .flat_map(SingleOrMany::iter_mut)
             {
                 if extended_parent.is_any_rooted() {
                     extended_parent.resolve_in_place(&bases);
@@ -365,13 +368,16 @@ mod tests {
         assert_eq!(layers.len(), 1);
         assert_eq!(layers[0].file(), &OmniPath::from(file));
         assert_eq!(layers[0].dir(), &OmniPath::from(root.join("app")));
-        assert_eq!(layers[0].layer().name.as_deref(), Some("app"));
-        assert!(layers[0].layer().cache.is_none());
+        assert_eq!(
+            layers[0].layer().name.as_value().map(String::as_str),
+            Some("app")
+        );
+        assert!(layers[0].layer().cache.is_absent());
         assert!(
             layers[0]
                 .layer()
                 .tasks
-                .as_ref()
+                .as_value()
                 .is_none_or(|tasks| tasks.as_map().is_empty())
         );
     }
@@ -384,7 +390,7 @@ mod tests {
 
         let layers = layers(root, &[file]).await;
 
-        assert_eq!(layers[0].layer().name, None);
+        assert!(layers[0].layer().name.is_absent());
     }
 
     #[tokio::test]
@@ -414,18 +420,22 @@ mod tests {
         let key_files = base
             .layer()
             .cache
-            .clone()
+            .as_value()
+            .cloned()
             .unwrap()
             .key
+            .into_value()
             .unwrap()
             .files
+            .into_value()
             .unwrap()
+            .into_config()
             .normalize();
         assert_eq!(
             key_files.include[0].path().unwrap(),
             root.join("shared/in.txt")
         );
-        let tasks = base.layer().tasks.as_ref().unwrap().as_map();
+        let tasks = base.layer().tasks.as_value().unwrap().as_map();
         let omni_configurations::TaskLayer::Normal(declarations) = &tasks["t"]
         else {
             panic!("normal task")
@@ -435,22 +445,28 @@ mod tests {
             .expect("a parsed task has one declaration");
         let out = task
             .cache
-            .clone()
+            .as_value()
+            .cloned()
             .unwrap()
             .output
+            .into_value()
             .unwrap()
             .files
+            .into_value()
             .unwrap()
+            .into_config()
             .normalize();
         assert_eq!(out.include[0].path().unwrap(), root.join("shared/out"));
 
         let app = layers
             .iter()
-            .find(|l| l.layer().name.as_deref() == Some("app"))
+            .find(|l| {
+                l.layer().name.as_value().map(String::as_str) == Some("app")
+            })
             .unwrap();
         assert_eq!(app.dir(), &OmniPath::from(root.join("app")));
         assert_eq!(
-            app.layer().extends,
+            app.layer().extends.as_value().cloned(),
             Some(SingleOrMany::Single(OmniPath::from(
                 root.join("shared/base.omni.yaml")
             )))
@@ -806,7 +822,7 @@ mod tests {
     fn names(layers: &[&LoadedLayer]) -> Vec<String> {
         layers
             .iter()
-            .map(|l| l.layer().name.clone().unwrap_or_default())
+            .map(|l| l.layer().name.as_value().cloned().unwrap_or_default())
             .collect()
     }
 
@@ -930,12 +946,16 @@ mod tests {
         let key_files = layers[0]
             .layer()
             .cache
-            .clone()
+            .as_value()
+            .cloned()
             .unwrap()
             .key
+            .into_value()
             .unwrap()
             .files
+            .into_value()
             .unwrap()
+            .into_config()
             .normalize();
         assert_eq!(
             key_files.include[0].path().unwrap(),
@@ -960,20 +980,20 @@ mod tests {
         let layers = projects.raw_layers(&app).unwrap();
 
         for layer in &layers {
-            assert!(layer.layer().cache.is_none());
+            assert!(layer.layer().cache.is_absent());
             assert!(
                 layer
                     .layer()
                     .tasks
-                    .as_ref()
+                    .as_value()
                     .is_none_or(|tasks| tasks.as_map().is_empty())
             );
-            assert!(layer.layer().dependencies.is_none());
-            assert!(layer.layer().env.is_none());
-            assert!(layer.layer().output_logs.is_none());
+            assert!(layer.layer().dependencies.is_absent());
+            assert!(layer.layer().env.is_absent());
+            assert!(layer.layer().output_logs.is_absent());
         }
-        assert_eq!(layers[0].layer().base, Some(true));
-        assert_eq!(layers[1].layer().base, None);
+        assert!(layers[0].layer().base);
+        assert!(!layers[1].layer().base);
         assert!(!named(&projects.projects, "app").config.base);
     }
 

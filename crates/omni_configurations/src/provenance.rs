@@ -116,18 +116,48 @@ pub struct Declared<T> {
     pub origin: Arc<Origin>,
 }
 
-/// Replace the slot when `incoming` is present; an absent value changes
-/// nothing, so a lower layer's declaration survives.
-pub fn replace_if_present<T>(
-    slot: &mut Option<Declared<T>>,
-    incoming: Option<T>,
-    origin: &Arc<Origin>,
-) {
-    if let Some(value) = incoming {
-        *slot = Some(Declared {
-            value,
-            origin: Arc::clone(origin),
-        });
+/// A tracked declaration slot that distinguishes omission from an explicit
+/// clear.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Tracked<T> {
+    /// No declaration in this tier.
+    #[default]
+    Absent,
+    /// An explicit `null` at this tier.
+    Cleared,
+    /// A declared value and its origin.
+    Value(Declared<T>),
+}
+
+impl<T> Tracked<T> {
+    pub fn declared(&self) -> Option<&Declared<T>> {
+        match self {
+            Self::Value(declared) => Some(declared),
+            Self::Absent | Self::Cleared => None,
+        }
+    }
+
+    pub fn into_declared(self) -> Option<Declared<T>> {
+        match self {
+            Self::Value(declared) => Some(declared),
+            Self::Absent | Self::Cleared => None,
+        }
+    }
+
+    pub fn is_cleared(&self) -> bool {
+        matches!(self, Self::Cleared)
+    }
+
+    pub fn is_absent(&self) -> bool {
+        matches!(self, Self::Absent)
+    }
+}
+
+/// Apply an incoming tracked declaration: a value or a clear replaces the
+/// slot; absence leaves the accumulated slot alone.
+pub fn apply_tracked<T>(slot: &mut Tracked<T>, incoming: Tracked<T>) {
+    if !incoming.is_absent() {
+        *slot = incoming;
     }
 }
 
@@ -142,12 +172,16 @@ mod tests {
         ))
     }
 
+    fn tracked(value: bool, origin: Arc<Origin>) -> Tracked<bool> {
+        Tracked::Value(Declared { value, origin })
+    }
+
     #[test]
     fn absent_incoming_keeps_the_slot() {
-        let mut slot = None;
-        replace_if_present(&mut slot, Some(true), &origin("a.yaml"));
-        replace_if_present(&mut slot, None, &origin("b.yaml"));
-        let declared = slot.unwrap();
+        let mut slot = Tracked::Absent;
+        apply_tracked(&mut slot, tracked(true, origin("a.yaml")));
+        apply_tracked(&mut slot, Tracked::Absent);
+        let declared = slot.declared().unwrap();
         assert!(declared.value);
         assert_eq!(
             declared.origin.source.file_path().unwrap().path().unwrap(),
@@ -156,12 +190,22 @@ mod tests {
     }
 
     #[test]
+    fn a_clear_replaces_a_previous_value() {
+        let mut slot = Tracked::Absent;
+        apply_tracked(&mut slot, tracked(true, origin("a.yaml")));
+        apply_tracked(&mut slot, Tracked::Cleared);
+        assert!(slot.is_cleared());
+        assert!(slot.declared().is_none());
+    }
+
+    #[test]
     fn an_equal_value_still_takes_the_new_origin() {
-        let mut slot = None;
-        replace_if_present(&mut slot, Some(true), &origin("a.yaml"));
-        replace_if_present(&mut slot, Some(true), &origin("b.yaml"));
+        let mut slot = Tracked::Absent;
+        apply_tracked(&mut slot, tracked(true, origin("a.yaml")));
+        apply_tracked(&mut slot, tracked(true, origin("b.yaml")));
         assert_eq!(
-            slot.unwrap()
+            slot.declared()
+                .unwrap()
                 .origin
                 .source
                 .file_path()
@@ -174,30 +218,30 @@ mod tests {
 
     #[test]
     fn a_fileless_winner_has_an_origin_but_no_file() {
-        let mut slot = None;
-        replace_if_present(&mut slot, Some(true), &origin("a.yaml"));
+        let mut slot = Tracked::Absent;
+        apply_tracked(&mut slot, tracked(true, origin("a.yaml")));
         let fileless = Arc::new(Origin::new(
             DeclarationSource::Fileless {
                 id: LayerId::new("frontend"),
             },
             OmniPath::default(),
         ));
-        replace_if_present(&mut slot, Some(false), &fileless);
-        let declared = slot.unwrap();
+        apply_tracked(&mut slot, tracked(false, fileless));
+        let declared = slot.declared().unwrap();
         assert!(!declared.value);
         assert!(declared.origin.source.file_path().is_none());
     }
 
     #[test]
     fn a_contributor_winner_has_an_origin_but_no_file() {
-        let mut slot = None;
-        replace_if_present(&mut slot, Some(true), &origin("a.yaml"));
+        let mut slot = Tracked::Absent;
+        apply_tracked(&mut slot, tracked(true, origin("a.yaml")));
         let contributor = Arc::new(Origin::new(
             DeclarationSource::contributor(ContributorId::new("native")),
             OmniPath::default(),
         ));
-        replace_if_present(&mut slot, Some(false), &contributor);
-        let declared = slot.unwrap();
+        apply_tracked(&mut slot, tracked(false, contributor));
+        let declared = slot.declared().unwrap();
         assert!(!declared.value);
         assert!(declared.origin.source.file_path().is_none());
         assert_eq!(
