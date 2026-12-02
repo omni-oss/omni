@@ -2066,6 +2066,7 @@ dependencies = [
  "serde-untagged",
  "serde_json",
  "serde_path_to_error",
+ "strum 0.28.0",
 ]
 
 [[package]]

@@ -801,6 +801,30 @@ fn task_map_effect(tasks: Option<&TaskMap>) -> TaskMapEffect {
     }
 }
 
+fn log_task_directives(
+    effect: &TaskMapEffect,
+    source: &DeclarationSource,
+    dir: &OmniPath,
+) {
+    for (task, entry) in effect.entries() {
+        match entry {
+            TaskEntryEffect::Reset => tracing::debug!(
+                task = task.as_str(),
+                source = ?source,
+                dir = %dir,
+                "task declaration starts fresh"
+            ),
+            TaskEntryEffect::Suppress => tracing::debug!(
+                task = task.as_str(),
+                source = ?source,
+                dir = %dir,
+                "task declaration suppresses the task"
+            ),
+            TaskEntryEffect::Alias => {}
+        }
+    }
+}
+
 fn resolve_task_map(tasks: TaskMap) -> TaskMap {
     let replace = tasks.is_replace();
     let merge = tasks.is_merge();
@@ -838,8 +862,15 @@ fn resolve_task_entry_map(
 
 fn merge_task_map(base: &mut Option<TaskMap>, other: Option<TaskMap>) {
     match (base.as_mut(), other) {
-        (_, None) => {}
+        (None, None) => {}
         (None, Some(other)) => *base = Some(resolve_task_map(other)),
+        (Some(base), None) => {
+            let current = std::mem::replace(
+                base,
+                TaskMap::value_with_profile(maps::Map::default()),
+            );
+            *base = resolve_task_map(current);
+        }
         (Some(base), Some(other)) => base.merge(other),
     }
 }
@@ -1211,23 +1242,7 @@ impl Merge for LoadedLayer {
         // task, or turns one into an alias discards what earlier side
         // declarations said about those tasks. One effect decides them all.
         let effect = task_map_effect(other.layer.tasks.as_ref());
-        for (task, entry) in effect.entries() {
-            match entry {
-                TaskEntryEffect::Reset => tracing::debug!(
-                    task = task.as_str(),
-                    source = ?other.source(),
-                    dir = %other.dir(),
-                    "task declaration starts fresh"
-                ),
-                TaskEntryEffect::Suppress => tracing::debug!(
-                    task = task.as_str(),
-                    source = ?other.source(),
-                    dir = %other.dir(),
-                    "task declaration suppresses the task"
-                ),
-                TaskEntryEffect::Alias => {}
-            }
-        }
+        log_task_directives(&effect, other.source(), other.dir());
         if other.cache_enabled.is_some() {
             self.cache_enabled = other.cache_enabled;
         }
@@ -1499,6 +1514,8 @@ impl LoadedLayer {
     ) -> Result<FinalizedProject, FinalizeError> {
         self.attribute();
         let file = self.source.file_path().map(|p| (**p).clone());
+        let directive_source = self.source.clone();
+        let directive_dir = self.dir.clone();
         let LoadedLayer {
             dir,
             mut layer,
@@ -1519,6 +1536,11 @@ impl LoadedLayer {
         let mut task_meta = maps::Map::default();
         let mut aliases = TaskAliases::default();
         let mut provenance_mismatch: Option<String> = None;
+        log_task_directives(
+            &task_map_effect(layer.tasks.as_ref()),
+            &directive_source,
+            &directive_dir,
+        );
         let resolved_tasks = layer.tasks.take().map(resolve_task_map);
         let declared_tasks = resolved_tasks
             .as_ref()
@@ -1859,6 +1881,11 @@ impl ProjectLayer {
     pub fn finalize(
         mut self,
     ) -> Result<ProjectConfiguration, MissingProjectName> {
+        log_task_directives(
+            &task_map_effect(self.tasks.as_ref()),
+            &DeclarationSource::default(),
+            &OmniPath::default(),
+        );
         let tasks = self
             .tasks
             .take()
@@ -2133,6 +2160,13 @@ mod tests {
             error.contains("expected a task object or alias object"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_higher_layer_without_tasks_still_resolves_the_lower_map() {
+        let mut lower = layer(r#"{"tasks":{"t":{"inherit":false}}}"#);
+        lower.merge(layer(r#"{"name":"p"}"#));
+        assert!(lower.tasks.as_ref().unwrap().as_map().is_empty());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use std::marker::PhantomData;
 
 use maps::Map;
+use strum::{EnumDiscriminants, IntoDiscriminant as _};
 
 use crate::{AsInner, AsInnerMut, IntoInner, ToInner, merge::Merge};
 
@@ -100,7 +101,7 @@ impl<T: Merge> DictConfigProfile<T> for DefaultDictConfigProfile {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, EnumDiscriminants)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
@@ -335,6 +336,23 @@ impl<'de> serde::Deserialize<'de> for RawValue {
 }
 
 #[cfg(feature = "serde")]
+fn last_wins_raw_entries(
+    entries: Vec<(String, RawValue)>,
+) -> Vec<(String, RawValue)> {
+    let mut positions: Map<String, usize> = Map::default();
+    let mut kept: Vec<Option<(String, RawValue)>> = Vec::new();
+    for (key, value) in entries {
+        if let Some(&index) = positions.get(&key) {
+            kept[index] = Some((key, value));
+        } else {
+            positions.insert(key.clone(), kept.len());
+            kept.push(Some((key, value)));
+        }
+    }
+    kept.into_iter().flatten().collect()
+}
+
+#[cfg(feature = "serde")]
 fn parse_dict_config<T, P>(
     mut entries: Vec<(String, RawValue)>,
 ) -> Result<DictConfig<T, P>, String>
@@ -342,6 +360,9 @@ where
     T: serde::de::DeserializeOwned,
     P: DictConfigProfile<T>,
 {
+    if matches!(P::duplicate_key_policy(), DuplicateKeyPolicy::LastWins) {
+        entries = last_wins_raw_entries(entries);
+    }
     for operator in ["merge", "replace"] {
         let operator_index = entries.iter().position(|(key, value)| {
             key == operator && matches!(value, RawValue::Object(_))
@@ -513,17 +534,20 @@ impl<T, P: DictConfigProfile<T>> DictConfig<T, P> {
 
     #[inline(always)]
     pub fn is_value(&self) -> bool {
-        matches!(self.repr, DictConfigRepr::Value(_))
+        matches!(self.repr.discriminant(), DictConfigReprDiscriminants::Value)
     }
 
     #[inline(always)]
     pub fn is_merge(&self) -> bool {
-        matches!(self.repr, DictConfigRepr::Merge { .. })
+        matches!(self.repr.discriminant(), DictConfigReprDiscriminants::Merge)
     }
 
     #[inline(always)]
     pub fn is_replace(&self) -> bool {
-        matches!(self.repr, DictConfigRepr::Replace { .. })
+        matches!(
+            self.repr.discriminant(),
+            DictConfigReprDiscriminants::Replace
+        )
     }
 
     #[inline(always)]
@@ -897,6 +921,16 @@ mod tests {
         .to_string();
         assert!(error.contains("tasks operator"), "{error}");
         assert!(error.contains("`hidden`"), "{error}");
+    }
+
+    #[test]
+    fn last_wins_collapses_duplicate_operator_keys_before_envelope_checks() {
+        let value: DictConfig<Replace<String>> = serde_json::from_str(
+            r#"{"replace": "literal", "replace": {"B": "new"}}"#,
+        )
+        .unwrap();
+        assert!(value.is_replace());
+        assert_eq!(value.to_map_inner(), map!["B" => "new"]);
     }
 
     #[test]

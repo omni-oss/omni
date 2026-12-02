@@ -173,16 +173,30 @@ impl<'de> Deserialize<'de> for TaskConfiguration {
     where
         D: serde::Deserializer<'de>,
     {
-        use serde::de::Error as _;
-        let value = serde_json::Value::deserialize(deserializer)?;
-        if !value.is_object() {
-            return Err(D::Error::custom(
-                "task configuration must be an object",
-            ));
+        struct TaskConfigurationVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for TaskConfigurationVisitor {
+            type Value = TaskConfiguration;
+
+            fn expecting(
+                &self,
+                formatter: &mut std::fmt::Formatter,
+            ) -> std::fmt::Result {
+                formatter.write_str("a task configuration object")
+            }
+
+            fn visit_map<A>(self, map: A) -> Result<TaskConfiguration, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                TaskConfigurationObject::deserialize(
+                    serde::de::value::MapAccessDeserializer::new(map),
+                )
+                .map(TaskConfiguration::from)
+            }
         }
-        serde_json::from_value::<TaskConfigurationObject>(value)
-            .map(TaskConfiguration::from)
-            .map_err(D::Error::custom)
+
+        deserializer.deserialize_map(TaskConfigurationVisitor)
     }
 }
 
@@ -438,6 +452,16 @@ mod tests {
         assert_eq!(
             task.exec,
             Some(Replace::new(CommandConfig::Shell("echo hi".into())))
+        );
+    }
+
+    #[test]
+    fn duplicate_task_fields_are_rejected() {
+        assert!(
+            serde_json::from_str::<TaskConfiguration>(
+                r#"{"exec":"echo first","exec":"echo second"}"#
+            )
+            .is_err()
         );
     }
 

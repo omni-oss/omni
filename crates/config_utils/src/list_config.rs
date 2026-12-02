@@ -1,5 +1,7 @@
 use std::marker::PhantomData;
 
+use strum::{EnumDiscriminants, IntoDiscriminant as _};
+
 use crate::{
     AsInner, AsInnerMut, IntoInner, MergeDecision, ToInner, merge::Merge,
 };
@@ -10,6 +12,12 @@ pub trait ListConfigProfile<T> {
     /// mergeable elements override this.
     fn merge_item(_base: &mut T, incoming: T) -> MergeDecision<T> {
         MergeDecision::Replace(incoming)
+    }
+
+    /// Whether `merge_item` can return `Remove`. Default profiles cannot, so
+    /// positional merges stay in place.
+    fn removes_items() -> bool {
+        false
     }
 }
 
@@ -23,7 +31,9 @@ impl<T: Merge> ListConfigProfile<T> for DefaultListConfigProfile {
     }
 }
 
-#[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord, EnumDiscriminants,
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
@@ -260,23 +270,32 @@ impl<T, P: ListConfigProfile<T>> ListConfig<T, P> {
     }
 
     pub fn is_value(&self) -> bool {
-        matches!(self.repr, ListConfigRepr::Value(_))
+        matches!(self.repr.discriminant(), ListConfigReprDiscriminants::Value)
     }
 
     pub fn is_merge(&self) -> bool {
-        matches!(self.repr, ListConfigRepr::Merge { .. })
+        matches!(self.repr.discriminant(), ListConfigReprDiscriminants::Merge)
     }
 
     pub fn is_append(&self) -> bool {
-        matches!(self.repr, ListConfigRepr::Append { .. })
+        matches!(
+            self.repr.discriminant(),
+            ListConfigReprDiscriminants::Append
+        )
     }
 
     pub fn is_prepend(&self) -> bool {
-        matches!(self.repr, ListConfigRepr::Prepend { .. })
+        matches!(
+            self.repr.discriminant(),
+            ListConfigReprDiscriminants::Prepend
+        )
     }
 
     pub fn is_replace(&self) -> bool {
-        matches!(self.repr, ListConfigRepr::Replace { .. })
+        matches!(
+            self.repr.discriminant(),
+            ListConfigReprDiscriminants::Replace
+        )
     }
 }
 
@@ -351,24 +370,41 @@ impl<T, P: ListConfigProfile<T>> Merge for ListConfig<T, P> {
                 self.repr = ListConfigRepr::Replace { replace };
             }
             ListConfigRepr::Merge { merge: other_items } => {
-                let base = std::mem::take(self.as_vec_mut());
-                let mut other_items = other_items.into_iter();
-                let mut merged = Vec::new();
-                for mut item in base {
-                    match other_items.next() {
-                        Some(incoming) => {
-                            match P::merge_item(&mut item, incoming) {
-                                MergeDecision::Keep => merged.push(item),
-                                MergeDecision::Replace(value) => {
-                                    merged.push(value)
+                if P::removes_items() {
+                    let base = std::mem::take(self.as_vec_mut());
+                    let mut other_items = other_items.into_iter();
+                    let mut merged = Vec::new();
+                    for mut item in base {
+                        match other_items.next() {
+                            Some(incoming) => {
+                                match P::merge_item(&mut item, incoming) {
+                                    MergeDecision::Keep => merged.push(item),
+                                    MergeDecision::Replace(value) => {
+                                        merged.push(value)
+                                    }
+                                    MergeDecision::Remove => {}
                                 }
-                                MergeDecision::Remove => {}
                             }
+                            None => merged.push(item),
                         }
-                        None => merged.push(item),
                     }
+                    self.repr = ListConfigRepr::Merge { merge: merged };
+                } else {
+                    let mut other_items = other_items.into_iter();
+                    for item in self.as_vec_mut() {
+                        let Some(incoming) = other_items.next() else {
+                            break;
+                        };
+                        if let MergeDecision::Replace(value) =
+                            P::merge_item(item, incoming)
+                        {
+                            *item = value;
+                        }
+                    }
+                    self.repr = ListConfigRepr::Merge {
+                        merge: std::mem::take(self.as_vec_mut()),
+                    };
                 }
-                self.repr = ListConfigRepr::Merge { merge: merged };
             }
             ListConfigRepr::Append { append } => {
                 let mut current = std::mem::take(self.as_vec_mut());
@@ -490,6 +526,10 @@ mod tests {
             _incoming: Replace<i32>,
         ) -> MergeDecision<Replace<i32>> {
             MergeDecision::Remove
+        }
+
+        fn removes_items() -> bool {
+            true
         }
     }
 
