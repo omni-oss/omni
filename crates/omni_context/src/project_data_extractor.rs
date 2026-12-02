@@ -741,7 +741,7 @@ mod tests {
         };
         app.update_layer(|layer| {
             let TaskLayer::Normal(declarations) =
-                &mut layer.tasks.as_map_mut()["template"]
+                &mut layer.tasks.as_mut().unwrap().as_map_mut()["template"]
             else {
                 panic!("expected a normal task template");
             };

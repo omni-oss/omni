@@ -15,7 +15,6 @@ validator-garde = ["dep:garde"]
 serde = { workspace = true, optional = true }
 schemars = { workspace = true, optional = true }
 merge = { workspace = true }
-strum = { workspace = true }
 derive_more = { workspace = true }
 garde = { workspace = true, optional = true }
 maps = { workspace = true }

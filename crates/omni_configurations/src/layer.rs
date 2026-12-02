@@ -15,7 +15,10 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use config_utils::{DictConfig, DynValue, ListConfig, Replace};
+use config_utils::{
+    DictConfig, DictConfigProfile, DuplicateKeyPolicy, DynValue, ListConfig,
+    MergeDecision, Replace,
+};
 use enum_map::EnumMap;
 use merge::Merge;
 use omni_command_config::CommandConfig;
@@ -592,175 +595,118 @@ impl Serialize for TaskLayer {
     }
 }
 
-/// An ordered task map that keeps the `merge` / `replace` envelope.
-///
-/// Unlike `DictConfig<T>`, its values do not need a nameless `Merge`
-/// implementation: task-map merge is key-aware and owned by [`TaskMap`].
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum TaskEntries {
-    Value(maps::Map<String, TaskLayer>),
-    Merge {
-        merge: maps::Map<String, TaskLayer>,
-    },
-    Replace {
-        replace: maps::Map<String, TaskLayer>,
-    },
-}
-
-impl TaskEntries {
-    pub(crate) fn as_map(&self) -> &maps::Map<String, TaskLayer> {
-        match self {
-            TaskEntries::Value(map) => map,
-            TaskEntries::Merge { merge } => merge,
-            TaskEntries::Replace { replace } => replace,
-        }
-    }
-
-    pub(crate) fn as_map_mut(&mut self) -> &mut maps::Map<String, TaskLayer> {
-        match self {
-            TaskEntries::Value(map) => map,
-            TaskEntries::Merge { merge } => merge,
-            TaskEntries::Replace { replace } => replace,
-        }
-    }
-
-    pub(crate) fn into_map(self) -> maps::Map<String, TaskLayer> {
-        match self {
-            TaskEntries::Value(map) => map,
-            TaskEntries::Merge { merge } => merge,
-            TaskEntries::Replace { replace } => replace,
-        }
-    }
-
-    pub(crate) fn keys(&self) -> impl Iterator<Item = &String> {
-        self.as_map().keys()
-    }
-
-    pub(crate) fn values(&self) -> impl Iterator<Item = &TaskLayer> {
-        self.as_map().values()
-    }
-
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (&String, &TaskLayer)> {
-        self.as_map().iter()
+impl<'de> Deserialize<'de> for TaskLayer {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        TaskInput::deserialize(deserializer).map(TaskInput::into_layer)
     }
 }
 
-/// An authored or composed task map.
-///
-/// It owns task-map deserialization, key normalization, the `merge`/`replace`
-/// operator envelopes, the authored schema and key-aware merge. `None` means
-/// the layer did not declare `tasks` at all; an explicit empty map is kept
-/// distinct so serialization round-trips.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct TaskMap(Option<TaskEntries>);
-
-fn empty_task_map() -> &'static maps::Map<String, TaskLayer> {
-    static EMPTY: std::sync::OnceLock<maps::Map<String, TaskLayer>> =
-        std::sync::OnceLock::new();
-    EMPTY.get_or_init(maps::Map::default)
-}
-
-impl TaskMap {
-    pub fn is_absent(&self) -> bool {
-        self.0.is_none()
+impl schemars::JsonSchema for TaskLayer {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "TaskLayer".into()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.0
-            .as_ref()
-            .is_none_or(|tasks| tasks.as_map().is_empty())
-    }
-
-    pub(crate) fn is_replace(&self) -> bool {
-        matches!(self.0, Some(TaskEntries::Replace { .. }))
-    }
-
-    pub fn as_map(&self) -> &maps::Map<String, TaskLayer> {
-        match &self.0 {
-            Some(tasks) => tasks.as_map(),
-            None => empty_task_map(),
-        }
-    }
-
-    pub fn as_map_mut(&mut self) -> &mut maps::Map<String, TaskLayer> {
-        self.0
-            .get_or_insert_with(|| TaskEntries::Value(maps::Map::default()))
-            .as_map_mut()
-    }
-
-    /// Apply the inherit marker against an empty lower layer: a lone
-    /// suppression yields no entry, and every kept declaration is normalized.
-    fn resolve_standalone(self) -> Option<TaskEntries> {
-        self.0.map(resolve_task_map)
-    }
-
-    /// The single entry-kind transition this higher map makes over a lower one.
-    fn effect(&self) -> TaskMapEffect {
-        let Some(tasks) = &self.0 else {
-            return TaskMapEffect::None;
-        };
-        let entries = task_entry_effects(tasks.as_map());
-        if matches!(tasks, TaskEntries::Replace { .. }) {
-            return TaskMapEffect::Replace { entries };
-        }
-        if entries.is_empty() {
-            TaskMapEffect::None
-        } else {
-            TaskMapEffect::Entries(entries)
-        }
+    fn json_schema(
+        generator: &mut schemars::SchemaGenerator,
+    ) -> schemars::Schema {
+        <TaskInput as schemars::JsonSchema>::json_schema(generator)
     }
 }
 
-fn task_entry_effects(
-    tasks: &maps::Map<String, TaskLayer>,
-) -> Vec<(String, TaskEntryEffect)> {
-    tasks
-        .iter()
-        .filter_map(|(name, task)| match task {
-            TaskLayer::Alias(_) => Some((name.clone(), TaskEntryEffect::Alias)),
-            TaskLayer::Normal(declarations) if declarations.len() == 1 => {
-                match inherit_mode(
-                    declarations.first_task().expect("one declaration"),
-                ) {
-                    InheritMode::Merge => None,
+/// The task-map profile: key-aware entry merge, task-key decoding, duplicate
+/// rejection and the authored task schema.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TaskMapProfile;
+
+/// The project's tasks and aliases.
+pub type TaskMap = DictConfig<TaskLayer, TaskMapProfile>;
+
+impl DictConfigProfile<TaskLayer> for TaskMapProfile {
+    fn merge_entry(
+        _key: &str,
+        base: Option<&mut TaskLayer>,
+        incoming: TaskLayer,
+    ) -> MergeDecision<TaskLayer> {
+        match incoming {
+            TaskLayer::Alias(alias) => match base {
+                Some(existing) => {
+                    *existing = TaskLayer::Alias(alias);
+                    MergeDecision::Keep
+                }
+                None => MergeDecision::Replace(TaskLayer::Alias(alias)),
+            },
+            TaskLayer::Normal(mut declarations) => {
+                match declarations.inherit_mode() {
+                    InheritMode::Suppress => MergeDecision::Remove,
                     InheritMode::Fresh => {
-                        Some((name.clone(), TaskEntryEffect::Reset))
+                        declarations.normalize_inherit();
+                        MergeDecision::Replace(TaskLayer::Normal(declarations))
                     }
-                    InheritMode::Suppress => {
-                        Some((name.clone(), TaskEntryEffect::Suppress))
+                    InheritMode::Merge => {
+                        declarations.normalize_inherit();
+                        match base {
+                            Some(TaskLayer::Normal(existing)) => {
+                                existing.merge(declarations);
+                                MergeDecision::Keep
+                            }
+                            Some(existing @ TaskLayer::Alias(_)) => {
+                                *existing = TaskLayer::Normal(declarations);
+                                MergeDecision::Keep
+                            }
+                            None => MergeDecision::Replace(TaskLayer::Normal(
+                                declarations,
+                            )),
+                        }
                     }
                 }
             }
-            TaskLayer::Normal(_) => None,
-        })
-        .collect()
-}
+        }
+    }
 
-impl Merge for TaskMap {
-    fn merge(&mut self, other: Self) {
-        let Some(other) = other.0 else { return };
-        let Some(current) = self.0.take() else {
-            self.0 = Some(resolve_task_map(other));
-            return;
-        };
-        // Consume markers already present in the accumulated lower map before
-        // applying the higher one, so a layer that was composed earlier cannot
-        // carry an active suppression into a later merge.
-        let current = resolve_task_map(current);
-        self.0 = Some(match other {
-            TaskEntries::Replace { replace } => TaskEntries::Replace {
-                replace: resolve_task_entry_map(replace),
-            },
-            TaskEntries::Value(map) => {
-                TaskEntries::Value(merge_task_maps(current.into_map(), map))
-            }
-            TaskEntries::Merge { merge } => TaskEntries::Merge {
-                merge: merge_task_maps(current.into_map(), merge),
-            },
-        });
+    fn prepare_base(map: &mut maps::Map<String, TaskLayer>) {
+        *map = resolve_task_entry_map(std::mem::take(map));
+    }
+
+    fn decode_key(key: String) -> Result<String, String> {
+        decode_declaration_key(&key)
+    }
+
+    fn duplicate_key_policy() -> DuplicateKeyPolicy {
+        DuplicateKeyPolicy::Reject
+    }
+
+    fn duplicate_key_error(first: &str, key: &str, normalized: &str) -> String {
+        format!(
+            "task keys `{first}` and `{key}` both name the task `{normalized}`"
+        )
+    }
+
+    fn envelope_error(operator: &str, siblings: &[String]) -> String {
+        format!(
+            "`{operator}` must be the only key of a tasks operator object, found {} beside it",
+            siblings.join(", ")
+        )
+    }
+
+    fn value_error_context(key: &str, error: String) -> String {
+        format!("task `{key}`: {error}")
+    }
+
+    fn schema_name() -> Option<std::borrow::Cow<'static, str>> {
+        Some("TaskMap".into())
+    }
+
+    fn schema(
+        generator: &mut schemars::SchemaGenerator,
+    ) -> Option<schemars::Schema> {
+        Some(tasks_schema(generator))
     }
 }
 
+/// The single entry-kind transition a higher task map makes over a lower one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TaskMapEffect {
     None,
@@ -815,17 +761,56 @@ fn inherit_mode(task: &TaskLongFormLayer) -> InheritMode {
     }
 }
 
-fn resolve_task_map(tasks: TaskEntries) -> TaskEntries {
-    match tasks {
-        TaskEntries::Value(map) => {
-            TaskEntries::Value(resolve_task_entry_map(map))
-        }
-        TaskEntries::Merge { merge } => TaskEntries::Merge {
-            merge: resolve_task_entry_map(merge),
-        },
-        TaskEntries::Replace { replace } => TaskEntries::Replace {
-            replace: resolve_task_entry_map(replace),
-        },
+fn task_entry_effects(
+    tasks: &maps::Map<String, TaskLayer>,
+) -> Vec<(String, TaskEntryEffect)> {
+    tasks
+        .iter()
+        .filter_map(|(name, task)| match task {
+            TaskLayer::Alias(_) => Some((name.clone(), TaskEntryEffect::Alias)),
+            TaskLayer::Normal(declarations) if declarations.len() == 1 => {
+                match inherit_mode(
+                    declarations.first_task().expect("one declaration"),
+                ) {
+                    InheritMode::Merge => None,
+                    InheritMode::Fresh => {
+                        Some((name.clone(), TaskEntryEffect::Reset))
+                    }
+                    InheritMode::Suppress => {
+                        Some((name.clone(), TaskEntryEffect::Suppress))
+                    }
+                }
+            }
+            TaskLayer::Normal(_) => None,
+        })
+        .collect()
+}
+
+fn task_map_effect(tasks: Option<&TaskMap>) -> TaskMapEffect {
+    let Some(tasks) = tasks else {
+        return TaskMapEffect::None;
+    };
+    let entries = task_entry_effects(tasks.as_map());
+    if tasks.is_replace() {
+        return TaskMapEffect::Replace { entries };
+    }
+    if entries.is_empty() {
+        TaskMapEffect::None
+    } else {
+        TaskMapEffect::Entries(entries)
+    }
+}
+
+fn resolve_task_map(tasks: TaskMap) -> TaskMap {
+    let replace = tasks.is_replace();
+    let merge = tasks.is_merge();
+    let map = resolve_task_entry_map(tasks.into_map());
+    if replace {
+        TaskMap::replace_with_profile(map)
+    } else if merge {
+        TaskMap::merge_with_profile(map)
+    } else {
+        TaskMap::value_with_profile(map)
     }
 }
 
@@ -851,298 +836,12 @@ fn resolve_task_entry_map(
     resolved
 }
 
-fn merge_task_maps(
-    mut base: maps::Map<String, TaskLayer>,
-    other: maps::Map<String, TaskLayer>,
-) -> maps::Map<String, TaskLayer> {
-    for (name, task) in other {
-        match task {
-            TaskLayer::Alias(alias) => {
-                base.insert(name, TaskLayer::Alias(alias));
-            }
-            TaskLayer::Normal(mut declarations) => {
-                match declarations.inherit_mode() {
-                    InheritMode::Suppress => {
-                        base.shift_remove(&name);
-                    }
-                    InheritMode::Fresh => {
-                        declarations.normalize_inherit();
-                        base.insert(name, TaskLayer::Normal(declarations));
-                    }
-                    InheritMode::Merge => {
-                        declarations.normalize_inherit();
-                        match base.get_mut(&name) {
-                            Some(TaskLayer::Normal(existing)) => {
-                                existing.merge(declarations);
-                            }
-                            Some(existing @ TaskLayer::Alias(_)) => {
-                                *existing = TaskLayer::Normal(declarations);
-                            }
-                            None => {
-                                base.insert(
-                                    name,
-                                    TaskLayer::Normal(declarations),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
+fn merge_task_map(base: &mut Option<TaskMap>, other: Option<TaskMap>) {
+    match (base.as_mut(), other) {
+        (_, None) => {}
+        (None, Some(other)) => *base = Some(resolve_task_map(other)),
+        (Some(base), Some(other)) => base.merge(other),
     }
-    base
-}
-
-impl Serialize for TaskMap {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        use serde::ser::SerializeMap as _;
-        match &self.0 {
-            None => serializer.serialize_none(),
-            Some(TaskEntries::Value(map)) => map.serialize(serializer),
-            Some(TaskEntries::Merge { merge }) => {
-                let mut object = serializer.serialize_map(Some(1))?;
-                object.serialize_entry("merge", merge)?;
-                object.end()
-            }
-            Some(TaskEntries::Replace { replace }) => {
-                let mut object = serializer.serialize_map(Some(1))?;
-                object.serialize_entry("replace", replace)?;
-                object.end()
-            }
-        }
-    }
-}
-
-/// A deserialized value that keeps object insertion order.
-///
-/// `serde_json::Value` uses a `BTreeMap` here, which would silently sort task
-/// declarations. Task-map ordering is part of the authored format.
-#[derive(Debug, Clone)]
-enum RawValue {
-    Null,
-    Bool(bool),
-    Number(serde_json::Number),
-    String(String),
-    Array(Vec<RawValue>),
-    Object(Vec<(String, RawValue)>),
-}
-
-impl RawValue {
-    fn into_json(self) -> serde_json::Value {
-        match self {
-            RawValue::Null => serde_json::Value::Null,
-            RawValue::Bool(value) => serde_json::Value::Bool(value),
-            RawValue::Number(value) => serde_json::Value::Number(value),
-            RawValue::String(value) => serde_json::Value::String(value),
-            RawValue::Array(values) => serde_json::Value::Array(
-                values.into_iter().map(RawValue::into_json).collect(),
-            ),
-            RawValue::Object(entries) => serde_json::Value::Object(
-                entries
-                    .into_iter()
-                    .map(|(key, value)| (key, value.into_json()))
-                    .collect(),
-            ),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for RawValue {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        struct RawValueVisitor;
-
-        impl<'de> serde::de::Visitor<'de> for RawValueVisitor {
-            type Value = RawValue;
-
-            fn expecting(
-                &self,
-                formatter: &mut std::fmt::Formatter,
-            ) -> std::fmt::Result {
-                formatter.write_str("any configuration value")
-            }
-
-            fn visit_bool<E>(self, value: bool) -> Result<RawValue, E> {
-                Ok(RawValue::Bool(value))
-            }
-
-            fn visit_i64<E>(self, value: i64) -> Result<RawValue, E> {
-                Ok(RawValue::Number(value.into()))
-            }
-
-            fn visit_u64<E>(self, value: u64) -> Result<RawValue, E> {
-                Ok(RawValue::Number(value.into()))
-            }
-
-            fn visit_f64<E>(self, value: f64) -> Result<RawValue, E> {
-                Ok(serde_json::Number::from_f64(value)
-                    .map(RawValue::Number)
-                    .unwrap_or(RawValue::Null))
-            }
-
-            fn visit_str<E>(self, value: &str) -> Result<RawValue, E> {
-                Ok(RawValue::String(value.to_owned()))
-            }
-
-            fn visit_string<E>(self, value: String) -> Result<RawValue, E> {
-                Ok(RawValue::String(value))
-            }
-
-            fn visit_unit<E>(self) -> Result<RawValue, E> {
-                Ok(RawValue::Null)
-            }
-
-            fn visit_none<E>(self) -> Result<RawValue, E> {
-                Ok(RawValue::Null)
-            }
-
-            fn visit_some<D>(
-                self,
-                deserializer: D,
-            ) -> Result<RawValue, D::Error>
-            where
-                D: serde::Deserializer<'de>,
-            {
-                RawValue::deserialize(deserializer)
-            }
-
-            fn visit_seq<A>(self, mut sequence: A) -> Result<RawValue, A::Error>
-            where
-                A: serde::de::SeqAccess<'de>,
-            {
-                let mut values = Vec::new();
-                while let Some(value) = sequence.next_element::<RawValue>()? {
-                    values.push(value);
-                }
-                Ok(RawValue::Array(values))
-            }
-
-            fn visit_map<A>(self, mut map: A) -> Result<RawValue, A::Error>
-            where
-                A: serde::de::MapAccess<'de>,
-            {
-                let mut entries = Vec::new();
-                while let Some(key) = map.next_key::<String>()? {
-                    let value = map.next_value::<RawValue>()?;
-                    entries.push((key, value));
-                }
-                Ok(RawValue::Object(entries))
-            }
-        }
-
-        deserializer.deserialize_any(RawValueVisitor)
-    }
-}
-
-impl<'de> Deserialize<'de> for TaskMap {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        struct TaskMapVisitor;
-
-        impl<'de> serde::de::Visitor<'de> for TaskMapVisitor {
-            type Value = TaskMap;
-
-            fn expecting(
-                &self,
-                formatter: &mut std::fmt::Formatter,
-            ) -> std::fmt::Result {
-                formatter.write_str("a map of task declarations")
-            }
-
-            fn visit_unit<E>(self) -> Result<TaskMap, E> {
-                Ok(TaskMap(None))
-            }
-
-            fn visit_none<E>(self) -> Result<TaskMap, E> {
-                Ok(TaskMap(None))
-            }
-
-            fn visit_some<D>(self, deserializer: D) -> Result<TaskMap, D::Error>
-            where
-                D: serde::Deserializer<'de>,
-            {
-                TaskMap::deserialize(deserializer)
-            }
-
-            fn visit_map<A>(self, mut map: A) -> Result<TaskMap, A::Error>
-            where
-                A: serde::de::MapAccess<'de>,
-            {
-                let mut entries = Vec::new();
-                while let Some(key) = map.next_key::<String>()? {
-                    let value = map.next_value::<RawValue>()?;
-                    entries.push((key, value));
-                }
-                parse_task_map(entries).map_err(serde::de::Error::custom)
-            }
-        }
-
-        deserializer.deserialize_any(TaskMapVisitor)
-    }
-}
-
-fn parse_task_map(entries: Vec<(String, RawValue)>) -> Result<TaskMap, String> {
-    for operator in ["merge", "replace"] {
-        if entries.iter().any(|(key, value)| {
-            key == operator && matches!(value, RawValue::Object(_))
-        }) {
-            let siblings = entries
-                .iter()
-                .filter(|(key, _)| key != operator)
-                .map(|(key, _)| format!("`{key}`"))
-                .collect::<Vec<_>>();
-            if !siblings.is_empty() {
-                return Err(format!(
-                    "`{operator}` must be the only key of a tasks operator object, found {} beside it",
-                    siblings.join(", ")
-                ));
-            }
-            let RawValue::Object(inner) = entries
-                .into_iter()
-                .find(|(key, _)| key == operator)
-                .expect("the operator key exists")
-                .1
-            else {
-                unreachable!("checked above")
-            };
-            let map = parse_task_input_entries(inner)?;
-            return Ok(TaskMap(Some(if operator == "merge" {
-                TaskEntries::Merge { merge: map }
-            } else {
-                TaskEntries::Replace { replace: map }
-            })));
-        }
-    }
-    Ok(TaskMap(Some(TaskEntries::Value(parse_task_input_entries(
-        entries,
-    )?))))
-}
-
-fn parse_task_input_entries(
-    entries: Vec<(String, RawValue)>,
-) -> Result<maps::Map<String, TaskLayer>, String> {
-    let mut normalized: maps::Map<String, TaskLayer> = maps::Map::default();
-    let mut spelled: maps::Map<String, String> = maps::Map::default();
-    for (key, value) in entries {
-        let name = decode_declaration_key(&key)?;
-        if let Some(first) = spelled.get(&name) {
-            return Err(format!(
-                "task keys `{first}` and `{key}` both name the task `{name}`"
-            ));
-        }
-        spelled.insert(name.clone(), key.clone());
-        let input = serde_json::from_value::<TaskInput>(value.into_json())
-            .map_err(|error| format!("task `{key}`: {error}"))?;
-        normalized.insert(name, input.into_layer());
-    }
-    Ok(normalized)
 }
 
 #[derive(
@@ -1193,8 +892,10 @@ pub struct ProjectLayer {
 
     /// The project's tasks and aliases, keyed by declaration key (the shared
     /// reference grammar: `\#`, `\:`, `\\` and `\^` write literal characters).
-    #[serde(default, skip_serializing_if = "TaskMap::is_absent")]
-    pub tasks: TaskMap,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "TaskMap")]
+    #[merge(strategy = merge_task_map)]
+    pub tasks: Option<TaskMap>,
 }
 
 /// The raw task name a declaration key spells.
@@ -1235,18 +936,6 @@ pub(crate) fn decode_declaration_key(key: &str) -> Result<String, String> {
         ));
     }
     Ok(reference.task().to_owned())
-}
-
-impl schemars::JsonSchema for TaskMap {
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        "TaskMap".into()
-    }
-
-    fn json_schema(
-        generator: &mut schemars::SchemaGenerator,
-    ) -> schemars::Schema {
-        tasks_schema(generator)
-    }
 }
 
 /// The authored `tasks` shape: task objects and alias objects by name, with
@@ -1327,8 +1016,8 @@ impl ProjectLayer {
         if let Some(cache) = self.cache.as_mut() {
             caches.push(cache);
         }
-        if !self.tasks.is_absent() {
-            for task in self.tasks.as_map_mut().values_mut() {
+        if let Some(tasks) = self.tasks.as_mut() {
+            for task in tasks.as_map_mut().values_mut() {
                 for declaration in task.long_forms_mut() {
                     if let Some(cache) = declaration.cache.as_mut() {
                         caches.push(cache);
@@ -1506,8 +1195,8 @@ impl LoadedLayer {
                 &origin,
             );
         }
-        if !self.layer.tasks.is_absent() {
-            for task in self.layer.tasks.as_map_mut().values_mut() {
+        if let Some(tasks) = self.layer.tasks.as_mut() {
+            for task in tasks.as_map_mut().values_mut() {
                 task.attribute(&origin);
             }
         }
@@ -1521,7 +1210,7 @@ impl Merge for LoadedLayer {
         // A higher layer that replaces the task map, resets or suppresses a
         // task, or turns one into an alias discards what earlier side
         // declarations said about those tasks. One effect decides them all.
-        let effect = other.layer.tasks.effect();
+        let effect = task_map_effect(other.layer.tasks.as_ref());
         for (task, entry) in effect.entries() {
             match entry {
                 TaskEntryEffect::Reset => tracing::debug!(
@@ -1830,8 +1519,7 @@ impl LoadedLayer {
         let mut task_meta = maps::Map::default();
         let mut aliases = TaskAliases::default();
         let mut provenance_mismatch: Option<String> = None;
-        let resolved_tasks =
-            std::mem::take(&mut layer.tasks).resolve_standalone();
+        let resolved_tasks = layer.tasks.take().map(resolve_task_map);
         let declared_tasks = resolved_tasks
             .as_ref()
             .map(|tasks| {
@@ -2137,12 +1825,12 @@ impl TaskLayer {
     }
 }
 
-fn finalize_tasks(tasks: TaskEntries) -> DictConfig<TaskConfiguration> {
+fn finalize_tasks(tasks: TaskMap) -> DictConfig<TaskConfiguration> {
     finalize_tasks_with(tasks, |_, layer| layer.finalize())
 }
 
 fn finalize_tasks_with(
-    tasks: TaskEntries,
+    tasks: TaskMap,
     mut task: impl FnMut(&str, TaskLayer) -> Option<TaskConfiguration>,
 ) -> DictConfig<TaskConfiguration> {
     let mut finalize = |map: maps::Map<String, TaskLayer>| {
@@ -2153,14 +1841,15 @@ fn finalize_tasks_with(
             })
             .collect()
     };
-    match tasks {
-        TaskEntries::Value(m) => DictConfig::Value(finalize(m)),
-        TaskEntries::Merge { merge } => DictConfig::Merge {
-            merge: finalize(merge),
-        },
-        TaskEntries::Replace { replace } => DictConfig::Replace {
-            replace: finalize(replace),
-        },
+    let replace = tasks.is_replace();
+    let merge = tasks.is_merge();
+    let map = finalize(tasks.into_map());
+    if replace {
+        DictConfig::replace(map)
+    } else if merge {
+        DictConfig::merge(map)
+    } else {
+        DictConfig::value(map)
     }
 }
 
@@ -2170,8 +1859,10 @@ impl ProjectLayer {
     pub fn finalize(
         mut self,
     ) -> Result<ProjectConfiguration, MissingProjectName> {
-        let tasks = std::mem::take(&mut self.tasks)
-            .resolve_standalone()
+        let tasks = self
+            .tasks
+            .take()
+            .map(resolve_task_map)
             .map(finalize_tasks)
             .unwrap_or_default();
         self.finalize_with_tasks(tasks)
@@ -2318,7 +2009,7 @@ mod tests {
         assert_eq!(out.logs, Some(true));
         assert!(l.env.unwrap().vars.is_some());
         assert!(l.meta.is_some());
-        assert!(!l.tasks.is_absent());
+        assert!(l.tasks.is_some());
     }
 
     #[test]
@@ -2384,7 +2075,7 @@ mod tests {
             "c":{"command":"c","if":"true","cache":{"enabled":false}},
             "d":{"alias":"a"}}}"#,
         );
-        let tasks = l.tasks.as_map();
+        let tasks = l.tasks.as_ref().unwrap().as_map();
         let TaskLayer::Normal(a) = &tasks["a"] else {
             panic!("normal task")
         };
@@ -2445,6 +2136,21 @@ mod tests {
     }
 
     #[test]
+    fn absent_and_explicit_empty_tasks_round_trip() {
+        let absent = layer(r#"{"name":"p"}"#);
+        assert!(absent.tasks.is_none());
+        let absent_json = serde_json::to_string(&absent).unwrap();
+        assert!(!absent_json.contains("\"tasks\""), "{absent_json}");
+        assert_eq!(layer(&absent_json), absent);
+
+        let empty = layer(r#"{"name":"p","tasks":{}}"#);
+        assert!(empty.tasks.as_ref().unwrap().as_map().is_empty());
+        let empty_json = serde_json::to_string(&empty).unwrap();
+        assert!(empty_json.contains("\"tasks\":{}"), "{empty_json}");
+        assert_eq!(layer(&empty_json), empty);
+    }
+
+    #[test]
     fn task_map_keeps_authored_order_in_value_and_operator_maps() {
         for json in [
             r#"{"tasks":{"z":{"exec":"z"},"a":{"exec":"a"}}}"#,
@@ -2452,6 +2158,8 @@ mod tests {
         ] {
             let keys = layer(json)
                 .tasks
+                .as_ref()
+                .unwrap()
                 .as_map()
                 .keys()
                 .cloned()
@@ -2484,6 +2192,26 @@ mod tests {
         assert!(authored.contains("TaskInput"), "{authored}");
         assert!(authored.contains("\"oneOf\""), "{authored}");
         assert!(!authored.contains("ShortForm"), "{authored}");
+
+        let schema: serde_json::Value =
+            serde_json::from_str(&authored).unwrap();
+        let tasks = &schema["properties"]["tasks"];
+        assert!(
+            !tasks.to_string().contains("\"null\""),
+            "tasks must stay non-nullable: {tasks}"
+        );
+        assert!(schema["$defs"]["TaskMap"].is_object(), "{schema}");
+        for name in ["TaskInput", "TaskLongFormLayer", "TaskAliasLayer"] {
+            assert!(
+                schema["$defs"][name].is_object(),
+                "missing {name}: {schema}"
+            );
+        }
+        let defs = schema["$defs"].as_object().unwrap();
+        assert!(
+            !defs.keys().any(|name| name.contains("Repr")),
+            "private representation leaked into the schema: {defs:?}"
+        );
 
         let finalized = serde_json::to_string(&schemars::schema_for!(
             crate::TaskConfiguration
@@ -2550,8 +2278,8 @@ mod tests {
         });
         composed.merge(layer(&higher.to_string()));
         assert!(serde_json::to_value(&composed).is_err());
-        let tasks = std::mem::take(&mut composed.tasks);
-        let mut map = tasks.resolve_standalone().unwrap().into_map();
+        let tasks = composed.tasks.take().unwrap();
+        let mut map = resolve_task_map(tasks).into_map();
         let TaskLayer::Normal(declarations) =
             map.shift_remove("build").unwrap()
         else {
@@ -2604,7 +2332,7 @@ mod tests {
         // that omits it resets it to `true`. The layer keeps the earlier value.
         assert_eq!(lo.logs, Some(false));
         assert!(ec.output.logs);
-        let lt = &l.tasks;
+        let lt = l.tasks.as_ref().unwrap();
         let mut keys: Vec<_> = lt.as_map().keys().cloned().collect();
         let mut ekeys: Vec<_> = e.tasks.keys().cloned().collect();
         keys.sort();

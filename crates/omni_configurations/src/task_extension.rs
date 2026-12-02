@@ -12,9 +12,7 @@ use thiserror::Error;
 
 omni_codes::prefixes!("task_extension");
 
-use crate::{
-    TaskEntries, TaskLayer, task_alias::decode_same_project_reference,
-};
+use crate::{TaskLayer, TaskMap, task_alias::decode_same_project_reference};
 
 #[derive(Debug, Clone)]
 struct TaskExtensionNode<T> {
@@ -85,7 +83,7 @@ fn resolve_nodes<T: Merge + Clone + std::fmt::Debug>(
 /// name. When no task declares `base` or `extends`, the map is left untouched
 /// and `false` is returned.
 pub(crate) fn resolve_task_layer_extensions(
-    tasks: &mut TaskEntries,
+    tasks: &mut TaskMap,
     aliases: &OrderedMap<String, String>,
 ) -> Result<bool, TaskExtensionError> {
     if !tasks.values().any(TaskLayer::needs_extension_resolution) {

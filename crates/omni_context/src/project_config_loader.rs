@@ -367,7 +367,13 @@ mod tests {
         assert_eq!(layers[0].dir(), &OmniPath::from(root.join("app")));
         assert_eq!(layers[0].layer().name.as_deref(), Some("app"));
         assert!(layers[0].layer().cache.is_none());
-        assert!(layers[0].layer().tasks.is_empty());
+        assert!(
+            layers[0]
+                .layer()
+                .tasks
+                .as_ref()
+                .is_none_or(|tasks| tasks.as_map().is_empty())
+        );
     }
 
     #[tokio::test]
@@ -419,7 +425,7 @@ mod tests {
             key_files.include[0].path().unwrap(),
             root.join("shared/in.txt")
         );
-        let tasks = base.layer().tasks.as_map();
+        let tasks = base.layer().tasks.as_ref().unwrap().as_map();
         let omni_configurations::TaskLayer::Normal(declarations) = &tasks["t"]
         else {
             panic!("normal task")
@@ -955,7 +961,13 @@ mod tests {
 
         for layer in &layers {
             assert!(layer.layer().cache.is_none());
-            assert!(layer.layer().tasks.is_empty());
+            assert!(
+                layer
+                    .layer()
+                    .tasks
+                    .as_ref()
+                    .is_none_or(|tasks| tasks.as_map().is_empty())
+            );
             assert!(layer.layer().dependencies.is_none());
             assert!(layer.layer().env.is_none());
             assert!(layer.layer().output_logs.is_none());

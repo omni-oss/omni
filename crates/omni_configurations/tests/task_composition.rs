@@ -6,7 +6,7 @@ use merge::Merge;
 use omni_command_config::CommandConfig;
 use omni_configurations::{
     FinalizedProject, LoadedLayer, ProjectLayer, TaskAliasLayer,
-    TaskConfiguration, TaskDependencyConfiguration, TaskLayer,
+    TaskConfiguration, TaskDependencyConfiguration, TaskLayer, TaskMap,
 };
 
 fn layer(json: &str) -> LoadedLayer {
@@ -174,7 +174,14 @@ fn operator_named_tasks_need_an_envelope_and_object_value() {
         r#"{"tasks":{"merge":{"replace":{"exec":"echo"}}}}"#,
     )
     .unwrap();
-    assert!(valid.tasks.as_map().contains_key("replace"));
+    assert!(
+        valid
+            .tasks
+            .as_ref()
+            .unwrap()
+            .as_map()
+            .contains_key("replace")
+    );
 
     let error = serde_json::from_str::<ProjectLayer>(
         r#"{"tasks":{"merge":{"replace":"echo"}}}"#,
@@ -195,7 +202,13 @@ fn alias(target: &str) -> TaskLayer {
 fn with_task(t: TaskLayer) -> LoadedLayer {
     let mut l = LoadedLayer::default();
     l.update_layer(|layer| {
-        layer.tasks.as_map_mut().insert("t".to_string(), t);
+        layer
+            .tasks
+            .get_or_insert_with(|| {
+                TaskMap::value_with_profile(Default::default())
+            })
+            .as_map_mut()
+            .insert("t".to_string(), t);
     });
     l
 }
@@ -203,13 +216,13 @@ fn with_task(t: TaskLayer) -> LoadedLayer {
 fn effective(base: TaskLayer, over: TaskLayer) -> TaskLayer {
     let mut l = with_task(base);
     l.merge(with_task(over));
-    l.layer().tasks.as_map()["t"].clone()
+    l.layer().tasks.as_ref().unwrap().as_map()["t"].clone()
 }
 
 fn normal(json: &str) -> TaskLayer {
     let layer: ProjectLayer =
         serde_json::from_str(&project(&[&format!(r#""t":{json}"#)])).unwrap();
-    layer.tasks.as_map()["t"].clone()
+    layer.tasks.as_ref().unwrap().as_map()["t"].clone()
 }
 
 #[test]
@@ -233,7 +246,7 @@ fn mixed_alias_and_task_declarations_are_rejected_at_parse() {
 fn an_alias_only_entry_parses() {
     let layer: ProjectLayer =
         serde_json::from_str(&project(&[r#""t":{"alias":"x"}"#])).unwrap();
-    assert_eq!(layer.tasks.as_map()["t"], alias("x"));
+    assert_eq!(layer.tasks.as_ref().unwrap().as_map()["t"], alias("x"));
 }
 
 #[test]

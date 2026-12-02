@@ -1,4 +1,5 @@
-//! Strict operator-envelope check shared by the list and dictionary decoders.
+//! Strict operator-envelope check used by the list decoder. Dictionary
+//! decoding applies the same rule through `DictConfigProfile::envelope_error`.
 
 use serde_json::Value;
 

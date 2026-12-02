@@ -174,8 +174,9 @@ pub fn compose_ordered(
 fn declared_task_names(layer: &ProjectLayer) -> Vec<String> {
     layer
         .tasks
-        .as_map()
-        .iter()
+        .as_ref()
+        .into_iter()
+        .flat_map(|tasks| tasks.as_map().iter())
         .filter(|(_, task)| !matches!(task, TaskLayer::Alias(_)))
         .map(|(name, _)| name.clone())
         .collect()
@@ -204,7 +205,8 @@ impl Guard<'_> {
         list: &Option<ListConfig<T>>,
     ) -> Result<(), ComposeError> {
         match list {
-            None | Some(ListConfig::Append { .. }) => Ok(()),
+            None => Ok(()),
+            Some(list) if list.is_append() => Ok(()),
             Some(_) => self.forbid(field, "lists must use the `append` form"),
         }
     }
@@ -215,7 +217,7 @@ impl Guard<'_> {
         dict: &Option<DictConfig<T>>,
     ) -> Result<(), ComposeError> {
         match dict {
-            Some(DictConfig::Replace { .. }) => {
+            Some(dict) if dict.is_replace() => {
                 self.forbid(field, "`replace` would erase other contributors")
             }
             _ => Ok(()),
@@ -228,7 +230,7 @@ impl Guard<'_> {
         side: &MergeSingleOrMany<T>,
     ) -> Result<(), ComposeError> {
         match side {
-            MergeSingleOrMany::List(ListConfig::Append { .. }) => Ok(()),
+            MergeSingleOrMany::List(list) if list.is_append() => Ok(()),
             _ => self.forbid(field, "patterns must use the `append` form"),
         }
     }
@@ -313,7 +315,7 @@ impl Guard<'_> {
         field: &str,
         dict: &DictConfig<T>,
     ) -> Result<(), ComposeError> {
-        if matches!(dict, DictConfig::Replace { .. }) {
+        if dict.is_replace() {
             return self
                 .forbid(field, "`replace` would erase other contributors");
         }
@@ -337,12 +339,15 @@ fn guard(contribution: &Contribution) -> Result<(), ComposeError> {
         return g.forbid("redact", "host-owned");
     }
     g.cache("", &layer.cache)?;
-    if layer.tasks.is_replace() {
-        return g.forbid("tasks", "`replace` would erase other contributors");
-    }
-    for (name, task) in layer.tasks.as_map() {
-        for declaration in task.long_forms() {
-            g.task(name, declaration)?;
+    if let Some(tasks) = &layer.tasks {
+        if tasks.is_replace() {
+            return g
+                .forbid("tasks", "`replace` would erase other contributors");
+        }
+        for (name, task) in tasks.as_map() {
+            for declaration in task.long_forms() {
+                g.task(name, declaration)?;
+            }
         }
     }
     Ok(())

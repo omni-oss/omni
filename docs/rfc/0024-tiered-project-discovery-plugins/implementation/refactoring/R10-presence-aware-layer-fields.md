@@ -62,8 +62,8 @@ them, and make every type that participates in layering own its own merge.
   explicit `null` deserializes to `None`.
 - RFC C23 says `cache.enabled: null` supplies no replacement; it is not deletion.
 - `extends: null` currently inherits; `extends: []` clears.
-- `DictConfig<T>` requires `T: Merge` in its type definition, so eager types cannot drop `Merge`
-  while remaining usable in `DictConfig`.
+- R09.1 delivers profiled collections: `DictConfig<T, P>` and `ListConfig<T, P>`. The default
+  profiles still need `T: Merge`; R10 adds eager/immutable profiles for types that drop `Merge`.
 - Eager types have their own merge implementations, duplicating the layer rules:
   `TaskConfiguration::merge`, `TaskConfigurationLongForm::merge`,
   `ProjectConfiguration::merge`, `CacheConfiguration::merge`, `TaskOutputConfiguration`, etc.
@@ -152,7 +152,7 @@ clear from an omission. Finalization maps it to the field default or `None`.
 | Optional scalar (`description`, `exec`, `enabled`, `interactive`, `persistent`, `cache.enabled`, `cache.remote`) | `Presence<Option<Replace<T>>>` | `null` clears; omission inherits. |
 | Optional nested settings (`cache`, `env`, `redact`, `retry`, `output_logs`) | `Presence<Option<...Layer>>` | `null` resets the subtree; omission inherits. |
 | Collections/maps (`dependencies`, `with`, `args`, `env.vars`, `meta`, `cache.key.env`, `cache.key.files`, `cache.output.files`) | `Presence<DictConfig<_>>` / `Presence<ListConfig<_>>` | `null` rejected; clear with `replace: []` / `replace: {}`. |
-| `tasks` | `Presence<DictConfig<TaskEntry>>` | `null` rejected; clear with `{ replace: {} }` or per-task `inherit: false`. |
+| `tasks` | `Presence<TaskMap>` | `null` rejected; clear with `{ replace: {} }` or per-task `inherit: false`. |
 
 The exact classification is an open question, but the type choice is the policy: a field is
 nullable only when its type says `Option<T>` inside `Presence`.
@@ -165,17 +165,21 @@ Once every layered type has a layer equivalent:
 - Only layer types implement merge.
 - Finalization is `Layer -> eager` with defaults, not `eager.merge(eager)`.
 
-Enabling change in `config_utils`: remove the `T: Merge` bound from the collection type
-definitions and keep it on the merge implementations only:
+Enabling change delivered by R09.1: collection types are profiled rather than requiring a
+nameless element `Merge`:
 
 ```rust
-pub enum DictConfig<T> { ... }          // no T: Merge
-impl<T> DictConfig<T> { /* accessors */ }
-impl<T: Merge> Merge for DictConfig<T> { /* merge */ }
+pub type DictConfig<T> = /* profiled collection with DefaultDictConfigProfile */;
+pub type ListConfig<T> = /* profiled collection with DefaultListConfigProfile */;
 ```
 
-Do the same for `ListConfig<T>` and `MergeGlobConfig<T>`. Then
-`DictConfig<TaskConfiguration>` works even though `TaskConfiguration` is no longer mergeable.
+R10 adds eager/immutable profiles (for example a replace-only dictionary profile and a
+no-op list profile) for types that drop `Merge`. Then `DictConfig<TaskConfiguration, EagerProfile>`
+and `ListConfig<TaskDependency, EagerProfile>` work even though the element types are no longer
+mergeable. `MergeGlobConfig<T>` follows the same profile approach.
+
+R10 also changes `ProjectConfiguration.tasks` / `finalize_tasks` to the eager task-map profile
+instead of the layer `TaskMap` profile.
 
 `Replace<T>` may remain as a layer-field marker for “present value replaces” if it earns its
 place; otherwise the layer merge helpers express replace-vs-recurse directly.
@@ -208,8 +212,9 @@ These were open and are now settled:
   `value`, `into_option`, `map`.
 - Add merge helpers: `merge_present`, `merge_nullable`, `replace_present`, `replace_nullable`
   and a per-declaration `replace_declaration`.
-- Relax `DictConfig<T>`, `ListConfig<T>` and `MergeGlobConfig<T>` bounds; keep `T: Merge` only
-  on their `Merge` impls. Update call sites.
+- Add eager/immutable collection profiles for types that drop `Merge`; keep the default
+  profiles' `T: Merge` behavior. Update `ProjectConfiguration.tasks` / `finalize_tasks` to the
+  eager task-map profile. `MergeGlobConfig<T>` follows the same profile approach.
 - Tests: absent/null/value round-trip, schema nullability, merge clear/replace/recurse, and
   collection usage without `T: Merge`.
 - **Check:** `cargo test -p config_utils`, clippy/fmt.
