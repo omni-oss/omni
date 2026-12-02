@@ -15,7 +15,10 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use config_utils::{DictConfig, DynValue, ListConfig, Replace};
+use config_utils::{
+    DictConfig, DictConfigProfile, DuplicateKeyPolicy, DynValue, ListConfig,
+    MergeDecision, Replace,
+};
 use enum_map::EnumMap;
 use merge::Merge;
 use omni_command_config::CommandConfig;
@@ -104,11 +107,27 @@ pub struct ProjectEnvLayer {
     pub vars: Option<DictConfig<Replace<String>>>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
 #[derive(
-    Debug, Clone, Default, PartialEq, Serialize, Deserialize, Merge, JsonSchema,
+    Debug, Clone, PartialEq, Serialize, Deserialize, Merge, JsonSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct TaskLongFormLayer {
+    /// Whether a higher layer's declaration of the same task composes with
+    /// earlier declarations. Absence and `true` are equivalent; `false` either
+    /// starts a fresh entry or, with no other field, suppresses it. Layer-only:
+    /// it is consumed during composition and never reaches a finalized task.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    #[merge(strategy = config_utils::replace)]
+    pub inherit: bool,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[merge(strategy = config_utils::replace)]
     pub base: Option<bool>,
@@ -182,6 +201,54 @@ pub struct TaskLongFormLayer {
     pub retry: Option<RetryConfiguration>,
 }
 
+impl Default for TaskLongFormLayer {
+    fn default() -> Self {
+        Self {
+            inherit: true,
+            base: None,
+            extends: None,
+            exec: None,
+            retry_exec: None,
+            args: None,
+            dependencies: None,
+            with: None,
+            description: None,
+            enabled: None,
+            interactive: None,
+            persistent: None,
+            env: None,
+            redact: None,
+            cache: None,
+            output_logs: None,
+            meta: None,
+            retry: None,
+        }
+    }
+}
+
+impl TaskLongFormLayer {
+    /// Whether this declaration sets any field besides the `inherit` marker.
+    fn has_fields_beyond_inherit(&self) -> bool {
+        self.base.is_some()
+            || self.extends.is_some()
+            || self.exec.is_some()
+            || self.retry_exec.is_some()
+            || self.args.is_some()
+            || self.dependencies.is_some()
+            || self.with.is_some()
+            || self.description.is_some()
+            || self.enabled.is_some()
+            || self.interactive.is_some()
+            || self.persistent.is_some()
+            || self.env.is_some()
+            || self.redact.is_some()
+            || self.cache.is_some()
+            || self.output_logs.is_some()
+            || self.meta.is_some()
+            || self.retry.is_some()
+    }
+}
+
 /// One declaration of a task and where it came from.
 #[derive(Debug, Clone, PartialEq)]
 struct Declaration {
@@ -218,6 +285,38 @@ impl TaskDeclarations {
         self.0.iter().rev().find_map(|d| d.task.extends.as_ref())
     }
 
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn inherit_mode(&self) -> InheritMode {
+        if self.len() == 1 {
+            inherit_mode(self.first_task().expect("one declaration"))
+        } else {
+            InheritMode::Merge
+        }
+    }
+
+    fn normalize_inherit(&mut self) {
+        for declaration in self.iter_mut() {
+            Arc::make_mut(&mut declaration.task).inherit = true;
+        }
+    }
+
+    pub fn first_task(&self) -> Option<&TaskLongFormLayer> {
+        self.0.first().map(|declaration| declaration.task.as_ref())
+    }
+
+    pub fn first_task_mut(&mut self) -> Option<&mut TaskLongFormLayer> {
+        self.0
+            .first_mut()
+            .map(|declaration| Arc::make_mut(&mut declaration.task))
+    }
+
+    fn iter_mut(&mut self) -> impl Iterator<Item = &mut Declaration> {
+        self.0.iter_mut()
+    }
+
     fn fold(
         self,
         mut visit: impl FnMut(&TaskLongFormLayer, &Arc<Origin>),
@@ -228,38 +327,54 @@ impl TaskDeclarations {
             origin,
         } in self.0
         {
+            let mut declared = Arc::unwrap_or_clone(declared);
+            // The marker is consumed by composition; a folded task is already
+            // final-shaped data and never carries an active `inherit`.
+            declared.inherit = true;
             visit(&declared, &origin);
-            task.merge(Arc::unwrap_or_clone(declared));
+            task.merge(declared);
         }
         task
     }
 }
 
-/// A parsed task or the ordered declarations produced by composing it.
-#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
+/// An authored task entry: a normal task object or an alias object.
+///
+/// This is the serde/schema type for files. Task declarations are object-only;
+/// anything else is an ordinary serde type error.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
-pub enum TaskLayer {
-    ShortForm(CommandConfig),
-    LongForm(Box<TaskLongFormLayer>),
-    /// Intermediate state only. Raw files cannot declare a sequence of layers.
-    #[serde(skip)]
-    #[schemars(skip)]
-    Composed(TaskDeclarations),
-    /// Another name for a canonical task, not a task of its own: `{ alias:
-    /// <target> }`. It is never a long form, so it cannot also carry task
-    /// settings.
+pub enum TaskInput {
+    Task(Box<TaskLongFormLayer>),
     Alias(TaskAliasLayer),
 }
 
-/// The target of a [`TaskLayer::Alias`], carrying no task settings. The target
-/// is a same-project reference in the shared reference grammar, decoded when the
-/// composed project's alias index is built.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct TaskAliasLayer {
-    /// The task this name stands for. Write `\#`, `\:` and `\\` for a literal
-    /// `#`, `:` and `\` in the task name.
-    pub alias: String,
+impl schemars::JsonSchema for TaskInput {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "TaskInput".into()
+    }
+
+    fn json_schema(
+        generator: &mut schemars::SchemaGenerator,
+    ) -> schemars::Schema {
+        let task = generator.subschema_for::<TaskLongFormLayer>();
+        let alias = generator.subschema_for::<TaskAliasLayer>();
+        schemars::json_schema!({
+            "oneOf": [task, alias]
+        })
+    }
+}
+
+impl TaskInput {
+    fn into_layer(self) -> TaskLayer {
+        match self {
+            TaskInput::Task(task) => TaskLayer::Normal(TaskDeclarations::one(
+                task,
+                Arc::new(Origin::unattributed()),
+            )),
+            TaskInput::Alias(alias) => TaskLayer::Alias(alias),
+        }
+    }
 }
 
 /// A map that first yields an already-read key, then continues with the rest.
@@ -300,186 +415,464 @@ impl<'de, A: serde::de::MapAccess<'de>> serde::de::MapAccess<'de>
     }
 }
 
-fn deserialize_task_object<'de, A>(mut map: A) -> Result<TaskLayer, A::Error>
-where
-    A: serde::de::MapAccess<'de>,
-{
-    use serde::de::Error as _;
-    let Some(first) = map.next_key::<String>()? else {
-        return TaskLongFormLayer::deserialize(
-            serde::de::value::MapAccessDeserializer::new(map),
-        )
-        .map(|task| TaskLayer::LongForm(Box::new(task)));
-    };
-    if first == "alias" {
-        let target: String = map.next_value()?;
-        if let Some(other) = map.next_key::<String>()? {
-            return Err(A::Error::custom(format!(
-                "an alias entry holds only `alias`, found `{other}` beside it"
-            )));
-        }
-        return Ok(TaskLayer::Alias(TaskAliasLayer { alias: target }));
-    }
-    let peeked = PeekedMap {
-        first: Some(first),
-        rest: map,
-        _marker: std::marker::PhantomData,
-    };
-    TaskLongFormLayer::deserialize(
-        serde::de::value::MapAccessDeserializer::new(peeked),
-    )
-    .map(|task| TaskLayer::LongForm(Box::new(task)))
-}
-
-impl<'a> Deserialize<'a> for TaskLayer {
+impl<'de> Deserialize<'de> for TaskInput {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
-        D: serde::Deserializer<'a>,
+        D: serde::Deserializer<'de>,
     {
-        use omni_serde_validators::tera_expr::validate_str;
-        serde_untagged::UntaggedEnumVisitor::new()
-            .string(|s| {
-                validate_str(&s).map_err(serde::de::Error::custom)?;
-                Ok(TaskLayer::ShortForm(CommandConfig::Shell(s.to_string())))
-            })
-            .seq(|seq| {
-                let items: Vec<String> = seq.deserialize()?;
-                for item in &items {
-                    validate_str(item).map_err(serde::de::Error::custom)?;
+        struct TaskInputVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for TaskInputVisitor {
+            type Value = TaskInput;
+
+            fn expecting(
+                &self,
+                formatter: &mut std::fmt::Formatter,
+            ) -> std::fmt::Result {
+                formatter.write_str("a task object or alias object")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<TaskInput, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                use serde::de::Error as _;
+                let Some(first) = map.next_key::<String>()? else {
+                    return TaskLongFormLayer::deserialize(
+                        serde::de::value::MapAccessDeserializer::new(map),
+                    )
+                    .map(|task| TaskInput::Task(Box::new(task)));
+                };
+                if first == "alias" {
+                    let target: String = map.next_value()?;
+                    if let Some(other) = map.next_key::<String>()? {
+                        return Err(A::Error::custom(format!(
+                            "an alias entry holds only `alias`, found `{other}` beside it"
+                        )));
+                    }
+                    return Ok(TaskInput::Alias(TaskAliasLayer {
+                        alias: target,
+                    }));
                 }
-                Ok(TaskLayer::ShortForm(CommandConfig::Argv(items)))
-            })
-            .map(|map| deserialize_task_object(map))
-            .deserialize(deserializer)
+                let peeked = PeekedMap {
+                    first: Some(first),
+                    rest: map,
+                    _marker: std::marker::PhantomData,
+                };
+                TaskLongFormLayer::deserialize(
+                    serde::de::value::MapAccessDeserializer::new(peeked),
+                )
+                .map(|task| TaskInput::Task(Box::new(task)))
+            }
+        }
+
+        deserializer.deserialize_map(TaskInputVisitor)
     }
 }
 
-/// Nameless merge, required by `DictConfig`. A short form expands to an
-/// implicit dependency on its own name, so only long/long pairs can be
-/// composed here; use [`TaskLayer::merge_named`] (as [`ProjectLayer`] does) for
-/// every other pair.
-impl Merge for TaskLayer {
-    fn merge(&mut self, other: Self) {
-        match (&*self, &other) {
-            (
-                Self::LongForm(_) | Self::Composed(_),
-                Self::LongForm(_) | Self::Composed(_),
-            ) => {
-                // Neither operand needs a shorthand name.
-                self.merge_named(other, "");
-            }
-            _ => *self = other,
-        }
-    }
+/// A composed task entry. A normal entry always holds one or more ordered
+/// declarations; an alias names another task instead.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TaskLayer {
+    Normal(TaskDeclarations),
+    /// Another name for a canonical task, not a task of its own: `{ alias:
+    /// <target> }`. It is never a normal task, so it cannot also carry task
+    /// settings.
+    Alias(TaskAliasLayer),
+}
+
+/// The target of a [`TaskLayer::Alias`], carrying no task settings. The target
+/// is a same-project reference in the shared reference grammar, decoded when the
+/// composed project's alias index is built.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct TaskAliasLayer {
+    /// The task this name stands for. Write `\#`, `\:` and `\\` for a literal
+    /// `#`, `:` and `\` in the task name.
+    pub alias: String,
 }
 
 impl TaskLayer {
-    /// Every long-form declaration of this task: the form itself, or each
-    /// declaration of a composed task.
+    /// Every normal declaration of this task, in composition order.
     pub(crate) fn long_forms(&self) -> Vec<&TaskLongFormLayer> {
         match self {
-            TaskLayer::LongForm(task) => vec![task.as_ref()],
-            TaskLayer::Composed(declarations) => {
-                declarations.0.iter().map(|d| d.task.as_ref()).collect()
-            }
-            TaskLayer::ShortForm(_) | TaskLayer::Alias(_) => Vec::new(),
+            TaskLayer::Normal(declarations) => declarations
+                .0
+                .iter()
+                .map(|declaration| declaration.task.as_ref())
+                .collect(),
+            TaskLayer::Alias(_) => Vec::new(),
+        }
+    }
+
+    /// Every normal declaration of this task, mutably.
+    pub(crate) fn long_forms_mut(&mut self) -> Vec<&mut TaskLongFormLayer> {
+        match self {
+            TaskLayer::Normal(declarations) => declarations
+                .iter_mut()
+                .map(|declaration| Arc::make_mut(&mut declaration.task))
+                .collect(),
+            TaskLayer::Alias(_) => Vec::new(),
         }
     }
 
     /// Whether any declaration of this task sets its own `cache.enabled`.
     pub(crate) fn declares_cache_enabled(&self) -> bool {
-        let sets = |task: &TaskLongFormLayer| {
+        self.long_forms().into_iter().any(|task| {
             task.cache
                 .as_ref()
                 .is_some_and(|cache| cache.enabled.is_some())
-        };
-        match self {
-            TaskLayer::LongForm(task) => sets(task),
-            TaskLayer::Composed(declarations) => {
-                declarations.0.iter().any(|d| sets(&d.task))
-            }
-            TaskLayer::ShortForm(_) | TaskLayer::Alias(_) => false,
-        }
+        })
     }
-}
 
-impl TaskLayer {
+    /// Whether this authored entry starts fresh or suppresses an earlier task.
+    pub(crate) fn resets_inheritance(&self) -> bool {
+        matches!(
+            self,
+            TaskLayer::Normal(declarations)
+                if declarations.len() == 1
+                    && !declarations
+                        .first_task()
+                        .expect("one declaration")
+                        .inherit
+        )
+    }
+
     /// Resolve this task to a long-form layer without applying inherited
     /// project settings. An alias has no long form.
-    pub fn into_long_form(self, name: &str) -> Option<TaskLongFormLayer> {
-        self.into_declarations(name)
+    pub fn into_long_form(self, _name: &str) -> Option<TaskLongFormLayer> {
+        self.into_declarations()
             .map(|declarations| declarations.fold(|_, _| {}))
     }
 
-    /// Compose a higher layer's declaration of task `name` over this one.
-    ///
-    /// Two normal tasks merge field by field whatever their written form; a
-    /// shorthand contributes only its command and implicit upstream
-    /// dependency. A change between a normal task and an alias, or between two
-    /// aliases, replaces the entry as a whole.
-    pub fn merge_named(&mut self, other: Self, name: &str) {
-        match (&mut *self, other) {
-            (TaskLayer::ShortForm(_), other @ TaskLayer::ShortForm(_)) => {
-                *self = other;
-            }
-            (_, other @ TaskLayer::Alias(_)) | (TaskLayer::Alias(_), other) => {
-                *self = other
-            }
-            (this, other) => {
-                let right = other
-                    .into_declarations(name)
-                    .expect("alias pairs are handled above");
-                if let TaskLayer::Composed(left) = this {
-                    left.merge(right);
-                } else {
-                    let mut left = this
-                        .clone()
-                        .into_declarations(name)
-                        .expect("alias pairs are handled above");
-                    left.merge(right);
-                    *this = TaskLayer::Composed(left);
+    pub(crate) fn into_declarations(self) -> Option<TaskDeclarations> {
+        match self {
+            TaskLayer::Normal(declarations) => Some(declarations),
+            TaskLayer::Alias(_) => None,
+        }
+    }
+
+    pub(crate) fn needs_extension_resolution(&self) -> bool {
+        match self {
+            Self::Normal(task) => task.base() || task.extends().is_some(),
+            Self::Alias(_) => false,
+        }
+    }
+
+    /// Attribute declarations that composition has not attributed yet.
+    fn attribute(&mut self, origin: &Arc<Origin>) {
+        if let TaskLayer::Normal(declarations) = self {
+            for declaration in declarations.iter_mut() {
+                if declaration.origin.as_ref() == &Origin::unattributed() {
+                    declaration.origin = Arc::clone(origin);
                 }
             }
         }
     }
 }
 
-/// Merge two `tasks` maps with the semantics of `DictConfig::merge` (the later
-/// layer's operator wins; `replace` drops the earlier map), but composing each
-/// task through [`TaskLayer::merge_named`].
-fn merge_tasks(
-    base: &mut Option<DictConfig<TaskLayer>>,
-    other: Option<DictConfig<TaskLayer>>,
-) {
-    let Some(other) = other else { return };
-    let Some(current) = base.take() else {
-        *base = Some(other);
-        return;
-    };
-    *base = Some(match other {
-        DictConfig::Replace { replace } => DictConfig::Replace { replace },
-        DictConfig::Value(other_map) => {
-            DictConfig::Value(merge_task_maps(current.into_map(), other_map))
-        }
-        DictConfig::Merge { merge } => DictConfig::Merge {
-            merge: merge_task_maps(current.into_map(), merge),
-        },
-    });
-}
-
-fn merge_task_maps(
-    mut base: maps::Map<String, TaskLayer>,
-    other: maps::Map<String, TaskLayer>,
-) -> maps::Map<String, TaskLayer> {
-    for (name, task) in other {
-        match base.get_mut(&name) {
-            Some(existing) => existing.merge_named(task, &name),
-            None => {
-                base.insert(name, task);
+impl Serialize for TaskLayer {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            TaskLayer::Alias(alias) => alias.serialize(serializer),
+            TaskLayer::Normal(declarations) => {
+                if declarations.len() != 1 {
+                    return Err(serde::ser::Error::custom(
+                        "a composed task with several declarations has no authored form",
+                    ));
+                }
+                declarations
+                    .first_task()
+                    .expect("one declaration")
+                    .serialize(serializer)
             }
         }
     }
-    base
+}
+
+impl<'de> Deserialize<'de> for TaskLayer {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        TaskInput::deserialize(deserializer).map(TaskInput::into_layer)
+    }
+}
+
+impl schemars::JsonSchema for TaskLayer {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "TaskLayer".into()
+    }
+
+    fn json_schema(
+        generator: &mut schemars::SchemaGenerator,
+    ) -> schemars::Schema {
+        <TaskInput as schemars::JsonSchema>::json_schema(generator)
+    }
+}
+
+/// The task-map profile: key-aware entry merge, task-key decoding, duplicate
+/// rejection and the authored task schema.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TaskMapProfile;
+
+/// The project's tasks and aliases.
+pub type TaskMap = DictConfig<TaskLayer, TaskMapProfile>;
+
+impl DictConfigProfile<TaskLayer> for TaskMapProfile {
+    fn merge_entry(
+        _key: &str,
+        base: Option<&mut TaskLayer>,
+        incoming: TaskLayer,
+    ) -> MergeDecision<TaskLayer> {
+        match incoming {
+            TaskLayer::Alias(alias) => match base {
+                Some(existing) => {
+                    *existing = TaskLayer::Alias(alias);
+                    MergeDecision::Keep
+                }
+                None => MergeDecision::Replace(TaskLayer::Alias(alias)),
+            },
+            TaskLayer::Normal(mut declarations) => {
+                match declarations.inherit_mode() {
+                    InheritMode::Suppress => MergeDecision::Remove,
+                    InheritMode::Fresh => {
+                        declarations.normalize_inherit();
+                        MergeDecision::Replace(TaskLayer::Normal(declarations))
+                    }
+                    InheritMode::Merge => {
+                        declarations.normalize_inherit();
+                        match base {
+                            Some(TaskLayer::Normal(existing)) => {
+                                existing.merge(declarations);
+                                MergeDecision::Keep
+                            }
+                            Some(existing @ TaskLayer::Alias(_)) => {
+                                *existing = TaskLayer::Normal(declarations);
+                                MergeDecision::Keep
+                            }
+                            None => MergeDecision::Replace(TaskLayer::Normal(
+                                declarations,
+                            )),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn prepare_base(map: &mut maps::Map<String, TaskLayer>) {
+        *map = resolve_task_entry_map(std::mem::take(map));
+    }
+
+    fn decode_key(key: String) -> Result<String, String> {
+        decode_declaration_key(&key)
+    }
+
+    fn duplicate_key_policy() -> DuplicateKeyPolicy {
+        DuplicateKeyPolicy::Reject
+    }
+
+    fn duplicate_key_error(first: &str, key: &str, normalized: &str) -> String {
+        format!(
+            "task keys `{first}` and `{key}` both name the task `{normalized}`"
+        )
+    }
+
+    fn envelope_error(operator: &str, siblings: &[String]) -> String {
+        format!(
+            "`{operator}` must be the only key of a tasks operator object, found {} beside it",
+            siblings.join(", ")
+        )
+    }
+
+    fn value_error_context(key: &str, error: String) -> String {
+        format!("task `{key}`: {error}")
+    }
+
+    fn schema_name() -> Option<std::borrow::Cow<'static, str>> {
+        Some("TaskMap".into())
+    }
+
+    fn schema(
+        generator: &mut schemars::SchemaGenerator,
+    ) -> Option<schemars::Schema> {
+        Some(tasks_schema(generator))
+    }
+}
+
+/// The single entry-kind transition a higher task map makes over a lower one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TaskMapEffect {
+    None,
+    Replace {
+        entries: Vec<(String, TaskEntryEffect)>,
+    },
+    Entries(Vec<(String, TaskEntryEffect)>),
+}
+
+impl TaskMapEffect {
+    fn retains(&self, scope: &EnabledScope) -> bool {
+        match (self, scope) {
+            (TaskMapEffect::Replace { .. }, EnabledScope::Project) => true,
+            (TaskMapEffect::Replace { .. }, EnabledScope::Task(_)) => false,
+            (TaskMapEffect::Entries(entries), EnabledScope::Task(name)) => {
+                !entries.iter().any(|(affected, _)| affected == name)
+            }
+            _ => true,
+        }
+    }
+
+    fn entries(&self) -> &[(String, TaskEntryEffect)] {
+        match self {
+            TaskMapEffect::None => &[],
+            TaskMapEffect::Replace { entries }
+            | TaskMapEffect::Entries(entries) => entries,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TaskEntryEffect {
+    Reset,
+    Suppress,
+    Alias,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InheritMode {
+    Merge,
+    Fresh,
+    Suppress,
+}
+
+fn inherit_mode(task: &TaskLongFormLayer) -> InheritMode {
+    if task.inherit {
+        InheritMode::Merge
+    } else if task.has_fields_beyond_inherit() {
+        InheritMode::Fresh
+    } else {
+        InheritMode::Suppress
+    }
+}
+
+fn task_entry_effects(
+    tasks: &maps::Map<String, TaskLayer>,
+) -> Vec<(String, TaskEntryEffect)> {
+    tasks
+        .iter()
+        .filter_map(|(name, task)| match task {
+            TaskLayer::Alias(_) => Some((name.clone(), TaskEntryEffect::Alias)),
+            TaskLayer::Normal(declarations) if declarations.len() == 1 => {
+                match inherit_mode(
+                    declarations.first_task().expect("one declaration"),
+                ) {
+                    InheritMode::Merge => None,
+                    InheritMode::Fresh => {
+                        Some((name.clone(), TaskEntryEffect::Reset))
+                    }
+                    InheritMode::Suppress => {
+                        Some((name.clone(), TaskEntryEffect::Suppress))
+                    }
+                }
+            }
+            TaskLayer::Normal(_) => None,
+        })
+        .collect()
+}
+
+fn task_map_effect(tasks: Option<&TaskMap>) -> TaskMapEffect {
+    let Some(tasks) = tasks else {
+        return TaskMapEffect::None;
+    };
+    let entries = task_entry_effects(tasks.as_map());
+    if tasks.is_replace() {
+        return TaskMapEffect::Replace { entries };
+    }
+    if entries.is_empty() {
+        TaskMapEffect::None
+    } else {
+        TaskMapEffect::Entries(entries)
+    }
+}
+
+fn log_task_directives(
+    effect: &TaskMapEffect,
+    source: &DeclarationSource,
+    dir: &OmniPath,
+) {
+    for (task, entry) in effect.entries() {
+        match entry {
+            TaskEntryEffect::Reset => tracing::debug!(
+                task = task.as_str(),
+                source = ?source,
+                dir = %dir,
+                "task declaration starts fresh"
+            ),
+            TaskEntryEffect::Suppress => tracing::debug!(
+                task = task.as_str(),
+                source = ?source,
+                dir = %dir,
+                "task declaration suppresses the task"
+            ),
+            TaskEntryEffect::Alias => {}
+        }
+    }
+}
+
+fn resolve_task_map(tasks: TaskMap) -> TaskMap {
+    let replace = tasks.is_replace();
+    let merge = tasks.is_merge();
+    let map = resolve_task_entry_map(tasks.into_map());
+    if replace {
+        TaskMap::replace_with_profile(map)
+    } else if merge {
+        TaskMap::merge_with_profile(map)
+    } else {
+        TaskMap::value_with_profile(map)
+    }
+}
+
+fn resolve_task_entry_map(
+    map: maps::Map<String, TaskLayer>,
+) -> maps::Map<String, TaskLayer> {
+    let mut resolved = maps::Map::default();
+    for (name, task) in map {
+        match task {
+            TaskLayer::Alias(alias) => {
+                resolved.insert(name, TaskLayer::Alias(alias));
+            }
+            TaskLayer::Normal(mut declarations) => {
+                if matches!(declarations.inherit_mode(), InheritMode::Suppress)
+                {
+                    continue;
+                }
+                declarations.normalize_inherit();
+                resolved.insert(name, TaskLayer::Normal(declarations));
+            }
+        }
+    }
+    resolved
+}
+
+fn merge_task_map(base: &mut Option<TaskMap>, other: Option<TaskMap>) {
+    match (base.as_mut(), other) {
+        (None, None) => {}
+        (None, Some(other)) => *base = Some(resolve_task_map(other)),
+        (Some(base), None) => {
+            let current = std::mem::replace(
+                base,
+                TaskMap::value_with_profile(maps::Map::default()),
+            );
+            *base = resolve_task_map(current);
+        }
+        (Some(base), Some(other)) => base.merge(other),
+    }
 }
 
 #[derive(
@@ -530,33 +923,10 @@ pub struct ProjectLayer {
 
     /// The project's tasks and aliases, keyed by declaration key (the shared
     /// reference grammar: `\#`, `\:`, `\\` and `\^` write literal characters).
-    #[serde(
-        default,
-        deserialize_with = "deserialize_tasks",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[merge(strategy = merge_tasks)]
-    #[schemars(schema_with = "tasks_schema")]
-    pub tasks: Option<DictConfig<TaskLayer>>,
-}
-
-/// Decode the `tasks` map and normalize its keys from the declaration-key
-/// grammar to raw task names, before any layers are merged.
-fn deserialize_tasks<'de, D>(
-    deserializer: D,
-) -> Result<Option<DictConfig<TaskLayer>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    use serde::de::Error as _;
-    let Some(tasks) =
-        Option::<DictConfig<TaskLayer>>::deserialize(deserializer)?
-    else {
-        return Ok(None);
-    };
-    normalize_task_keys(tasks)
-        .map(Some)
-        .map_err(D::Error::custom)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "TaskMap")]
+    #[merge(strategy = merge_task_map)]
+    pub tasks: Option<TaskMap>,
 }
 
 /// The raw task name a declaration key spells.
@@ -599,51 +969,18 @@ pub(crate) fn decode_declaration_key(key: &str) -> Result<String, String> {
     Ok(reference.task().to_owned())
 }
 
-fn normalize_task_map(
-    map: maps::Map<String, TaskLayer>,
-) -> Result<maps::Map<String, TaskLayer>, String> {
-    let mut normalized: maps::Map<String, TaskLayer> = maps::map![];
-    let mut spelled: maps::Map<String, String> = maps::map![];
-    for (key, task) in map {
-        let name = decode_declaration_key(&key)?;
-        if let Some(first) = spelled.get(&name) {
-            return Err(format!(
-                "task keys `{first}` and `{key}` both name the task `{name}`"
-            ));
-        }
-        spelled.insert(name.clone(), key);
-        normalized.insert(name, task);
-    }
-    Ok(normalized)
-}
-
-fn normalize_task_keys(
-    tasks: DictConfig<TaskLayer>,
-) -> Result<DictConfig<TaskLayer>, String> {
-    Ok(match tasks {
-        DictConfig::Value(map) => DictConfig::Value(normalize_task_map(map)?),
-        DictConfig::Merge { merge } => DictConfig::Merge {
-            merge: normalize_task_map(merge)?,
-        },
-        DictConfig::Replace { replace } => DictConfig::Replace {
-            replace: normalize_task_map(replace)?,
-        },
-    })
-}
-
-/// The authored `tasks` shape, which follows the loader: an operator is the
-/// sole key of its object and an object-valued operator wins, so a task named
-/// `merge` or `replace` inside no envelope can only be a short form.
+/// The authored `tasks` shape: task objects and alias objects by name, with
+/// `merge` or `replace` as the sole key of an operator object. A task literally
+/// named `merge` or `replace` needs an explicit outer envelope.
 fn tasks_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    let task = generator.subschema_for::<TaskLayer>();
-    let short = generator.subschema_for::<CommandConfig>();
+    let task = generator.subschema_for::<TaskInput>();
     schemars::json_schema!({
-        "description": "Tasks and aliases by name. `merge` or `replace` as the only key of this object is an operator; declare a task or alias with that name inside an explicit outer envelope.",
+        "description": "Tasks and aliases by name. Every task value is an object; `merge` or `replace` as the only key of this object is an operator.",
         "anyOf": [
             {
                 "type": "object",
                 "properties": {
-                    "merge": { "type": "object", "additionalProperties": task }
+                    "merge": { "type": "object", "additionalProperties": task.clone() }
                 },
                 "required": ["merge"],
                 "additionalProperties": false
@@ -651,14 +988,17 @@ fn tasks_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
             {
                 "type": "object",
                 "properties": {
-                    "replace": { "type": "object", "additionalProperties": task }
+                    "replace": { "type": "object", "additionalProperties": task.clone() }
                 },
                 "required": ["replace"],
                 "additionalProperties": false
             },
             {
                 "type": "object",
-                "properties": { "merge": short, "replace": short },
+                "properties": {
+                    "merge": { "not": {} },
+                    "replace": { "not": {} }
+                },
                 "additionalProperties": task
             }
         ]
@@ -702,18 +1042,21 @@ impl ProjectLayer {
         }
     }
 
-    fn authored_cache_layers(
-        &mut self,
-    ) -> impl Iterator<Item = &mut CacheLayer> {
-        self.cache.iter_mut().chain(
-            self.tasks
-                .iter_mut()
-                .flat_map(|tasks| tasks.values_mut())
-                .filter_map(|task| match task {
-                    TaskLayer::LongForm(task) => task.cache.as_mut(),
-                    _ => None,
-                }),
-        )
+    fn authored_cache_layers(&mut self) -> Vec<&mut CacheLayer> {
+        let mut caches = Vec::new();
+        if let Some(cache) = self.cache.as_mut() {
+            caches.push(cache);
+        }
+        if let Some(tasks) = self.tasks.as_mut() {
+            for task in tasks.as_map_mut().values_mut() {
+                for declaration in task.long_forms_mut() {
+                    if let Some(cache) = declaration.cache.as_mut() {
+                        caches.push(cache);
+                    }
+                }
+            }
+        }
+        caches
     }
 }
 
@@ -884,13 +1227,8 @@ impl LoadedLayer {
             );
         }
         if let Some(tasks) = self.layer.tasks.as_mut() {
-            for task in tasks.values_mut() {
-                if let TaskLayer::LongForm(long_form) = task {
-                    *task = TaskLayer::Composed(TaskDeclarations::one(
-                        std::mem::take(long_form),
-                        Arc::clone(&origin),
-                    ));
-                }
+            for task in tasks.as_map_mut().values_mut() {
+                task.attribute(&origin);
             }
         }
     }
@@ -900,24 +1238,15 @@ impl Merge for LoadedLayer {
     fn merge(&mut self, mut other: Self) {
         self.attribute();
         other.attribute();
+        // A higher layer that replaces the task map, resets or suppresses a
+        // task, or turns one into an alias discards what earlier side
+        // declarations said about those tasks. One effect decides them all.
+        let effect = task_map_effect(other.layer.tasks.as_ref());
+        log_task_directives(&effect, other.source(), other.dir());
         if other.cache_enabled.is_some() {
             self.cache_enabled = other.cache_enabled;
         }
-        // An explicit layer that replaces the task map, or turns a task into an
-        // alias, discards what earlier side declarations said about those tasks.
-        match other.layer.tasks.as_ref() {
-            Some(DictConfig::Replace { .. }) => self
-                .enabled
-                .retain(|decl| matches!(decl.scope, EnabledScope::Project)),
-            Some(tasks) => self.enabled.retain(|decl| match &decl.scope {
-                EnabledScope::Task(name) => !matches!(
-                    tasks.as_map().get(name),
-                    Some(TaskLayer::Alias(_))
-                ),
-                EnabledScope::Project => true,
-            }),
-            None => {}
-        }
+        self.enabled.retain(|decl| effect.retains(&decl.scope));
         self.enabled.extend(other.enabled);
         self.dir = other.dir;
         self.source = other.source;
@@ -1103,6 +1432,10 @@ pub enum FinalizeError {
         "internal error: replayed `cache.enabled` provenance disagrees with the merged value for task `{task}`"
     )]
     ProvenanceMismatch { task: String },
+    #[error(
+        "task-level `cache.enabled` declaration names task `{task}`, which the composed project does not declare"
+    )]
+    OrphanCacheEnabled { task: String },
 }
 
 /// Side `cache.enabled` declarations folded into per-tier slots: the last
@@ -1166,6 +1499,10 @@ impl SideSlots {
             applied_project: self.applied_project.as_ref(),
         }
     }
+
+    fn task_names(&self) -> impl Iterator<Item = &String> {
+        self.plugin_tasks.keys().chain(self.applied_tasks.keys())
+    }
 }
 
 impl LoadedLayer {
@@ -1177,6 +1514,8 @@ impl LoadedLayer {
     ) -> Result<FinalizedProject, FinalizeError> {
         self.attribute();
         let file = self.source.file_path().map(|p| (**p).clone());
+        let directive_source = self.source.clone();
+        let directive_dir = self.dir.clone();
         let LoadedLayer {
             dir,
             mut layer,
@@ -1197,9 +1536,34 @@ impl LoadedLayer {
         let mut task_meta = maps::Map::default();
         let mut aliases = TaskAliases::default();
         let mut provenance_mismatch: Option<String> = None;
+        log_task_directives(
+            &task_map_effect(layer.tasks.as_ref()),
+            &directive_source,
+            &directive_dir,
+        );
+        let resolved_tasks = layer.tasks.take().map(resolve_task_map);
+        let declared_tasks = resolved_tasks
+            .as_ref()
+            .map(|tasks| {
+                tasks
+                    .as_map()
+                    .iter()
+                    .filter(|(_, task)| !matches!(task, TaskLayer::Alias(_)))
+                    .map(|(name, _)| name.clone())
+                    .collect::<std::collections::HashSet<_>>()
+            })
+            .unwrap_or_default();
+        if let Some(orphan) = side_slots
+            .task_names()
+            .find(|name| !declared_tasks.contains(*name))
+        {
+            return Err(FinalizeError::OrphanCacheEnabled {
+                task: orphan.to_owned(),
+            });
+        }
         let tasks = if layer.base == Some(true) {
-            layer.tasks.take().map(finalize_tasks).unwrap_or_default()
-        } else if let Some(mut tasks) = layer.tasks.take() {
+            resolved_tasks.map(finalize_tasks).unwrap_or_default()
+        } else if let Some(mut tasks) = resolved_tasks {
             let project_name = layer.name.clone().unwrap_or_default();
             let declared = crate::task_alias::take_aliases(&mut tasks);
             let task_names = tasks.keys().cloned().collect();
@@ -1459,48 +1823,9 @@ impl TaskLongFormLayer {
     }
 }
 
-fn unattributed() -> Arc<Origin> {
-    Arc::new(Origin::unattributed())
-}
-
 impl TaskLayer {
-    pub(crate) fn into_declarations(
-        self,
-        name: &str,
-    ) -> Option<TaskDeclarations> {
-        Some(match self {
-            TaskLayer::Alias(_) => return None,
-            TaskLayer::Composed(declarations) => declarations,
-            TaskLayer::LongForm(long_form) => {
-                TaskDeclarations::one(long_form, unattributed())
-            }
-            TaskLayer::ShortForm(command) => TaskDeclarations::one(
-                Box::new(TaskLongFormLayer {
-                    exec: Some(Replace::new(command)),
-                    dependencies: Some(ListConfig::append(vec![
-                        TaskDependencyConfiguration::Upstream {
-                            task: name.to_string(),
-                        },
-                    ])),
-                    ..Default::default()
-                }),
-                unattributed(),
-            ),
-        })
-    }
-
-    pub(crate) fn needs_extension_resolution(&self) -> bool {
-        match self {
-            Self::LongForm(task) => {
-                task.base == Some(true) || task.extends.is_some()
-            }
-            Self::Composed(task) => task.base() || task.extends().is_some(),
-            Self::ShortForm(_) | Self::Alias(_) => false,
-        }
-    }
-
-    /// Finalize keeping the written form: a short form stays short. An alias
-    /// has no eager task form yet and yields `None`.
+    /// Finalize this entry. An alias has no eager task form yet and yields
+    /// `None`.
     pub fn finalize(self) -> Option<TaskConfiguration> {
         self.finalize_with(false, |_, _| {})
     }
@@ -1508,35 +1833,26 @@ impl TaskLayer {
     fn finalize_with(
         self,
         resolved_extensions: bool,
-        mut visit: impl FnMut(&TaskLongFormLayer, &Arc<Origin>),
+        visit: impl FnMut(&TaskLongFormLayer, &Arc<Origin>),
     ) -> Option<TaskConfiguration> {
         let mut task = match self {
-            TaskLayer::ShortForm(command) => {
-                return Some(TaskConfiguration::ShortForm(command));
-            }
-            TaskLayer::LongForm(long_form) => {
-                visit(&long_form, &unattributed());
-                *long_form
-            }
-            TaskLayer::Composed(declarations) => declarations.fold(visit),
+            TaskLayer::Normal(declarations) => declarations.fold(visit),
             TaskLayer::Alias(_) => return None,
         };
         if resolved_extensions {
             task.base = None;
             task.extends = None;
         }
-        Some(TaskConfiguration::long_form(task.finalize()))
+        Some(task.finalize())
     }
 }
 
-fn finalize_tasks(
-    tasks: DictConfig<TaskLayer>,
-) -> DictConfig<TaskConfiguration> {
+fn finalize_tasks(tasks: TaskMap) -> DictConfig<TaskConfiguration> {
     finalize_tasks_with(tasks, |_, layer| layer.finalize())
 }
 
 fn finalize_tasks_with(
-    tasks: DictConfig<TaskLayer>,
+    tasks: TaskMap,
     mut task: impl FnMut(&str, TaskLayer) -> Option<TaskConfiguration>,
 ) -> DictConfig<TaskConfiguration> {
     let mut finalize = |map: maps::Map<String, TaskLayer>| {
@@ -1547,14 +1863,15 @@ fn finalize_tasks_with(
             })
             .collect()
     };
-    match tasks {
-        DictConfig::Value(m) => DictConfig::Value(finalize(m)),
-        DictConfig::Merge { merge } => DictConfig::Merge {
-            merge: finalize(merge),
-        },
-        DictConfig::Replace { replace } => DictConfig::Replace {
-            replace: finalize(replace),
-        },
+    let replace = tasks.is_replace();
+    let merge = tasks.is_merge();
+    let map = finalize(tasks.into_map());
+    if replace {
+        DictConfig::replace(map)
+    } else if merge {
+        DictConfig::merge(map)
+    } else {
+        DictConfig::value(map)
     }
 }
 
@@ -1564,7 +1881,17 @@ impl ProjectLayer {
     pub fn finalize(
         mut self,
     ) -> Result<ProjectConfiguration, MissingProjectName> {
-        let tasks = self.tasks.take().map(finalize_tasks).unwrap_or_default();
+        log_task_directives(
+            &task_map_effect(self.tasks.as_ref()),
+            &DeclarationSource::default(),
+            &OmniPath::default(),
+        );
+        let tasks = self
+            .tasks
+            .take()
+            .map(resolve_task_map)
+            .map(finalize_tasks)
+            .unwrap_or_default();
         self.finalize_with_tasks(tasks)
     }
 
@@ -1608,7 +1935,9 @@ mod tests {
         let mut loaded = LoadedLayer::from_file(
             OmniPath::new("p.yaml"),
             OmniPath::default(),
-            layer(r#"{"name":"p","cache":{"enabled":true},"tasks":{"t":"x"}}"#),
+            layer(
+                r#"{"name":"p","cache":{"enabled":true},"tasks":{"t":{"exec":"x"}}}"#,
+            ),
         );
         loaded.cache_enabled = Some(Declared {
             value: false,
@@ -1634,7 +1963,7 @@ mod tests {
             base.merge(LoadedLayer::from_file(
                 OmniPath::new("p.yaml"),
                 OmniPath::default(),
-                layer(r#"{"name":"p","tasks":{"t":"x"}}"#),
+                layer(r#"{"name":"p","tasks":{"t":{"exec":"x"}}}"#),
             ));
             base
         };
@@ -1665,7 +1994,9 @@ mod tests {
         let mut loaded = LoadedLayer::from_file(
             OmniPath::new("p.yaml"),
             OmniPath::default(),
-            layer(r#"{"name":"p","cache":{"enabled":true},"tasks":{"t":"x"}}"#),
+            layer(
+                r#"{"name":"p","cache":{"enabled":true},"tasks":{"t":{"exec":"x"}}}"#,
+            ),
         );
         loaded.attribute();
         assert!(loaded.cache_enabled.is_some());
@@ -1764,26 +2095,179 @@ mod tests {
     }
 
     #[test]
-    fn task_forms_and_aliases() {
+    fn tasks_are_object_only_and_aliases_parse() {
         let l = layer(
-            r#"{"tasks":{"a":"echo hi","b":["x","y"],
-            "c":{"command":"c","if":"true","cache":{"enabled":false}}}}"#,
+            r#"{"tasks":{"a":{"exec":"echo hi"},
+            "b":{"exec":["x","y"]},
+            "c":{"command":"c","if":"true","cache":{"enabled":false}},
+            "d":{"alias":"a"}}}"#,
         );
-        let tasks = l.tasks.unwrap();
-        let tasks = tasks.as_map();
-        assert_eq!(
-            tasks["a"],
-            TaskLayer::ShortForm(CommandConfig::Shell("echo hi".into()))
-        );
-        assert!(matches!(
-            tasks["b"],
-            TaskLayer::ShortForm(CommandConfig::Argv(_))
-        ));
-        let TaskLayer::LongForm(c) = &tasks["c"] else {
-            panic!("long form")
+        let tasks = l.tasks.as_ref().unwrap().as_map();
+        let TaskLayer::Normal(a) = &tasks["a"] else {
+            panic!("normal task")
         };
+        assert_eq!(
+            a.first_task().unwrap().exec,
+            Some(Replace::new(CommandConfig::Shell("echo hi".into())))
+        );
+        let TaskLayer::Normal(c) = &tasks["c"] else {
+            panic!("normal task")
+        };
+        let c = c.first_task().unwrap();
         assert!(c.exec.is_some() && c.enabled.is_some());
         assert!(c.interactive.is_none() && c.retry.is_none());
+        assert!(matches!(tasks["d"], TaskLayer::Alias(_)));
+    }
+
+    #[test]
+    fn an_orphan_task_side_declaration_fails_finalization() {
+        let loaded = LoadedLayer::unattributed(layer(
+            r#"{"name":"p","tasks":{"t":{"inherit":false}}}"#,
+        ))
+        .with_enabled([EnabledDecl {
+            scope: EnabledScope::Task("t".into()),
+            value: true,
+            origin: Arc::new(Origin::new(
+                DeclarationSource::file(OmniPath::new("a.yaml")),
+                OmniPath::default(),
+            )),
+        }]);
+        assert!(matches!(
+            loaded.finalize_composed(),
+            Err(FinalizeError::OrphanCacheEnabled { task }) if task == "t"
+        ));
+    }
+
+    #[test]
+    fn duplicate_plain_task_keys_are_rejected_before_insertion() {
+        let error = serde_json::from_str::<ProjectLayer>(
+            r#"{"tasks":{"t":{"exec":"first"},"t":{"exec":"second"}}}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("both name"), "{error}");
+    }
+
+    #[test]
+    fn reserved_task_names_still_reject_shorthand_values() {
+        let error = serde_json::from_str::<ProjectLayer>(
+            r#"{"tasks":{"merge":"echo"}}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("task `merge`"), "{error}");
+        assert!(
+            error.contains("expected a task object or alias object"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_higher_layer_without_tasks_still_resolves_the_lower_map() {
+        let mut lower = layer(r#"{"tasks":{"t":{"inherit":false}}}"#);
+        lower.merge(layer(r#"{"name":"p"}"#));
+        assert!(lower.tasks.as_ref().unwrap().as_map().is_empty());
+    }
+
+    #[test]
+    fn absent_and_explicit_empty_tasks_round_trip() {
+        let absent = layer(r#"{"name":"p"}"#);
+        assert!(absent.tasks.is_none());
+        let absent_json = serde_json::to_string(&absent).unwrap();
+        assert!(!absent_json.contains("\"tasks\""), "{absent_json}");
+        assert_eq!(layer(&absent_json), absent);
+
+        let empty = layer(r#"{"name":"p","tasks":{}}"#);
+        assert!(empty.tasks.as_ref().unwrap().as_map().is_empty());
+        let empty_json = serde_json::to_string(&empty).unwrap();
+        assert!(empty_json.contains("\"tasks\":{}"), "{empty_json}");
+        assert_eq!(layer(&empty_json), empty);
+    }
+
+    #[test]
+    fn task_map_keeps_authored_order_in_value_and_operator_maps() {
+        for json in [
+            r#"{"tasks":{"z":{"exec":"z"},"a":{"exec":"a"}}}"#,
+            r#"{"tasks":{"merge":{"z":{"exec":"z"},"a":{"exec":"a"}}}}"#,
+        ] {
+            let keys = layer(json)
+                .tasks
+                .as_ref()
+                .unwrap()
+                .as_map()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>();
+            assert_eq!(keys, ["z", "a"], "{json}");
+        }
+    }
+
+    #[test]
+    fn authored_tasks_schema_excludes_plain_operator_named_entries() {
+        let schema = tasks_schema(&mut schemars::SchemaGenerator::default());
+        let value = serde_json::to_value(schema).unwrap();
+        let branch = &value["anyOf"][2];
+        assert_eq!(
+            branch["properties"]["merge"],
+            serde_json::json!({"not": {}})
+        );
+        assert_eq!(
+            branch["properties"]["replace"],
+            serde_json::json!({"not": {}})
+        );
+    }
+
+    #[test]
+    fn authored_schema_has_inherit_and_the_finalized_schema_does_not() {
+        let authored =
+            serde_json::to_string(&schemars::schema_for!(ProjectLayer))
+                .unwrap();
+        assert!(authored.contains("\"inherit\""), "{authored}");
+        assert!(authored.contains("TaskInput"), "{authored}");
+        assert!(authored.contains("\"oneOf\""), "{authored}");
+        assert!(!authored.contains("ShortForm"), "{authored}");
+
+        let schema: serde_json::Value =
+            serde_json::from_str(&authored).unwrap();
+        let tasks = &schema["properties"]["tasks"];
+        assert!(
+            !tasks.to_string().contains("\"null\""),
+            "tasks must stay non-nullable: {tasks}"
+        );
+        assert!(schema["$defs"]["TaskMap"].is_object(), "{schema}");
+        for name in ["TaskInput", "TaskLongFormLayer", "TaskAliasLayer"] {
+            assert!(
+                schema["$defs"][name].is_object(),
+                "missing {name}: {schema}"
+            );
+        }
+        let defs = schema["$defs"].as_object().unwrap();
+        assert!(
+            !defs.keys().any(|name| name.contains("Repr")),
+            "private representation leaked into the schema: {defs:?}"
+        );
+
+        let finalized = serde_json::to_string(&schemars::schema_for!(
+            crate::TaskConfiguration
+        ))
+        .unwrap();
+        assert!(!finalized.contains("\"inherit\""), "{finalized}");
+    }
+
+    #[test]
+    fn shorthand_task_values_are_rejected_as_invalid_shapes() {
+        for json in [
+            r#"{"tasks":{"build":"cargo build"}}"#,
+            r#"{"tasks":{"build":["cargo","build"]}}"#,
+        ] {
+            let error = serde_json::from_str::<ProjectLayer>(json).unwrap_err();
+            let message = error.to_string();
+            assert!(message.contains("task `build`"), "{message}");
+            assert!(
+                message.contains("expected a task object or alias object"),
+                "{message}"
+            );
+        }
     }
 
     #[test]
@@ -1813,17 +2297,31 @@ mod tests {
     }
 
     #[test]
-    fn task_declarations_stay_out_of_the_config_format() {
+    fn composed_task_declarations_stay_out_of_the_config_format() {
         let first = serde_json::json!({"dependencies": {"replace": []}});
-        let mut task: TaskLayer =
-            serde_json::from_value(first.clone()).unwrap();
-        assert_eq!(serde_json::to_value(&task).unwrap(), first);
+        let mut composed =
+            layer(&format!(r#"{{"tasks":{{"build":{first}}}}}"#));
+        assert_eq!(
+            serde_json::to_value(&composed).unwrap()["tasks"]["build"],
+            first
+        );
 
         let append = serde_json::json!({"append": ["lint"]});
-        let other = serde_json::json!({"dependencies": append});
-        task.merge_named(serde_json::from_value(other).unwrap(), "build");
-        assert!(serde_json::to_value(&task).is_err());
-        let finalized = serde_json::to_value(task.finalize().unwrap()).unwrap();
+        let higher = serde_json::json!({
+            "tasks": {"build": {"dependencies": append.clone()}}
+        });
+        composed.merge(layer(&higher.to_string()));
+        assert!(serde_json::to_value(&composed).is_err());
+        let tasks = composed.tasks.take().unwrap();
+        let mut map = resolve_task_map(tasks).into_map();
+        let TaskLayer::Normal(declarations) =
+            map.shift_remove("build").unwrap()
+        else {
+            panic!("normal task")
+        };
+        let finalized =
+            serde_json::to_value(declarations.fold(|_, _| {}).finalize())
+                .unwrap();
         assert_eq!(finalized["dependencies"], append);
     }
 
@@ -1836,14 +2334,14 @@ mod tests {
             "env":{"vars":{"A":"1","B":"2"}},
             "cache":{"enabled":true,"key":{"env":["E1"],"files":["f1"]},
                      "output":{"files":["o1"],"logs":false}},
-            "tasks":{"t":{"exec":"a","dependencies":["^t"]},"s":"echo"}}"#,
+            "tasks":{"t":{"exec":"a","dependencies":["^t"]},"s":{"exec":"echo"}}}"#,
             r#"{"name":"b","dependencies":{"prepend":["d0"]},
             "env":{"vars":{"merge":{"B":"3"}}},
             "cache":{"key":{"env":{"replace":["E2"]},"files":{"exclude":["f2"]}}},
             "tasks":{"t":{"exec":"b","cache":{"enabled":false}}}}"#,
             r#"{"name":"c","dependencies":{"append":["d2"]},
             "env":{"vars":{"replace":{"C":"4"}}},
-            "tasks":{"s":{"exec":"z"},"u":"u"}}"#,
+            "tasks":{"s":{"exec":"z"},"u":{"exec":"u"}}}"#,
         ];
         let mut e = eager(docs[0]);
         let mut l = layer(docs[0]);
@@ -1868,21 +2366,18 @@ mod tests {
         // that omits it resets it to `true`. The layer keeps the earlier value.
         assert_eq!(lo.logs, Some(false));
         assert!(ec.output.logs);
-        let lt = l.tasks.unwrap();
-        let mut keys: Vec<_> = lt.keys().cloned().collect();
+        let lt = l.tasks.as_ref().unwrap();
+        let mut keys: Vec<_> = lt.as_map().keys().cloned().collect();
         let mut ekeys: Vec<_> = e.tasks.keys().cloned().collect();
         keys.sort();
         ekeys.sort();
         assert_eq!(keys, ekeys);
-        let TaskLayer::Composed(declarations) = &lt.as_map()["t"] else {
+        let TaskLayer::Normal(declarations) = &lt.as_map()["t"] else {
             panic!()
         };
         assert_eq!(declarations.0.len(), 2);
         let t = declarations.clone().fold(|_, _| {}).finalize();
-        let crate::TaskConfiguration::LongForm(et) = &e.tasks.as_map()["t"]
-        else {
-            panic!()
-        };
+        let et = &e.tasks.as_map()["t"];
         assert_eq!(t.exec, et.exec);
         assert_eq!(
             t.dependencies.into_vec(),
@@ -1906,7 +2401,7 @@ mod tests {
             "cache":{"enabled":false,"key":{"defaults":false,"env":["E"],
                      "files":{"include":["i"]}},
                      "output":{"files":"o","logs":false}},
-            "tasks":{"s":"echo hi","a":["x","y"],
+            "tasks":{"s":{"exec":"echo hi"},"a":{"exec":["x","y"]},
               "t":{"exec":"c","dependencies":["^t"],"with":["w"],
                    "args":{"k":1},"enabled":"true","interactive":true,
                    "cache":{"key":{"env":["T"]},"output":{"logs":false}},
@@ -1969,13 +2464,13 @@ mod tests {
             "cache":{"enabled":true,"key":{"env":["E1"],"files":["f1"]},
                      "output":{"files":["o1"],"logs":false}},
             "tasks":{"tpl":{"base":true,"exec":"t","env":{"vars":{"X":"1"}}},
-                     "t":{"extends":"tpl","dependencies":["^t"]},"s":"echo"}}"#,
+                     "t":{"extends":"tpl","dependencies":["^t"]},"s":{"exec":"echo"}}}"#,
             r#"{"name":"b","dependencies":{"prepend":["d0"]},
             "cache":{"key":{"files":{"exclude":["f2"]}},
                      "output":{"logs":false}},
             "tasks":{"t":{"exec":"b","cache":{"output":{"logs":false}}}}}"#,
             r#"{"name":"c","dependencies":{"replace":["only"]},
-            "tasks":{"s":{"exec":"z"},"u":"u"}}"#,
+            "tasks":{"s":{"exec":"z"},"u":{"exec":"u"}}}"#,
         ];
         let mut e = eager(docs[0]);
         for d in &docs[1..] {
@@ -2002,7 +2497,7 @@ mod tests {
         let mut names = got.tasks.keys().cloned().collect::<Vec<_>>();
         names.sort();
         assert_eq!(names, ["s", "t", "u"]);
-        let t = got.tasks.as_map()["t"].clone().into_long_form("t");
+        let t = got.tasks.as_map()["t"].clone();
         assert_eq!(
             t.exec,
             Some(Replace::new(CommandConfig::Shell("b".into())))
@@ -2022,25 +2517,21 @@ mod tests {
             vec![TaskDependencyConfiguration::Upstream { task: "t".into() }]
         );
         assert!(!t.cache.output.logs);
-        // Documented correction (RFC 0024 §17.9): a long form over a short form
-        // keeps the shorthand's implicit upstream dependency instead of
-        // replacing the whole task.
-        let s = got.tasks.as_map()["s"].clone().into_long_form("s");
+        // A long-form task over another long-form task keeps the earlier
+        // fields and has no implicit upstream dependency.
+        let s = got.tasks.as_map()["s"].clone();
         assert_eq!(
             s.exec,
             Some(Replace::new(CommandConfig::Shell("z".into())))
         );
-        assert_eq!(
-            s.dependencies.into_vec(),
-            vec![TaskDependencyConfiguration::Upstream { task: "s".into() }]
-        );
+        assert!(s.dependencies.into_vec().is_empty());
     }
 
     #[test]
     fn omitted_logs_survive_composition_and_task_inheritance() {
         let out = composed(&[
             r#"{"name":"a","cache":{"output":{"logs":false}},
-            "tasks":{"t":{"exec":"x"},"s":"echo"}}"#,
+            "tasks":{"t":{"exec":"x"},"s":{"exec":"echo"}}}"#,
             r#"{"cache":{"key":{"env":["E"]}},
             "tasks":{"t":{"cache":{"key":{"env":["T"]}}}}}"#,
         ]);
@@ -2053,7 +2544,7 @@ mod tests {
     fn project_cache_remote_false_is_inherited_and_a_task_can_override_it() {
         let out = composed(&[
             r#"{"name":"a","cache":{"remote":false},
-            "tasks":{"t":{"exec":"x"},"s":"echo",
+            "tasks":{"t":{"exec":"x"},"s":{"exec":"echo"},
                      "u":{"exec":"y","cache":{"remote":true}}}}"#,
             r#"{"tasks":{"t":{"cache":{"key":{"env":["T"]}}}}}"#,
         ]);
@@ -2177,9 +2668,8 @@ mod tests {
             p.task_cache["t"].enabled.map(|e| *e.as_ref())
         }
 
-        const BARE: &str = r#"{"name":"a","tasks":{"t":"echo"}}"#;
-        const PROJECT_FALSE: &str =
-            r#"{"name":"a","cache":{"enabled":false},"tasks":{"t":"echo"}}"#;
+        const BARE: &str = r#"{"name":"a","tasks":{"t":{"exec":"echo"}}}"#;
+        const PROJECT_FALSE: &str = r#"{"name":"a","cache":{"enabled":false},"tasks":{"t":{"exec":"echo"}}}"#;
 
         use CacheEnabledSource::*;
 
@@ -2344,7 +2834,7 @@ mod tests {
         #[test]
         fn a_side_declaration_for_another_task_changes_nothing() {
             let p = finalize(
-                r#"{"name":"a","tasks":{"t":"echo","u":"echo"}}"#,
+                r#"{"name":"a","tasks":{"t":{"exec":"echo"},"u":{"exec":"echo"}}}"#,
                 vec![task_decl("u", false, plugin("a"))],
             );
             assert_eq!(decided(&p), (true, HostFallback));

@@ -4,4 +4,7 @@ tasks:
   list:
     exec: ls -la
 
-  build: echo "build"
+  build:
+    exec: echo "build"
+    dependencies:
+      - "^build"

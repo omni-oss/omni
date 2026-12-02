@@ -40,7 +40,7 @@ describe("harness", () => {
     it("creates an isolated workspace with YAML configs by default", () => {
         const ws = makeWorkspace({
             projects: {
-                app: { name: "app", tasks: { build: 'echo "hi"' } },
+                app: { name: "app", tasks: { build: { exec: 'echo "hi"' } } },
             },
         });
 
@@ -128,7 +128,10 @@ describe("pty harness", () => {
     it("captures task output run under a tty", async () => {
         const ws = makeWorkspace({
             projects: {
-                app: { name: "app", tasks: { build: "echo pty-build-ran" } },
+                app: {
+                    name: "app",
+                    tasks: { build: { exec: "echo pty-build-ran" } },
+                },
             },
         });
 

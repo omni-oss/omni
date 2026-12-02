@@ -326,7 +326,7 @@ describe(
             ).toEqual(["app"]);
             ws.write("app/project.omni.yaml", {
                 name: "renamed",
-                tasks: { build: "echo changed" },
+                tasks: { build: { exec: "echo changed" } },
             });
             expect(
                 (await content(client, "project_list", ws.cwd)).projects,
@@ -424,7 +424,9 @@ describe(
                         app: {
                             name: "app",
                             tasks: {
-                                build: `node -e "console.log(process.env.SHARED_LOG_MARK)"`,
+                                build: {
+                                    exec: `node -e "console.log(process.env.SHARED_LOG_MARK)"`,
+                                },
                             },
                         },
                     },

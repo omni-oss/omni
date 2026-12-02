@@ -172,6 +172,12 @@ impl<'a, TSys: ContextSys> ProjectConfigLoader<'a, TSys> {
                     }
                     FinalizeError::TaskExtension(e) => e.into(),
                     FinalizeError::TaskAlias(e) => e.into(),
+                    FinalizeError::OrphanCacheEnabled { task } => {
+                        ProjectConfigLoaderErrorInner::OrphanTaskCacheEnabled {
+                            path,
+                            task,
+                        }
+                    }
                     e @ FinalizeError::ProvenanceMismatch { .. } => {
                         ProjectConfigLoaderErrorInner::Internal(e.to_string())
                     }
@@ -296,6 +302,22 @@ pub(crate) enum ProjectConfigLoaderErrorInner {
         path: PathBuf,
     },
 
+    /// A task-level `cache.enabled` side declaration names no surviving task.
+    #[error(
+        "task-level `cache.enabled` declaration names task `{task}`, which {path} does not declare",
+        path = path.display()
+    )]
+    #[diagnostic(
+        code = "workspace.task_cache_enabled_unknown_task",
+        hint = "remove the task-level `cache.enabled` declaration for `{task}`, or declare that task in {path:?}"
+    )]
+    OrphanTaskCacheEnabled {
+        #[diagnostic(detail)]
+        path: PathBuf,
+        #[diagnostic(detail)]
+        task: String,
+    },
+
     /// A discovered project configuration file does not exist.
     #[error("project configuration file does not exist: {path}", path = path.display())]
     #[diagnostic(
@@ -345,7 +367,13 @@ mod tests {
         assert_eq!(layers[0].dir(), &OmniPath::from(root.join("app")));
         assert_eq!(layers[0].layer().name.as_deref(), Some("app"));
         assert!(layers[0].layer().cache.is_none());
-        assert!(layers[0].layer().tasks.is_none());
+        assert!(
+            layers[0]
+                .layer()
+                .tasks
+                .as_ref()
+                .is_none_or(|tasks| tasks.as_map().is_empty())
+        );
     }
 
     #[tokio::test]
@@ -397,14 +425,14 @@ mod tests {
             key_files.include[0].path().unwrap(),
             root.join("shared/in.txt")
         );
-        let Some(config_utils::DictConfig::Value(tasks)) =
-            base.layer().tasks.clone()
+        let tasks = base.layer().tasks.as_ref().unwrap().as_map();
+        let omni_configurations::TaskLayer::Normal(declarations) = &tasks["t"]
         else {
-            panic!("tasks")
+            panic!("normal task")
         };
-        let omni_configurations::TaskLayer::LongForm(task) = &tasks["t"] else {
-            panic!("long form")
-        };
+        let task = declarations
+            .first_task()
+            .expect("a parsed task has one declaration");
         let out = task
             .cache
             .clone()
@@ -694,7 +722,7 @@ mod tests {
         let app = write(
             root,
             "app/project.omni.yaml",
-            "name: app\ntasks:\n  t: echo\n",
+            "name: app\ntasks:\n  t:\n    exec: echo\n    dependencies:\n      - \"^t\"\n",
         );
 
         let projects = compose(root, &[app]).await;
@@ -794,12 +822,12 @@ mod tests {
         let app = write(
             root,
             "app/project.omni.yaml",
-            "name: app\nextends: ../shared/base.yaml\ncache:\n  output:\n    logs: false\ntasks:\n  plain: x\n  inherited:\n    extends: tpl\n  overridden:\n    extends: tpl\n    cache:\n      enabled: true\n",
+            "name: app\nextends: ../shared/base.yaml\ncache:\n  output:\n    logs: false\ntasks:\n  plain:\n    exec: x\n    dependencies:\n      - \"^plain\"\n  inherited:\n    extends: tpl\n  overridden:\n    extends: tpl\n    cache:\n      enabled: true\n",
         );
         let no_setting = write(
             root,
             "fallback/project.omni.yaml",
-            "name: fallback\ntasks:\n  plain: x\n",
+            "name: fallback\ntasks:\n  plain:\n    exec: x\n    dependencies:\n      - \"^plain\"\n",
         );
         let projects = loaded(root, &[app.clone(), no_setting]).await;
         let composed = named(&projects.projects, "app");
@@ -933,7 +961,13 @@ mod tests {
 
         for layer in &layers {
             assert!(layer.layer().cache.is_none());
-            assert!(layer.layer().tasks.is_none());
+            assert!(
+                layer
+                    .layer()
+                    .tasks
+                    .as_ref()
+                    .is_none_or(|tasks| tasks.as_map().is_empty())
+            );
             assert!(layer.layer().dependencies.is_none());
             assert!(layer.layer().env.is_none());
             assert!(layer.layer().output_logs.is_none());

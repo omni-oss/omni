@@ -25,7 +25,7 @@ function symlinkFollowingProject() {
             app: {
                 name: "app",
                 cache: { key: { files: ["linked/**/*.txt"] } },
-                tasks: { build: 'echo "build app"' },
+                tasks: { build: { exec: 'echo "build app"' } },
             },
         },
     };

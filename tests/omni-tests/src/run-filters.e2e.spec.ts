@@ -15,8 +15,14 @@ function distinctBuildsSpec(): WorkspaceSpec {
     return {
         workspace: { projects: ["**"] },
         projects: {
-            app: { name: "app", tasks: { build: 'echo "BUILD-APP"' } },
-            other: { name: "other", tasks: { build: 'echo "BUILD-OTHER"' } },
+            app: {
+                name: "app",
+                tasks: { build: { exec: 'echo "BUILD-APP"' } },
+            },
+            other: {
+                name: "other",
+                tasks: { build: { exec: 'echo "BUILD-OTHER"' } },
+            },
         },
     };
 }
@@ -43,11 +49,11 @@ describe("+run-filters @e2e (project & dir filters)", () => {
             projects: {
                 "svc/api": {
                     name: "api",
-                    tasks: { build: 'echo "BUILD-API"' },
+                    tasks: { build: { exec: 'echo "BUILD-API"' } },
                 },
                 other: {
                     name: "other",
-                    tasks: { build: 'echo "BUILD-OTHER"' },
+                    tasks: { build: { exec: 'echo "BUILD-OTHER"' } },
                 },
             },
         });
@@ -73,7 +79,9 @@ describe("+run-filters @e2e (dry run)", () => {
                 app: {
                     name: "app",
                     tasks: {
-                        build: `node -e "require('fs').writeFileSync('dry-ran.txt', 'DRY-MARK')"`,
+                        build: {
+                            exec: `node -e "require('fs').writeFileSync('dry-ran.txt', 'DRY-MARK')"`,
+                        },
                     },
                 },
             },
@@ -98,7 +106,9 @@ describe("+run-filters @e2e (dry run)", () => {
                 app: {
                     name: "app",
                     tasks: {
-                        greet: `node -e "require('fs').writeFileSync('{{ args.out }}', 'GREET-RAN')"`,
+                        greet: {
+                            exec: `node -e "require('fs').writeFileSync('{{ args.out }}', 'GREET-RAN')"`,
+                        },
                     },
                 },
             },
@@ -338,7 +348,7 @@ describe("+run-filters @e2e (dry run)", () => {
                 projects: {
                     app: {
                         name: "app",
-                        tasks: { t: "echo hi" },
+                        tasks: { t: { exec: "echo hi" } },
                     },
                 },
             });
@@ -366,7 +376,7 @@ describe("+run-filters @e2e (dry run)", () => {
                 app: {
                     name: "app",
                     redact: { inputs: ["x"] },
-                    tasks: { t: "echo hi" },
+                    tasks: { t: { exec: "echo hi" } },
                 },
             },
         });
@@ -384,7 +394,7 @@ describe("+run-filters @e2e (dry run)", () => {
                 app: {
                     name: "app",
                     // OSC 52 clipboard write: ESC ] 52 ; c ; <data> BEL.
-                    tasks: { osc: `echo "\x1b]52;c;c2VjcmV0\x07"` },
+                    tasks: { osc: { exec: `echo "\x1b]52;c;c2VjcmV0\x07"` } },
                 },
             },
         });
@@ -474,9 +484,9 @@ describe("+run-filters @perf (max concurrency)", () => {
         const ws = makeWorkspace({
             workspace: { projects: ["**"] },
             projects: {
-                a: { name: "a", tasks: { build: "echo a" } },
-                b: { name: "b", tasks: { build: "echo b" } },
-                c: { name: "c", tasks: { build: "echo c" } },
+                a: { name: "a", tasks: { build: { exec: "echo a" } } },
+                b: { name: "b", tasks: { build: { exec: "echo b" } } },
+                c: { name: "c", tasks: { build: { exec: "echo c" } } },
             },
         });
 
@@ -496,7 +506,7 @@ describe("+run-filters @e2e (arg injection)", () => {
             projects: {
                 app: {
                     name: "app",
-                    tasks: { greet: 'echo "{{ args.greeting }}"' },
+                    tasks: { greet: { exec: 'echo "{{ args.greeting }}"' } },
                 },
             },
         });
@@ -528,7 +538,9 @@ describe("+run-filters @cli (arg parsing edge cases)", () => {
                 app: {
                     name: "app",
                     tasks: {
-                        greet: `node -e "console.log('<'+process.argv[1]+'>')" "{{ args.x }}"`,
+                        greet: {
+                            exec: `node -e "console.log('<'+process.argv[1]+'>')" "{{ args.x }}"`,
+                        },
                     },
                 },
             },
@@ -619,7 +631,9 @@ describe("+run-filters @cli (arg parsing edge cases)", () => {
                 app: {
                     name: "app",
                     tasks: {
-                        greet: 'echo "{{ args.first }}+{{ args.second }}"',
+                        greet: {
+                            exec: 'echo "{{ args.first }}+{{ args.second }}"',
+                        },
                     },
                 },
             },
@@ -648,7 +662,10 @@ describe("+run-filters @e2e (ui mode)", () => {
         const ws = makeWorkspace({
             workspace: { projects: ["**"] },
             projects: {
-                app: { name: "app", tasks: { build: 'echo "UI-MARK"' } },
+                app: {
+                    name: "app",
+                    tasks: { build: { exec: 'echo "UI-MARK"' } },
+                },
             },
         });
 
@@ -667,7 +684,10 @@ describe("+run-filters @e2e (ui mode)", () => {
         const ws = makeWorkspace({
             workspace: { projects: ["**"] },
             projects: {
-                app: { name: "app", tasks: { build: 'echo "UI-MARK"' } },
+                app: {
+                    name: "app",
+                    tasks: { build: { exec: 'echo "UI-MARK"' } },
+                },
             },
         });
 
@@ -690,7 +710,7 @@ describe("+run-filters @output (result file)", () => {
         const ws = makeWorkspace({
             workspace: { projects: ["**"] },
             projects: {
-                app: { name: "app", tasks: { build: "echo build" } },
+                app: { name: "app", tasks: { build: { exec: "echo build" } } },
             },
         });
 
@@ -710,7 +730,7 @@ describe("+run-filters @output (result file)", () => {
         const ws = makeWorkspace({
             workspace: { projects: ["**"] },
             projects: {
-                app: { name: "app", tasks: { build: "echo build" } },
+                app: { name: "app", tasks: { build: { exec: "echo build" } } },
             },
         });
 
@@ -736,7 +756,7 @@ describe("+run-filters @output (result file)", () => {
         const ws = makeWorkspace({
             workspace: { projects: ["**"] },
             projects: {
-                app: { name: "app", tasks: { build: "echo build" } },
+                app: { name: "app", tasks: { build: { exec: "echo build" } } },
             },
         });
 
@@ -811,15 +831,15 @@ describe("+run-filters @e2e (combined filters)", () => {
             projects: {
                 "svc/api": {
                     name: "api",
-                    tasks: { build: 'echo "BUILD-API"' },
+                    tasks: { build: { exec: 'echo "BUILD-API"' } },
                 },
                 "svc/web": {
                     name: "web",
-                    tasks: { build: 'echo "BUILD-WEB"' },
+                    tasks: { build: { exec: 'echo "BUILD-WEB"' } },
                 },
                 "tools/api": {
                     name: "api-tool",
-                    tasks: { build: 'echo "BUILD-TOOL"' },
+                    tasks: { build: { exec: 'echo "BUILD-TOOL"' } },
                 },
             },
         };
@@ -964,7 +984,7 @@ describe("+run-filters @perf (concurrency + dependencies)", () => {
                 app: {
                     name: "app",
                     tasks: {
-                        first: 'echo "STEP-FIRST"',
+                        first: { exec: 'echo "STEP-FIRST"' },
                         second: {
                             exec: 'echo "STEP-SECOND"',
                             dependencies: ["first"],
@@ -999,7 +1019,9 @@ describe("+run-filters @output (result + dry-run combination)", () => {
                 app: {
                     name: "app",
                     tasks: {
-                        build: `node -e "require('fs').writeFileSync('dry-ran.txt', 'DRY-MARK')"`,
+                        build: {
+                            exec: `node -e "require('fs').writeFileSync('dry-ran.txt', 'DRY-MARK')"`,
+                        },
                     },
                 },
             },
@@ -1035,7 +1057,9 @@ describe("+run-filters @output (ui downgrade)", () => {
                 app: {
                     name: "app",
                     tasks: {
-                        build: `node -e "require('fs').writeFileSync('dry-ran.txt', 'PLAN-MARK')"`,
+                        build: {
+                            exec: `node -e "require('fs').writeFileSync('dry-ran.txt', 'PLAN-MARK')"`,
+                        },
                     },
                 },
             },
@@ -1061,8 +1085,8 @@ describe("+run-filters @output (execution summary)", () => {
                 app: {
                     name: "app",
                     tasks: {
-                        ok: "echo ok",
-                        bad: "false",
+                        ok: { exec: "echo ok" },
+                        bad: { exec: "false" },
                         dependent: { exec: "echo dep", dependencies: ["bad"] },
                     },
                 },
@@ -1083,7 +1107,7 @@ describe("+run-filters @output (execution summary)", () => {
         const ws = makeWorkspace({
             workspace: { projects: ["**"] },
             projects: {
-                app: { name: "app", tasks: { build: "echo build" } },
+                app: { name: "app", tasks: { build: { exec: "echo build" } } },
             },
         });
 

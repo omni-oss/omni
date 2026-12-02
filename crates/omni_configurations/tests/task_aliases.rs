@@ -44,7 +44,7 @@ fn parse_error(doc: Value) -> String {
 #[test]
 fn an_alias_resolves_to_its_canonical_task_and_is_not_a_task() {
     let p = compose(vec![project(json!({
-        "build-native": "make",
+        "build-native": { "exec": "make" },
         "compile": { "alias": "build-native" }
     }))])
     .unwrap();
@@ -56,7 +56,7 @@ fn an_alias_resolves_to_its_canonical_task_and_is_not_a_task() {
 #[test]
 fn alias_chains_are_flattened() {
     let p = compose(vec![project(json!({
-        "real": "x",
+        "real": { "exec": "x" },
         "a": { "alias": "b" },
         "b": { "alias": "c" },
         "c": { "alias": "real" }
@@ -118,7 +118,7 @@ fn a_base_project_skips_alias_target_validation() {
 fn a_base_layer_alias_is_validated_once_composed_into_a_concrete_project() {
     let mut base = project(json!({ "a": { "alias": "t" } }));
     base["base"] = json!(true);
-    let concrete = json!({ "name": "c", "tasks": { "t": "x" } });
+    let concrete = json!({ "name": "c", "tasks": { "t": { "exec": "x" } } });
     let p = compose(vec![base.clone(), concrete]).unwrap();
     assert_eq!(p.aliases.resolve("a"), Some("t"));
     let empty = json!({ "name": "c" });
@@ -132,14 +132,14 @@ fn a_base_layer_alias_is_validated_once_composed_into_a_concrete_project() {
 fn a_discarded_alias_skips_target_validation() {
     let p = compose(vec![
         project(json!({ "a": { "alias": "missing" } })),
-        project(json!({ "a": "now a task" })),
+        project(json!({ "a": { "exec": "now a task" } })),
     ])
     .unwrap();
     assert!(p.aliases.is_empty());
     assert!(p.config.tasks.as_map().contains_key("a"));
     let p = compose(vec![
         project(json!({ "a": { "alias": "missing" } })),
-        json!({ "name": "p", "tasks": { "replace": { "t": "x" } } }),
+        json!({ "name": "p", "tasks": { "replace": { "t": { "exec": "x" } } } }),
     ])
     .unwrap();
     assert!(p.aliases.is_empty());
@@ -148,14 +148,14 @@ fn a_discarded_alias_skips_target_validation() {
 #[test]
 fn normal_and_alias_replacements_are_atomic() {
     let p = compose(vec![
-        project(json!({ "t": { "exec": "x", "description": "d" }, "u": "u" })),
+        project(json!({ "t": { "exec": "x", "description": "d" }, "u": { "exec": "u" } })),
         project(json!({ "t": { "alias": "u" } })),
     ])
     .unwrap();
     assert_eq!(p.aliases.resolve("t"), Some("u"));
     assert!(!p.config.tasks.as_map().contains_key("t"));
     let p = compose(vec![
-        project(json!({ "t": { "alias": "u" }, "u": "u" })),
+        project(json!({ "t": { "alias": "u" }, "u": { "exec": "u" } })),
         project(json!({ "t": { "description": "only" } })),
     ])
     .unwrap();
@@ -166,7 +166,7 @@ fn normal_and_alias_replacements_are_atomic() {
 #[test]
 fn alias_to_alias_replacement_takes_the_higher_target() {
     let p = compose(vec![
-        project(json!({ "x": "x", "y": "y", "a": { "alias": "x" } })),
+        project(json!({ "x": { "exec": "x" }, "y": { "exec": "y" }, "a": { "alias": "x" } })),
         project(json!({ "a": { "alias": "y" } })),
     ])
     .unwrap();
@@ -204,9 +204,7 @@ fn extends_resolves_through_an_alias_to_the_canonical_task() {
         "child": { "extends": "short", "description": "child" }
     }))])
     .unwrap();
-    let child = p.config.tasks.as_map()["child"]
-        .clone()
-        .into_long_form("child");
+    let child = p.config.tasks.as_map()["child"].clone();
     assert!(child.exec.is_some(), "the child inherits `real`'s command");
     assert!(p.config.tasks.as_map().contains_key("real"));
 }
@@ -226,13 +224,13 @@ fn extends_through_an_alias_to_itself_is_a_visible_cycle() {
 #[test]
 fn escaped_names_in_keys_and_targets_decode_to_raw_names() {
     let p = compose(vec![project(json!({
-        "build\\#all": "x",
-        "lint:fix": "y",
+        "build\\#all": { "exec": "x" },
+        "lint:fix": { "exec": "y" },
         "star": { "alias": "build\\#all" },
         "fix": { "alias": "lint:fix" },
         "caret": { "alias": "build\\#all" },
-        "\\^up": "z",
-        "w\\\\x": "w"
+        "\\^up": { "exec": "z" },
+        "w\\\\x": { "exec": "w" }
     }))])
     .unwrap();
     let tasks = p.config.tasks.as_map();
@@ -252,12 +250,12 @@ fn unsupported_reserved_syntax_is_reported_with_the_original_spelling() {
         ("^up", "\\^up"),
         ("a\\q", "unsupported escape"),
     ] {
-        let err = parse_error(project(json!({ key: "x" })));
+        let err = parse_error(project(json!({ key: { "exec": "x" } })));
         assert!(err.contains(&format!("`{key}`")), "{err}");
         assert!(err.contains(needle), "{err}");
     }
     let err = match compose(vec![project(json!({
-        "t": "x",
+        "t": { "exec": "x" },
         "a": { "alias": "native::t" }
     }))]) {
         Err(FinalizeError::TaskAlias(e)) => e.to_string(),
@@ -266,7 +264,7 @@ fn unsupported_reserved_syntax_is_reported_with_the_original_spelling() {
     assert!(err.contains("native::t") && err.contains("\\:\\:"), "{err}");
     assert_eq!(
         alias_error(vec![project(json!({
-            "t": "x", "a": { "alias": "other#t" }
+            "t": { "exec": "x" }, "a": { "alias": "other#t" }
         }))]),
         TaskAliasErrorKind::InvalidTarget
     );
@@ -287,7 +285,7 @@ fn extends_operands_are_decoded_at_lookup() {
 #[test]
 fn operator_named_entries_live_inside_an_explicit_envelope() {
     let p = compose(vec![project(json!({
-        "merge": { "merge": "x", "replace": { "alias": "merge" } }
+        "merge": { "merge": { "exec": "x" }, "replace": { "alias": "merge" } }
     }))])
     .unwrap();
     assert!(p.config.tasks.as_map().contains_key("merge"));
@@ -298,7 +296,7 @@ fn operator_named_entries_live_inside_an_explicit_envelope() {
 fn a_mixed_operator_envelope_is_rejected() {
     assert!(
         serde_json::from_value::<ProjectLayer>(project(json!({
-            "merge": { "a": "x" }, "b": "y"
+            "merge": { "a": { "exec": "x" } }, "b": { "exec": "y" }
         })))
         .is_err()
     );
@@ -307,9 +305,9 @@ fn a_mixed_operator_envelope_is_rejected() {
 #[test]
 fn two_spellings_of_one_canonical_key_are_a_duplicate_in_every_envelope() {
     for tasks in [
-        json!({ "lint:fix": "a", "lint\\:fix": "b" }),
-        json!({ "merge": { "lint:fix": "a", "lint\\:fix": "b" } }),
-        json!({ "replace": { "lint:fix": "a", "lint\\:fix": "b" } }),
+        json!({ "lint:fix": { "exec": "a" }, "lint\\:fix": { "exec": "b" } }),
+        json!({ "merge": { "lint:fix": { "exec": "a" }, "lint\\:fix": { "exec": "b" } } }),
+        json!({ "replace": { "lint:fix": { "exec": "a" }, "lint\\:fix": { "exec": "b" } } }),
     ] {
         let err = parse_error(project(tasks));
         assert!(err.contains("both name"), "{err}");
@@ -323,8 +321,6 @@ fn across_layers_the_ordered_rules_apply_to_the_canonical_key() {
         project(json!({ "lint\\:fix": { "exec": "b" } })),
     ])
     .unwrap();
-    let t = p.config.tasks.as_map()["lint:fix"]
-        .clone()
-        .into_long_form("lint:fix");
+    let t = p.config.tasks.as_map()["lint:fix"].clone();
     assert!(t.description.is_some(), "merged field by field");
 }

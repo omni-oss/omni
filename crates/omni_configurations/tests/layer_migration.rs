@@ -41,8 +41,7 @@ fn new(docs: &[&str]) -> omni_configurations::FinalizedProject {
     acc.finalize_composed().unwrap()
 }
 
-const BASE_LOGS_FALSE: &str =
-    r#"{"name":"base","cache":{"output":{"logs":false}},"tasks":{"t":"echo"}}"#;
+const BASE_LOGS_FALSE: &str = r#"{"name":"base","cache":{"output":{"logs":false}},"tasks":{"t":{"exec":"echo"}}}"#;
 
 #[test]
 fn child_omitting_logs_no_longer_resets_the_base() {

@@ -3,9 +3,7 @@
 //! when the task inherits a template or the project settings.
 
 use merge::Merge as _;
-use omni_configurations::{
-    FinalizedProject, LoadedLayer, ProjectLayer, TaskLayer,
-};
+use omni_configurations::{FinalizedProject, LoadedLayer, ProjectLayer};
 use serde_json::{Value, json};
 
 fn compose(docs: &[Value]) -> FinalizedProject {
@@ -24,9 +22,7 @@ fn compose(docs: &[Value]) -> FinalizedProject {
 fn run(
     project: &FinalizedProject,
 ) -> omni_configurations::TaskConfigurationLongForm {
-    project.config.tasks.as_map()["run"]
-        .clone()
-        .into_long_form("run")
+    project.config.tasks.as_map()["run"].clone()
 }
 
 fn names(
@@ -160,7 +156,7 @@ fn project_meta_is_applied_to_a_task_exactly_once() {
         "name": "app",
         "meta": {"tags": ["a"]},
         "tasks": {
-            "plain": "echo",
+            "plain": {"exec": "echo"},
             "appended": {"meta": {"tags": {"append": ["b"]}}},
             "cleared": {"meta": {"tags": {"replace": []}}}
         }
@@ -236,19 +232,21 @@ fn project_meta_replacement_works_without_task_extends() {
 }
 
 #[test]
-fn a_shorthand_adds_its_upstream_dependency_once() {
+fn an_explicit_upstream_dependency_is_kept_once() {
     let project = compose(&[
-        json!({"name": "app", "tasks": {"run": "first"}}),
-        json!({"tasks": {"run": "second"}}),
-        json!({"tasks": {"run": {"dependencies": {"merge": ["d"]}}}}),
+        json!({"name": "app", "tasks": {
+            "run": {"exec": "first", "dependencies": ["^run"]}
+        }}),
+        json!({"tasks": {"run": {"exec": "second"}}}),
+        json!({"tasks": {"run": {"dependencies": {"append": ["d"]}}}}),
     ]);
-    assert_eq!(names(&run(&project).dependencies), ["d"]);
+    assert_eq!(names(&run(&project).dependencies), ["^run", "d"]);
 }
 
 #[test]
-fn extending_a_shorthand_keeps_the_upstream_dependency_of_its_own_name() {
+fn extending_a_task_keeps_its_explicit_upstream_dependency() {
     let project = compose(&[json!({"name": "app", "tasks": {
-        "build": "cargo build",
+        "build": {"exec": "cargo build", "dependencies": ["^build"]},
         "run": {"extends": "build", "exec": "cargo run"}
     }})]);
     assert_eq!(names(&run(&project).dependencies), ["^build"]);
@@ -268,19 +266,13 @@ fn replacing_the_whole_task_forgets_earlier_declarations() {
 
 #[test]
 fn an_alias_in_between_forgets_earlier_declarations() {
-    let long =
-        |json: Value| -> TaskLayer { serde_json::from_value(json).unwrap() };
-    let mut task = long(json!({"dependencies": ["old"]}));
-    task.merge_named(long(json!({"dependencies": {"replace": []}})), "t");
-    task.merge_named(
-        TaskLayer::Alias(omni_configurations::TaskAliasLayer {
-            alias: "other".into(),
-        }),
-        "t",
-    );
-    task.merge_named(long(json!({"dependencies": {"append": ["new"]}})), "t");
+    let project = compose(&[
+        json!({"name": "app", "tasks": {"t": {"dependencies": ["old"]}}}),
+        json!({"tasks": {"t": {"dependencies": {"replace": []}}}}),
+        json!({"tasks": {"t": {"alias": "other"}}}),
+        json!({"tasks": {"t": {"dependencies": {"append": ["new"]}}}}),
+    ]);
 
-    let task = task.finalize().unwrap().into_long_form("t");
-    let deps = task.dependencies;
-    assert_eq!(names(&deps), ["new"]);
+    let task = project.config.tasks.as_map()["t"].clone();
+    assert_eq!(names(&task.dependencies), ["new"]);
 }

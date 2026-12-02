@@ -111,7 +111,7 @@ function tryRegisterCleanup(cleanup: () => void): void {
  * @example
  * const ws = makeWorkspace({
  *   projects: {
- *     "app": { name: "app", tasks: { build: 'echo "hi"' } },
+ *     "app": { name: "app", tasks: { build: { exec: 'echo "hi"' } } },
  *   },
  * });
  * const result = await runOmni(["run", "build"], { cwd: ws.cwd });

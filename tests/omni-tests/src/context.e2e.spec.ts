@@ -53,10 +53,13 @@ describe("+context @config (root & project discovery)", () => {
         const ws = makeWorkspace({
             workspace: { projects: ["nested/**"] },
             projects: {
-                "nested/app": { name: "in-glob", tasks: { build: "echo hi" } },
+                "nested/app": {
+                    name: "in-glob",
+                    tasks: { build: { exec: "echo hi" } },
+                },
                 "outside/app": {
                     name: "out-of-glob",
-                    tasks: { build: "echo hi" },
+                    tasks: { build: { exec: "echo hi" } },
                 },
             },
         });
@@ -94,11 +97,11 @@ describe("+context @config (root & project discovery)", () => {
             projects: {
                 "ignored/app": {
                     name: "ignored-app",
-                    tasks: { build: "echo hi" },
+                    tasks: { build: { exec: "echo hi" } },
                 },
                 "visible/app": {
                     name: "visible-app",
-                    tasks: { build: "echo hi" },
+                    tasks: { build: { exec: "echo hi" } },
                 },
             },
         });
@@ -158,18 +161,18 @@ describe("+context @config (base & extends)", () => {
                 "grandparent.omni.yaml": {
                     name: "grandparent",
                     base: true,
-                    tasks: { "from-gp": 'echo "GP-TASK"' },
+                    tasks: { "from-gp": { exec: 'echo "GP-TASK"' } },
                 },
                 "parent.omni.yaml": {
                     name: "parent",
                     base: true,
                     extends: ["grandparent.omni.yaml"],
-                    tasks: { "from-parent": 'echo "PARENT-TASK"' },
+                    tasks: { "from-parent": { exec: 'echo "PARENT-TASK"' } },
                 },
                 child: {
                     name: "child",
                     extends: ["../parent.omni.yaml"],
-                    tasks: { own: 'echo "OWN-TASK"' },
+                    tasks: { own: { exec: 'echo "OWN-TASK"' } },
                 },
             },
         });
@@ -193,7 +196,7 @@ describe("+context @config (base & extends)", () => {
                 "libs/aaa": {
                     name: "aaa",
                     base: true,
-                    tasks: { "from-aaa": 'echo "AAA-TASK"' },
+                    tasks: { "from-aaa": { exec: 'echo "AAA-TASK"' } },
                 },
                 "libs/zzz": {
                     name: "zzz",
@@ -213,14 +216,14 @@ describe("+context @config (base & extends)", () => {
         expect(run).toOutputContaining("AAA-TASK");
     });
 
-    it("resolves both short-form and long-form task definitions", async () => {
+    it("resolves object task definitions", async () => {
         const ws = makeWorkspace({
             workspace: { projects: ["**"] },
             projects: {
                 app: {
                     name: "app",
                     tasks: {
-                        short: 'echo "short form ran"',
+                        short: { exec: 'echo "short form ran"' },
                         long: { exec: 'echo "long form ran"' },
                     },
                 },
@@ -249,11 +252,11 @@ describe("+context @config @exitcode (validation)", () => {
             projects: {
                 "one/project.omni.yaml": {
                     name: "dup",
-                    tasks: { build: "echo hi" },
+                    tasks: { build: { exec: "echo hi" } },
                 },
                 "two/project.omni.yaml": {
                     name: "dup",
-                    tasks: { build: "echo hi" },
+                    tasks: { build: { exec: "echo hi" } },
                 },
             },
         });
@@ -272,7 +275,7 @@ describe("+context @config @exitcode (validation)", () => {
                 child: {
                     name: "child",
                     extends: ["../does-not-exist.omni.yaml"],
-                    tasks: { build: "echo hi" },
+                    tasks: { build: { exec: "echo hi" } },
                 },
             },
         });
@@ -292,7 +295,7 @@ describe("+context @config @exitcode (validation)", () => {
                 child: {
                     name: "child",
                     extends: ["../../outside.omni.yaml"],
-                    tasks: { build: "echo hi" },
+                    tasks: { build: { exec: "echo hi" } },
                 },
             },
         });

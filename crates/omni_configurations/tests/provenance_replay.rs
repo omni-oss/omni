@@ -45,7 +45,7 @@ fn an_omitted_setting_leaves_the_lower_file_the_winner() {
     let p = compose(vec![
         file(
             "lib/base.yaml",
-            r#"{"name":"a","cache":{"enabled":false},"tasks":{"t":"x"}}"#,
+            r#"{"name":"a","cache":{"enabled":false},"tasks":{"t":{"exec":"x"}}}"#,
         ),
         file("app/p.yaml", r#"{"cache":{"remote":false}}"#),
     ]);
@@ -57,7 +57,7 @@ fn an_equal_value_takes_the_later_file() {
     let p = compose(vec![
         file(
             "lib/base.yaml",
-            r#"{"name":"a","cache":{"enabled":true},"tasks":{"t":"x"}}"#,
+            r#"{"name":"a","cache":{"enabled":true},"tasks":{"t":{"exec":"x"}}}"#,
         ),
         file("app/p.yaml", r#"{"cache":{"enabled":true}}"#),
     ]);
@@ -70,7 +70,7 @@ fn a_fileless_replacement_does_not_report_the_lower_file() {
     let p = compose(vec![
         file(
             "lib/base.yaml",
-            r#"{"name":"a","cache":{"enabled":true},"tasks":{"t":"x"}}"#,
+            r#"{"name":"a","cache":{"enabled":true},"tasks":{"t":{"exec":"x"}}}"#,
         ),
         fileless("native", r#"{"cache":{"enabled":false}}"#),
     ]);
@@ -90,7 +90,7 @@ fn a_file_after_a_fileless_declaration_wins_back_the_file() {
     let p = compose(vec![
         fileless(
             "native",
-            r#"{"name":"a","cache":{"enabled":false},"tasks":{"t":"x"}}"#,
+            r#"{"name":"a","cache":{"enabled":false},"tasks":{"t":{"exec":"x"}}}"#,
         ),
         file("app/p.yaml", r#"{"cache":{"enabled":true}}"#),
     ]);
@@ -103,7 +103,7 @@ fn project_and_task_declarations_pick_their_own_files() {
         file(
             "lib/base.yaml",
             r#"{"name":"a","cache":{"enabled":false},"tasks":{
-                "inherits":"x",
+                "inherits":{"exec":"x"},
                 "own":{"exec":"x","cache":{"enabled":true}},
                 "later":{"exec":"x"}}}"#,
         ),
@@ -121,15 +121,18 @@ fn project_and_task_declarations_pick_their_own_files() {
 }
 
 #[test]
-fn a_shorthand_transition_keeps_the_declaring_files() {
-    // short -> long -> short -> long: only the long forms declare `enabled`.
+fn task_transitions_keep_the_declaring_files() {
+    // Several task declarations; only the forms that set `enabled` decide it.
     let p = compose(vec![
-        file("a.yaml", r#"{"name":"p","tasks":{"t":"one","u":"one"}}"#),
+        file(
+            "a.yaml",
+            r#"{"name":"p","tasks":{"t":{"exec":"one"},"u":{"exec":"one"}}}"#,
+        ),
         file(
             "b/b.yaml",
             r#"{"tasks":{"t":{"cache":{"enabled":false}},"u":{"exec":"u"}}}"#,
         ),
-        file("c/c.yaml", r#"{"tasks":{"t":"two"}}"#),
+        file("c/c.yaml", r#"{"tasks":{"t":{"exec":"two"}}}"#),
         file("d/d.yaml", r#"{"tasks":{"u":{"cache":{"enabled":true}}}}"#),
     ]);
     assert_eq!(deciding_file(&p, "t").as_deref(), Some("b/b.yaml"));
@@ -179,7 +182,10 @@ fn names_with_a_hash_are_keyed_structurally() {
 
 #[test]
 fn a_host_fallback_has_no_origin() {
-    let p = compose(vec![file("a.yaml", r#"{"name":"a","tasks":{"t":"x"}}"#)]);
+    let p = compose(vec![file(
+        "a.yaml",
+        r#"{"name":"a","tasks":{"t":{"exec":"x"}}}"#,
+    )]);
     assert!(!p.task_cache_enabled_origin.contains_key("t"));
 }
 
@@ -188,7 +194,7 @@ fn an_origin_keeps_its_base_directory_apart_from_its_source() {
     let p = compose(vec![
         file(
             "lib/base.yaml",
-            r#"{"name":"a","cache":{"enabled":true},"tasks":{"t":"x"}}"#,
+            r#"{"name":"a","cache":{"enabled":true},"tasks":{"t":{"exec":"x"}}}"#,
         ),
         file("app/p.yaml", r#"{"description":"d"}"#),
     ]);
@@ -243,7 +249,8 @@ fn assert_task(
 
 #[test]
 fn file_fileless_file_stack_at_project_level() {
-    let base = r#"{"name":"a","cache":{"enabled":false},"tasks":{"t":"x"}}"#;
+    let base =
+        r#"{"name":"a","cache":{"enabled":false},"tasks":{"t":{"exec":"x"}}}"#;
     let set = |layers: [&str; 3]| {
         compose(vec![
             file("lib/a.yaml", layers[0]),
@@ -271,7 +278,7 @@ fn file_fileless_file_stack_at_project_level() {
 fn fileless_file_fileless_stack_at_project_level() {
     let set = |layers: [&str; 3]| {
         compose(vec![
-            file("lib/a.yaml", r#"{"name":"a","tasks":{"t":"x"}}"#),
+            file("lib/a.yaml", r#"{"name":"a","tasks":{"t":{"exec":"x"}}}"#),
             fileless("mid", layers[0]),
             file("app/c.yaml", layers[1]),
             fileless("top", layers[2]),
@@ -306,7 +313,7 @@ fn three_layer_stacks_at_task_level() {
         }
         layers.insert(
             0,
-            file("root/r.yaml", r#"{"name":"a","tasks":{"t":"x"}}"#),
+            file("root/r.yaml", r#"{"name":"a","tasks":{"t":{"exec":"x"}}}"#),
         );
         compose(layers)
     };

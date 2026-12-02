@@ -6,4 +6,7 @@ extends:
   - "@workspace/base/base-1.omni.yaml"
 
 tasks:
-  from-base-2: echo "from base-2"
+  from-base-2:
+    exec: echo "from base-2"
+    dependencies:
+      - "^from-base-2"

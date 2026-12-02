@@ -70,7 +70,7 @@ fn a_task_setting_wins_over_the_project() {
 #[test]
 fn a_task_without_its_own_setting_inherits_the_project_one() {
     let p = compose(&[r#"{"name":"a","cache":{"enabled":false},"tasks":{
-            "short":"echo",
+            "short":{"exec":"echo"},
             "long":{"exec":"x"},
             "other_cache_field":{"exec":"x","cache":{"output":{"logs":false}}}}}"#]);
     for task in ["short", "long", "other_cache_field"] {
@@ -80,11 +80,10 @@ fn a_task_without_its_own_setting_inherits_the_project_one() {
 
 #[test]
 fn nothing_set_is_the_host_fallback() {
-    let p =
-        compose(
-            &[r#"{"name":"a","tasks":{"short":"echo","long":{"exec":"x"},
-            "keys":{"exec":"x","cache":{"key":{"env":["E"]}}}}}"#],
-        );
+    let p = compose(&[
+        r#"{"name":"a","tasks":{"short":{"exec":"echo"},"long":{"exec":"x"},
+            "keys":{"exec":"x","cache":{"key":{"env":["E"]}}}}}"#,
+    ]);
     for task in ["short", "long", "keys"] {
         expect(&p, task, true, HostFallback);
     }
@@ -93,7 +92,7 @@ fn nothing_set_is_the_host_fallback() {
 #[test]
 fn an_explicit_value_equal_to_the_default_keeps_its_explicit_origin() {
     let p = compose(&[r#"{"name":"a","cache":{"enabled":true},"tasks":{
-            "p":"echo","t":{"exec":"x","cache":{"enabled":true}}}}"#]);
+            "p":{"exec":"echo"},"t":{"exec":"x","cache":{"enabled":true}}}}"#]);
     expect(&p, "p", true, ProjectExplicit);
     expect(&p, "t", true, TaskExplicit);
 }
@@ -101,8 +100,7 @@ fn an_explicit_value_equal_to_the_default_keeps_its_explicit_origin() {
 #[test]
 fn origin_follows_the_composed_layers_not_one_file() {
     // The child does not mention `enabled`; the base's project setting survives.
-    let base =
-        r#"{"name":"base","cache":{"enabled":false},"tasks":{"t":"echo"}}"#;
+    let base = r#"{"name":"base","cache":{"enabled":false},"tasks":{"t":{"exec":"echo"}}}"#;
     let child = r#"{"name":"app","cache":{"key":{"env":["E"]}}}"#;
     expect(&compose(&[base, child]), "t", false, ProjectExplicit);
 
@@ -120,21 +118,22 @@ fn a_setting_reached_through_extends_is_the_task_s_own() {
     let p = compose(&[r#"{"name":"a","tasks":{
             "tpl":{"base":true,"exec":"x","cache":{"enabled":false}},
             "real":{"extends":"tpl"},
-            "plain":"echo"}}"#]);
+            "plain":{"exec":"echo"}}}"#]);
     expect(&p, "real", false, TaskExplicit);
     expect(&p, "plain", true, HostFallback);
 }
 
 #[test]
 fn a_base_project_runs_no_tasks_so_records_none() {
-    let p = compose(&[r#"{"name":"b","base":true,"tasks":{"t":"echo"}}"#]);
+    let p =
+        compose(&[r#"{"name":"b","base":true,"tasks":{"t":{"exec":"echo"}}}"#]);
     assert!(p.task_cache_enabled.is_empty());
 }
 
 #[test]
 fn every_task_has_an_origin_and_it_agrees_with_the_effective_cache() {
     let p = compose(&[r#"{"name":"a","cache":{"enabled":false},"tasks":{
-            "a":"x","b":{"exec":"x","cache":{"enabled":true}},
+            "a":{"exec":"x"},"b":{"exec":"x","cache":{"enabled":true}},
             "c":{"exec":"x","cache":{"key":{"defaults":false}}}}}"#]);
     assert_eq!(p.task_cache.len(), p.task_cache_enabled.len());
     for task in p.task_cache.keys() {

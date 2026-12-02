@@ -106,7 +106,7 @@ fn base_chain() -> FinalizedProject {
             "lib/base.yaml",
             r#"{"name":"a","cache":{"enabled":true,"key":{"env":{"append":["A"]}}},
                "env":{"vars":{"X":"1"}},"meta":{"k":1},
-               "tasks":{"t":"echo","u":{"exec":"x","cache":{"enabled":false}}}}"#,
+               "tasks":{"t":{"exec":"echo"},"u":{"exec":"x","cache":{"enabled":false}}}}"#,
         ),
         file(
             "app/p.yaml",
@@ -118,7 +118,10 @@ fn base_chain() -> FinalizedProject {
 
 fn fallback_chain() -> FinalizedProject {
     compose(vec![
-        file("lib/base.yaml", r#"{"name":"a","tasks":{"t":"echo"}}"#),
+        file(
+            "lib/base.yaml",
+            r#"{"name":"a","tasks":{"t":{"exec":"echo"}}}"#,
+        ),
         file("app/p.yaml", r#"{"cache":{"remote":false}}"#),
     ])
 }
@@ -127,7 +130,7 @@ fn mixed_chain() -> FinalizedProject {
     compose(vec![
         file(
             "lib/base.yaml",
-            r#"{"name":"a","cache":{"enabled":false},"tasks":{"t":"x","b":{"alias":"t"}}}"#,
+            r#"{"name":"a","cache":{"enabled":false},"tasks":{"t":{"exec":"x"},"b":{"alias":"t"}}}"#,
         ),
         fileless("applied", r#"{"tasks":{"t":{"cache":{"enabled":true}}}}"#),
     ])
@@ -352,7 +355,35 @@ fn explicit_chain_with_host_fallback() {
     "name": "a",
     "redact": {},
     "tasks": {
-      "t": "echo"
+      "t": {
+        "args": {},
+        "cache": {
+          "key": {
+            "env": {
+              "append": []
+            },
+            "files": {
+              "append": []
+            }
+          },
+          "output": {
+            "files": {
+              "append": []
+            },
+            "logs": true
+          }
+        },
+        "dependencies": {
+          "append": []
+        },
+        "env": {},
+        "exec": "echo",
+        "meta": {},
+        "redact": {},
+        "with": {
+          "append": []
+        }
+      }
     }
   },
   "dir": "app",
@@ -450,9 +481,7 @@ fn explicit_chain_with_fileless_layer_and_alias() {
           }
         },
         "dependencies": {
-          "append": [
-            "^t"
-          ]
+          "append": []
         },
         "env": {},
         "exec": "x",

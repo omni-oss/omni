@@ -21,7 +21,7 @@ function cacheGlobSpec(files: unknown): WorkspaceSpec {
             app: {
                 name: "app",
                 cache: { key: { files } },
-                tasks: { build: 'echo "build"' },
+                tasks: { build: { exec: 'echo "build"' } },
             },
         },
         files: {

@@ -17,8 +17,8 @@ import {
 
 function webTasks(extra: Record<string, unknown> = {}) {
     return {
-        "build-native": 'echo "native"',
-        lint: 'echo "lint"',
+        "build-native": { exec: 'echo "native"' },
+        lint: { exec: 'echo "lint"' },
         ...extra,
     };
 }
@@ -68,7 +68,9 @@ describe("+cache @e2e (alias hints are advisory and canonical-only)", () => {
     });
 
     it("historical canonical names stay selectable and get no hint", async () => {
-        const ws = makeWorkspace(spec(webTasks({ compile: 'echo "old"' })));
+        const ws = makeWorkspace(
+            spec(webTasks({ compile: { exec: 'echo "old"' } })),
+        );
         await seed(ws, "compile");
         rewrite(ws, webTasks({ compile: { alias: "build-native" } }));
 
@@ -144,7 +146,7 @@ describe("+cache @e2e (alias hints are advisory and canonical-only)", () => {
                 web: { name: "web", tasks: webTasks() as never },
                 api: {
                     name: "api",
-                    tasks: { compile: 'echo "api compile"' },
+                    tasks: { compile: { exec: 'echo "api compile"' } },
                 },
             },
         });
@@ -207,7 +209,12 @@ describe("+cache @e2e (alias hints on destructive prune paths)", () => {
 
     it("mixed selectors: a stored hit suppresses only its own hint", async () => {
         const ws = makeWorkspace(
-            spec(webTasks({ old: 'echo "old"', other: 'echo "other"' })),
+            spec(
+                webTasks({
+                    old: { exec: 'echo "old"' },
+                    other: { exec: 'echo "other"' },
+                }),
+            ),
         );
         await seed(ws, "build-native", "old");
         rewrite(
@@ -250,7 +257,7 @@ describe("+cache @e2e (alias hints on destructive prune paths)", () => {
         rewrite(
             ws,
             webTasks({
-                "build-native": 'echo "changed"',
+                "build-native": { exec: 'echo "changed"' },
                 compile: { alias: "build-native" },
             }),
         );
@@ -266,7 +273,7 @@ describe("+cache @e2e (alias hints on destructive prune paths)", () => {
         rewrite(
             ws,
             webTasks({
-                "build-native": 'echo "changed"',
+                "build-native": { exec: 'echo "changed"' },
                 compile: { alias: "lint" },
             }),
         );
@@ -290,7 +297,9 @@ describe("+cache @e2e (alias hints on destructive prune paths)", () => {
     });
 
     it("orphan prune --yes deletes a historical entry without a hint and never follows an alias", async () => {
-        const ws = makeWorkspace(spec(webTasks({ old: 'echo "old"' })));
+        const ws = makeWorkspace(
+            spec(webTasks({ old: { exec: 'echo "old"' } })),
+        );
         await seed(ws, "build-native", "old");
         rewrite(
             ws,
@@ -362,7 +371,9 @@ describe("+mcp @mcp @cli (alias hints)", { tags: ["mcp", "caching"] }, () => {
     });
 
     it("cache_prune dry_run false of a historical entry named by an alias reports the deletion and no hint", async () => {
-        const ws = makeWorkspace(spec(webTasks({ compile: 'echo "old"' })));
+        const ws = makeWorkspace(
+            spec(webTasks({ compile: { exec: 'echo "old"' } })),
+        );
         await seed(ws, "compile");
         rewrite(ws, webTasks({ compile: { alias: "build-native" } }));
         const { client } = await connectMcp({ cwd: ws.cwd });

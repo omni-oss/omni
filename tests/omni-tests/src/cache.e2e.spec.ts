@@ -34,11 +34,14 @@ function multiTaskSpec(): WorkspaceSpec {
             alpha: {
                 name: "alpha",
                 tasks: {
-                    build: 'echo "build alpha"',
-                    test: 'echo "test alpha"',
+                    build: { exec: 'echo "build alpha"' },
+                    test: { exec: 'echo "test alpha"' },
                 },
             },
-            beta: { name: "beta", tasks: { build: 'echo "build beta"' } },
+            beta: {
+                name: "beta",
+                tasks: { build: { exec: 'echo "build beta"' } },
+            },
         },
     };
 }
@@ -54,8 +57,14 @@ function multiDirSpec(): WorkspaceSpec {
     return {
         workspace: { projects: ["**"] },
         projects: {
-            "svc/api": { name: "api", tasks: { build: 'echo "build api"' } },
-            other: { name: "other", tasks: { build: 'echo "build other"' } },
+            "svc/api": {
+                name: "api",
+                tasks: { build: { exec: 'echo "build api"' } },
+            },
+            other: {
+                name: "other",
+                tasks: { build: { exec: 'echo "build other"' } },
+            },
         },
     };
 }
@@ -147,7 +156,7 @@ describe("+cache @cache (cache dir)", () => {
                 app: {
                     name: "app",
                     cache: { key: { defaults: false, files: ["**/*"] } },
-                    tasks: { build: "echo built" },
+                    tasks: { build: { exec: "echo built" } },
                 },
             },
         });
@@ -969,7 +978,7 @@ describe("+cache @cache @e2e (flaky failure superseded by a later success)", () 
     const flakyProjectSpec: WorkspaceSpec = {
         workspace: { projects: ["**"] },
         projects: {
-            app: { name: "app", tasks: { flaky: "node flaky.js" } },
+            app: { name: "app", tasks: { flaky: { exec: "node flaky.js" } } },
         },
         files: {
             "app/flaky.js": [
@@ -1103,7 +1112,9 @@ describe("+cache @cache @output @e2e (output artifact caching)", () => {
                 app: {
                     name: "app",
                     cache: { output: { files: ["dist/**/*"] } },
-                    tasks: { build: "node build.js dist/artifact.txt" },
+                    tasks: {
+                        build: { exec: "node build.js dist/artifact.txt" },
+                    },
                 },
             },
             files: { "app/build.js": artifactWriter },

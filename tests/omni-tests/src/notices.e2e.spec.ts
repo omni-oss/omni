@@ -39,7 +39,10 @@ function failingSpec(): WorkspaceSpec {
         projects: {
             app: {
                 name: "app",
-                tasks: { ok: 'echo "OK-RAN"', bad: "exit 3" },
+                tasks: {
+                    ok: { exec: 'echo "OK-RAN"' },
+                    bad: { exec: "exit 3" },
+                },
             },
         },
     };

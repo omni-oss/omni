@@ -33,7 +33,10 @@ const makeMultiProjectWorkspace = () =>
                 name,
                 {
                     name,
-                    tasks: { build: "echo build", lint: "echo lint" },
+                    tasks: {
+                        build: { exec: "echo build" },
+                        lint: { exec: "echo lint" },
+                    },
                 },
             ]),
         ),

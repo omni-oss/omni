@@ -1,21 +1,44 @@
-use crate::{AsInner, AsInnerMut, IntoInner, ToInner, merge::Merge};
-use strum::{EnumDiscriminants, EnumIs, IntoDiscriminant};
+use std::marker::PhantomData;
+
+use strum::{EnumDiscriminants, EnumIs, IntoDiscriminant as _};
+
+use crate::{
+    AsInner, AsInnerMut, IntoInner, MergeDecision, ToInner, merge::Merge,
+};
+
+/// Customizes how a list's positional `merge` combines elements.
+pub trait ListConfigProfile<T> {
+    /// Default policy: replace the paired lower element. Profiles with
+    /// mergeable elements override this.
+    fn merge_item(_base: &mut T, incoming: T) -> MergeDecision<T> {
+        MergeDecision::Replace(incoming)
+    }
+
+    /// Whether `merge_item` can return `Remove`. Default profiles cannot, so
+    /// positional merges stay in place.
+    fn removes_items() -> bool {
+        false
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DefaultListConfigProfile;
+
+impl<T: Merge> ListConfigProfile<T> for DefaultListConfigProfile {
+    fn merge_item(base: &mut T, incoming: T) -> MergeDecision<T> {
+        base.merge(incoming);
+        MergeDecision::Keep
+    }
+}
 
 #[derive(
-    Debug,
-    Clone,
-    Hash,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    EnumIs,
-    EnumDiscriminants,
+    Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord, EnumDiscriminants,
 )]
+#[strum_discriminants(name(ListConfigKind), vis(pub), derive(EnumIs))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
-pub enum ListConfig<T: Merge> {
+enum ListConfigRepr<T> {
     Value(Vec<T>),
     Merge { merge: Vec<T> },
     Append { append: Vec<T> },
@@ -23,23 +46,39 @@ pub enum ListConfig<T: Merge> {
     Replace { replace: Vec<T> },
 }
 
+/// A list configuration that keeps its `value` / `merge` / `append` /
+/// `prepend` / `replace` operators and delegates merge policy to `P`.
+#[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ListConfig<T, P = DefaultListConfigProfile>
+where
+    P: ListConfigProfile<T>,
+{
+    repr: ListConfigRepr<T>,
+    _profile: PhantomData<P>,
+}
+
 #[cfg(feature = "serde")]
-impl<'a, T: for<'de> serde::Deserialize<'de> + Merge> serde::Deserialize<'a>
-    for ListConfig<T>
+impl<'a, T, P> serde::Deserialize<'a> for ListConfig<T, P>
+where
+    T: for<'de> serde::Deserialize<'de>,
+    P: ListConfigProfile<T>,
 {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'a>,
     {
         serde_untagged::UntaggedEnumVisitor::new()
-            .seq(|s| s.deserialize().map(ListConfig::Value))
+            .seq(|s| {
+                s.deserialize()
+                    .map(|value| ListConfig::value_with_profile(value))
+            })
             .map(|m| {
                 let value: serde_json::Value = m.deserialize()?;
 
                 if value.is_object() && value["merge"].is_array() {
                     crate::envelope::ensure_sole_operator(&value, "merge")
                         .map_err(serde::de::Error::custom)?;
-                    Ok(ListConfig::merge(
+                    Ok(ListConfig::merge_with_profile(
                         serde_path_to_error::deserialize(
                             value["merge"].clone(),
                         )
@@ -48,7 +87,7 @@ impl<'a, T: for<'de> serde::Deserialize<'de> + Merge> serde::Deserialize<'a>
                 } else if value.is_object() && value["replace"].is_array() {
                     crate::envelope::ensure_sole_operator(&value, "replace")
                         .map_err(serde::de::Error::custom)?;
-                    Ok(ListConfig::replace(
+                    Ok(ListConfig::replace_with_profile(
                         serde_path_to_error::deserialize(
                             value["replace"].clone(),
                         )
@@ -57,7 +96,7 @@ impl<'a, T: for<'de> serde::Deserialize<'de> + Merge> serde::Deserialize<'a>
                 } else if value.is_object() && value["append"].is_array() {
                     crate::envelope::ensure_sole_operator(&value, "append")
                         .map_err(serde::de::Error::custom)?;
-                    Ok(ListConfig::append(
+                    Ok(ListConfig::append_with_profile(
                         serde_path_to_error::deserialize(
                             value["append"].clone(),
                         )
@@ -66,14 +105,14 @@ impl<'a, T: for<'de> serde::Deserialize<'de> + Merge> serde::Deserialize<'a>
                 } else if value.is_object() && value["prepend"].is_array() {
                     crate::envelope::ensure_sole_operator(&value, "prepend")
                         .map_err(serde::de::Error::custom)?;
-                    Ok(ListConfig::prepend(
+                    Ok(ListConfig::prepend_with_profile(
                         serde_path_to_error::deserialize(
                             value["prepend"].clone(),
                         )
                         .map_err(serde::de::Error::custom)?,
                     ))
                 } else {
-                    Ok(ListConfig::value(
+                    Ok(ListConfig::value_with_profile(
                         serde_path_to_error::deserialize(value)
                             .map_err(serde::de::Error::custom)?,
                     ))
@@ -83,67 +122,144 @@ impl<'a, T: for<'de> serde::Deserialize<'de> + Merge> serde::Deserialize<'a>
     }
 }
 
-impl<T: Merge> Default for ListConfig<T> {
-    fn default() -> Self {
-        Self::Value(Vec::new())
+#[cfg(feature = "serde")]
+impl<T, P> serde::Serialize for ListConfig<T, P>
+where
+    T: serde::Serialize,
+    P: ListConfigProfile<T>,
+{
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        self.repr.serialize(serializer)
     }
 }
 
-impl<T: Merge> ListConfig<T> {
+#[cfg(feature = "schemars")]
+impl<T, P> schemars::JsonSchema for ListConfig<T, P>
+where
+    T: schemars::JsonSchema,
+    P: ListConfigProfile<T>,
+{
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "ListConfig".into()
+    }
+
+    fn schema_id() -> std::borrow::Cow<'static, str> {
+        format!(
+            "ListConfig<{},{}>",
+            <T as schemars::JsonSchema>::schema_id(),
+            std::any::type_name::<P>()
+        )
+        .into()
+    }
+
+    fn json_schema(
+        generator: &mut schemars::SchemaGenerator,
+    ) -> schemars::Schema {
+        <ListConfigRepr<T> as schemars::JsonSchema>::json_schema(generator)
+    }
+}
+
+impl<T: Merge> Default for ListConfig<T, DefaultListConfigProfile> {
+    fn default() -> Self {
+        Self::value_with_profile(Vec::new())
+    }
+}
+
+impl<T, P: ListConfigProfile<T>> ListConfig<T, P> {
+    pub fn value_with_profile(value: Vec<T>) -> Self {
+        Self {
+            repr: ListConfigRepr::Value(value),
+            _profile: PhantomData,
+        }
+    }
+
+    pub fn merge_with_profile(merge: Vec<T>) -> Self {
+        Self {
+            repr: ListConfigRepr::Merge { merge },
+            _profile: PhantomData,
+        }
+    }
+
+    pub fn append_with_profile(append: Vec<T>) -> Self {
+        Self {
+            repr: ListConfigRepr::Append { append },
+            _profile: PhantomData,
+        }
+    }
+
+    pub fn prepend_with_profile(prepend: Vec<T>) -> Self {
+        Self {
+            repr: ListConfigRepr::Prepend { prepend },
+            _profile: PhantomData,
+        }
+    }
+
+    pub fn replace_with_profile(replace: Vec<T>) -> Self {
+        Self {
+            repr: ListConfigRepr::Replace { replace },
+            _profile: PhantomData,
+        }
+    }
+}
+
+impl<T: Merge> ListConfig<T, DefaultListConfigProfile> {
     #[inline(always)]
     pub fn value(value: Vec<T>) -> Self {
-        Self::Value(value)
+        Self::value_with_profile(value)
     }
 
     #[inline(always)]
     pub fn merge(merge: Vec<T>) -> Self {
-        Self::Merge { merge }
+        Self::merge_with_profile(merge)
     }
 
     #[inline(always)]
     pub fn append(append: Vec<T>) -> Self {
-        Self::Append { append }
+        Self::append_with_profile(append)
     }
 
     #[inline(always)]
     pub fn prepend(prepend: Vec<T>) -> Self {
-        Self::Prepend { prepend }
+        Self::prepend_with_profile(prepend)
     }
 
     #[inline(always)]
     pub fn replace(replace: Vec<T>) -> Self {
-        Self::Replace { replace }
+        Self::replace_with_profile(replace)
     }
 }
 
-impl<T: Merge> ListConfig<T> {
+impl<T, P: ListConfigProfile<T>> ListConfig<T, P> {
     pub fn as_vec(&self) -> &Vec<T> {
-        match self {
-            ListConfig::Value(items) => items,
-            ListConfig::Merge { merge } => merge,
-            ListConfig::Replace { replace } => replace,
-            ListConfig::Append { append } => append,
-            ListConfig::Prepend { prepend } => prepend,
+        match &self.repr {
+            ListConfigRepr::Value(items) => items,
+            ListConfigRepr::Merge { merge } => merge,
+            ListConfigRepr::Replace { replace } => replace,
+            ListConfigRepr::Append { append } => append,
+            ListConfigRepr::Prepend { prepend } => prepend,
         }
     }
 
     pub fn as_vec_mut(&mut self) -> &mut Vec<T> {
-        match self {
-            ListConfig::Value(items) => items,
-            ListConfig::Merge { merge } => merge,
-            ListConfig::Replace { replace } => replace,
-            ListConfig::Append { append } => append,
-            ListConfig::Prepend { prepend } => prepend,
+        match &mut self.repr {
+            ListConfigRepr::Value(items) => items,
+            ListConfigRepr::Merge { merge } => merge,
+            ListConfigRepr::Replace { replace } => replace,
+            ListConfigRepr::Append { append } => append,
+            ListConfigRepr::Prepend { prepend } => prepend,
         }
     }
 
     pub fn into_vec(self) -> Vec<T> {
-        match self {
-            ListConfig::Value(items) => items,
-            ListConfig::Merge { merge } => merge,
-            ListConfig::Replace { replace } => replace,
-            ListConfig::Append { append } => append,
-            ListConfig::Prepend { prepend } => prepend,
+        match self.repr {
+            ListConfigRepr::Value(items) => items,
+            ListConfigRepr::Merge { merge } => merge,
+            ListConfigRepr::Replace { replace } => replace,
+            ListConfigRepr::Append { append } => append,
+            ListConfigRepr::Prepend { prepend } => prepend,
         }
     }
 
@@ -153,9 +269,35 @@ impl<T: Merge> ListConfig<T> {
     {
         self.as_vec().clone()
     }
+
+    pub fn kind(&self) -> ListConfigKind {
+        self.repr.discriminant()
+    }
+
+    pub fn is_value(&self) -> bool {
+        self.kind().is_value()
+    }
+
+    pub fn is_merge(&self) -> bool {
+        self.kind().is_merge()
+    }
+
+    pub fn is_append(&self) -> bool {
+        self.kind().is_append()
+    }
+
+    pub fn is_prepend(&self) -> bool {
+        self.kind().is_prepend()
+    }
+
+    pub fn is_replace(&self) -> bool {
+        self.kind().is_replace()
+    }
 }
 
-impl<TInner, TWrapper: ToInner<Inner = TInner> + Merge> ListConfig<TWrapper> {
+impl<TInner, TWrapper: ToInner<Inner = TInner>, P: ListConfigProfile<TWrapper>>
+    ListConfig<TWrapper, P>
+{
     pub fn to_vec_inner(&self) -> Vec<TInner> {
         self.as_vec()
             .iter()
@@ -164,7 +306,12 @@ impl<TInner, TWrapper: ToInner<Inner = TInner> + Merge> ListConfig<TWrapper> {
     }
 }
 
-impl<TInner, TWrapper: IntoInner<Inner = TInner> + Merge> ListConfig<TWrapper> {
+impl<
+    TInner,
+    TWrapper: IntoInner<Inner = TInner>,
+    P: ListConfigProfile<TWrapper>,
+> ListConfig<TWrapper, P>
+{
     pub fn into_vec_inner(self) -> Vec<TInner> {
         self.into_vec()
             .into_iter()
@@ -173,7 +320,9 @@ impl<TInner, TWrapper: IntoInner<Inner = TInner> + Merge> ListConfig<TWrapper> {
     }
 }
 
-impl<TInner, TWrapper: AsInner<Inner = TInner> + Merge> ListConfig<TWrapper> {
+impl<TInner, TWrapper: AsInner<Inner = TInner>, P: ListConfigProfile<TWrapper>>
+    ListConfig<TWrapper, P>
+{
     pub fn to_vec_as_inner(&self) -> Vec<&TInner> {
         self.as_vec()
             .iter()
@@ -182,8 +331,11 @@ impl<TInner, TWrapper: AsInner<Inner = TInner> + Merge> ListConfig<TWrapper> {
     }
 }
 
-impl<TInner, TWrapper: AsInnerMut<Inner = TInner> + Merge>
-    ListConfig<TWrapper>
+impl<
+    TInner,
+    TWrapper: AsInnerMut<Inner = TInner>,
+    P: ListConfigProfile<TWrapper>,
+> ListConfig<TWrapper, P>
 {
     pub fn to_vec_as_inner_mut(&mut self) -> Vec<&mut TInner> {
         self.as_vec_mut()
@@ -193,7 +345,9 @@ impl<TInner, TWrapper: AsInnerMut<Inner = TInner> + Merge>
     }
 }
 
-impl<TInner, TWrapper: ToInner<Inner = TInner> + Merge> ListConfig<TWrapper> {
+impl<TInner, TWrapper: ToInner<Inner = TInner>, P: ListConfigProfile<TWrapper>>
+    ListConfig<TWrapper, P>
+{
     pub fn to_vec_to_inner(&self) -> Vec<TInner> {
         self.as_vec()
             .iter()
@@ -202,81 +356,91 @@ impl<TInner, TWrapper: ToInner<Inner = TInner> + Merge> ListConfig<TWrapper> {
     }
 }
 
-impl<T: Merge + Clone> Merge for ListConfig<T> {
-    fn merge(&mut self, mut other: Self) {
-        // copy the discriminant of the other value
-        let other_discriminant = other.discriminant();
-
-        // swap the two values to get the discriminant of the other value
-        std::mem::swap(self, &mut other);
-        // swap the internal values back to the original values
-        std::mem::swap(self.as_vec_mut(), other.as_vec_mut());
-
-        let mut other_items = other.into_vec();
-
-        match other_discriminant {
-            ListConfigDiscriminants::Value
-            | ListConfigDiscriminants::Replace => {
-                *self.as_vec_mut() = other_items;
+impl<T, P: ListConfigProfile<T>> Merge for ListConfig<T, P> {
+    fn merge(&mut self, other: Self) {
+        match other.repr {
+            ListConfigRepr::Value(items) => {
+                self.repr = ListConfigRepr::Value(items);
             }
-            ListConfigDiscriminants::Merge => {
-                let self_items = self.as_vec_mut().iter_mut();
-
-                for (a, b) in self_items.zip(other_items) {
-                    a.merge(b);
+            ListConfigRepr::Replace { replace } => {
+                self.repr = ListConfigRepr::Replace { replace };
+            }
+            ListConfigRepr::Merge { merge: other_items } => {
+                if P::removes_items() {
+                    let base = std::mem::take(self.as_vec_mut());
+                    let mut other_items = other_items.into_iter();
+                    let mut merged = Vec::new();
+                    for mut item in base {
+                        match other_items.next() {
+                            Some(incoming) => {
+                                match P::merge_item(&mut item, incoming) {
+                                    MergeDecision::Keep => merged.push(item),
+                                    MergeDecision::Replace(value) => {
+                                        merged.push(value)
+                                    }
+                                    MergeDecision::Remove => {}
+                                }
+                            }
+                            None => merged.push(item),
+                        }
+                    }
+                    self.repr = ListConfigRepr::Merge { merge: merged };
+                } else {
+                    let mut other_items = other_items.into_iter();
+                    for item in self.as_vec_mut() {
+                        let Some(incoming) = other_items.next() else {
+                            break;
+                        };
+                        if let MergeDecision::Replace(value) =
+                            P::merge_item(item, incoming)
+                        {
+                            *item = value;
+                        }
+                    }
+                    self.repr = ListConfigRepr::Merge {
+                        merge: std::mem::take(self.as_vec_mut()),
+                    };
                 }
             }
-            ListConfigDiscriminants::Append => {
-                self.as_vec_mut().append(&mut other_items);
+            ListConfigRepr::Append { append } => {
+                let mut current = std::mem::take(self.as_vec_mut());
+                current.extend(append);
+                self.repr = ListConfigRepr::Append { append: current };
             }
-            ListConfigDiscriminants::Prepend => {
-                let current = self.as_vec_mut();
-                std::mem::swap(current, &mut other_items);
-                self.as_vec_mut().append(&mut other_items);
+            ListConfigRepr::Prepend { prepend } => {
+                let mut current = prepend;
+                current.append(self.as_vec_mut());
+                self.repr = ListConfigRepr::Prepend { prepend: current };
             }
         }
     }
 }
 
-impl<T: Merge> IntoIterator for ListConfig<T> {
+impl<T, P: ListConfigProfile<T>> IntoIterator for ListConfig<T, P> {
     type Item = T;
     type IntoIter = std::vec::IntoIter<T>;
 
     fn into_iter(self) -> Self::IntoIter {
-        match self {
-            ListConfig::Value(v) => v.into_iter(),
-            ListConfig::Merge { merge } => merge.into_iter(),
-            ListConfig::Append { append } => append.into_iter(),
-            ListConfig::Prepend { prepend } => prepend.into_iter(),
-            ListConfig::Replace { replace } => replace.into_iter(),
-        }
+        self.into_vec().into_iter()
     }
 }
 
-impl<T: Merge> ListConfig<T> {
+impl<T, P: ListConfigProfile<T>> ListConfig<T, P> {
     pub fn iter(&'_ self) -> std::slice::Iter<'_, T> {
-        match self {
-            ListConfig::Value(v) => v.iter(),
-            ListConfig::Merge { merge } => merge.iter(),
-            ListConfig::Append { append } => append.iter(),
-            ListConfig::Prepend { prepend } => prepend.iter(),
-            ListConfig::Replace { replace } => replace.iter(),
-        }
+        self.as_vec().iter()
     }
 
     pub fn iter_mut(&'_ mut self) -> std::slice::IterMut<'_, T> {
-        match self {
-            ListConfig::Value(v) => v.iter_mut(),
-            ListConfig::Merge { merge } => merge.iter_mut(),
-            ListConfig::Append { append } => append.iter_mut(),
-            ListConfig::Prepend { prepend } => prepend.iter_mut(),
-            ListConfig::Replace { replace } => replace.iter_mut(),
-        }
+        self.as_vec_mut().iter_mut()
     }
 }
 
 #[cfg(feature = "validator-garde")]
-impl<T: Merge + garde::Validate> garde::Validate for ListConfig<T> {
+impl<T, P> garde::Validate for ListConfig<T, P>
+where
+    T: garde::Validate,
+    P: ListConfigProfile<T>,
+{
     type Context = T::Context;
 
     fn validate_into(
@@ -285,9 +449,7 @@ impl<T: Merge + garde::Validate> garde::Validate for ListConfig<T> {
         mut parent: &mut dyn FnMut() -> garde::Path,
         report: &mut garde::Report,
     ) {
-        let vec = self.as_vec();
-
-        for (idx, value) in vec.iter().enumerate() {
+        for (idx, value) in self.as_vec().iter().enumerate() {
             let mut path = garde::util::nested_path!(parent, idx);
             value.validate_into(ctx, &mut path, report);
         }
@@ -296,11 +458,9 @@ impl<T: Merge + garde::Validate> garde::Validate for ListConfig<T> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::Replace;
 
-    use super::*;
-
-    #[inline(always)]
     fn replace<T>(t: T) -> Replace<T> {
         Replace::new(t)
     }
@@ -315,70 +475,104 @@ mod tests {
     fn test_value() {
         let mut a = ListConfig::value(vec_replace![1, 2, 3]);
         let b = ListConfig::value(vec_replace![4, 5, 6]);
-
         a.merge(b);
-
+        assert!(a.is_value());
         assert_eq!(a.to_vec_inner(), vec![4, 5, 6]);
     }
 
     #[test]
-    fn test_prepend() {
-        let mut a = ListConfig::value(vec_replace![1, 2, 3]);
-        let b = ListConfig::append(vec_replace![4, 5, 6]);
+    fn test_append_and_prepend() {
+        let mut a = ListConfig::value(vec_replace![2, 3]);
+        a.merge(ListConfig::prepend(vec_replace![1]));
+        assert!(a.is_prepend());
+        assert_eq!(a.to_vec_inner(), vec![1, 2, 3]);
 
-        a.merge(b);
-
-        assert_eq!(a.to_vec_inner(), vec![1, 2, 3, 4, 5, 6]);
-    }
-
-    #[test]
-    fn test_append() {
-        let mut a = ListConfig::value(vec_replace![4, 5, 6]);
-        let b = ListConfig::prepend(vec_replace![1, 2, 3]);
-
-        a.merge(b);
-
-        assert_eq!(a.to_vec_inner(), vec![1, 2, 3, 4, 5, 6]);
-    }
-
-    #[test]
-    fn test_replace() {
-        let mut a = ListConfig::replace(vec_replace![1, 2, 3]);
-        let b = ListConfig::value(vec_replace![4, 5, 6]);
-
-        a.merge(b);
-
-        assert_eq!(a.to_vec_inner(), vec![4, 5, 6]);
+        let mut a = ListConfig::value(vec_replace![1, 2]);
+        a.merge(ListConfig::append(vec_replace![3]));
+        assert!(a.is_append());
+        assert_eq!(a.to_vec_inner(), vec![1, 2, 3]);
     }
 
     #[test]
     fn test_merge() {
         let mut a = ListConfig::merge(vec_replace![1, 2, 3]);
         let b = ListConfig::merge(vec_replace![4, 5]);
-
         a.merge(b);
-
+        assert!(a.is_merge());
         assert_eq!(a.to_vec_inner(), vec![4, 5, 3]);
     }
 
     #[test]
-    fn test_copy_other_discriminant() {
-        let mut a = ListConfig::value(vec_replace![1, 2, 3]);
-        let b = ListConfig::merge(vec_replace![]);
-        let c = ListConfig::value(vec_replace![]);
-        let d = ListConfig::replace(vec_replace![1, 2, 3]);
-        let e = ListConfig::append(vec_replace![]);
-        let f = ListConfig::prepend(vec_replace![]);
-
+    fn test_replace() {
+        let mut a = ListConfig::replace(vec_replace![1, 2, 3]);
+        let b = ListConfig::value(vec_replace![4, 5, 6]);
         a.merge(b);
-        assert_eq!(a.discriminant(), ListConfigDiscriminants::Merge);
-        a.merge(c);
-        assert_eq!(a.discriminant(), ListConfigDiscriminants::Value);
-        a.merge(d);
-        assert_eq!(a.discriminant(), ListConfigDiscriminants::Replace);
-        a.merge(e);
-        assert_eq!(a.discriminant(), ListConfigDiscriminants::Append);
-        a.merge(f);
-        assert_eq!(a.discriminant(), ListConfigDiscriminants::Prepend);
+        assert!(a.is_value());
+        assert_eq!(a.to_vec_inner(), vec![4, 5, 6]);
+    }
+
+    #[derive(
+        Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash,
+    )]
+    struct RemoveProfile;
+
+    impl ListConfigProfile<Replace<i32>> for RemoveProfile {
+        fn merge_item(
+            _base: &mut Replace<i32>,
+            _incoming: Replace<i32>,
+        ) -> MergeDecision<Replace<i32>> {
+            MergeDecision::Remove
+        }
+
+        fn removes_items() -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_custom_profile_can_remove_an_element() {
+        let mut a: ListConfig<Replace<i32>, RemoveProfile> =
+            ListConfig::merge_with_profile(vec_replace![1, 2, 3]);
+        let b: ListConfig<Replace<i32>, RemoveProfile> =
+            ListConfig::merge_with_profile(vec_replace![4, 5]);
+        a.merge(b);
+        assert!(a.is_merge());
+        assert_eq!(a.to_vec_inner(), vec![3]);
+    }
+
+    #[test]
+    fn serde_keeps_envelope_strictness() {
+        assert!(
+            serde_json::from_str::<ListConfig<Replace<i32>>>(
+                r#"{"append": [], "replace": [1]}"#
+            )
+            .is_err()
+        );
+    }
+}
+
+#[cfg(all(test, feature = "serde", feature = "schemars"))]
+mod serde_schema_tests {
+    use super::*;
+    use crate::Replace;
+
+    #[test]
+    fn list_serde_round_trips_an_append_envelope() {
+        let value = ListConfig::<Replace<i32>>::append(vec![Replace::new(1)]);
+        let json = serde_json::to_string(&value).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ListConfig<Replace<i32>>>(&json).unwrap(),
+            value
+        );
+    }
+
+    #[test]
+    fn list_schema_keeps_its_name() {
+        let schema = serde_json::to_value(schemars::schema_for!(
+            ListConfig<Replace<i32>>
+        ))
+        .unwrap();
+        assert!(schema.is_object(), "{schema}");
+        assert!(schema.get("$defs").is_some() || schema.get("anyOf").is_some());
     }
 }

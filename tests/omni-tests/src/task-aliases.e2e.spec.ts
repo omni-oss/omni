@@ -24,9 +24,9 @@ function spec(): WorkspaceSpec {
             web: {
                 name: "web",
                 tasks: {
-                    "build-native": 'echo "native"',
+                    "build-native": { exec: 'echo "native"' },
                     compile: { alias: "build-native" },
-                    lint: 'echo "lint"',
+                    lint: { exec: 'echo "lint"' },
                 },
             },
             app: {
@@ -43,7 +43,7 @@ function spec(): WorkspaceSpec {
             },
             esc: {
                 name: "esc",
-                tasks: { "a\\#b": 'echo "hash-name"' },
+                tasks: { "a\\#b": { exec: 'echo "hash-name"' } },
             },
         },
     };
@@ -145,9 +145,9 @@ describe("+run @e2e (aliases and canonical selection)", () => {
                 solo: {
                     name: "solo",
                     tasks: {
-                        "prep-real": 'echo "prep"',
+                        "prep-real": { exec: 'echo "prep"' },
                         prep: { alias: "prep-real" },
-                        "side-real": 'echo "side"',
+                        "side-real": { exec: 'echo "side"' },
                         side: { alias: "side-real" },
                         main: {
                             exec: 'echo "main"',
@@ -266,7 +266,7 @@ describe("+hashing @e2e (aliases select the same canonical task)", () => {
                 web: {
                     name: "web",
                     tasks: {
-                        prep: 'echo "prep"',
+                        prep: { exec: 'echo "prep"' },
                         build: { exec: 'echo "b"', dependencies: ["prep"] },
                         quick: { alias: "build" },
                     },
@@ -373,7 +373,7 @@ describe("+config @e2e (authored schema and loader agree)", () => {
     const accepted: Array<[string, Record<string, unknown>]> = [
         [
             "alias beside normal tasks",
-            { name: "p", tasks: { t: "echo", a: { alias: "t" } } },
+            { name: "p", tasks: { t: { exec: "echo" }, a: { alias: "t" } } },
         ],
         [
             "alias inside a merge envelope",
@@ -384,19 +384,30 @@ describe("+config @e2e (authored schema and loader agree)", () => {
             {
                 name: "p",
                 tasks: {
-                    merge: { merge: "echo", replace: { alias: "merge" } },
+                    merge: {
+                        merge: { exec: "echo" },
+                        replace: { alias: "merge" },
+                    },
                 },
             },
         ],
         [
-            "a task named merge as a short form",
-            { name: "p", tasks: { merge: "echo", other: "echo" } },
+            "a task named merge inside an explicit envelope",
+            {
+                name: "p",
+                tasks: {
+                    merge: {
+                        merge: { exec: "echo" },
+                        other: { exec: "echo" },
+                    },
+                },
+            },
         ],
     ];
     // A layer without `name` is valid for the schema (it may only be a base
     // or extended layer); the loader requires the name once composed.
     const schemaOnly: Array<Record<string, unknown>> = [
-        { base: true, tasks: { t: "echo" } },
+        { base: true, tasks: { t: { exec: "echo" } } },
     ];
     const rejected: Array<[string, Record<string, unknown>]> = [
         [
@@ -408,7 +419,10 @@ describe("+config @e2e (authored schema and loader agree)", () => {
         ],
         [
             "a mixed operator envelope",
-            { name: "p", tasks: { merge: { a: "echo" }, b: "echo" } },
+            {
+                name: "p",
+                tasks: { merge: { a: { exec: "echo" } }, b: { exec: "echo" } },
+            },
         ],
         [
             "a non-string alias target",
@@ -457,8 +471,8 @@ describe("+config @e2e (authored schema and loader agree)", () => {
         const tasks = doc.tasks as Record<string, unknown>;
         const extra: Record<string, unknown> =
             "merge" in tasks && typeof tasks.merge === "object"
-                ? { merge: { ...(tasks.merge as object), t: "echo" } }
-                : { ...tasks, t: "echo" };
+                ? { merge: { ...(tasks.merge as object), t: { exec: "echo" } } }
+                : { ...tasks, t: { exec: "echo" } };
         return { ...doc, tasks: extra };
     }
 });

@@ -62,7 +62,7 @@ fn explicit(json: &str) -> LoadedLayer {
 }
 
 fn project() -> LoadedLayer {
-    explicit(r#"{"name":"web","tasks":{"t":"echo"}}"#)
+    explicit(r#"{"name":"web","tasks":{"t":{"exec":"echo"}}}"#)
 }
 
 fn finalized(json: &str) -> omni_configurations::FinalizedProject {
@@ -362,7 +362,7 @@ fn attach_skips_an_explicitly_masked_record() {
             with_enabled("native", EnabledScope::Project, false, None),
         ],
         vec![explicit(
-            r#"{"name":"web","tasks":{"t":"echo"},"cache":{"enabled":true}}"#,
+            r#"{"name":"web","tasks":{"t":{"exec":"echo"}},"cache":{"enabled":true}}"#,
         )],
     )
     .unwrap();
@@ -406,7 +406,7 @@ fn attach_matches_the_root_when_composed_without_explicit_layers() {
             with_enabled("frontend", EnabledScope::Project, true, None),
             Contribution {
                 layer: serde_json::from_str::<ProjectLayer>(
-                    r#"{"name":"web","tasks":{"t":"echo"}}"#,
+                    r#"{"name":"web","tasks":{"t":{"exec":"echo"}}}"#,
                 )
                 .unwrap(),
                 ..with_enabled("native", EnabledScope::Project, false, None)
@@ -428,7 +428,7 @@ fn attach_matches_the_root_when_composed_without_explicit_layers() {
 #[test]
 fn an_explicit_only_project_has_no_overridden_entries() {
     let finalized = finalized(
-        r#"{"name":"web","tasks":{"t":"echo"},"cache":{"enabled":true}}"#,
+        r#"{"name":"web","tasks":{"t":{"exec":"echo"}},"cache":{"enabled":true}}"#,
     );
     assert!(finalized.task_cache_enabled_overridden.is_empty());
 }
@@ -510,7 +510,7 @@ fn a_task_scope_plugin_decision_matches_only_its_task_record() {
             },
         ],
         vec![explicit(
-            r#"{"name":"web","tasks":{"t":"echo","u":"echo"}}"#,
+            r#"{"name":"web","tasks":{"t":{"exec":"echo"},"u":{"exec":"echo"}}}"#,
         )],
     )
     .unwrap();
@@ -555,7 +555,7 @@ fn an_applied_tier_decision_matches_applied_records_only() {
             ),
         ],
         vec![explicit(
-            r#"{"name":"web","tasks":{"t":{"exec":"echo","cache":{"enabled":true}},"u":"echo"}}"#,
+            r#"{"name":"web","tasks":{"t":{"exec":"echo","cache":{"enabled":true}},"u":{"exec":"echo"}}}"#,
         )],
     )
     .unwrap();
@@ -581,7 +581,11 @@ fn an_applied_tier_decision_matches_applied_records_only() {
         masked_by_explicit: false,
     };
     let mut with_emitted = composed.layer.clone().finalize_composed().unwrap();
-    attach_cache_enabled_overrides(&mut with_emitted, &[emitted.clone()], &[]);
+    attach_cache_enabled_overrides(
+        &mut with_emitted,
+        std::slice::from_ref(&emitted),
+        &[],
+    );
     assert!(
         with_emitted
             .task_cache_enabled_overridden

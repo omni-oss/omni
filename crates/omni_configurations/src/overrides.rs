@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use config_utils::{DictConfig, DynValue, ListConfig};
+use config_utils::{DictConfig, DynValue};
 use omni_task_output_logs::OutputLogsSplit;
 use omni_types::OmniPath;
 
@@ -153,6 +153,7 @@ struct Masks {
     /// and replaces any other value.
     meta_list_at: BTreeSet<Vec<String>>,
     tasks_aliased: BTreeSet<String>,
+    tasks_reset: BTreeSet<String>,
     key_defaults: bool,
     logs_new: bool,
     logs_cached: bool,
@@ -168,7 +169,7 @@ fn meta_masks(
     path: &mut Vec<String>,
     dict: &DictConfig<DynValue>,
 ) {
-    if matches!(dict, DictConfig::Replace { .. }) {
+    if dict.is_replace() {
         masks.meta_replaced_at.insert(path.clone());
     }
     for (key, value) in dict.as_map() {
@@ -179,11 +180,9 @@ fn meta_masks(
                 meta_masks(masks, path, inner);
             }
             // An explicit additive list merges into the contributors' list.
-            DynValue::List(
-                ListConfig::Append { .. }
-                | ListConfig::Prepend { .. }
-                | ListConfig::Merge { .. },
-            ) => {
+            DynValue::List(list)
+                if list.is_append() || list.is_prepend() || list.is_merge() =>
+            {
                 masks.meta_list_at.insert(path.clone());
             }
             _ => {
@@ -202,13 +201,13 @@ impl Masks {
             masks.description |= layer.description.is_some();
             if let Some(vars) = layer.env.as_ref().and_then(|e| e.vars.as_ref())
             {
-                if matches!(vars, DictConfig::Replace { .. }) {
+                if vars.is_replace() {
                     masks.env_replaced = true;
                 }
                 masks.env_keys.extend(vars.as_map().keys().cloned());
             }
             if let Some(meta) = &layer.meta {
-                if matches!(meta.0, DictConfig::Replace { .. }) {
+                if meta.0.is_replace() {
                     masks.meta_replaced = true;
                 }
                 meta_masks(&mut masks, &mut Vec::new(), &meta.0);
@@ -224,11 +223,13 @@ impl Masks {
                 masks.logs_cached |= split.cached.is_some();
             }
             if let Some(tasks) = &layer.tasks {
-                masks.tasks_replaced |=
-                    matches!(tasks, DictConfig::Replace { .. });
+                masks.tasks_replaced |= tasks.is_replace();
                 for (name, task) in tasks.as_map() {
                     if matches!(task, TaskLayer::Alias(_)) {
                         masks.tasks_aliased.insert(name.clone());
+                    }
+                    if task.resets_inheritance() {
+                        masks.tasks_reset.insert(name.clone());
                     }
                     if task.declares_cache_enabled() {
                         masks.explicit_tasks_enabled.insert(name.clone());
@@ -288,11 +289,13 @@ impl Masks {
                         || self.authored_tasks_enabled.contains(task)
                         || self.tasks_replaced
                         || self.tasks_aliased.contains(task)
+                        || self.tasks_reset.contains(task)
                 }
                 OverrideTier::Applied => {
                     self.explicit_tasks_enabled.contains(task)
                         || self.tasks_replaced
                         || self.tasks_aliased.contains(task)
+                        || self.tasks_reset.contains(task)
                 }
             },
         }

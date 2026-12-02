@@ -11,7 +11,7 @@
 | Kind | **Large.** The change removes a public task syntax, removes a runtime task variant, changes merge, extension, schema and provenance, and rewrites in-repo configs, tests and docs. Most code is in `omni_configurations`, but the blast radius is workspace-wide. |
 | Risk tier | **High.** Task declarations are a public configuration contract and feed execution and cache identity. Removing shorthand also removes the implicit upstream self-dependency. This is a deliberate pre-v1 break, not a compatible addition. |
 | How much changes | `crates/omni_configurations` layer/task types, parser, merge, extension and schema; `crates/omni_api` project schema; `crates/omni_context` finalization/tests; in-repo `project.omni.yaml` files; site guides; RFC fixtures. |
-| How much is unknown | Bounded. Main unknowns: the exact targeted parse diagnostic and which in-repo shorthand tasks intended the implicit `^self` dependency. Each is answerable by search and tests. |
+| How much is unknown | Bounded. Main unknown: which in-repo shorthand tasks intended the implicit `^self` dependency. It is answerable by search and tests. |
 | How hard it is to undo | Code-revertible. No persistent data migration and no migration tool. Existing shorthand will fail to parse after the change; that is the intended break. Reverting restores the syntax. |
 | People and time | One implementer plus an independent reviewer for the High-risk slices; roughly 1–2 weeks. |
 | Execution shape | Remove shorthand and collapse the task shape in one PR with its test/config migration; add `inherit`; update docs/fixtures; integrate. Broad checks run once at integration. |
@@ -34,8 +34,8 @@ Aliases stay a separate declaration kind.
 
 **Done means**
 
-- `tasks: { build: "cmd" }` and `tasks: { build: ["cmd", "arg"] }` are rejected with a targeted
-  diagnostic. Only object task declarations are accepted.
+- `tasks: { build: "cmd" }` and `tasks: { build: ["cmd", "arg"] }` are rejected as invalid
+  shapes. Only object task declarations are accepted.
 - `TaskLayer::ShortForm` and `TaskConfiguration::ShortForm` no longer exist. Composition,
   extension and finalization see one normal-task shape.
 - The implicit upstream self-dependency is gone. A task that wants `^name` declares it
@@ -69,7 +69,7 @@ Aliases stay a separate declaration kind.
 - Alias selector/pattern semantics and task identity.
 - Removing eager `TaskConfiguration::merge` entirely. R09 keeps a minimal long-form `Merge`
   implementation so `ProjectConfiguration.tasks: DictConfig<TaskConfiguration>` still satisfies
-  the current `DictConfig<T: Merge>` bound. R10 relaxes that bound and removes the eager merge.
+  the current `DictConfig` default-profile bound. R09.1 adds profiled collections; R10 adds eager profiles and removes the eager merge.
 
 ## Relationship to R10
 
@@ -102,7 +102,7 @@ per field; this plan keeps the current behavior until then.
 - The eager task type is separate from the layer type and has its own `Merge` implementation.
   That duplication is a known risk but is not changed here beyond removing the short variant.
 - `LoadedLayer::merge` drops side `cache.enabled` declarations only when the higher task map is
-  `DictConfig::Replace` or when a task becomes an alias. There is no reset/suppress case.
+  `tasks: { replace: ... }` or when a task becomes an alias. There is no reset/suppress case.
 - Duplicate upstream edges already collapse when the graph is built: `add_references` adds no
   edge when one of the same kind already connects the pair. That dedup remains useful for
   explicit declarations, but shorthand no longer generates them.
@@ -127,8 +127,8 @@ per field; this plan keeps the current behavior until then.
 
 | Input | Result |
 | --- | --- |
-| `tasks: { build: "cargo build" }` | Parse error with a hint to write `{ exec: "cargo build" }` and add `dependencies: ["^build"]` only if the old upstream behavior was intended. |
-| `tasks: { build: ["cargo", "build"] }` | Parse error with the same hint, using the argv form `exec: ["cargo", "build"]`. |
+| `tasks: { build: "cargo build" }` | Parse error; no migration hint. |
+| `tasks: { build: ["cargo", "build"] }` | Parse error; no migration hint. |
 | `tasks: { build: { exec: "cargo build" } }` | Valid. No implicit dependency. |
 | `tasks: { build: { command: "cargo build" } }` | Valid; `command` remains the alias for `exec`. |
 | `tasks: { build: {} }` | Valid commandless task, as today. |
@@ -212,7 +212,7 @@ so the published schema is readable.
 
 1. **Remove shorthand entirely.** Delete the string/sequence parser branches, `ShortForm`
    variants and `short_form` constructor. Make the task deserializer object-only and return a
-   targeted error for the old forms.
+   normal invalid-shape error for the old forms.
 2. **Collapse the task type.** Composition, extension and finalization operate on the long-form
    shape. `TaskConfiguration` becomes the plain long-form struct; the enum is removed.
 3. **Remove the implicit dependency.** Delete the `^<declared name>` expansion and every test
@@ -221,8 +221,9 @@ so the published schema is readable.
    schema includes it. Derive a typed `Inherit` mode (`Merge | Fresh | Suppress`) in the layer
    path, consume it during merge, and drop it at finalization. Do not add it to
    `TaskConfiguration`; the finalized type has no composition directives.
-5. **Introduce `TaskMap`.** Let it own task-map deserialization, key normalization, operator
-   envelopes, schema and key-aware merge. Remove `Merge for TaskLayer` and the hand-written
+5. **Introduce `TaskMap`.** R09 lands it as a dedicated type; R09.1 collapses it to the
+   profiled `DictConfig` alias, with key normalization, duplicate policy, schema and key-aware
+   merge owned by `TaskMapProfile`. Remove `Merge for TaskLayer` and the hand-written
    `merge_tasks`/`merge_task_maps`.
 6. **One normal entry shape.** After shorthand removal, model a normal task as
    `Normal(TaskDeclarations)` plus `Alias`; a single declaration is a one-element list.
@@ -237,7 +238,7 @@ so the published schema is readable.
   drop the form itself, not just its merge behavior.
 - **Auto-convert shorthand to `{ exec, dependencies: ["^name"] }` during parsing.** This is a
   silent compatibility shim and preserves behavior without telling the author. Rejected: no
-  migration path is wanted, and a targeted parse error is safer.
+  migration path is wanted, and a parse error is safer.
 - **Keep the implicit `^self` dependency as a default for long-form tasks.** That invents a new
   implicit behavior for every task and makes commandless aggregate tasks surprising. Rejected.
 - **Remove `extends` and use `inherit` for both axes.** Loses template reuse, breaks C06/C07 and
@@ -256,9 +257,9 @@ be its own plan.
 
 | Candidate | What it removes | Why it fits |
 | --- | --- | --- |
-| **`TaskMap` newtype with key-aware merge** | `Merge for TaskLayer` (including the empty-name path), `merge_tasks`, `merge_task_maps`, and the split ownership of task-map deserialization/schema/normalization. | Task-map merge needs the key. A `TaskMap` can own `Merge`, operator envelopes, key normalization and the schema, and call one explicit `merge_named`. |
+| **`TaskMap` profiled collection with key-aware merge** | `Merge for TaskLayer` (including the empty-name path), `merge_tasks`, `merge_task_maps`, and the split ownership of task-map deserialization/schema/normalization. | Task-map merge needs the key. `TaskMapProfile` on a `DictConfig` can own key normalization, duplicate policy, schema and one explicit keyed merge. |
 | **One normal entry shape** | `TaskLayer::LongForm` vs `TaskLayer::Composed`, `into_declarations` special cases, and the `needs_extension_resolution` branching between them. | After shorthand removal, a normal task is always an ordered declaration list. Model it as `TaskLayer::Normal(TaskDeclarations)` plus `TaskLayer::Alias`. |
-| **`TaskMapEffect` for side effects** | Scattered conditions in `LoadedLayer::merge` that inspect `DictConfig::Replace`, aliases and reset/suppress. | Compute one effect per higher task map: replace-all, reset(name), suppress(name), alias(name). Apply task-level `cache.enabled` cleanup from that one value. |
+| **`TaskMapEffect` for side effects** | Scattered conditions in `LoadedLayer::merge` that inspect dict `replace`, aliases and reset/suppress. | Compute one effect per higher task map: replace-all, reset(name), suppress(name), alias(name). Apply task-level `cache.enabled` cleanup from that one value. |
 | **Typed `Inherit` mode** | A floating `Option<bool>` interpreted in several branches. | Derive `Merge | Fresh | Suppress` from the declaration once. `Fresh` and `Suppress` are explicit; `base`/`extends` presence is part of the derivation. |
 | **Collapse `TaskConfiguration` to long form** | `ShortForm`/`LongForm` enum, wrapper accessors returning `Option`, and `into_long_form`. | Shorthand removal already forces this. One struct with direct fields. R09 keeps a minimal long-form `Merge`; R10 removes it with the rest of eager merge. It remains the finalized task value and carries no `inherit` or `alias`. |
 | **Orphan side-declaration validation** | Task-level `cache.enabled` side declarations surviving a suppressed/reset task. | After composition, every task-level side declaration must name a surviving task. Drop it with the reset/suppress effect and fail if it still has no target. |
@@ -282,7 +283,7 @@ that R10 does not cover.
   diamond/dedup correctly.
 - **Drop `tasks: { merge | replace }` envelopes:** loses the project-wide escape hatch and the
   disambiguation for operator-named tasks.
-- **Auto-convert shorthand:** rejected above; a targeted parse error is safer.
+- **Auto-convert shorthand:** rejected above; a parse error is safer.
 - **A generic `Field<T>` abstraction for merge strategies:** would replace attribute-level
   `replace`/`replace_if_some`/`option::recurse` with another indirection. Prefer the typed
   `Inherit` mode and explicit comments/tests where the distinction matters.
@@ -290,7 +291,7 @@ that R10 does not cover.
 ## Implementation interface
 
 The shape below is the intended seam. It keeps authored input separate from composed runtime
-entries and gives `TaskMap` sole ownership of task-map semantics.
+entries and gives `TaskMapProfile` sole ownership of task-map semantics.
 
 ```rust
 /// Authored task value: a normal task object or an alias object.
@@ -305,14 +306,14 @@ pub enum TaskLayer {
     Alias(TaskAliasLayer),
 }
 
-/// Owns task-map deserialization, key normalization, operator envelopes,
-/// schema and key-aware merge. Replaces `merge_tasks` / `merge_task_maps`
-/// and the nameless `Merge for TaskLayer`.
-pub struct TaskMap(/* ordered map inside `DictConfig` operators */);
+/// A profiled `DictConfig`; `TaskMapProfile` owns task-key decoding,
+/// duplicate rejection, schema, key-aware merge and `inherit` normalization.
+pub type TaskMap = DictConfig<TaskLayer, TaskMapProfile>;
 ```
 
-- `ProjectLayer.tasks` becomes `TaskMap`, replacing `Option<DictConfig<TaskLayer>>`. `TaskMap`
-  implements serde and `JsonSchema` and exposes the map accessors finalization already uses.
+- `ProjectLayer.tasks` is `Option<TaskMap>`. The outer `Option` keeps absent and
+  explicit-empty distinct; `TaskMap` is the profiled `DictConfig` alias from
+  [R09.1](R09.1-config-collection-profiles.md).
 - `TaskInput` is the serde/schema type for authored files. Its schema is the task object or the
   alias object; `TaskMap` adds the `merge` / `replace` operator envelopes.
 - `TaskLayer` is the composed runtime type. `LongForm` and `Composed` no longer exist as separate
@@ -323,9 +324,9 @@ pub struct TaskMap(/* ordered map inside `DictConfig` operators */);
   or becomes a re-export of that struct.
 - `TaskConfiguration` keeps a minimal long-form `Merge` implementation until R10. It no longer
   handles short forms; `ProjectConfiguration`'s derive continues to compile.
-- `TaskMap::merge` consumes `inherit` before storing declarations, so the stored declaration has
-  no active marker. `finalize` never sees it.
-- `TaskMap` computes a `TaskMapEffect` (replace-all, reset, suppress, alias) so side
+- `TaskMapProfile::prepare_base` consumes stale `inherit` markers before each merge, so a
+  composed map has no active marker. `finalize` never sees it.
+- `task_map_effect` computes a `TaskMapEffect` (replace-all, reset, suppress, alias) so side
   `cache.enabled` cleanup happens once.
 
 ## Steps
@@ -337,9 +338,8 @@ not load until its own configs and tests are updated. Those stay in one PR.
 
 - Delete `TaskLayer::ShortForm`, `TaskConfiguration::ShortForm`, `TaskConfiguration::short_form`
   and the short-form accessors that return `None`.
-- Make the task deserializer object-only. Add a targeted diagnostic for strings and sequences:
-  name the task key, offer `{ exec: ... }`, and mention explicit `dependencies: ["^name"]` when
-  the old upstream behavior was intended.
+- Make the task deserializer object-only. Strings and sequences fail as ordinary invalid
+  shapes; the authored schema documents the accepted object form.
 - Remove the `^<name>` expansion from layer composition and eager lowering.
 - Collapse `TaskConfiguration` to the plain long-form struct; remove the enum. Keep a minimal
   long-form `Merge` implementation so `DictConfig<TaskConfiguration>` still satisfies the current
@@ -347,9 +347,9 @@ not load until its own configs and tests are updated. Those stay in one PR.
 - Collapse `TaskLayer::LongForm` and `TaskLayer::Composed` into one normal entry holding ordered
   declarations; keep `Alias` as the other entry kind. Add `TaskInput` for authored
   serde/schema.
-- Introduce `TaskMap` as the owner of task-map deserialization, key normalization, operator
-  envelopes, schema and key-aware merge. Remove `Merge for TaskLayer` and the hand-written
-  `merge_tasks`/`merge_task_maps`.
+- Introduce `TaskMap`; R09.1 later makes it the profiled `DictConfig` alias with a
+  `TaskMapProfile` owning key normalization, duplicate policy, schema and keyed merge. Remove
+  `Merge for TaskLayer` and the hand-written `merge_tasks`/`merge_task_maps`.
 - Update the `tasks` schema and the `tasks_schema` operator fallback so `merge`/`replace` values
   are objects, not short commands.
 - Migrate in-repo shorthand tasks to `{ exec: ... }`; add explicit `dependencies: ["^name"]`
@@ -359,8 +359,8 @@ not load until its own configs and tests are updated. Those stay in one PR.
   extension/composition tests and replace them with long-form equivalents.
 - **Check:** the full relevant cargo checks above, plus a repo-wide search for the removed
   syntax in `*.omni.yaml` and docs.
-- **Risk:** broad but mechanical. The targeted parse error prevents silent loss of the implicit
-  dependency. `TaskMap` is the part to review most carefully because it centralizes the merge.
+- **Risk:** broad but mechanical. The parse rejection prevents silent loss of the implicit
+  dependency. `TaskMapProfile` is the part to review most carefully because it centralizes the merge.
   This is the largest and riskiest slice.
 - **Undo:** revert the commit; no data change.
 
@@ -370,9 +370,9 @@ not load until its own configs and tests are updated. Those stay in one PR.
   a `Default` that is `true`. Do not add it to `TaskConfigurationLongForm` or
   `TaskConfiguration`. Reject `null`.
 - Derive a typed `Inherit` mode (`Merge | Fresh | Suppress`) from the declaration once, then use
-  it in `TaskMap::merge` instead of interpreting a bool in several branches. Normalize/consume
-  the marker before storing the declaration so `TaskDeclarations::fold` never sees it, and drop
-  it when a single layer is finalized.
+  it in `TaskMapProfile::merge_entry` instead of interpreting a bool in several branches.
+  Normalize/consume the marker before storing the declaration so `TaskDeclarations::fold` never
+  sees it, and drop it when a single layer is finalized.
 - Add `TaskMapEffect` and use it for side-declaration cleanup. Drop earlier same-key task-level
   `cache.enabled` declarations on reset/suppress and validate that no orphan task-level
   declaration remains.
@@ -407,8 +407,7 @@ not load until its own configs and tests are updated. Those stay in one PR.
 
 ### Shorthand removal
 
-1. String shorthand and sequence shorthand are rejected with a diagnostic naming the task and
-   the object form.
+1. String shorthand and sequence shorthand are rejected as invalid shapes.
 2. Object tasks with `exec` and with `command` parse and load.
 3. An empty object task is still valid and commandless.
 4. No implicit `^self` edge is added to an object task.
@@ -449,7 +448,7 @@ not load until its own configs and tests are updated. Those stay in one PR.
 ## Migration impact
 
 - **No migration tool and no compatibility shim.** Existing shorthand fails to parse with a
-  targeted diagnostic. That is the intended pre-v1 break.
+  parse error. That is the intended pre-v1 break.
 - **In-repo configs and docs** are updated in the same change so the repository loads and the
   examples stay accurate.
 - **Execution behavior:** tasks that relied on the implicit upstream self-dependency must add
@@ -467,7 +466,7 @@ not load until its own configs and tests are updated. Those stay in one PR.
 
 | Risk | Likelihood | Impact | Mitigation |
 | --- | --- | --- | --- |
-| A user's shorthand is silently converted and loses `^self` | Low if rejected | Silent execution change | Reject with a targeted error; never auto-convert. |
+| A user's shorthand is silently converted and loses `^self` | Low if rejected | Silent execution change | Reject with a parse error; never auto-convert. |
 | In-repo shorthand is missed, breaking the workspace | Medium | Load failure | Repo-wide search plus a test that parses all repo configs. |
 | Removing `TaskConfiguration::ShortForm` breaks a downstream compile | Medium | API break | It is a deliberate break; update all workspace callers; record the change. |
 | `inherit` leaks into the finalized type or output | Low | A finalized config carries a composition directive | Keep it on `TaskLongFormLayer` only; drop it at finalization; fixtures 10 and 11. |
@@ -490,7 +489,9 @@ Resolved in this plan:
 
 ## Status
 
-Ready for implementation pending approval. Revised to remove shorthand entirely, keep the scope
-host-only, and keep `inherit` layer-only to match `alias`. Presence-aware fields and full
-eager-merge removal are moved to the [R10 follow-up](R10-presence-aware-layer-fields.md). No
-migration tool. PR #227 is untouched.
+Implemented on `feat/r09-task-merge-simplification`: shorthand is rejected, the task
+representation is one long-form shape, `TaskInput` / `TaskLayer` own the authored and composed
+task values, and layer-only `inherit` is consumed during composition. The task map is the
+profiled `DictConfig` alias from [R09.1](R09.1-config-collection-profiles.md). Presence-aware
+fields and full eager-merge removal remain in the [R10 follow-up](R10-presence-aware-layer-fields.md).
+No migration tool. PR #227 is untouched.

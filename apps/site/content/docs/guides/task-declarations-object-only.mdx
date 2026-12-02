@@ -1,0 +1,60 @@
+---
+title: "Task declarations are objects"
+description: "Release note (pre-v1): string and list task shorthands are rejected, the implicit upstream self-dependency is gone, and `inherit` can reset a task"
+---
+
+Task values in `project.omni.yaml` must be objects. The string shorthand
+(`build: cargo build`) and the argv-list shorthand
+(`build: [cargo, build]`) are rejected as invalid shapes; the schema documents
+the accepted form. There is no migration tool or compatibility shim; this is an
+intentional pre-v1 break.
+
+```yaml
+tasks:
+    build:
+        exec: cargo build
+```
+
+`exec` keeps its alias `command`. An empty object is still a valid commandless
+task, and `{ alias: other }` is still the alias entry.
+
+## The implicit `^self` dependency is gone
+
+Shorthand used to add a dependency on the same task in upstream projects. Object
+tasks do not. State it explicitly when you relied on that scheduling:
+
+```yaml
+tasks:
+    build:
+        exec: cargo build
+        dependencies: ["^build"]
+```
+
+Explicit upstream references are deduplicated as before.
+
+## Reset a task with `inherit`
+
+A higher-layer declaration of the same task now merges field by field by default.
+Set `inherit: false` to start fresh from only that declaration:
+
+```yaml
+# app/project.omni.yaml
+name: app
+extends: ../base.omni.yaml
+tasks:
+    build:
+        inherit: false
+        exec: cargo build --release
+```
+
+With no other field, `{ inherit: false }` removes the task from the composed
+project. `inherit` is layer-only, defaults to `true`, accepts `true` explicitly,
+and rejects `null`. It never appears on a finalized task. See
+[Omitted fields and `extends`](/docs/guides/extends-and-omitted-fields) for the merge rules.
+
+## What to expect
+
+Task definitions and dependency lists change where shorthand was used, so those
+tasks get new cache keys. Any task that relied on the implicit upstream edge now
+runs without it until `dependencies: ["^build"]` is added. Config output that
+previously showed a short task now shows the object form.

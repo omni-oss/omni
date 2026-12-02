@@ -22,7 +22,7 @@ function logsSpec(childCache: Record<string, unknown>): WorkspaceSpec {
                 name: "app",
                 extends: ["../base.omni.yaml"],
                 cache: childCache,
-                tasks: { build: 'echo "built app"' },
+                tasks: { build: { exec: 'echo "built app"' } },
             },
         },
     };
@@ -62,7 +62,7 @@ describe("+config @e2e (R04 name is validated after composition)", () => {
                 "base.omni.yaml": { name: "shared", base: true },
                 app: {
                     extends: ["../base.omni.yaml"],
-                    tasks: { build: 'echo "built shared"' },
+                    tasks: { build: { exec: 'echo "built shared"' } },
                 },
             },
         });
@@ -76,7 +76,7 @@ describe("+config @e2e (R04 name is validated after composition)", () => {
     it("a project with no name anywhere fails to load", async () => {
         const ws = makeWorkspace({
             workspace: { projects: ["**"] },
-            projects: { app: { tasks: { build: 'echo "x"' } } },
+            projects: { app: { tasks: { build: { exec: 'echo "x"' } } } },
         });
 
         const result = await runOmni(["run", "build"], { cwd: ws.cwd });

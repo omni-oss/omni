@@ -49,8 +49,8 @@ function shellSpec(): WorkspaceSpec {
             app: {
                 name: "app",
                 tasks: {
-                    // Short form -> CommandConfig::Shell -> shlex split.
-                    cmd: "node args.js 'hello world' extra",
+                    // Shell string -> CommandConfig::Shell -> shlex split.
+                    cmd: { exec: "node args.js 'hello world' extra" },
                 },
             },
         },
@@ -85,7 +85,7 @@ function emptyShellSpec(): WorkspaceSpec {
         projects: {
             app: {
                 name: "app",
-                tasks: { cmd: "" },
+                tasks: { cmd: { exec: "" } },
             },
         },
     };
@@ -140,7 +140,10 @@ describe("+command @e2e (invalid shell syntax)", () => {
         const ws = makeWorkspace({
             workspace: { projects: ["**"] },
             projects: {
-                app: { name: "app", tasks: { cmd: "echo 'unterminated" } },
+                app: {
+                    name: "app",
+                    tasks: { cmd: { exec: "echo 'unterminated" } },
+                },
             },
         });
 

@@ -33,7 +33,7 @@ function projectsWorkspace() {
         projects: Object.fromEntries(
             NAMES.map((name) => [
                 name,
-                { name, tasks: { build: `echo "${name}"` } },
+                { name, tasks: { build: { exec: `echo "${name}"` } } },
             ]),
         ),
     });
@@ -118,7 +118,9 @@ describe("+project @output (print-config)", () => {
         expect(result).toHaveSucceeded();
         const parsed = JSON.parse(result.stdout) as Record<string, unknown>;
         expect(parsed.name).toBe("alpha");
-        expect(parsed.tasks).toMatchObject({ build: 'echo "alpha"' });
+        expect(parsed.tasks).toMatchObject({
+            build: { exec: 'echo "alpha"' },
+        });
     });
 
     it("print-config -f yaml|toml serializes in the requested format", async () => {
@@ -172,7 +174,7 @@ describe("+project @output (print-config)", () => {
 
         expect(result).toHaveSucceeded();
         const parsed = JSON.parse(result.stdout) as {
-            tasks: Record<string, string>;
+            tasks: Record<string, unknown>;
         };
         // `own` is declared on the child; `from-base` is merged in from the base.
         expect(parsed.tasks).toHaveProperty("own");
@@ -211,10 +213,12 @@ describe("+project @output (raw + format combinations)", () => {
         expect(result.out).not.toContain("Loaded project configurations");
         const parsed = parseYaml(result.stdout) as {
             name: string;
-            tasks: Record<string, string>;
+            tasks: Record<string, unknown>;
         };
         expect(parsed.name).toBe("alpha");
-        expect(parsed.tasks).toMatchObject({ build: 'echo "alpha"' });
+        expect(parsed.tasks).toMatchObject({
+            build: { exec: 'echo "alpha"' },
+        });
     });
 
     it("`project print-config -f toml <name>` round-trips the merged config", async () => {
@@ -236,10 +240,12 @@ describe("+project @output (raw + format combinations)", () => {
             .join("\n");
         const parsed = parseToml(tomlBody) as {
             name: string;
-            tasks: Record<string, string>;
+            tasks: Record<string, unknown>;
         };
         expect(parsed.name).toBe("alpha");
-        expect(parsed.tasks).toMatchObject({ build: 'echo "alpha"' });
+        expect(parsed.tasks).toMatchObject({
+            build: { exec: 'echo "alpha"' },
+        });
     });
 });
 
