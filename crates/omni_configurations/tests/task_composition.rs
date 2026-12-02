@@ -402,6 +402,18 @@ fn true_and_omitted_inherit_behave_the_same() {
 }
 
 #[test]
+fn a_lone_suppression_is_consumed_before_reusing_a_composed_layer() {
+    let mut composed = layer(&project(&[r#""t":{"inherit":false}"#]));
+    composed.merge(layer(&project(&[r#""u":{"exec":"u"}"#])));
+
+    let mut lower = layer(&project(&[r#""t":{"exec":"old"}"#]));
+    lower.merge(composed);
+    let finalized = lower.finalize_composed().unwrap();
+    let t = finalized.config.tasks.as_map()["t"].clone();
+    assert_eq!(t.exec, shell("old"));
+}
+
+#[test]
 fn a_recomposed_layer_does_not_keep_an_active_inherit_marker() {
     let mut composed = layer(&project(&[
         r#""t":{"exec":"old","env":{"vars":{"A":"1"}}}"#,

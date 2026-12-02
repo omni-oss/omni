@@ -238,9 +238,9 @@ fn an_explicit_upstream_dependency_is_kept_once() {
             "run": {"exec": "first", "dependencies": ["^run"]}
         }}),
         json!({"tasks": {"run": {"exec": "second"}}}),
-        json!({"tasks": {"run": {"dependencies": {"merge": ["d"]}}}}),
+        json!({"tasks": {"run": {"dependencies": {"append": ["d"]}}}}),
     ]);
-    assert_eq!(names(&run(&project).dependencies), ["d"]);
+    assert_eq!(names(&run(&project).dependencies), ["^run", "d"]);
 }
 
 #[test]

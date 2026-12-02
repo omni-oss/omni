@@ -658,38 +658,41 @@ impl TaskMap {
         let Some(tasks) = &self.0 else {
             return TaskMapEffect::None;
         };
+        let entries = task_entry_effects(tasks.as_map());
         if matches!(tasks, TaskEntries::Replace { .. }) {
-            return TaskMapEffect::Replace;
+            return TaskMapEffect::Replace { entries };
         }
-        let entries = tasks
-            .as_map()
-            .iter()
-            .filter_map(|(name, task)| match task {
-                TaskLayer::Alias(_) => {
-                    Some((name.clone(), TaskEntryEffect::Alias))
-                }
-                TaskLayer::Normal(declarations) if declarations.len() == 1 => {
-                    match inherit_mode(
-                        declarations.first_task().expect("one declaration"),
-                    ) {
-                        InheritMode::Merge => None,
-                        InheritMode::Fresh => {
-                            Some((name.clone(), TaskEntryEffect::Reset))
-                        }
-                        InheritMode::Suppress => {
-                            Some((name.clone(), TaskEntryEffect::Suppress))
-                        }
-                    }
-                }
-                TaskLayer::Normal(_) => None,
-            })
-            .collect::<Vec<_>>();
         if entries.is_empty() {
             TaskMapEffect::None
         } else {
             TaskMapEffect::Entries(entries)
         }
     }
+}
+
+fn task_entry_effects(
+    tasks: &maps::Map<String, TaskLayer>,
+) -> Vec<(String, TaskEntryEffect)> {
+    tasks
+        .iter()
+        .filter_map(|(name, task)| match task {
+            TaskLayer::Alias(_) => Some((name.clone(), TaskEntryEffect::Alias)),
+            TaskLayer::Normal(declarations) if declarations.len() == 1 => {
+                match inherit_mode(
+                    declarations.first_task().expect("one declaration"),
+                ) {
+                    InheritMode::Merge => None,
+                    InheritMode::Fresh => {
+                        Some((name.clone(), TaskEntryEffect::Reset))
+                    }
+                    InheritMode::Suppress => {
+                        Some((name.clone(), TaskEntryEffect::Suppress))
+                    }
+                }
+            }
+            TaskLayer::Normal(_) => None,
+        })
+        .collect()
 }
 
 impl Merge for TaskMap {
@@ -699,6 +702,10 @@ impl Merge for TaskMap {
             self.0 = Some(resolve_task_map(other));
             return;
         };
+        // Consume markers already present in the accumulated lower map before
+        // applying the higher one, so a layer that was composed earlier cannot
+        // carry an active suppression into a later merge.
+        let current = resolve_task_map(current);
         self.0 = Some(match other {
             TaskEntries::Replace { replace } => TaskEntries::Replace {
                 replace: resolve_task_entry_map(replace),
@@ -716,19 +723,29 @@ impl Merge for TaskMap {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TaskMapEffect {
     None,
-    Replace,
+    Replace {
+        entries: Vec<(String, TaskEntryEffect)>,
+    },
     Entries(Vec<(String, TaskEntryEffect)>),
 }
 
 impl TaskMapEffect {
     fn retains(&self, scope: &EnabledScope) -> bool {
         match (self, scope) {
-            (TaskMapEffect::Replace, EnabledScope::Project) => true,
-            (TaskMapEffect::Replace, EnabledScope::Task(_)) => false,
+            (TaskMapEffect::Replace { .. }, EnabledScope::Project) => true,
+            (TaskMapEffect::Replace { .. }, EnabledScope::Task(_)) => false,
             (TaskMapEffect::Entries(entries), EnabledScope::Task(name)) => {
                 !entries.iter().any(|(affected, _)| affected == name)
             }
             _ => true,
+        }
+    }
+
+    fn entries(&self) -> &[(String, TaskEntryEffect)] {
+        match self {
+            TaskMapEffect::None => &[],
+            TaskMapEffect::Replace { entries }
+            | TaskMapEffect::Entries(entries) => entries,
         }
     }
 }
@@ -1017,12 +1034,10 @@ impl<'de> Deserialize<'de> for TaskMap {
             where
                 A: serde::de::MapAccess<'de>,
             {
-                let mut entries: maps::Map<String, RawValue> =
-                    maps::Map::default();
-                while let Some((key, value)) =
-                    map.next_entry::<String, RawValue>()?
-                {
-                    entries.insert(key, value);
+                let mut entries = Vec::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    let value = map.next_value::<RawValue>()?;
+                    entries.push((key, value));
                 }
                 parse_task_map(entries).map_err(serde::de::Error::custom)
             }
@@ -1032,15 +1047,15 @@ impl<'de> Deserialize<'de> for TaskMap {
     }
 }
 
-fn parse_task_map(
-    entries: maps::Map<String, RawValue>,
-) -> Result<TaskMap, String> {
+fn parse_task_map(entries: Vec<(String, RawValue)>) -> Result<TaskMap, String> {
     for operator in ["merge", "replace"] {
-        if matches!(entries.get(operator), Some(RawValue::Object(_))) {
+        if entries.iter().any(|(key, value)| {
+            key == operator && matches!(value, RawValue::Object(_))
+        }) {
             let siblings = entries
-                .keys()
-                .filter(|key| key.as_str() != operator)
-                .map(|key| format!("`{key}`"))
+                .iter()
+                .filter(|(key, _)| key != operator)
+                .map(|(key, _)| format!("`{key}`"))
                 .collect::<Vec<_>>();
             if !siblings.is_empty() {
                 return Err(format!(
@@ -1056,7 +1071,7 @@ fn parse_task_map(
             else {
                 unreachable!("checked above")
             };
-            let map = parse_task_input_entries(inner)?;
+            let map = parse_task_input_entries(inner, true)?;
             return Ok(TaskMap(Some(if operator == "merge" {
                 TaskEntries::Merge { merge: map }
             } else {
@@ -1064,14 +1079,14 @@ fn parse_task_map(
             })));
         }
     }
-    let entries = entries.into_iter().collect::<Vec<_>>();
     Ok(TaskMap(Some(TaskEntries::Value(parse_task_input_entries(
-        entries,
+        entries, false,
     )?))))
 }
 
 fn parse_task_input_entries(
     entries: Vec<(String, RawValue)>,
+    in_envelope: bool,
 ) -> Result<maps::Map<String, TaskLayer>, String> {
     let mut normalized: maps::Map<String, TaskLayer> = maps::Map::default();
     let mut spelled: maps::Map<String, String> = maps::Map::default();
@@ -1084,7 +1099,17 @@ fn parse_task_input_entries(
         }
         spelled.insert(name.clone(), key.clone());
         let input = serde_json::from_value::<TaskInput>(value.into_json())
-            .map_err(|error| format!("task `{key}`: {error}"))?;
+            .map_err(|error| {
+                let reserved = !in_envelope
+                    && (key == "merge" || key == "replace");
+                if reserved {
+                    format!(
+                        "task `{key}`: {error}; a task named `{key}` must be declared inside the `{key}` envelope, for example `tasks: {{ {key}: {{ {key}: {{ exec: ... }} }} }}`"
+                    )
+                } else {
+                    format!("task `{key}`: {error}")
+                }
+            })?;
         normalized.insert(name, input.into_layer());
     }
     Ok(normalized)
@@ -1467,23 +1492,21 @@ impl Merge for LoadedLayer {
         // task, or turns one into an alias discards what earlier side
         // declarations said about those tasks. One effect decides them all.
         let effect = other.layer.tasks.effect();
-        if let TaskMapEffect::Entries(entries) = &effect {
-            for (task, entry) in entries {
-                match entry {
-                    TaskEntryEffect::Reset => tracing::debug!(
-                        task = task.as_str(),
-                        source = ?other.source(),
-                        dir = %other.dir(),
-                        "task declaration starts fresh"
-                    ),
-                    TaskEntryEffect::Suppress => tracing::debug!(
-                        task = task.as_str(),
-                        source = ?other.source(),
-                        dir = %other.dir(),
-                        "task declaration suppresses the task"
-                    ),
-                    TaskEntryEffect::Alias => {}
-                }
+        for (task, entry) in effect.entries() {
+            match entry {
+                TaskEntryEffect::Reset => tracing::debug!(
+                    task = task.as_str(),
+                    source = ?other.source(),
+                    dir = %other.dir(),
+                    "task declaration starts fresh"
+                ),
+                TaskEntryEffect::Suppress => tracing::debug!(
+                    task = task.as_str(),
+                    source = ?other.source(),
+                    dir = %other.dir(),
+                    "task declaration suppresses the task"
+                ),
+                TaskEntryEffect::Alias => {}
             }
         }
         if other.cache_enabled.is_some() {
@@ -2365,6 +2388,27 @@ mod tests {
             loaded.finalize_composed(),
             Err(FinalizeError::OrphanCacheEnabled { task }) if task == "t"
         ));
+    }
+
+    #[test]
+    fn duplicate_plain_task_keys_are_rejected_before_insertion() {
+        let error = serde_json::from_str::<ProjectLayer>(
+            r#"{"tasks":{"t":{"exec":"first"},"t":{"exec":"second"}}}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("both name"), "{error}");
+    }
+
+    #[test]
+    fn reserved_task_names_show_the_outer_envelope_in_the_hint() {
+        let error = serde_json::from_str::<ProjectLayer>(
+            r#"{"tasks":{"merge":"echo"}}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("inside the `merge` envelope"), "{error}");
+        assert!(error.contains("tasks: { merge: { merge:"), "{error}");
     }
 
     #[test]

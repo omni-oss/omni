@@ -20,9 +20,7 @@ use super::{TaskDependencyConfiguration, TaskReferenceOrigin};
 /// layer task uses, minus composition directives such as `alias` and
 /// `inherit`. `TaskConfigurationLongForm` is kept as an alias for callers that
 /// used the former wrapper name.
-#[derive(
-    Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Validate,
-)]
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema, Validate)]
 #[serde(deny_unknown_fields)]
 #[garde(allow_unvalidated)]
 pub struct TaskConfiguration {
@@ -100,6 +98,93 @@ pub struct TaskConfiguration {
 
 /// The former name of [`TaskConfiguration`], kept as a re-export for callers.
 pub type TaskConfigurationLongForm = TaskConfiguration;
+
+/// Deserialization mirror so [`TaskConfiguration`] can reject positional
+/// sequences without recursing into its own `Deserialize` implementation.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskConfigurationObject {
+    #[serde(default)]
+    base: bool,
+    #[serde(default)]
+    extends: Option<SingleOrMany<String>>,
+    #[serde(default, alias = "command")]
+    exec: Option<Replace<CommandConfig>>,
+    #[serde(default)]
+    retry_exec: Option<Replace<CommandConfig>>,
+    #[serde(default)]
+    args: DictConfig<DynValue>,
+    #[serde(
+        default = "super::utils::list_config_default::<TaskDependencyConfiguration>"
+    )]
+    dependencies: ListConfig<TaskDependencyConfiguration>,
+    #[serde(
+        default = "super::utils::list_config_default::<TaskDependencyConfiguration>"
+    )]
+    with: ListConfig<TaskDependencyConfiguration>,
+    #[serde(default)]
+    description: Option<Replace<String>>,
+    #[serde(default, alias = "if")]
+    enabled: Option<TeraExprBoolean>,
+    #[serde(default)]
+    interactive: Option<Replace<bool>>,
+    #[serde(default)]
+    persistent: Option<Replace<bool>>,
+    #[serde(default)]
+    env: TaskEnvConfiguration,
+    #[serde(default)]
+    redact: crate::RedactConfiguration,
+    #[serde(default)]
+    cache: CacheConfiguration,
+    #[serde(default)]
+    output_logs: Option<OutputLogsConfiguration>,
+    #[serde(default)]
+    meta: MetaConfiguration,
+    #[serde(default)]
+    retry: Option<RetryConfiguration>,
+}
+
+impl From<TaskConfigurationObject> for TaskConfiguration {
+    fn from(value: TaskConfigurationObject) -> Self {
+        Self {
+            base: value.base,
+            extends: value.extends,
+            exec: value.exec,
+            retry_exec: value.retry_exec,
+            args: value.args,
+            dependencies: value.dependencies,
+            with: value.with,
+            description: value.description,
+            enabled: value.enabled,
+            interactive: value.interactive,
+            persistent: value.persistent,
+            env: value.env,
+            redact: value.redact,
+            cache: value.cache,
+            output_logs: value.output_logs,
+            meta: value.meta,
+            retry: value.retry,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for TaskConfiguration {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use serde::de::Error as _;
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if !value.is_object() {
+            return Err(D::Error::custom(
+                "task configuration must be an object",
+            ));
+        }
+        serde_json::from_value::<TaskConfigurationObject>(value)
+            .map(TaskConfiguration::from)
+            .map_err(D::Error::custom)
+    }
+}
 
 fn validate_retry(
     value: &Option<RetryConfiguration>,
@@ -338,10 +423,12 @@ mod tests {
 
     #[test]
     fn shorthand_sequence_input_is_rejected() {
-        assert!(
-            serde_json::from_str::<TaskConfiguration>(r#"["echo", "hi"]"#)
-                .is_err()
-        );
+        for input in [r#"["echo", "hi"]"#, "[]", "[true]"] {
+            assert!(
+                serde_json::from_str::<TaskConfiguration>(input).is_err(),
+                "{input}"
+            );
+        }
     }
 
     #[test]
