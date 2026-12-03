@@ -35,6 +35,9 @@ pub use loaded_context::*;
 pub use logical_project::{ConfigLocation, LogicalProjectKey};
 pub use maybe_loaded::*;
 pub use project_config_entry::ProjectConfigEntry;
+pub use project_config_loader::{
+    ProjectConfigLoader, ProjectConfigLoaderError,
+};
 pub use project_data_extractor::CacheEnabledFacts;
 pub use project_discovery::{MarkerHit, RootCandidate, RootIndex, RootKind};
 pub use sources_resolution::SourcesDirectorySource;

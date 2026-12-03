@@ -208,7 +208,7 @@ impl<TSys: ContextSys> ProjectConfigLoader<'_, TSys> {
     /// `extends` closure; that is rejected. The caller supplies the layer an
     /// inference provider accepted. The returned project keeps `file == None`
     /// and `dir` as its real root.
-    #[allow(clippy::result_large_err, dead_code)]
+    #[allow(clippy::result_large_err)]
     pub fn load_virtual_project(
         &self,
         dir: &Path,

@@ -717,6 +717,24 @@ mod tests {
     }
 
     #[test]
+    fn classification_rejects_a_discovered_file_with_no_finalized_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let file = root.join("app/project.omni.yaml");
+        let raw = RawRootIndex {
+            groups: vec![RawRootGroup {
+                root: ProjectRootId::new(WorkspacePath::parse("app").unwrap()),
+                dir: root.join("app"),
+                explicit_files: vec![file],
+                marker_hits: vec![],
+            }],
+            unindexed_explicit_files: vec![],
+        };
+        let error = classify_roots(raw, &[], &RealSys).unwrap_err();
+        assert!(error.to_string().contains("was not finalized"));
+    }
+
+    #[test]
     fn reordered_marker_hits_produce_the_same_index() {
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();

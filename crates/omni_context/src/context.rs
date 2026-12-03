@@ -17,7 +17,7 @@ use strum::{EnumDiscriminants, EnumIs, IntoDiscriminant as _};
 use tracing::Level;
 
 use crate::{
-    ConfigLocation, ContextSys, LoadedContext,
+    ContextSys, LoadedContext,
     constants::{self, OMNI_DIR, SCRATCH_DIR, TRACE_DIR},
     extracted_data_validator::{
         ExtractedDataValidationErrors, ExtractedDataValidator,
@@ -641,7 +641,6 @@ impl<TSys: ContextSys> Context<TSys> {
         Ok(LoadedProjectConfigs {
             configs: projects,
             discovered_paths,
-            virtual_locations: Vec::new(),
             root_index,
             extension_graph,
         })
@@ -1022,10 +1021,6 @@ fn get_remote_cache_configuration(
 struct LoadedProjectConfigs {
     configs: Vec<FinalizedProject>,
     discovered_paths: Vec<PathBuf>,
-    /// Discovered projects without a config file. P05 produces none; P06 fills
-    /// this when an inference layer is accepted.
-    #[allow(unused)]
-    virtual_locations: Vec<ConfigLocation>,
     root_index: RootIndex,
     extension_graph: ExtensionGraph<LoadedLayer>,
 }
@@ -1099,7 +1094,7 @@ pub(crate) enum ContextErrorInner {
     #[error("project root is not representable as a workspace path: {path}", path = path.display())]
     #[diagnostic(
         code = "workspace.project_root_not_representable",
-        hint = "rename the non-UTF-8 path component, exclude the root with workspace `projects` patterns, or disable the plugin that declares its marker"
+        hint = "rename the unsupported path component (for example non-UTF-8 or a backslash), exclude the root with workspace `projects` patterns, or disable the plugin that declares its marker"
     )]
     ProjectRootNotRepresentable {
         #[diagnostic(detail)]
@@ -2729,6 +2724,24 @@ mod marker_tests {
         assert_eq!(candidate.markers.len(), 2);
         assert!(candidate.eligible_activations.contains("a"));
         assert!(candidate.eligible_activations.contains("b"));
+    }
+
+    #[tokio::test]
+    async fn a_null_allowlist_allows_every_activation() {
+        let dir = tmp();
+        let root = dir.path();
+        write(
+            root,
+            "app/project.omni.yaml",
+            "name: app\ninference: {plugins: null}\n",
+        );
+        write(root, "app/package.json", "{}");
+        let loaded = context(root, r#"["**"]"#, js())
+            .into_loaded()
+            .await
+            .unwrap();
+        let candidate = &loaded.project_roots().roots[0];
+        assert!(candidate.eligible_activations.contains("@omni/javascript"));
     }
 
     #[tokio::test]
