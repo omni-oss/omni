@@ -2,7 +2,7 @@ use std::borrow::Borrow;
 use std::marker::PhantomData;
 
 use lazy_regex::{Lazy, Regex, regex};
-use serde_validate::{StaticValidator, declare_static_validator};
+use serde_validate::{StaticValidator, Validate, declare_pipeline};
 use sets::unordered_set;
 
 use crate::{
@@ -41,6 +41,17 @@ impl SourceKindLabel for PackLabel {
 #[derive(Debug, Clone, Copy, Default)]
 struct SourcesValidator<E, L>(PhantomData<(E, L)>);
 
+impl<P, L, T> Validate<T> for SourcesValidator<P, L>
+where
+    P: SourceConfigProfile,
+    T: Borrow<Vec<SourceConfig<P>>>,
+    L: SourceKindLabel,
+{
+    fn validate(value: &T) -> Result<(), String> {
+        Self::validate_static(value)
+    }
+}
+
 impl<P, L, T> StaticValidator<T> for SourcesValidator<P, L>
 where
     P: SourceConfigProfile,
@@ -75,22 +86,28 @@ where
     }
 }
 
-declare_static_validator!(
-    SourcesValidator<(), GeneratorLabel>,
-    Vec<SourceConfig<()>>,
-    validate_generator_sources,
-    option_validate_generator_sources,
+declare_pipeline!(
+    module: validate_generator_sources,
+    target: Vec<SourceConfig<()>>,
+    stages: [SourcesValidator<(), GeneratorLabel>],
 );
 
-declare_static_validator!(
-    SourcesValidator<(), ToolLabel>,
-    Vec<SourceConfig<()>>,
-    validate_tool_sources,
-    option_validate_tool_sources,
+declare_pipeline!(
+    module: validate_tool_sources,
+    target: Vec<SourceConfig<()>>,
+    stages: [SourcesValidator<(), ToolLabel>],
 );
 
 #[derive(Debug, Clone, Copy, Default)]
 struct ProjectionSourcesValidator;
+
+impl<T: Borrow<Vec<SourceConfig<ProjectionProfile>>>> Validate<T>
+    for ProjectionSourcesValidator
+{
+    fn validate(value: &T) -> Result<(), String> {
+        Self::validate_static(value)
+    }
+}
 
 impl<T: Borrow<Vec<SourceConfig<ProjectionProfile>>>> StaticValidator<T>
     for ProjectionSourcesValidator
@@ -120,15 +137,22 @@ impl<T: Borrow<Vec<SourceConfig<ProjectionProfile>>>> StaticValidator<T>
     }
 }
 
-declare_static_validator!(
-    ProjectionSourcesValidator,
-    Vec<SourceConfig<ProjectionProfile>>,
-    validate_projection_sources,
-    option_validate_projection_sources,
+declare_pipeline!(
+    module: validate_projection_sources,
+    target: Vec<SourceConfig<ProjectionProfile>>,
+    stages: [ProjectionSourcesValidator],
 );
 
 #[derive(Debug, Clone, Copy, Default)]
 struct PackSourcesValidator;
+
+impl<T: Borrow<Vec<SourceConfig<PackProfile>>>> Validate<T>
+    for PackSourcesValidator
+{
+    fn validate(value: &T) -> Result<(), String> {
+        Self::validate_static(value)
+    }
+}
 
 impl<T: Borrow<Vec<SourceConfig<PackProfile>>>> StaticValidator<T>
     for PackSourcesValidator
@@ -156,11 +180,10 @@ impl<T: Borrow<Vec<SourceConfig<PackProfile>>>> StaticValidator<T>
     }
 }
 
-declare_static_validator!(
-    PackSourcesValidator,
-    Vec<SourceConfig<PackProfile>>,
-    validate_pack_sources,
-    option_validate_pack_sources,
+declare_pipeline!(
+    module: validate_pack_sources,
+    target: Vec<SourceConfig<PackProfile>>,
+    stages: [PackSourcesValidator],
 );
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -168,6 +191,12 @@ struct SourceNameValidator;
 
 static SOURCE_NAME_REGEX: &Lazy<Regex> =
     regex!(r"^(?:@[a-zA-Z0-9._-]+/)?[a-zA-Z0-9._-]+$");
+
+impl<T: Borrow<String>> Validate<T> for SourceNameValidator {
+    fn validate(value: &T) -> Result<(), String> {
+        Self::validate_static(value)
+    }
+}
 
 impl<T: Borrow<String>> StaticValidator<T> for SourceNameValidator {
     fn validate_static(value: &T) -> Result<(), String> {
@@ -181,9 +210,70 @@ impl<T: Borrow<String>> StaticValidator<T> for SourceNameValidator {
     }
 }
 
-declare_static_validator!(
-    SourceNameValidator,
-    String,
-    validate_source_name,
-    option_validate_source_name
+declare_pipeline!(
+    module: validate_source_name,
+    target: String,
+    stages: [SourceNameValidator],
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git_source(uri: &str) -> SourceConfig<()> {
+        SourceConfig::Git(crate::GitSource {
+            uri: uri.parse().unwrap(),
+            rev: "main".to_owned(),
+            base: (),
+            extra: (),
+        })
+    }
+
+    #[test]
+    fn source_name_matches_validate_static() {
+        for value in ["@org/name", "name", "", "bad name"] {
+            let value = value.to_string();
+            assert_eq!(
+                SourceNameValidator::validate_static(&value),
+                SourceNameValidator::validate(&value)
+            );
+        }
+    }
+
+    #[test]
+    fn sources_match_validate_static() {
+        let empty: Vec<SourceConfig<()>> = Vec::new();
+        assert_eq!(
+            SourcesValidator::<(), GeneratorLabel>::validate_static(&empty),
+            SourcesValidator::<(), GeneratorLabel>::validate(&empty)
+        );
+
+        let duplicate = vec![
+            git_source("https://example.com/repo"),
+            git_source("https://example.com/repo"),
+        ];
+        assert_eq!(
+            SourcesValidator::<(), GeneratorLabel>::validate_static(&duplicate),
+            SourcesValidator::<(), GeneratorLabel>::validate(&duplicate)
+        );
+        assert!(
+            SourcesValidator::<(), GeneratorLabel>::validate(&duplicate)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn projection_and_pack_match_validate_static_on_empty() {
+        let projection: Vec<SourceConfig<ProjectionProfile>> = Vec::new();
+        assert_eq!(
+            ProjectionSourcesValidator::validate_static(&projection),
+            ProjectionSourcesValidator::validate(&projection)
+        );
+
+        let pack: Vec<SourceConfig<PackProfile>> = Vec::new();
+        assert_eq!(
+            PackSourcesValidator::validate_static(&pack),
+            PackSourcesValidator::validate(&pack)
+        );
+    }
+}
