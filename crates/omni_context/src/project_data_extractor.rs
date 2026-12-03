@@ -1,7 +1,4 @@
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{path::Path, sync::Arc};
 
 use config_utils::ListConfig;
 use derive_new::new;
@@ -22,14 +19,13 @@ use omni_task_context::{CacheInfo, EnvLayers};
 use omni_task_output_logs::OutputLogsConfiguration;
 use omni_types::{OmniPath, OmniPathError, TaskMap, task_label};
 use serde::{Deserialize, Serialize};
-use sets::UnorderedSet;
 use strum::{EnumDiscriminants, IntoDiscriminant as _};
 use tracing::Level;
 
 use crate::{
     ConfigLocation, EnvLoader, EnvVarsMap, GetVarsArgs, build,
     env_loader::EnvCacheSys,
-    project_config_entry::is_runnable_project,
+    project_config_entry::{DiscoveredLocations, is_runnable_project},
     utils::{EnvVarsOsMap, vars_os},
 };
 
@@ -170,7 +166,7 @@ impl<'a, TSys: EnvCacheSys> ProjectDataExtractor<'a, TSys> {
     pub fn extract_all(
         &mut self,
         project_configs: &[FinalizedProject],
-        project_paths: &[PathBuf],
+        project_paths: &DiscoveredLocations,
         extension_graph: &ExtensionGraph<LoadedLayer>,
     ) -> Result<ProjectDataExtractions, ProjectDataExtractorError> {
         let mut projects = vec![];
@@ -183,11 +179,6 @@ impl<'a, TSys: EnvCacheSys> ProjectDataExtractor<'a, TSys> {
             maps::unordered_map![];
         let mut output_logs_configs = TaskMap::new();
         let mut redact_policies = TaskMap::new();
-
-        let project_paths = project_paths
-            .iter()
-            .map(|p| p as &Path)
-            .collect::<UnorderedSet<_>>();
 
         let root_dir = self.root_dir.to_string_lossy().to_string();
 
@@ -203,7 +194,7 @@ impl<'a, TSys: EnvCacheSys> ProjectDataExtractor<'a, TSys> {
 
         let filtered = project_configs
             .iter()
-            .filter(|p| is_runnable_project(p, &project_paths));
+            .filter(|p| is_runnable_project(p, project_paths));
         // Lower every task before any environment is loaded, so an invalid
         // reference fails without running command substitutions.
         let project_roots =
@@ -615,6 +606,8 @@ pub(crate) enum ProjectDataExtractorErrorInner {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use crate::LogicalProjectKey;
     use omni_configurations::{
@@ -793,7 +786,11 @@ mod tests {
             false,
             &workspace,
         )
-        .extract_all(&finalized, &discovered, &graph)
+        .extract_all(
+            &finalized,
+            &DiscoveredLocations::from_files(discovered),
+            &graph,
+        )
     }
 
     #[test]
@@ -967,11 +964,67 @@ mod tests {
         assert_eq!(acyclic.count(), 3);
 
         let cyclic = graph(r#","dependencies":["app#run"]"#)
-            .err()
-            .expect("a cycle closed through a root reference");
+            .expect_err("a cycle closed through a root reference");
         assert_eq!(
             cyclic.kind(),
             omni_core::TaskExecutionGraphErrorKind::CycleDetected
+        );
+    }
+
+    #[tokio::test]
+    async fn a_virtual_project_extracts_without_file_inputs() {
+        use omni_configurations::{LayerId, LoadedLayer, ProjectLayer};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let layer: ProjectLayer = serde_json::from_str(
+            r#"{"name":"app","tasks":{"build":{"exec":"echo hi","cache":{"key":{"files":["src/**"]}}},"plain":{"exec":"echo plain"}}}"#,
+        )
+        .unwrap();
+        let finalized = LoadedLayer::fileless(
+            LayerId::new("inferred:app"),
+            root.to_path_buf().into(),
+            layer,
+        )
+        .finalize_composed()
+        .unwrap();
+        let graph = ExtensionGraph::new();
+        let workspace: WorkspaceConfiguration =
+            serde_json::from_str(r#"{"projects":["**"]}"#).unwrap();
+        let mut env_loader =
+            EnvLoader::new(RealSys, root.to_path_buf(), vec![]);
+        let extracted = ProjectDataExtractor::new(
+            &RealSys,
+            root,
+            &mut env_loader,
+            false,
+            &workspace,
+        )
+        .extract_all(
+            &[finalized],
+            &DiscoveredLocations::new(Vec::new(), vec![root.to_path_buf()]),
+            &graph,
+        )
+        .unwrap();
+
+        assert_eq!(extracted.projects.len(), 1);
+        let info = extracted.cache_infos.get("app", "build").unwrap();
+        assert!(
+            !info.key_input_files.include.is_empty(),
+            "{:?}",
+            info.key_input_files
+        );
+        assert!(
+            info.key_input_files
+                .include
+                .iter()
+                .all(|path| !path.to_string().contains("inferred:")),
+        );
+        let plain = extracted.cache_infos.get("app", "plain").unwrap();
+        assert!(
+            plain.key_input_files.include.is_empty(),
+            "{:?}",
+            plain.key_input_files
         );
     }
 
@@ -1007,7 +1060,11 @@ mod tests {
             false,
             &workspace,
         )
-        .extract_all(&[finalized], &[PathBuf::from(file)], &graph)
+        .extract_all(
+            &[finalized],
+            &DiscoveredLocations::from_files(vec![PathBuf::from(file)]),
+            &graph,
+        )
         .unwrap();
         let infos = &extracted.cache_infos;
 
@@ -1088,7 +1145,11 @@ mod tests {
             false,
             &workspace,
         )
-        .extract_all(&[finalized], &[PathBuf::from(file)], &graph)
+        .extract_all(
+            &[finalized],
+            &DiscoveredLocations::from_files(vec![PathBuf::from(file)]),
+            &graph,
+        )
         .unwrap();
 
         let tags = |task: &str| {
@@ -1128,7 +1189,11 @@ mod tests {
             false,
             &workspace,
         )
-        .extract_all(&[finalized], &[PathBuf::from(file)], &graph)
+        .extract_all(
+            &[finalized],
+            &DiscoveredLocations::from_files(vec![PathBuf::from(file)]),
+            &graph,
+        )
         .unwrap();
 
         assert!(data.task_env_var_overrides.get("app", "absent").is_none());
@@ -1184,7 +1249,11 @@ mod tests {
             extractor
         };
         extractor
-            .extract_all(&[finalized], &[file], &graph)
+            .extract_all(
+                &[finalized],
+                &DiscoveredLocations::from_files(vec![file]),
+                &graph,
+            )
             .unwrap();
         env_loader.get_cached(&project_dir)
     }
@@ -1312,7 +1381,11 @@ mod tests {
             false,
             &workspace,
         )
-        .extract_all(&finalized, &files, &graph)
+        .extract_all(
+            &finalized,
+            &DiscoveredLocations::from_files(files),
+            &graph,
+        )
         .unwrap();
 
         let env = |p: &str, t: &str| {
@@ -1368,7 +1441,11 @@ mod tests {
             false,
             &workspace,
         )
-        .extract_all(&[finalized], &[file], &graph)
+        .extract_all(
+            &[finalized],
+            &DiscoveredLocations::from_files(vec![file]),
+            &graph,
+        )
         .unwrap();
         let project = &data.projects[0];
         assert_eq!(project.aliases.resolve("compile"), Some("build-native"));
@@ -1423,7 +1500,11 @@ mod tests {
             false,
             &workspace,
         )
-        .extract_all(&[finalized], &[root.join(app)], &graph)
+        .extract_all(
+            &[finalized],
+            &DiscoveredLocations::from_files(vec![root.join(app)]),
+            &graph,
+        )
         .unwrap();
         let rel = |p: &OmniPath| {
             p.path()
@@ -1443,7 +1524,7 @@ mod tests {
                     .key_input_files
                     .include
                     .iter()
-                    .map(|g| rel(g))
+                    .map(rel)
                     .collect::<Vec<_>>();
                 // The project's own file is pushed last, after the closure
                 // (whose order is hash-random), so its position is stable
@@ -1460,7 +1541,7 @@ mod tests {
                     .key_input_files
                     .exclude
                     .iter()
-                    .map(|g| rel(g))
+                    .map(rel)
                     .collect::<Vec<_>>();
                 exclude.sort();
                 (task.to_string(), include, exclude, info.key_defaults)
@@ -1612,7 +1693,11 @@ mod tests {
             false,
             &workspace,
         )
-        .extract_all(&[finalized], &[root.join(app)], &graph)
+        .extract_all(
+            &[finalized],
+            &DiscoveredLocations::from_files(vec![root.join(app)]),
+            &graph,
+        )
         .unwrap();
         let project = data.projects.iter().find(|p| p.name == "app").unwrap();
         let no_env = Map::default();
@@ -1712,9 +1797,11 @@ mod tests {
     }
 
     fn keep(_: &mut Vec<OmniPath>) {}
+    #[allow(clippy::ptr_arg)]
     fn reverse(v: &mut Vec<OmniPath>) {
         v.reverse();
     }
+    #[allow(clippy::ptr_arg)]
     fn rotate(v: &mut Vec<OmniPath>) {
         if !v.is_empty() {
             v.rotate_left(1);

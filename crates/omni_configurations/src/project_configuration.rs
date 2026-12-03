@@ -6,7 +6,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CacheConfiguration, MetaConfiguration, utils::list_config_default,
+    CacheConfiguration, MetaConfiguration, ProjectInferenceConfiguration,
+    utils::list_config_default,
 };
 
 use super::TaskConfiguration;
@@ -27,6 +28,14 @@ pub struct ProjectConfiguration {
     // non-inheritable structural marker and stays a plain replace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extends: Option<SingleOrMany<OmniPath>>,
+
+    /// Effective inference controls. Defaults are skipped when serializing so
+    /// an explicit-only configuration keeps its previous JSON shape.
+    #[serde(
+        default,
+        skip_serializing_if = "ProjectInferenceConfiguration::is_default"
+    )]
+    pub inference: ProjectInferenceConfiguration,
 
     pub name: String,
 

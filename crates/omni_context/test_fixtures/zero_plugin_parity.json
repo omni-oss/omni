@@ -1,0 +1,174 @@
+[
+  [
+    "base",
+    {
+      "base": true,
+      "cache": {
+        "key": {
+          "env": {
+            "append": []
+          },
+          "files": {
+            "append": []
+          }
+        },
+        "output": {
+          "files": {
+            "append": []
+          },
+          "logs": true
+        }
+      },
+      "dependencies": {
+        "append": []
+      },
+      "env": {},
+      "meta": {},
+      "name": "base",
+      "redact": {},
+      "tasks": {}
+    },
+    {}
+  ],
+  [
+    "child",
+    {
+      "base": false,
+      "cache": {
+        "key": {
+          "env": {
+            "append": []
+          },
+          "files": {
+            "append": []
+          }
+        },
+        "output": {
+          "files": {
+            "append": []
+          },
+          "logs": true
+        }
+      },
+      "dependencies": {
+        "append": []
+      },
+      "env": {},
+      "extends": "<root>/base/base.omni.yaml",
+      "meta": {},
+      "name": "child",
+      "redact": {},
+      "tasks": {}
+    },
+    {}
+  ],
+  [
+    "p1",
+    {
+      "base": false,
+      "cache": {
+        "key": {
+          "env": {
+            "append": []
+          },
+          "files": {
+            "append": []
+          }
+        },
+        "output": {
+          "files": {
+            "append": []
+          },
+          "logs": true
+        }
+      },
+      "dependencies": {
+        "append": []
+      },
+      "env": {},
+      "meta": {},
+      "name": "p1",
+      "redact": {},
+      "tasks": {
+        "build": {
+          "args": {},
+          "cache": {
+            "key": {
+              "env": {
+                "append": []
+              },
+              "files": {
+                "append": []
+              }
+            },
+            "output": {
+              "files": {
+                "append": []
+              },
+              "logs": true
+            }
+          },
+          "dependencies": {
+            "append": []
+          },
+          "env": {},
+          "exec": "echo p1",
+          "meta": {},
+          "redact": {},
+          "with": {
+            "append": []
+          }
+        }
+      }
+    },
+    {
+      "build": {
+        "key": {
+          "env": {
+            "append": []
+          },
+          "files": {
+            "append": []
+          }
+        },
+        "output": {
+          "files": {
+            "append": []
+          },
+          "logs": true
+        }
+      }
+    }
+  ],
+  [
+    "p2",
+    {
+      "base": false,
+      "cache": {
+        "key": {
+          "env": {
+            "append": []
+          },
+          "files": {
+            "append": []
+          }
+        },
+        "output": {
+          "files": {
+            "append": []
+          },
+          "logs": true
+        }
+      },
+      "dependencies": {
+        "append": []
+      },
+      "env": {},
+      "meta": {},
+      "name": "p2",
+      "redact": {},
+      "tasks": {}
+    },
+    {}
+  ]
+]

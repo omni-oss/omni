@@ -12,6 +12,8 @@ tasks:
 
 dependencies:
   - omni_configurations
+  - omni_plugin_configurations
+  - omni_plugin_builtins
   - omni_constants
   - omni_core
   - omni_diagnostic

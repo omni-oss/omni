@@ -2,6 +2,7 @@ use crate::cache_resolution::{CacheDirectorySource, CacheResolutionState};
 use crate::sources_resolution::{
     SourcesDirectorySource, SourcesResolutionState, global_sources_dir,
 };
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 pub(crate) use crate::env_loader::EnvLoader;
@@ -12,12 +13,11 @@ use omni_cache::impls::{
 use omni_remote_cache_client::{DefaultRemoteCacheClient, RemoteCacheClient};
 use omni_tracing_subscriber::TracingConfig;
 use owo_colors::OwoColorize as _;
-use sets::UnorderedSet;
 use strum::{EnumDiscriminants, EnumIs, IntoDiscriminant as _};
 use tracing::Level;
 
 use crate::{
-    ConfigLocation, ContextSys, LoadedContext,
+    ContextSys, LoadedContext,
     constants::{self, OMNI_DIR, SCRATCH_DIR, TRACE_DIR},
     extracted_data_validator::{
         ExtractedDataValidationErrors, ExtractedDataValidator,
@@ -28,8 +28,8 @@ use crate::{
     },
     project_data_extractor::{ProjectDataExtractor, ProjectDataExtractorError},
     project_discovery::{
-        ClassifiedPaths, DiscoveredPath, ProjectDiscovery,
-        ProjectDiscoveryError,
+        DiscoveredProjectPaths, ProjectDiscovery, ProjectDiscoveryError,
+        RootIndex, build_root_index, classify_roots,
     },
 };
 use dir_walker::DirWalker;
@@ -395,19 +395,22 @@ impl<TSys: ContextSys> Context<TSys> {
         let loaded =
             self.load_discovered_project_configs(project_paths).await?;
 
-        let discovered = loaded
-            .discovered_paths
-            .iter()
-            .map(|p| p as &Path)
-            .collect::<UnorderedSet<_>>();
+        let discovered =
+            crate::project_config_entry::DiscoveredLocations::from_files(
+                loaded.discovered_paths,
+            );
 
         let entries = loaded
             .configs
             .into_iter()
             .map(|project| {
                 let is_discovered = is_discovered(&project, &discovered);
-                ProjectConfigEntry::from_finalized(project, is_discovered)
-                    .expect("path should be resolved")
+                ProjectConfigEntry::from_finalized(
+                    project,
+                    is_discovered,
+                    self.root_dir(),
+                )
+                .expect("path should be resolved")
             })
             .collect();
 
@@ -447,14 +450,7 @@ impl<TSys: ContextSys> Context<TSys> {
         walker: &TDirWalker,
     ) -> Result<LoadedContext<TSys>, ContextError> {
         let start = std::time::Instant::now();
-        let projects = self.workspace.projects.clone().normalize();
-        let project_paths = ProjectDiscovery::new(
-            self.root_dir(),
-            &projects.include,
-            &projects.exclude,
-        )
-        .discover_project_files_with_walker(walker)
-        .await?;
+        let project_paths = self.discover_project_paths_with(walker).await?;
 
         let result = self
             .into_loaded_impl(project_paths, LoadEnvironment::Normal)
@@ -472,12 +468,13 @@ impl<TSys: ContextSys> Context<TSys> {
     #[allow(clippy::result_large_err)]
     async fn into_loaded_impl(
         self,
-        project_paths: Vec<DiscoveredPath>,
+        project_paths: DiscoveredProjectPaths,
         environment: LoadEnvironment,
     ) -> Result<LoadedContext<TSys>, ContextError> {
         let LoadedProjectConfigs {
             configs: project_configs,
             discovered_paths: project_paths,
+            root_index,
             extension_graph: xt_graph,
             ..
         } = self.load_discovered_project_configs(project_paths).await?;
@@ -508,29 +505,31 @@ impl<TSys: ContextSys> Context<TSys> {
             } else {
                 extractor
             };
-        let extractions = extractor.extract_all(
-            &project_configs,
-            &project_paths,
-            &xt_graph,
-        )?;
+        let discovered =
+            crate::project_config_entry::DiscoveredLocations::from_files(
+                project_paths,
+            );
+        let extractions =
+            extractor.extract_all(&project_configs, &discovered, &xt_graph)?;
 
         tracing::trace!("extacted_project_data");
 
         // run validations
         ExtractedDataValidator::new(false).validate(&extractions)?;
 
-        Ok(LoadedContext::new(env_loader, self, extractions))
+        Ok(LoadedContext::new(
+            env_loader,
+            self,
+            extractions,
+            root_index,
+        ))
     }
 
     #[allow(clippy::result_large_err)]
     async fn discover_project_paths(
         &self,
-    ) -> Result<Vec<DiscoveredPath>, ContextError> {
-        let projects = self.workspace.projects.clone().normalize();
-        let cache_dir = self
-            .sys
-            .fs_canonicalize(&self.cache_dir)
-            .unwrap_or_else(|_| self.cache_dir.clone());
+    ) -> Result<DiscoveredProjectPaths, ContextError> {
+        let cache_dir = self.canonical_cache_dir();
         let walker = dir_walker::impls::IgnoreRealDirWalker::new_with_config(
             dir_walker::impls::IgnoreRealDirWalkerConfig::builder()
                 .standard_filters(true)
@@ -542,40 +541,86 @@ impl<TSys: ContextSys> Context<TSys> {
                 })
                 .build(),
         );
-        let project_paths = ProjectDiscovery::new(
+        self.discover_project_paths_with(&walker).await
+    }
+
+    /// The one discovery path shared by every `Context` entry point.
+    #[allow(clippy::result_large_err)]
+    async fn discover_project_paths_with<TDirWalker: DirWalker>(
+        &self,
+        walker: &TDirWalker,
+    ) -> Result<DiscoveredProjectPaths, ContextError> {
+        #[cfg(test)]
+        walk_count::increment();
+        let projects = self.workspace.projects.clone().normalize();
+        let markers =
+            omni_plugin_builtins::marker_declarations(&self.workspace.plugins);
+        let mut discovered = ProjectDiscovery::new(
             self.root_dir(),
             &projects.include,
             &projects.exclude,
         )
-        .discover_project_files_with_walker(&walker)
+        .with_markers(&markers)
+        .discover_with_markers(walker)
         .await?;
 
-        Ok(project_paths)
+        // A caller-supplied walker may not exclude the cache directory.
+        let cache_dir = self.canonical_cache_dir();
+        discovered.explicit_files.retain(|file| {
+            let target = self
+                .sys
+                .fs_canonicalize(file)
+                .unwrap_or_else(|_| file.clone());
+            !target.starts_with(&cache_dir)
+        });
+        discovered.marker_hits.retain(|hit| {
+            let target = self
+                .sys
+                .fs_canonicalize(&hit.file)
+                .unwrap_or_else(|_| hit.file.clone());
+            !target.starts_with(&cache_dir)
+        });
+        Ok(discovered)
+    }
+
+    /// Test-only access to the finalized projects so the parity test can pin
+    /// the normalized config and task cache without a second walk.
+    #[cfg(test)]
+    #[allow(clippy::result_large_err)]
+    pub(crate) async fn finalized_projects_for_parity(
+        &self,
+    ) -> Result<Vec<FinalizedProject>, ContextError> {
+        let paths = self.discover_project_paths().await?;
+        Ok(self.load_discovered_project_configs(paths).await?.configs)
+    }
+
+    fn canonical_cache_dir(&self) -> PathBuf {
+        self.sys
+            .fs_canonicalize(&self.cache_dir)
+            .unwrap_or_else(|_| self.cache_dir.clone())
     }
 
     #[allow(clippy::result_large_err)]
     async fn load_discovered_project_configs(
         &self,
-        project_paths: Vec<DiscoveredPath>,
+        project_paths: DiscoveredProjectPaths,
     ) -> Result<LoadedProjectConfigs, ContextError> {
-        let cache_dir = self
-            .sys
-            .fs_canonicalize(&self.cache_dir)
-            .unwrap_or_else(|_| self.cache_dir.clone());
-        let ClassifiedPaths {
-            files: discovered_paths,
-            virtual_locations,
-        } = ClassifiedPaths::classify(project_paths, self.root_dir(), |file| {
-            // Also enforce exclusion for caller-supplied walkers.
-            let target = self
-                .sys
-                .fs_canonicalize(file)
-                .unwrap_or_else(|_| file.to_path_buf());
-            !target.starts_with(&cache_dir)
-        });
+        let discovered_paths = project_paths.explicit_files().to_vec();
+        let marker_hits = project_paths.marker_hits().to_vec();
 
         crate::project_discovery::validate_project_roots(
             &discovered_paths,
+            &self.sys,
+        )?;
+
+        let enabled_activations =
+            enabled_activation_ids(&self.workspace.plugins);
+        let raw = build_root_index(
+            DiscoveredProjectPaths {
+                explicit_files: discovered_paths.clone(),
+                marker_hits,
+            },
+            self.root_dir(),
             &self.sys,
         )?;
 
@@ -586,10 +631,17 @@ impl<TSys: ContextSys> Context<TSys> {
             .load_project_configs(&discovered_paths)
             .await?;
 
+        crate::project_discovery::validate_inference_allowlists(
+            &projects,
+            &discovered_paths,
+            &enabled_activations,
+        )?;
+        let root_index = classify_roots(raw, &projects, &self.sys)?;
+
         Ok(LoadedProjectConfigs {
             configs: projects,
             discovered_paths,
-            virtual_locations,
+            root_index,
             extension_graph,
         })
     }
@@ -969,11 +1021,18 @@ fn get_remote_cache_configuration(
 struct LoadedProjectConfigs {
     configs: Vec<FinalizedProject>,
     discovered_paths: Vec<PathBuf>,
-    /// Discovered projects without a config file. Not yet turned into
-    /// project configurations: nothing produces them outside tests.
-    #[allow(unused)]
-    virtual_locations: Vec<ConfigLocation>,
+    root_index: RootIndex,
     extension_graph: ExtensionGraph<LoadedLayer>,
+}
+
+fn enabled_activation_ids(
+    entries: &[omni_configurations::PluginSourceConfiguration],
+) -> BTreeSet<String> {
+    entries
+        .iter()
+        .filter(|entry| entry.is_enabled())
+        .filter_map(|entry| entry.effective_id().map(str::to_string))
+        .collect()
 }
 
 omni_codes::prefixes!("workspace");
@@ -1027,6 +1086,37 @@ pub(crate) enum ContextErrorInner {
             std::collections::BTreeSet<PathBuf>,
         >,
     },
+
+    /// A project marker root cannot be represented as a workspace path.
+    ///
+    /// Explicit-only roots keep loading without an index entry; a root that
+    /// requests a project candidate must have a stable `ProjectRootId`.
+    #[error("project root is not representable as a workspace path: {path}", path = path.display())]
+    #[diagnostic(
+        code = "workspace.project_root_not_representable",
+        hint = "rename the unsupported path component (for example non-UTF-8 or a backslash), exclude the root with workspace `projects` patterns, or disable the plugin that declares its marker"
+    )]
+    ProjectRootNotRepresentable {
+        #[diagnostic(detail)]
+        path: PathBuf,
+    },
+
+    /// An inference allowlist names an activation that is not enabled.
+    #[error("inference allowlist names an unknown or disabled activation `{plugin}` in {path}", path = path.display())]
+    #[diagnostic(
+        code = "workspace.inference_plugin_not_enabled",
+        hint = "use an enabled plugin's effective id in `inference.plugins`, or remove the entry from {path:?}"
+    )]
+    InferencePluginNotEnabled {
+        #[diagnostic(detail)]
+        path: PathBuf,
+        plugin: String,
+    },
+
+    /// An internal discovery invariant was violated.
+    #[error("internal project discovery error: {0}")]
+    #[diagnostic(skip)]
+    Internal(String),
 
     /// The cache directory configuration is invalid or unsafe.
     #[error("{0}")]
@@ -1128,6 +1218,27 @@ pub(crate) enum ContextErrorInner {
     #[error(transparent)]
     #[diagnostic(delegate)]
     OmniSetup(#[from] omni_setup::GetRemoteCachingConfigError),
+}
+
+#[cfg(test)]
+mod walk_count {
+    use std::cell::Cell;
+
+    thread_local! {
+        static CALLS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub fn increment() {
+        CALLS.with(|calls| calls.set(calls.get() + 1));
+    }
+
+    pub fn reset() {
+        CALLS.with(|calls| calls.set(0));
+    }
+
+    pub fn take() -> usize {
+        CALLS.with(|calls| calls.replace(0))
+    }
 }
 
 #[cfg(test)]
@@ -2040,5 +2151,669 @@ mod tests {
             app.tasks["build"].dependencies.is_empty(),
             "an object task has no implicit upstream self-dependency"
         );
+    }
+}
+
+#[cfg(test)]
+mod walk_count_tests {
+    use system_traits::impls::RealSys;
+
+    use super::*;
+    use crate::test_fixture::{default_fixture, real_sys};
+
+    fn context(root: &Path) -> Context<RealSys> {
+        Context::new(
+            real_sys(),
+            "testing",
+            root,
+            false,
+            "workspace.omni.yaml",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn every_entry_point_runs_discovery_once() {
+        let (tmp, _) = default_fixture();
+        let ctx = context(tmp.path());
+
+        walk_count::reset();
+        ctx.load_project_config_entries().await.unwrap();
+        assert_eq!(walk_count::take(), 1, "load_project_config_entries");
+
+        walk_count::reset();
+        ctx.clone().into_loaded().await.unwrap();
+        assert_eq!(walk_count::take(), 1, "into_loaded");
+
+        walk_count::reset();
+        ctx.clone()
+            .into_loaded_for_cache_prune(false)
+            .await
+            .unwrap();
+        assert_eq!(walk_count::take(), 1, "into_loaded_for_cache_prune");
+
+        walk_count::reset();
+        ctx.into_loaded_definitions_only().await.unwrap();
+        assert_eq!(walk_count::take(), 1, "into_loaded_definitions_only");
+
+        let walker = dir_walker::impls::IgnoreRealDirWalker::new_with_config(
+            dir_walker::impls::IgnoreRealDirWalkerConfig::builder()
+                .standard_filters(true)
+                .build(),
+        );
+        walk_count::reset();
+        context(tmp.path())
+            .into_loaded_with_walker(&walker)
+            .await
+            .unwrap();
+        assert_eq!(walk_count::take(), 1, "into_loaded_with_walker");
+    }
+}
+
+#[cfg(test)]
+mod marker_tests {
+    use std::path::Path;
+
+    use omni_diagnostic::Diagnostic as _;
+    use system_traits::impls::RealSys;
+
+    use super::*;
+    use crate::RootKind;
+    use crate::test_fixture::{cross_path, tmp};
+
+    fn workspace(root: &Path, projects: &str, plugins: &str) {
+        std::fs::write(
+            root.join("workspace.omni.yaml"),
+            format!("projects: {projects}\nplugins: {plugins}\n"),
+        )
+        .unwrap();
+    }
+
+    fn write(root: &Path, path: &str, contents: &str) {
+        let path = root.join(cross_path(path));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, contents).unwrap();
+    }
+
+    fn context(root: &Path, projects: &str, plugins: &str) -> Context<RealSys> {
+        workspace(root, projects, plugins);
+        Context::new(
+            RealSys,
+            "testing",
+            root,
+            false,
+            "workspace.omni.yaml",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+    }
+
+    fn js() -> &'static str {
+        r#"
+  - source: builtin
+    name: "@omni/javascript"
+"#
+    }
+
+    fn rust() -> &'static str {
+        r#"
+  - source: builtin
+    name: "@omni/rust"
+"#
+    }
+
+    #[tokio::test]
+    async fn inferred_only_marker_root_is_classified_without_a_project() {
+        let dir = tmp();
+        let root = dir.path();
+        write(root, "app/package.json", "{}");
+        let loaded = context(root, r#"["**"]"#, js())
+            .into_loaded()
+            .await
+            .unwrap();
+
+        assert!(loaded.projects().is_empty());
+        let roots = loaded.project_roots();
+        assert_eq!(roots.roots.len(), 1);
+        let candidate = &roots.roots[0];
+        assert_eq!(candidate.root.to_string(), "app");
+        assert_eq!(candidate.kind, RootKind::InferredOnly);
+        assert_eq!(
+            candidate.eligible_activations,
+            ["@omni/javascript".to_string()].into_iter().collect()
+        );
+    }
+
+    #[tokio::test]
+    async fn extend_root_keeps_the_explicit_project() {
+        let dir = tmp();
+        let root = dir.path();
+        write(root, "app/project.omni.yaml", "name: app\n");
+        write(root, "app/package.json", "{}");
+        let loaded = context(root, r#"["**"]"#, js())
+            .into_loaded()
+            .await
+            .unwrap();
+
+        assert_eq!(loaded.projects().len(), 1);
+        let candidate = &loaded.project_roots().roots[0];
+        assert_eq!(candidate.kind, RootKind::Extend);
+        assert!(candidate.eligible_activations.contains("@omni/javascript"));
+    }
+
+    #[tokio::test]
+    async fn replace_root_suppresses_inference_eligibility() {
+        let dir = tmp();
+        let root = dir.path();
+        write(
+            root,
+            "app/project.omni.yaml",
+            "name: app\ninference: {mode: replace}\n",
+        );
+        write(root, "app/package.json", "{}");
+        let loaded = context(root, r#"["**"]"#, js())
+            .into_loaded()
+            .await
+            .unwrap();
+
+        assert_eq!(loaded.projects().len(), 1);
+        let candidate = &loaded.project_roots().roots[0];
+        assert_eq!(candidate.kind, RootKind::Replace);
+        assert!(candidate.eligible_activations.is_empty());
+    }
+
+    #[tokio::test]
+    async fn base_template_at_a_marker_root_is_not_runnable() {
+        let dir = tmp();
+        let root = dir.path();
+        write(root, "app/project.omni.yaml", "name: app\nbase: true\n");
+        write(root, "app/package.json", "{}");
+        let loaded = context(root, r#"["**"]"#, js())
+            .into_loaded()
+            .await
+            .unwrap();
+
+        assert!(loaded.projects().is_empty());
+        let candidate = &loaded.project_roots().roots[0];
+        assert_eq!(candidate.kind, RootKind::BaseTemplate);
+    }
+
+    #[tokio::test]
+    async fn explicit_only_root_has_no_inference_eligibility() {
+        let dir = tmp();
+        let root = dir.path();
+        write(root, "app/project.omni.yaml", "name: app\n");
+        let loaded = context(root, r#"["**"]"#, js())
+            .into_loaded()
+            .await
+            .unwrap();
+
+        assert_eq!(loaded.projects().len(), 1);
+        let candidate = &loaded.project_roots().roots[0];
+        assert_eq!(candidate.kind, RootKind::ExplicitOnly);
+        assert!(candidate.eligible_activations.is_empty());
+    }
+
+    #[tokio::test]
+    async fn structural_and_lockfile_markers_create_no_project() {
+        let dir = tmp();
+        let root = dir.path();
+        write(root, "pnpm-workspace.yaml", "packages: []\n");
+        write(root, "pnpm-lock.yaml", "lockfileVersion: 9\n");
+        let loaded = context(root, r#"["**"]"#, js())
+            .into_loaded()
+            .await
+            .unwrap();
+
+        assert!(loaded.projects().is_empty());
+        let candidate = &loaded.project_roots().roots[0];
+        assert_eq!(candidate.kind, RootKind::EvidenceOnly);
+        assert!(candidate.eligible_activations.is_empty());
+    }
+
+    #[tokio::test]
+    async fn shared_workspace_lock_leaves_only_members_as_candidates() {
+        let dir = tmp();
+        let root = dir.path();
+        write(root, "pnpm-workspace.yaml", "packages: [packages/*]\n");
+        write(root, "pnpm-lock.yaml", "lockfileVersion: 9\n");
+        write(root, "packages/a/package.json", "{}");
+        let loaded = context(root, r#"["**"]"#, js())
+            .into_loaded()
+            .await
+            .unwrap();
+
+        assert!(loaded.projects().is_empty());
+        let roots = loaded.project_roots();
+        let kinds = roots
+            .roots
+            .iter()
+            .map(|root| (root.root.to_string(), root.kind))
+            .collect::<Vec<_>>();
+        assert!(kinds.contains(&(".".to_string(), RootKind::EvidenceOnly)));
+        assert!(
+            kinds.contains(&("packages/a".to_string(), RootKind::InferredOnly))
+        );
+    }
+
+    #[tokio::test]
+    async fn multiple_markers_at_one_root_group_once() {
+        let dir = tmp();
+        let root = dir.path();
+        write(root, "app/package.json", "{}");
+        write(root, "app/Cargo.toml", "[package]\nname = \"app\"\n");
+        let plugins = format!("{}{}", js(), rust());
+        let loaded = context(root, r#"["**"]"#, &plugins)
+            .into_loaded()
+            .await
+            .unwrap();
+
+        let roots = loaded.project_roots();
+        assert_eq!(roots.roots.len(), 1);
+        let candidate = &roots.roots[0];
+        assert_eq!(candidate.markers.len(), 2);
+        assert!(candidate.eligible_activations.contains("@omni/javascript"));
+        assert!(candidate.eligible_activations.contains("@omni/rust"));
+    }
+
+    #[tokio::test]
+    async fn a_project_include_that_names_only_explicit_files_skips_markers() {
+        let dir = tmp();
+        let root = dir.path();
+        write(root, "app/project.omni.yaml", "name: app\n");
+        write(root, "app/package.json", "{}");
+        let loaded = context(root, r#"["**/project.omni.yaml"]"#, js())
+            .into_loaded()
+            .await
+            .unwrap();
+
+        let candidate = &loaded.project_roots().roots[0];
+        assert_eq!(candidate.kind, RootKind::ExplicitOnly);
+        assert!(candidate.markers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn ignored_and_cache_markers_are_absent() {
+        let dir = tmp();
+        let root = dir.path();
+        std::fs::write(root.join(".omniignore"), "ignored/**\n").unwrap();
+        write(root, "ignored/package.json", "{}");
+        write(root, "keep/package.json", "{}");
+        let cache = root.join(".cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("package.json"), "{}").unwrap();
+
+        workspace(root, r#"["**"]"#, js());
+        let context = Context::new_with_cache_dir(
+            RealSys,
+            "testing",
+            root,
+            false,
+            "workspace.omni.yaml",
+            None,
+            &omni_tracing_subscriber::TracingConfig::disabled(),
+            Some(cache),
+        )
+        .unwrap();
+        let loaded = context.into_loaded().await.unwrap();
+        let roots = loaded.project_roots();
+        let names = roots
+            .roots
+            .iter()
+            .map(|root| root.root.to_string())
+            .collect::<Vec<_>>();
+        assert!(names.contains(&"keep".to_string()));
+        assert!(!names.contains(&"ignored".to_string()));
+        assert!(!names.iter().any(|name| name.starts_with(".cache")));
+    }
+
+    #[tokio::test]
+    async fn root_level_marker_has_the_dot_identity() {
+        let dir = tmp();
+        let root = dir.path();
+        write(root, "package.json", "{}");
+        let loaded = context(root, r#"["**"]"#, js())
+            .into_loaded()
+            .await
+            .unwrap();
+
+        let roots = loaded.project_roots();
+        assert_eq!(roots.roots.len(), 1);
+        assert_eq!(roots.roots[0].root.to_string(), ".");
+        assert_eq!(roots.roots[0].kind, RootKind::InferredOnly);
+    }
+
+    #[tokio::test]
+    async fn a_base_extendee_does_not_supply_inference_controls() {
+        let dir = tmp();
+        let root = dir.path();
+        write(
+            root,
+            "app/base.omni.yaml",
+            "name: base\nbase: true\ninference: {mode: replace}\n",
+        );
+        write(
+            root,
+            "app/project.omni.yaml",
+            "name: app\nextends: base.omni.yaml\n",
+        );
+        write(root, "app/package.json", "{}");
+        let loaded = context(root, r#"["**"]"#, js())
+            .into_loaded()
+            .await
+            .unwrap();
+
+        // `base.omni.yaml` is not a discovered project.omni.* file, so only the
+        // concrete file classifies the root.
+        let candidate = loaded
+            .project_roots()
+            .roots
+            .iter()
+            .find(|root| root.root.to_string() == "app")
+            .unwrap();
+        assert_eq!(candidate.kind, RootKind::Extend);
+        assert!(candidate.eligible_activations.contains("@omni/javascript"));
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn bad_dir(root: &Path, name: &[u8]) -> PathBuf {
+        use std::os::unix::ffi::OsStringExt as _;
+        let path = root.join(std::ffi::OsString::from_vec(name.to_vec()));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn context_at(root: &Path) -> Context<RealSys> {
+        Context::new(
+            RealSys,
+            "testing",
+            root,
+            false,
+            "workspace.omni.yaml",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[tokio::test]
+    async fn non_utf8_explicit_only_root_still_loads_without_indexing() {
+        let dir = tmp();
+        let root = dir.path();
+        let bad = bad_dir(root, b"bad\xff");
+        std::fs::write(bad.join("project.omni.yaml"), "name: bad\n").unwrap();
+        workspace(root, r#"["**"]"#, js());
+        let loaded = context_at(root).into_loaded().await.unwrap();
+
+        assert_eq!(loaded.projects().len(), 1);
+        assert_eq!(loaded.project_roots().roots.len(), 0);
+        assert_eq!(loaded.project_roots().unindexed_explicit_files.len(), 1);
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[tokio::test]
+    async fn non_utf8_project_marker_root_fails_actionably() {
+        let dir = tmp();
+        let root = dir.path();
+        let bad = bad_dir(root, b"bad\xff");
+        std::fs::write(bad.join("package.json"), "{}").unwrap();
+        workspace(root, r#"["**"]"#, js());
+        let error = context_at(root).into_loaded().await.unwrap_err();
+        assert_eq!(error.code(), "workspace.project_root_not_representable");
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[tokio::test]
+    async fn non_utf8_evidence_root_loads_without_error() {
+        let dir = tmp();
+        let root = dir.path();
+        let bad = bad_dir(root, b"bad\xff");
+        std::fs::write(bad.join("pnpm-lock.yaml"), "lockfileVersion: 9\n")
+            .unwrap();
+        workspace(root, r#"["**"]"#, js());
+        let loaded = context_at(root).into_loaded().await.unwrap();
+        assert!(loaded.projects().is_empty());
+        assert!(loaded.project_roots().roots.is_empty());
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[tokio::test]
+    async fn non_utf8_workspace_root_keeps_the_preexisting_glob_limitation() {
+        let dir = tmp();
+        let bad = bad_dir(dir.path(), b"ws\xff");
+        std::fs::write(bad.join("package.json"), "{}").unwrap();
+        std::fs::write(
+            bad.join("workspace.omni.yaml"),
+            "projects: [\"**\"]\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+        )
+        .unwrap();
+        // Pre-existing: the rooted glob matcher cannot select files under a
+        // non-UTF-8 workspace root. P05 adds no new error and claims no support.
+        let loaded = context_at(&bad).into_loaded().await.unwrap();
+        assert!(loaded.projects().is_empty());
+        assert!(loaded.project_roots().roots.is_empty());
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[tokio::test]
+    async fn duplicate_non_utf8_roots_still_report_the_duplicate() {
+        let dir = tmp();
+        let root = dir.path();
+        let bad = bad_dir(root, b"bad\xff");
+        std::fs::write(bad.join("project.omni.yaml"), "name: a\n").unwrap();
+        std::fs::write(bad.join("project.omni.json"), r#"{"name":"b"}"#)
+            .unwrap();
+        workspace(root, r#"["**"]"#, "[]");
+        let error = context_at(root).into_loaded().await.unwrap_err();
+        assert_eq!(error.code(), "workspace.duplicate_project_files");
+    }
+
+    #[tokio::test]
+    async fn the_shared_helper_excludes_a_non_hidden_cache_dir_on_both_paths() {
+        let dir = tmp();
+        let root = dir.path();
+        write(root, "keep/package.json", "{}");
+        let cache = root.join("shared-cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("project.omni.yaml"), "name: cached\n")
+            .unwrap();
+        std::fs::write(cache.join("package.json"), "{}").unwrap();
+        workspace(root, r#"["**"]"#, js());
+
+        let context = Context::new_with_cache_dir(
+            RealSys,
+            "testing",
+            root,
+            false,
+            "workspace.omni.yaml",
+            None,
+            &TracingConfig::disabled(),
+            Some(cache.clone()),
+        )
+        .unwrap();
+        let loaded = context.into_loaded().await.unwrap();
+        let names = loaded
+            .projects()
+            .iter()
+            .map(|project| project.name.clone())
+            .collect::<Vec<_>>();
+        assert!(names.is_empty(), "{names:?}");
+        let roots = loaded
+            .project_roots()
+            .roots
+            .iter()
+            .map(|root| root.root.to_string())
+            .collect::<Vec<_>>();
+        assert!(roots.contains(&"keep".to_string()), "{roots:?}");
+        assert!(!roots.iter().any(|root| root.contains("shared-cache")));
+
+        let walker = dir_walker::impls::IgnoreRealDirWalker::new_with_config(
+            dir_walker::impls::IgnoreRealDirWalkerConfig::builder()
+                .standard_filters(true)
+                .build(),
+        );
+        let context = Context::new_with_cache_dir(
+            RealSys,
+            "testing",
+            root,
+            false,
+            "workspace.omni.yaml",
+            None,
+            &TracingConfig::disabled(),
+            Some(cache),
+        )
+        .unwrap();
+        let loaded = context.into_loaded_with_walker(&walker).await.unwrap();
+        assert!(loaded.projects().is_empty());
+        assert!(
+            loaded
+                .project_roots()
+                .roots
+                .iter()
+                .all(|root| !root.root.to_string().contains("shared-cache"))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_explicitly_empty_projects_include_selects_no_markers() {
+        let dir = tmp();
+        let root = dir.path();
+        write(root, "app/package.json", "{}");
+        let loaded = context(root, "[]", js()).into_loaded().await.unwrap();
+        assert!(loaded.project_roots().roots.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_root_level_explicit_file_and_marker_classify_as_extend() {
+        let dir = tmp();
+        let root = dir.path();
+        write(root, "project.omni.yaml", "name: root\n");
+        write(root, "package.json", "{}");
+        let loaded = context(root, r#"["**"]"#, js())
+            .into_loaded()
+            .await
+            .unwrap();
+        let candidate = &loaded.project_roots().roots[0];
+        assert_eq!(candidate.root.to_string(), ".");
+        assert_eq!(candidate.kind, RootKind::Extend);
+    }
+
+    #[tokio::test]
+    async fn two_activations_declaring_the_same_marker_yield_two_hits() {
+        let dir = tmp();
+        let root = dir.path();
+        write(root, "app/package.json", "{}");
+        let plugins = r#"
+  - source: builtin
+    name: "@omni/javascript"
+    id: a
+  - source: builtin
+    name: "@omni/javascript"
+    id: b
+"#;
+        let loaded = context(root, r#"["**"]"#, plugins)
+            .into_loaded()
+            .await
+            .unwrap();
+        let candidate = &loaded.project_roots().roots[0];
+        assert_eq!(candidate.markers.len(), 2);
+        assert!(candidate.eligible_activations.contains("a"));
+        assert!(candidate.eligible_activations.contains("b"));
+    }
+
+    #[tokio::test]
+    async fn a_null_allowlist_allows_every_activation() {
+        let dir = tmp();
+        let root = dir.path();
+        write(
+            root,
+            "app/project.omni.yaml",
+            "name: app\ninference: {plugins: null}\n",
+        );
+        write(root, "app/package.json", "{}");
+        let loaded = context(root, r#"["**"]"#, js())
+            .into_loaded()
+            .await
+            .unwrap();
+        let candidate = &loaded.project_roots().roots[0];
+        assert!(candidate.eligible_activations.contains("@omni/javascript"));
+    }
+
+    #[tokio::test]
+    async fn an_explicit_empty_allowlist_allows_no_activation() {
+        let dir = tmp();
+        let root = dir.path();
+        write(
+            root,
+            "app/project.omni.yaml",
+            "name: app\ninference: {plugins: []}\n",
+        );
+        write(root, "app/package.json", "{}");
+        let loaded = context(root, r#"["**"]"#, js())
+            .into_loaded()
+            .await
+            .unwrap();
+        let candidate = &loaded.project_roots().roots[0];
+        assert_eq!(candidate.kind, RootKind::Extend);
+        assert!(candidate.eligible_activations.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unknown_allowlist_ids_fail_with_zero_plugins() {
+        let dir = tmp();
+        let root = dir.path();
+        write(
+            root,
+            "app/project.omni.yaml",
+            "name: app\ninference: {plugins: [\"missing\"]}\n",
+        );
+        let error = context(root, r#"["**"]"#, "[]")
+            .into_loaded()
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "workspace.inference_plugin_not_enabled");
+    }
+
+    #[tokio::test]
+    async fn a_base_allowlist_does_not_fail_the_concrete_project() {
+        let dir = tmp();
+        let root = dir.path();
+        write(
+            root,
+            "app/base.omni.yaml",
+            "name: base\nbase: true\ninference: {plugins: [\"missing\"]}\n",
+        );
+        write(
+            root,
+            "app/project.omni.yaml",
+            "name: app\nextends: base.omni.yaml\n",
+        );
+        let loaded = context(root, r#"["**"]"#, "[]")
+            .into_loaded()
+            .await
+            .unwrap();
+        assert_eq!(loaded.projects().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn unknown_allowlist_ids_fail_clearly() {
+        let dir = tmp();
+        let root = dir.path();
+        write(
+            root,
+            "app/project.omni.yaml",
+            "name: app\ninference: {plugins: [\"missing\"]}\n",
+        );
+        write(root, "app/package.json", "{}");
+        let error = context(root, r#"["**"]"#, js())
+            .into_loaded()
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "workspace.inference_plugin_not_enabled");
     }
 }

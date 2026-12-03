@@ -82,7 +82,7 @@
       }
     },
     "projects": {
-      "description": "Globs matched against directories to discover projects. One of three\nforms: a single pattern, a list of patterns, or an object with\n`include` and `exclude` lists. The single and list forms are\ninclude-only. A directory is discovered when it matches an `include`\npattern and no `exclude` pattern; `exclude` always wins regardless of\norder. A leading `!` is a literal character, so a pattern like\n`!keep` matches a directory literally named `!keep`.",
+      "description": "Globs matched against each discovered project file. One of three\nforms: a single pattern, a list of patterns, or an object with\n`include` and `exclude` lists. The single and list forms are\ninclude-only. A file is discovered when it matches an `include`\npattern and no `exclude` pattern; `exclude` always wins regardless of\norder. A leading `!` is a literal character, so a pattern like\n`!keep` matches a file literally named `!keep`.",
       "$ref": "#/$defs/GlobConfig"
     },
     "redact": {

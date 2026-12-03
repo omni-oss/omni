@@ -6,9 +6,9 @@ use std::{
 use derive_new::new;
 use enum_map::enum_map;
 use omni_configurations::{
-    FinalizeError, FinalizedProject, LoadConfigError, LoadConfigErrorKind,
-    LoadedLayer, ProjectLayer, TaskAliasError, TaskExtensionError,
-    types::SingleOrMany,
+    FinalizeError, FinalizedProject, LayerId, LoadConfigError,
+    LoadConfigErrorKind, LoadedLayer, ProjectLayer, TaskAliasError,
+    TaskExtensionError, types::SingleOrMany,
 };
 use omni_core::{ExtensionGraph, ExtensionGraphError};
 use omni_types::{OmniPath, Root};
@@ -181,6 +181,12 @@ impl<'a, TSys: ContextSys> ProjectConfigLoader<'a, TSys> {
                             task,
                         }
                     }
+                    FinalizeError::InvalidInferenceControls { message } => {
+                        ProjectConfigLoaderErrorInner::InvalidInferenceControls {
+                            path,
+                            message,
+                        }
+                    }
                     e @ FinalizeError::ProvenanceMismatch { .. } => {
                         ProjectConfigLoaderErrorInner::Internal(e.to_string())
                     }
@@ -192,6 +198,71 @@ impl<'a, TSys: ContextSys> ProjectConfigLoader<'a, TSys> {
             projects,
             extension_graph,
         })
+    }
+}
+
+impl<TSys: ContextSys> ProjectConfigLoader<'_, TSys> {
+    /// Finalize one fileless project layer at `dir` (R07 identity).
+    ///
+    /// A virtual project has no concrete file, so it cannot resolve an
+    /// `extends` closure; that is rejected. The caller supplies the layer an
+    /// inference provider accepted. The returned project keeps `file == None`
+    /// and `dir` as its real root.
+    #[allow(clippy::result_large_err)]
+    pub fn load_virtual_project(
+        &self,
+        dir: &Path,
+        layer: ProjectLayer,
+    ) -> Result<FinalizedProject, ProjectConfigLoaderError> {
+        let root = dir.to_path_buf();
+        if layer.extends.is_value() {
+            return Err(
+                ProjectConfigLoaderErrorInner::InvalidInferenceControls {
+                    path: root,
+                    message:
+                        "a virtual project cannot use `extends`: it has no config file to resolve the closure"
+                            .to_string(),
+                }
+                .into(),
+            );
+        }
+        let mut layer = layer;
+        let bases = enum_map! {
+            Root::Workspace => self.root_dir,
+            Root::Project => dir,
+        };
+        layer.resolve_origin_paths(&bases);
+        let id = LayerId::new(format!("inferred:{}", dir.display()));
+        LoadedLayer::fileless(id, dir.to_path_buf().into(), layer)
+            .finalize_composed()
+            .map_err(|error| match error {
+                FinalizeError::MissingName(_) => {
+                    ProjectConfigLoaderErrorInner::MissingInferredProjectName {
+                        root,
+                    }
+                    .into()
+                }
+                FinalizeError::InvalidInferenceControls { message } => {
+                    ProjectConfigLoaderErrorInner::InvalidInferenceControls {
+                        path: root,
+                        message,
+                    }
+                    .into()
+                }
+                FinalizeError::TaskExtension(error) => error.into(),
+                FinalizeError::TaskAlias(error) => error.into(),
+                FinalizeError::OrphanCacheEnabled { task } => {
+                    ProjectConfigLoaderErrorInner::OrphanTaskCacheEnabled {
+                        path: root,
+                        task,
+                    }
+                    .into()
+                }
+                error @ FinalizeError::ProvenanceMismatch { .. } => {
+                    ProjectConfigLoaderErrorInner::Internal(error.to_string())
+                        .into()
+                }
+            })
     }
 }
 
@@ -321,6 +392,30 @@ pub(crate) enum ProjectConfigLoaderErrorInner {
         task: String,
     },
 
+    /// A project's inference controls are invalid.
+    #[error("invalid inference controls in {path}: {message}", path = path.display())]
+    #[diagnostic(
+        code = "workspace.invalid_inference_controls",
+        hint = "fix the `inference` block in {path:?}; `inference.plugins` is invalid with `mode: replace`, and a virtual project cannot use `extends`"
+    )]
+    InvalidInferenceControls {
+        #[diagnostic(detail)]
+        path: PathBuf,
+        message: String,
+    },
+
+    /// An inferred virtual project has no name.
+    #[error("inferred project at {root} has no name", root = root.display())]
+    #[diagnostic(
+        code = "workspace.inferred_project_name_missing",
+        hint = "enable an inference plugin that supplies a project name for {root:?}, or add a project configuration file"
+    )]
+    #[allow(dead_code)]
+    MissingInferredProjectName {
+        #[diagnostic(detail)]
+        root: PathBuf,
+    },
+
     /// A discovered project configuration file does not exist.
     #[error("project configuration file does not exist: {path}", path = path.display())]
     #[diagnostic(
@@ -338,6 +433,7 @@ mod tests {
     use std::fs;
 
     use merge::Merge as _;
+    use omni_diagnostic::Diagnostic as _;
     use system_traits::impls::RealSys;
 
     use super::*;
@@ -355,6 +451,79 @@ mod tests {
             .load_project_layers(files)
             .await
             .unwrap()
+    }
+
+    #[test]
+    fn virtual_project_has_a_root_but_no_file() {
+        let dir = tmp();
+        let root = dir.path().join("app");
+        let layer: ProjectLayer =
+            serde_json::from_str(r#"{"name":"app"}"#).unwrap();
+        let project = ProjectConfigLoader::new(&RealSys, dir.path())
+            .load_virtual_project(&root, layer)
+            .unwrap();
+        assert_eq!(project.file, None);
+        assert_eq!(project.dir.path().unwrap(), root);
+        assert_eq!(project.config.name, "app");
+    }
+
+    #[test]
+    fn empty_virtual_project_reports_the_inferred_name_error() {
+        let dir = tmp();
+        let root = dir.path().join("app");
+        let error = ProjectConfigLoader::new(&RealSys, dir.path())
+            .load_virtual_project(&root, ProjectLayer::default())
+            .unwrap_err();
+        assert_eq!(error.code(), "workspace.inferred_project_name_missing");
+    }
+
+    #[test]
+    fn virtual_project_resolves_project_origin_paths() {
+        let dir = tmp();
+        let root = dir.path().join("app");
+        let layer: ProjectLayer = serde_json::from_str(
+            r#"{"name":"app","tasks":{"build":{"exec":"x","cache":{"key":{"files":["@project/src/**"]}}}}}"#,
+        )
+        .unwrap();
+        let project = ProjectConfigLoader::new(&RealSys, dir.path())
+            .load_virtual_project(&root, layer)
+            .unwrap();
+        let json = serde_json::to_string(&project.config)
+            .unwrap()
+            .replace("\\\\", "/")
+            .replace('\\', "/");
+        assert!(!json.contains("@project"), "{json}");
+        assert!(json.contains("src/**"), "{json}");
+    }
+
+    #[test]
+    fn virtual_project_cannot_extend_a_file() {
+        let dir = tmp();
+        let root = dir.path().join("app");
+        let layer: ProjectLayer = serde_json::from_str(
+            r#"{"name":"app","extends":"base.omni.yaml"}"#,
+        )
+        .unwrap();
+        let error = ProjectConfigLoader::new(&RealSys, dir.path())
+            .load_virtual_project(&root, layer)
+            .unwrap_err();
+        assert_eq!(error.code(), "workspace.invalid_inference_controls");
+    }
+
+    #[tokio::test]
+    async fn replace_with_an_allowlist_fails_through_the_loader() {
+        let dir = tmp();
+        let root = dir.path();
+        let file = write(
+            root,
+            "app/project.omni.yaml",
+            "name: app\ninference: {mode: replace, plugins: [js]}\n",
+        );
+        let error = ProjectConfigLoader::new(&RealSys, root)
+            .load_project_configs(&[file])
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "workspace.invalid_inference_controls");
     }
 
     #[tokio::test]

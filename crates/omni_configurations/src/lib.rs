@@ -7,6 +7,7 @@ mod constants;
 #[cfg(test)]
 mod diagnostic_tests;
 mod ignore;
+mod inference;
 mod layer;
 mod meta_configuration;
 mod notices;
@@ -34,6 +35,7 @@ pub use cache_configuration::*;
 pub use cache_enabled::*;
 pub use capabilities::*;
 pub use ignore::*;
+pub use inference::*;
 pub use layer::*;
 pub use meta_configuration::*;
 pub use notices::PluginOverride;

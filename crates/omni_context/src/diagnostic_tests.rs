@@ -160,6 +160,11 @@ fn codes_are_registered_in_the_catalog() {
         "workspace.extends_not_found",
         "workspace.extends_outside_workspace",
         "workspace.project_config_not_found",
+        "workspace.project_name_missing",
+        "workspace.invalid_inference_controls",
+        "workspace.inferred_project_name_missing",
+        "workspace.inference_plugin_not_enabled",
+        "workspace.project_root_not_representable",
         "workspace.invalid_redact",
         "workspace.invalid_task_root_reference",
         "workspace.invalid_project_name",
@@ -191,6 +196,7 @@ mod end_to_end {
 
     use omni_diagnostic::{Audience, find};
 
+    #[allow(clippy::result_large_err)]
     fn context(
         root: &std::path::Path,
     ) -> Result<Context<system_traits::impls::RealSys>, crate::ContextError>
@@ -260,9 +266,8 @@ mod end_to_end {
         )
         .unwrap();
 
-        let err = context(root)
-            .err()
-            .expect("an out-of-bounds limit must not load");
+        let err =
+            context(root).expect_err("an out-of-bounds limit must not load");
         let r = eyre::Report::new(err);
         let d = find(&r).expect("diagnostic");
         assert_eq!(d.code(), "workspace.invalid_containment");
@@ -288,8 +293,7 @@ mod end_to_end {
             .unwrap();
 
         let err = context(root)
-            .err()
-            .expect("a malformed workspace config must not load");
+            .expect_err("a malformed workspace config must not load");
         let r = eyre::Report::new(err);
         let d = find(&r).expect("diagnostic");
         assert_eq!(d.code(), "workspace.config_load_failed");
