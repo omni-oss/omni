@@ -1189,7 +1189,11 @@ mod tests {
             false,
             &workspace,
         )
-        .extract_all(&[finalized], &[PathBuf::from(file)], &graph)
+        .extract_all(
+            &[finalized],
+            &DiscoveredLocations::from_files(vec![PathBuf::from(file)]),
+            &graph,
+        )
         .unwrap();
 
         assert!(data.task_env_var_overrides.get("app", "absent").is_none());

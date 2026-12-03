@@ -215,7 +215,7 @@ impl<TSys: ContextSys> ProjectConfigLoader<'_, TSys> {
         layer: ProjectLayer,
     ) -> Result<FinalizedProject, ProjectConfigLoaderError> {
         let root = dir.to_path_buf();
-        if layer.extends.is_some() {
+        if layer.extends.is_value() {
             return Err(
                 ProjectConfigLoaderErrorInner::InvalidInferenceControls {
                     path: root,
@@ -251,6 +251,13 @@ impl<TSys: ContextSys> ProjectConfigLoader<'_, TSys> {
                 }
                 FinalizeError::TaskExtension(error) => error.into(),
                 FinalizeError::TaskAlias(error) => error.into(),
+                FinalizeError::OrphanCacheEnabled { task } => {
+                    ProjectConfigLoaderErrorInner::OrphanTaskCacheEnabled {
+                        path: root,
+                        task,
+                    }
+                    .into()
+                }
                 error @ FinalizeError::ProvenanceMismatch { .. } => {
                     ProjectConfigLoaderErrorInner::Internal(error.to_string())
                         .into()

@@ -31,7 +31,10 @@ pub struct ProjectConfiguration {
 
     /// Effective inference controls. Defaults are skipped when serializing so
     /// an explicit-only configuration keeps its previous JSON shape.
-    #[serde(default, skip_serializing_if = "ProjectInferenceConfiguration::is_default")]
+    #[serde(
+        default,
+        skip_serializing_if = "ProjectInferenceConfiguration::is_default"
+    )]
     pub inference: ProjectInferenceConfiguration,
 
     pub name: String,

@@ -1907,11 +1907,9 @@ impl LoadedLayer {
         } = self;
         let side_slots = SideSlots::fold(side_decls);
         if let Presence::Value(inference) = &layer.inference {
-            inference
-                .validate()
-                .map_err(|message| FinalizeError::InvalidInferenceControls {
-                    message,
-                })?;
+            inference.validate().map_err(|message| {
+                FinalizeError::InvalidInferenceControls { message }
+            })?;
         }
         if layer.name.is_absent() {
             return Err(MissingProjectName.into());
@@ -2507,7 +2505,7 @@ mod tests {
         let mut edited = merged();
         edited.update_layer(|layer| {
             layer.cache.as_value_mut().unwrap().enabled =
-                Presence::Value(Some(false.into()));
+                Presence::Value(Some(false));
         });
         assert!(edited.cache_enabled.is_absent());
         let finalized = edited.finalize_composed().unwrap();
