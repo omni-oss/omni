@@ -63,10 +63,11 @@ No finalized `ProjectConfiguration`, `TaskConfiguration`, `CacheConfiguration`,
 additive-only:
 
 - `no_clears` walks every nullable layer field, including whole `output_logs`,
-  its facets, whole `retry`, `retry.*`, task
-  `exec`/`retry_exec`/`enabled`/`interactive`/`persistent`, and project/task
-  `description`, `output_logs` and `cache.key.defaults`; a present `Value(None)`
-  is `ForbiddenForm`.
+  its facets, whole `retry`, `retry.*`, task `exec`/`retry_exec`, and
+  project/task `description`, `output_logs` and `cache.key.defaults`; a present
+  `Value(None)` is `ForbiddenForm`. Task `enabled`/`interactive`/`persistent`
+  are non-nullable `Presence<T>` fields and reject `null` during
+  deserialization.
 - Contributor `extends: []` and `cache.enabled`/`cache.remote`/`redact` remain
   forbidden.
 - Explicit layers may clear. Plain-field clears are represented as masks
@@ -97,7 +98,7 @@ After layers became the merge owners, finalized scalar fields stopped carrying
 | `ProjectConfiguration.description` | `Option<String>` | A project may have no description. |
 | `TaskConfiguration.exec` / `retry_exec` | `Option<CommandConfig>` | A task may be commandless. |
 | `TaskConfiguration.description` | `Option<String>` | A task may have no description. |
-| `TaskConfiguration.enabled` / `interactive` / `persistent` | `Option<...>` | Preserves layer omission/clear; lowering applies the default. |
+| `TaskConfiguration.enabled` / `interactive` / `persistent` | concrete defaults | `enabled` defaults true, `interactive`/`persistent` false; the layer fields are `Presence<T>` and reject `null`. |
 | `CacheConfiguration.enabled` / `remote` | `Option<bool>` | Distinguishes "not declared" from an explicit value; tier resolution uses it. |
 | `CacheKeyConfiguration.defaults` | `Option<bool>` | Distinguishes "use key defaults" from an explicit policy. |
 | `RedactConfiguration` and policy leaves | `Option<...>` | Absence means no policy/all declaration at that level. |

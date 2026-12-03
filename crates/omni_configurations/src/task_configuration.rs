@@ -56,23 +56,17 @@ pub struct TaskConfiguration {
     pub description: Option<String>,
 
     #[serde(
-        default = "default_if",
+        default = "default_true_if",
         alias = "if",
-        skip_serializing_if = "Option::is_none"
+        skip_serializing_if = "is_default_true_if"
     )]
-    pub enabled: Option<TeraExprBoolean>,
+    pub enabled: TeraExprBoolean,
 
-    #[serde(
-        default = "default_interactive",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub interactive: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interactive: bool,
 
-    #[serde(
-        default = "default_persistent",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub persistent: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub persistent: bool,
 
     #[serde(default)]
     pub env: TaskEnvConfiguration,
@@ -123,12 +117,12 @@ struct TaskConfigurationObject {
     with: ListConfig<TaskDependencyConfiguration>,
     #[serde(default)]
     description: Option<String>,
-    #[serde(default, alias = "if")]
-    enabled: Option<TeraExprBoolean>,
+    #[serde(default = "default_true_if", alias = "if")]
+    enabled: TeraExprBoolean,
     #[serde(default)]
-    interactive: Option<bool>,
+    interactive: bool,
     #[serde(default)]
-    persistent: Option<bool>,
+    persistent: bool,
     #[serde(default)]
     env: TaskEnvConfiguration,
     #[serde(default)]
@@ -212,18 +206,13 @@ fn validate_retry(
 }
 
 #[inline(always)]
-fn default_if() -> Option<TeraExprBoolean> {
-    None
+pub(crate) fn default_true_if() -> TeraExprBoolean {
+    TeraExprBoolean::Boolean(true)
 }
 
 #[inline(always)]
-fn default_persistent() -> Option<bool> {
-    None
-}
-
-#[inline(always)]
-fn default_interactive() -> Option<bool> {
-    None
+fn is_default_true_if(value: &TeraExprBoolean) -> bool {
+    matches!(value, TeraExprBoolean::Boolean(true))
 }
 
 impl Default for TaskConfiguration {
@@ -241,9 +230,9 @@ impl Default for TaskConfiguration {
             cache: CacheConfiguration::default(),
             output_logs: None,
             meta: MetaConfiguration::default(),
-            enabled: default_if(),
-            interactive: default_interactive(),
-            persistent: default_persistent(),
+            enabled: default_true_if(),
+            interactive: false,
+            persistent: false,
             with: ListConfig::append(vec![]),
             retry: None,
         }
@@ -308,9 +297,9 @@ impl TaskConfiguration {
             retry_command,
             dependencies,
             description,
-            enabled.unwrap_or(true.into()),
-            interactive.unwrap_or(false),
-            persistent.unwrap_or(false),
+            enabled,
+            interactive,
+            persistent,
             with,
             retry.unwrap_or_default(),
         ))

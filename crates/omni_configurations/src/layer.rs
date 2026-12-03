@@ -492,16 +492,16 @@ pub struct TaskLongFormLayer {
         alias = "if",
         skip_serializing_if = "Presence::is_absent"
     )]
-    #[merge(strategy = config_utils::presence::replace_nullable)]
-    pub enabled: Presence<Option<TeraExprBoolean>>,
+    #[merge(strategy = config_utils::presence::replace_present)]
+    pub enabled: Presence<TeraExprBoolean>,
 
     #[serde(default, skip_serializing_if = "Presence::is_absent")]
-    #[merge(strategy = config_utils::presence::replace_nullable)]
-    pub interactive: Presence<Option<bool>>,
+    #[merge(strategy = config_utils::presence::replace_present)]
+    pub interactive: Presence<bool>,
 
     #[serde(default, skip_serializing_if = "Presence::is_absent")]
-    #[merge(strategy = config_utils::presence::replace_nullable)]
-    pub persistent: Presence<Option<bool>>,
+    #[merge(strategy = config_utils::presence::replace_present)]
+    pub persistent: Presence<bool>,
 
     #[serde(default, skip_serializing_if = "Presence::is_absent")]
     #[merge(strategy = config_utils::presence::merge_present)]
@@ -2260,9 +2260,12 @@ impl TaskLongFormLayer {
                 .into_value()
                 .unwrap_or_else(utils::list_config_default),
             description: self.description.into_value().flatten(),
-            enabled: self.enabled.into_value().flatten(),
-            interactive: self.interactive.into_value().flatten(),
-            persistent: self.persistent.into_value().flatten(),
+            enabled: self
+                .enabled
+                .into_value()
+                .unwrap_or_else(crate::task_configuration::default_true_if),
+            interactive: self.interactive.into_value().unwrap_or(false),
+            persistent: self.persistent.into_value().unwrap_or(false),
             env: self
                 .env
                 .into_value()
@@ -2580,6 +2583,9 @@ mod tests {
             r#"{"cache":{"output":null}}"#,
             r#"{"cache":{"output":{"logs":null}}}"#,
             r#"{"tasks":{"t":{"args":null}}}"#,
+            r#"{"tasks":{"t":{"enabled":null}}}"#,
+            r#"{"tasks":{"t":{"interactive":null}}}"#,
+            r#"{"tasks":{"t":{"persistent":null}}}"#,
             r#"{"tasks":{"t":{"meta":null}}}"#,
             r#"{"tasks":{"t":{"exec":{"command":null}}}}"#,
         ] {
@@ -2868,6 +2874,13 @@ mod tests {
         assert!(task["retry"].to_string().contains("\"null\""));
         assert!(!task["cache"].to_string().contains("\"null\""));
         assert!(!task["env"].to_string().contains("\"null\""));
+        for field in ["enabled", "interactive", "persistent"] {
+            assert!(
+                !task[field].to_string().contains("\"null\""),
+                "task `{field}` must reject null: {}",
+                task[field]
+            );
+        }
 
         let glob = schema["$defs"]["MergeGlobLayer"]["anyOf"]
             .as_array()

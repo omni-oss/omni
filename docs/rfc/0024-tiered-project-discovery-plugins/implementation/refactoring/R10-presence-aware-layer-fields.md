@@ -250,8 +250,9 @@ optionality, not a per-field judgement.
 field type. The finalized types no longer use `Option<Replace<T>>`:
 
 - `ProjectConfiguration.description` is `Option<String>`.
-- Task `exec`/`retry_exec` are `Option<CommandConfig>`, `description` is
-  `Option<String>`, and `interactive`/`persistent` are `Option<bool>`.
+- Task `exec`/`retry_exec` are `Option<CommandConfig>` and `description` is
+  `Option<String>`. `enabled` is a concrete `TeraExprBoolean` defaulting to
+  true; `interactive`/`persistent` are concrete `bool`s defaulting to false.
 - Cache `enabled`/`remote` are `Option<bool>`.
 - Every `RetryConfiguration` scalar field is `Option<T>`.
 
@@ -262,9 +263,10 @@ glob patterns), where it marks an entry replacement.
 finalization: no description, no command, no redaction policy, no retry block,
 or no cache declaration. Fields whose only eager default is applied later keep
 their `Option` so layer omission and explicit `null` still map cleanly to
-"absent" before lowering; `interactive`, `persistent` and retry scalars apply
-their defaults in `into_task`/`into_policy`. Removing those options would erase
-the layer-level clear without changing the effective default.
+"absent" before lowering; retry scalars apply their defaults in
+`into_policy`. Task `enabled`/`interactive`/`persistent` no longer keep an
+`Option`: they are concrete fields with defaults, so their layer fields are
+`Presence<T>` and `null` is rejected.
 
 ### Optional eager fields (R10 scope)
 
@@ -273,7 +275,7 @@ Only these fields become `Presence<Option<T>>` and accept `null`:
 | Eager type              | Optional fields                                                                                     |
 | ----------------------- | --------------------------------------------------------------------------------------------------- |
 | `ProjectConfiguration`  | `description`, `output_logs`                                                                        |
-| `TaskConfiguration`     | `exec`, `retry_exec`, `description`, `enabled`, `interactive`, `persistent`, `output_logs`, `retry` |
+| `TaskConfiguration`     | `exec`, `retry_exec`, `description`, `output_logs`, `retry`                                             |
 | `CacheConfiguration`    | `enabled`, `remote`                                                                                 |
 | `CacheKeyConfiguration` | `defaults`                                                                                          |
 | `RedactConfiguration`   | `mode`, `args`, `inputs`, `env`                                                                     |
@@ -289,8 +291,7 @@ Everything else is `Presence<T>` with `null` rejected.
 ### Resulting nullable layer fields
 
 - Project: `description`, `output_logs`
-- Task: `exec`, `retry_exec`, `description`, `enabled`, `interactive`, `persistent`,
-  `output_logs`, `retry`
+- Task: `exec`, `retry_exec`, `description`, `output_logs`, `retry`
 - Cache: `cache.enabled`, `cache.remote`, `cache.key.defaults`
 - Redact: `redact.mode`, `redact.args`, `redact.inputs`, `redact.env`, and `all` in a detailed
   policy
@@ -484,9 +485,10 @@ test in S1/S2.
   fields the clear is represented as an explicit mask, not a leaf value. Document this split.
 - Contributor layers must not contain any `Presence::Value(None)`. Add a generic
   `Guard::no_clears` walk over every layer field, including nested `output_logs`, `retry` and
-  task fields (`exec`, `retry_exec`, `enabled`, `interactive`, `persistent`, `retry.*`), and
-  reject as `ForbiddenForm` (additive-only invariant). Also reject contributor `extends: []`,
-  which is a structural clear. Add fixtures for `tasks.t.exec: null`,
+  task `exec`/`retry_exec`/`retry.*`, and reject as `ForbiddenForm` (additive-only invariant).
+  Task `enabled`/`interactive`/`persistent` are non-nullable `Presence<T>` fields and reject
+  `null` during deserialization. Also reject contributor `extends: []`, which is a structural
+  clear. Add fixtures for `tasks.t.exec: null`,
   `tasks.t.output_logs.new: null`, `tasks.t.retry.max_retries: null`, project `description: null`,
   project `output_logs: null` and `extends: []`.
 - Fixtures:
@@ -765,8 +767,8 @@ exclude side; `include: null` is rejected; `replace: []` clears the include side
       override project/workspace values.
     - Env vars are non-nullable; their clear is `replace: {}`, not `null`.
 - Fields using `Presence<T>`: explicit `null` is rejected. `cache: null`, `env: null`,
-  `redact: null` and `extends: null` are rejected; clear their children, use `[]` for `extends`,
-  or use collection operators.
+  `redact: null`, `extends: null`, and task `enabled`/`interactive`/`persistent` are rejected;
+  clear their children, use `[]` for `extends`, or use collection operators.
 - `{ inherit: false, exec: null }` changes from suppression to a fresh commandless task.
 - `{ inherit: false, base: false }` changes from `Fresh` (because `base: Some(false)` counted as
   a field) to suppression, matching “base false is absence-equivalent.” State this in the R09

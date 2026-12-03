@@ -329,9 +329,6 @@ impl Guard<'_> {
         self.no_clear(&format!("{scope}exec"), &task.exec)?;
         self.no_clear(&format!("{scope}retry_exec"), &task.retry_exec)?;
         self.no_clear(&format!("{scope}description"), &task.description)?;
-        self.no_clear(&format!("{scope}enabled"), &task.enabled)?;
-        self.no_clear(&format!("{scope}interactive"), &task.interactive)?;
-        self.no_clear(&format!("{scope}persistent"), &task.persistent)?;
         self.no_clear(&format!("{scope}output_logs"), &task.output_logs)?;
         if let Presence::Value(Some(OutputLogsLayer::Split(split))) =
             &task.output_logs

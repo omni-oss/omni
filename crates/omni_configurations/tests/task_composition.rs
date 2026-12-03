@@ -65,7 +65,7 @@ fn long_over_long_merges_fieldwise() {
         &doc(r#"{"exec":"b","env":{"vars":{"B":"2"}}}"#),
     ]);
     assert_eq!(t.exec, shell("b"));
-    assert_eq!(t.enabled, Some(false.into()));
+    assert_eq!(t.enabled, false.into());
     let vars = t.env.vars.to_map_to_inner();
     assert_eq!(vars.len(), 2);
 }
