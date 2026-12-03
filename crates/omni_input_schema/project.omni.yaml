@@ -8,7 +8,6 @@ dependencies:
   - sets
   - omni_config_types
   - omni_tera
-  - serde_validate
   - omni_serde_validators
   - omni_redact
   - omni_diagnostic

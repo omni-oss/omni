@@ -48,25 +48,31 @@ pub struct WorkspaceConfiguration {
     #[serde(default)]
     pub ui: Ui,
 
-    #[serde(default, deserialize_with = "validate_generator_sources")]
+    #[serde(
+        default,
+        deserialize_with = "validate_generator_sources::deserialize"
+    )]
     pub generators: Vec<GeneratorSourceConfiguration>,
 
     /// Registered sources of tool manifests, mirroring `generators`. Supports
     /// `local` and `git` sources; discovery globs each source for
     /// `tool.omni.{yaml,yml,json,toml}` manifests.
-    #[serde(default, deserialize_with = "validate_tool_sources")]
+    #[serde(default, deserialize_with = "validate_tool_sources::deserialize")]
     pub tools: Vec<ToolSourceConfiguration>,
 
     /// Registered projection sources. Each source materializes files from a
     /// `local` or `git` source into workspace destinations per its routing
     /// rules.
-    #[serde(default, deserialize_with = "validate_projection_sources")]
+    #[serde(
+        default,
+        deserialize_with = "validate_projection_sources::deserialize"
+    )]
     pub projections: Vec<ProjectionSourceConfiguration>,
 
     /// Registered packs. Each entry is one `local` or `git` source that bundles
     /// generators, tools, and projections behind a single `pack.omni.*`
     /// manifest, registering into all three subsystems at once.
-    #[serde(default, deserialize_with = "validate_pack_sources")]
+    #[serde(default, deserialize_with = "validate_pack_sources::deserialize")]
     pub packs: Vec<PackSourceConfiguration>,
 
     /// Registered plugins. Each entry is a compiled `builtin` plugin or an
@@ -74,7 +80,10 @@ pub struct WorkspaceConfiguration {
     /// are enabled by default; a disabled entry is not fetched, loaded or
     /// executed and reserves no effective id. Empty by default, so a workspace
     /// that enables no plugin is unchanged.
-    #[serde(default, deserialize_with = "validate_plugin_sources")]
+    #[serde(
+        default,
+        deserialize_with = "validate_plugin_sources::deserialize"
+    )]
     pub plugins: Vec<PluginSourceConfiguration>,
 
     #[serde(default)]

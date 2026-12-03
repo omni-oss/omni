@@ -1,12 +1,6 @@
-#![feature(decl_macro)]
-
-mod impls;
-mod macro_helpers;
+mod adapter;
+mod pipeline;
 mod validate;
-mod validated;
-mod validator;
 
-pub use impls::*;
+pub use adapter::*;
 pub use validate::*;
-pub use validated::*;
-pub use validator::*;

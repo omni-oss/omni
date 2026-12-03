@@ -2,9 +2,7 @@ use omni_glob_config::GlobConfig;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::id_validator::{
-    option_validate_projection_id, validate_projection_id,
-};
+use crate::id_validator::validate_projection_id;
 
 /// Root vocabulary for a projection `target`. `@workspace/...` and unrooted
 /// targets both resolve against the workspace root.
@@ -292,7 +290,7 @@ pub struct ProjectionRoutes {
 )]
 #[serde(deny_unknown_fields)]
 pub struct ProjectionId {
-    #[serde(deserialize_with = "validate_projection_id")]
+    #[serde(deserialize_with = "validate_projection_id::deserialize")]
     pub id: String,
 }
 
@@ -303,7 +301,10 @@ pub struct ProjectionId {
 )]
 #[serde(deny_unknown_fields)]
 pub struct ProjectionRegistryId {
-    #[serde(default, deserialize_with = "option_validate_projection_id")]
+    #[serde(
+        default,
+        deserialize_with = "validate_projection_id::option::deserialize"
+    )]
     pub id: Option<String>,
 }
 

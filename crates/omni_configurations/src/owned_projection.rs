@@ -9,7 +9,7 @@ use serde::{
 use serde_json::{Value, json};
 
 use crate::{
-    ProjectionProfile, SourceConfig, validators::option_validate_source_name,
+    ProjectionProfile, SourceConfig, validators::validate_source_name,
 };
 
 /// A `projection.omni.{yaml,yml,json,toml}` shipped by a source repository.
@@ -45,7 +45,10 @@ pub enum OwnedProjectionBody {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawManifest {
-    #[serde(default, deserialize_with = "option_validate_source_name")]
+    #[serde(
+        default,
+        deserialize_with = "validate_source_name::option::deserialize"
+    )]
     name: Option<String>,
     #[serde(default)]
     version: Option<String>,

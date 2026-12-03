@@ -1,0 +1,13 @@
+error[E0282]: type annotations needed
+  --> tests/ui/stage_only_generic.rs:26:10
+   |
+26 | #[derive(Deserialize, Serialize)]
+   |          ^^^^^^^^^^^ cannot infer type
+   |
+   = note: this error originates in the derive macro `Deserialize` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> tests/ui/stage_only_generic.rs:28:20
+   |
+28 |     #[serde(with = "stage_only")]
+   |                    ^^^^^^^^^^^^ cannot infer type of the type parameter `P` declared on the function `serialize`

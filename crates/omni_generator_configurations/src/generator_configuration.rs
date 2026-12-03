@@ -56,12 +56,12 @@ pub struct GeneratorConfiguration {
     /// Available context variables:
     /// - `inputss`: The values of the prompts
     #[serde(default)]
-    #[serde(deserialize_with = "validate_umap_serde_json")]
+    #[serde(deserialize_with = "validate_umap_serde_json::deserialize")]
     pub vars: UnorderedMap<String, serde_json::Value>,
 
     /// Target directories to place the generated files
     /// Target directories to add the file(s) to. If it does not exist, it will be created.
-    #[serde(deserialize_with = "validate_umap_target_path")]
+    #[serde(deserialize_with = "validate_umap_target_path::deserialize")]
     #[serde(default)]
     pub targets: UnorderedMap<String, OmniPath>,
 

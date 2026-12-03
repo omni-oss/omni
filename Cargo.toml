@@ -32,7 +32,6 @@ libc = "0.2"
 serde = { version = "^1.0.229", features = ["derive", "rc", "alloc"] }
 semver = { version = "^1.0.28", features = ["serde"] }
 serde-untagged = { version = "^0.1.9" }
-serde_with = { version = "^3.25.0", default-features = false, features = ["alloc"] }
 serde_path_to_error = { version = "^0.1.20" }
 sys_traits = { version = "^0.1.29", features = ["real"] }
 system_traits = { path = "./crates/system_traits" }

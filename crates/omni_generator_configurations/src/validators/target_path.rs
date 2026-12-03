@@ -1,17 +1,16 @@
-#![allow(unused)]
+use std::borrow::Borrow;
 
 use maps::UnorderedMap;
-use omni_serde_validators::tera_expr::{TeraExprValidator, validate_str};
-use serde_validate::{StaticValidator, declare_static_validator};
-use std::{borrow::Borrow, path::PathBuf};
+use omni_serde_validators::tera_expr::validate_str;
+use serde_validate::{Validate, declare_adapter};
 
 use crate::OmniPath;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TargetPathValidator;
 
-impl<V: Borrow<OmniPath>> StaticValidator<V> for TargetPathValidator {
-    fn validate_static(value: &V) -> Result<(), String> {
+impl<V: Borrow<OmniPath>> Validate<V> for TargetPathValidator {
+    fn validate(value: &V) -> Result<(), String> {
         let value_str = value.borrow().unresolved_path().to_string_lossy();
         validate_str(&value_str)?;
 
@@ -23,30 +22,57 @@ impl<V: Borrow<OmniPath>> StaticValidator<V> for TargetPathValidator {
     }
 }
 
-declare_static_validator!(
-    TargetPathValidator,
-    OmniPath,
-    validate_target_path,
-    option_validate_target_path
+declare_adapter!(
+    module: validate_target_path,
+    target: OmniPath,
+    adapter: TargetPathValidator,
 );
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UMapTargetPathValidator;
 
-impl<V: Borrow<UnorderedMap<String, OmniPath>>> StaticValidator<V>
+impl<V: Borrow<UnorderedMap<String, OmniPath>>> Validate<V>
     for UMapTargetPathValidator
 {
-    fn validate_static(value: &V) -> Result<(), String> {
+    fn validate(value: &V) -> Result<(), String> {
         for value in value.borrow().values() {
-            TargetPathValidator::validate_static(value)?;
+            TargetPathValidator::validate(value)?;
         }
         Ok(())
     }
 }
 
-declare_static_validator!(
-    UMapTargetPathValidator,
-    UnorderedMap<String, OmniPath>,
-    validate_umap_target_path,
-    option_umap_validate_target_path
+declare_adapter!(
+    module: validate_umap_target_path,
+    target: UnorderedMap<String, OmniPath>,
+    adapter: UMapTargetPathValidator,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_path_validates() {
+        for value in ["foo/bar", "{{ value }}"] {
+            assert!(
+                TargetPathValidator::validate(&OmniPath::new(value)).is_ok()
+            );
+        }
+        assert!(
+            TargetPathValidator::validate(&OmniPath::new("/absolute")).is_err()
+        );
+    }
+
+    #[test]
+    fn umap_target_path_validates() {
+        let mut map = UnorderedMap::default();
+        assert!(UMapTargetPathValidator::validate(&map).is_ok());
+
+        map.insert("a".to_string(), OmniPath::new("foo"));
+        assert!(UMapTargetPathValidator::validate(&map).is_ok());
+
+        map.insert("b".to_string(), OmniPath::new("/absolute"));
+        assert!(UMapTargetPathValidator::validate(&map).is_err());
+    }
+}

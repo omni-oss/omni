@@ -4,7 +4,7 @@ use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use crate::{
     GeneratorSourceConfiguration, ProjectionSourceConfiguration, SourceConfig,
     SourceConfigProfile, ToolSourceConfiguration,
-    validators::option_validate_source_name,
+    validators::validate_source_name,
 };
 
 /// The subsystems a pack may contribute to. Used by a consumer's `provides`
@@ -126,7 +126,10 @@ pub struct PackManifest {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawPackManifest {
-    #[serde(default, deserialize_with = "option_validate_source_name")]
+    #[serde(
+        default,
+        deserialize_with = "validate_source_name::option::deserialize"
+    )]
     name: Option<String>,
     #[serde(default)]
     version: Option<String>,

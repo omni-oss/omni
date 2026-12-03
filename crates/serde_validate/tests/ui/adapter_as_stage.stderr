@@ -1,0 +1,26 @@
+error[E0277]: the trait bound `adapter_only::Validator: Validate<String>` is not satisfied
+  --> tests/ui/adapter_as_stage.rs:25:14
+   |
+25 |     stages: [adapter_only::Validator],
+   |              ^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `Validate<String>` is not implemented for `adapter_only::Validator`
+  --> tests/ui/adapter_as_stage.rs:15:1
+   |
+15 | / declare_pipeline!(
+16 | |     module: adapter_only,
+17 | |     target: String,
+18 | |     adapter: AdapterOnly,
+19 | |     stages: [],
+20 | | );
+   | |_^
+help: the trait `Validate<String>` is implemented for `invalid_stage::Validator`
+  --> tests/ui/adapter_as_stage.rs:22:1
+   |
+22 | / declare_pipeline!(
+23 | |     module: invalid_stage,
+24 | |     target: String,
+25 | |     stages: [adapter_only::Validator],
+26 | | );
+   | |_^
+   = note: this error originates in the macro `$crate::__serde_validate_declare_adapter_pipeline` which comes from the expansion of the macro `declare_pipeline` (in Nightly builds, run with -Z macro-backtrace for more info)

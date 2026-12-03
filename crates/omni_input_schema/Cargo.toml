@@ -29,7 +29,6 @@ garde = { workspace = true }
 omni_tera = { workspace = true }
 omni_redact = { workspace = true }
 omni_serde_validators = { workspace = true }
-serde_validate = { workspace = true }
 omni_config_types = { workspace = true }
 omni_diagnostic = { workspace = true }
 omni_codes = { workspace = true }

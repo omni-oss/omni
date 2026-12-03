@@ -1,12 +1,12 @@
 use std::borrow::Borrow;
 
-use serde_validate::{StaticValidator, Validator, declare_static_validator};
+use serde_validate::{Validate, declare_adapter};
 
 #[derive(Debug, Copy, Clone, Default)]
 pub struct NameValidator;
 
-impl<V: Borrow<String>> StaticValidator<V> for NameValidator {
-    fn validate_static(value: &V) -> Result<(), String> {
+impl<V: Borrow<String>> Validate<V> for NameValidator {
+    fn validate(value: &V) -> Result<(), String> {
         if value.borrow().is_empty() {
             return Err("cannot be empty".to_string());
         }
@@ -28,17 +28,10 @@ impl<V: Borrow<String>> StaticValidator<V> for NameValidator {
     }
 }
 
-impl<V: Borrow<String>> Validator<V> for NameValidator {
-    fn validate(&self, value: &V) -> Result<(), String> {
-        Self::validate_static(value)
-    }
-}
-
-declare_static_validator!(
-    NameValidator,
-    String,
-    validate_name,
-    option_validate_name
+declare_adapter!(
+    module: validate_name,
+    target: String,
+    adapter: NameValidator,
 );
 
 #[cfg(test)]
@@ -47,7 +40,7 @@ mod tests {
 
     #[test]
     fn test_validate_name() {
-        let validate = NameValidator::validate_static;
+        let validate = NameValidator::validate;
 
         assert!(validate(&"hello".to_string()).is_ok());
         assert!(validate(&"hello_world".to_string()).is_ok());

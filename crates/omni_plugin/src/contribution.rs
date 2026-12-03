@@ -295,15 +295,30 @@ mod strict_map_tests {
     fn duplicate_dynamic_keys_rejected() {
         let duplicate_args = serde_json::from_str::<TaskContribution>(
             r#"{"args":{"a":1,"a":2}}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            duplicate_args.contains("duplicate key `a`"),
+            "{duplicate_args}"
         );
-        assert!(duplicate_args.is_err());
         let duplicate_meta = serde_json::from_str::<TaskContribution>(
             r#"{"meta":{"a":1,"a":2}}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            duplicate_meta.contains("duplicate key `a`"),
+            "{duplicate_meta}"
         );
-        assert!(duplicate_meta.is_err());
         let duplicate_env = serde_json::from_str::<TaskContribution>(
             r#"{"env":{"vars":{"A":"1","A":"2"}}}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            duplicate_env.contains("invalid entry: found duplicate key"),
+            "{duplicate_env}"
         );
-        assert!(duplicate_env.is_err());
     }
 }

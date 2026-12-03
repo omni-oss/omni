@@ -1,0 +1,12 @@
+error[E0119]: conflicting implementations of trait `Adapter<_>` for type `GenericAdapter<_>`
+  --> tests/ui/generic_adapter_target.rs:8:1
+   |
+ 8 | / impl<T> Adapter<T> for GenericAdapter<T>
+ 9 | | where
+10 | |     T: for<'de> Deserialize<'de>,
+   | |_________________________________^
+   |
+   = note: conflicting implementation in crate `serde_validate`:
+           - impl<T, V> Adapter<T> for V
+             where V: Validate<T>, for<'de> T: Deserialize<'de>;
+   = note: downstream crates may implement trait `serde_validate::Validate<_>` for type `GenericAdapter<_>`

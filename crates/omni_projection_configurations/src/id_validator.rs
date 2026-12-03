@@ -1,7 +1,7 @@
 use std::borrow::Borrow;
 
 use lazy_regex::{Lazy, Regex, regex};
-use serde_validate::{StaticValidator, declare_static_validator};
+use serde_validate::{Validate, declare_adapter};
 
 #[derive(Debug, Clone, Copy, Default)]
 struct ProjectionIdValidator;
@@ -26,8 +26,8 @@ fn is_windows_reserved_name(segment: &str) -> bool {
     }
 }
 
-impl<T: Borrow<String>> StaticValidator<T> for ProjectionIdValidator {
-    fn validate_static(value: &T) -> Result<(), String> {
+impl<T: Borrow<String>> Validate<T> for ProjectionIdValidator {
+    fn validate(value: &T) -> Result<(), String> {
         let id = value.borrow();
 
         if id.is_empty() {
@@ -69,21 +69,20 @@ impl<T: Borrow<String>> StaticValidator<T> for ProjectionIdValidator {
     }
 }
 
-declare_static_validator!(
-    ProjectionIdValidator,
-    String,
-    validate_projection_id,
-    option_validate_projection_id,
+declare_adapter!(
+    module: validate_projection_id,
+    target: String,
+    adapter: ProjectionIdValidator,
 );
 
 #[cfg(test)]
 mod tests {
-    use serde_validate::StaticValidator;
+    use serde_validate::Validate;
 
     use super::{ProjectionIdValidator, is_windows_reserved_name};
 
     fn validate(id: &str) -> Result<(), String> {
-        ProjectionIdValidator::validate_static(&id.to_string())
+        ProjectionIdValidator::validate(&id.to_string())
     }
 
     #[test]

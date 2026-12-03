@@ -11,7 +11,7 @@ pub struct TeraExpr(
     #[cfg_attr(
         feature = "serde",
         serde(
-            deserialize_with = "omni_serde_validators::tera_expr::validate_tera_expr"
+            deserialize_with = "omni_serde_validators::tera_expr::validate_tera_expr::deserialize"
         )
     )]
     #[new(into)]
