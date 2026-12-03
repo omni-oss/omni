@@ -14,7 +14,7 @@ machinery that keeps it stable.
 
 ## Work
 
-1. Freeze protocol/capability 1.0 types, WIT package and Rust SDK surface; semver policy
+1. Freeze protocol/module 1.0 types, WIT package and Rust SDK surface; semver policy
    and support/deprecation window documented.
 2. Stable old-artifact fixtures run against every host update for all supported majors.
 3. Negotiation tests (ranges, missing features, overclaims) in the release gate.

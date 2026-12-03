@@ -34,7 +34,7 @@ Every statement in this tree is one of four things; the words are used literally
 | **(P01 shape)**               | A concrete shape this tree supplies because §6.4 lists it as remaining schema work. It is constrained by the cited rules; it does not add a decision. |
 | `candidate; P15 calibrates`   | A numeric value stated by §8.4, not a measurement. P15 replaces it.                            |
 | `candidate; parser tests decide` | An external format/version set the RFC does not establish. The adapter ships only what its parser tests prove. |
-| Deferred table in the contract | Work owned by another package (WIT spelling, limit values, `Command` lowering). Not closed here. |
+| Deferred table in the contract | Work owned by another package (WIT spelling, limit values, `expr` binding prototype). Not closed here. |
 
 Nothing here is a passing implementation test. The fixtures are conformance inputs
 and expected classifications, exactly like §7.5's `C01`-`C26`.
@@ -189,6 +189,7 @@ network access and needs no third-party packages.
   fixtures only.
 - Budget numbers stay candidates until P15; the RFC's named limits without a value
   stay unset.
-- The WIT spelling is P13.1's artifact; the `Command` operand spelling is §6.3's.
+- The WIT spelling is P13.1's artifact; the `expr` binding prototype and golden tests
+  are §6.3's. The `Command` wire spelling is fixed in the contract.
 - Adapter specs are policy, not a compatibility promise: every external version set
   is marked candidate and ships only what the adapter's parser tests prove.

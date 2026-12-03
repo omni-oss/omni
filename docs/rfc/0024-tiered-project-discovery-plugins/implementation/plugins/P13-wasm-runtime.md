@@ -16,7 +16,7 @@ contract and output as native handlers.
 ## Slices
 
 1. **WIT package** for `project_discovery` v0 from §6.4: plain types, **no WASI, no guest
-   `async`/streams**. Versioned with the capability.
+   `async`/streams**. Versioned with the module.
 2. **Reusable engine core** (module/engine/pooling, instance ownership, limits,
    cancellation) separate from discovery bindings and profile-specific host services.
    No generator/tool integrations; no empty future-consumer crates.

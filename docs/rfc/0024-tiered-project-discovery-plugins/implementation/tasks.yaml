@@ -550,13 +550,22 @@ tasks:
       deps: [P01.1, P02, R02],
       touches: [plugin-contract],
     }
+  P02.1:
+    {
+      title: "Apply R11 modules, read grants and canonical contract",
+      parent: P02,
+      kind: code,
+      size: M,
+      deps: [P02, P03],
+      touches: [plugin-config, plugin-contract],
+    }
   P03.2:
     {
-      title: "Wire restricted contribution types into ProjectContribution",
+      title: "Add restricted contribution validators to omni_plugin",
       parent: P03,
       kind: code,
       size: S,
-      deps: [P03, P04.2],
+      deps: [P02.1],
       touches: [plugin-contract],
     }
   P04.1:
@@ -570,12 +579,12 @@ tasks:
     }
   P04.2:
     {
-      title: "Restricted additive plugin contribution types",
+      title: "Canonical plugin contribution lowering",
       parent: P04,
       kind: code,
       size: M,
-      deps: [R04.3, R03.2, B03],
-      touches: [config-types],
+      deps: [R04.3, R03.2, B03, P02.1, P03.2, P06.0],
+      touches: [plugin-host, config-types],
     }
   P04.3:
     {
@@ -613,13 +622,22 @@ tasks:
       deps: [R07.3, F01, P02],
       touches: [discovery, loader],
     }
+  P06.0:
+    {
+      title: "Scaffold omni_plugin_host and lowering seam",
+      parent: P06,
+      kind: code,
+      size: S,
+      deps: [P02.1, P03.2],
+      touches: [plugin-host],
+    }
   P06.1:
     {
       title: "Activation graph and binding validation",
       parent: P06,
       kind: code,
       size: M,
-      deps: [P03, F05.2],
+      deps: [P06.0, P03, F05.2],
       touches: [plugin-host],
     }
   P06.2:
@@ -628,7 +646,7 @@ tasks:
       parent: P06,
       kind: code,
       size: L,
-      deps: [P03.2, P05, F05.2],
+      deps: [P06.0, P03.2, P05, F05.2],
       touches: [plugin-host],
     }
   P06.3:

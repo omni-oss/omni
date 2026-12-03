@@ -100,7 +100,9 @@ and scopes are those in the [contract limits table](project-discovery-v0.md#limi
 `max_path_bytes`, `max_task_name_bytes`, `max_state_bytes`, `max_notice_bytes`,
 `max_notices_per_response`, `max_claims_per_root`, `max_claim_bytes`,
 `max_claims_total`, `max_package_name_bytes`, `max_version_bytes`,
-`max_queries_per_call`, `max_page_size`, `max_page_bytes`, `max_index_entries`,
+`max_queries_per_call`, `max_page_size`, `max_page_bytes`,
+`max_prior_contributions_per_root`, `max_prior_contribution_bytes`,
+`max_index_entries`,
 `max_index_depth`, `max_observe_projects`, `max_observe_tasks`,
 `max_inspection_entries`, `max_inspection_bytes`, `max_hook_attempts`,
 `max_split_depth`.

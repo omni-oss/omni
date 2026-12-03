@@ -43,7 +43,9 @@ never be repaired or audited later (see C18).
 
 ## Out of scope
 
-- The additive-only plugin output profile (plugin-specific; later).
+- The plugin output profile: plugin output is the canonical whole-value DTO
+  ([R11](../refactoring/R11-plugin-modules-and-contribution-canonicalization.md)),
+  not an operator envelope.
 - Changing operator semantics.
 
 ## Acceptance

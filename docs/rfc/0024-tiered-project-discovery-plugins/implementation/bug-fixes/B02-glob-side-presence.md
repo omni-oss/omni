@@ -12,8 +12,9 @@ replacing value**. A child that sets only `include` therefore silently wipes the
 ## Why it matters
 
 Standalone: a user who writes only `files.include` in a child layer loses inherited
-exclusions. For plugins: defaults and plugin baselines are additive layers; losing a
-side makes them unsafe. Presence-aware layers (R04) cannot be correct without this.
+exclusions. For plugins: activation `defaults` and plugin whole-value cache fields
+need per-side presence; losing a side makes them unsafe. Presence-aware layers (R04)
+cannot be correct without this.
 
 ## RFC references
 

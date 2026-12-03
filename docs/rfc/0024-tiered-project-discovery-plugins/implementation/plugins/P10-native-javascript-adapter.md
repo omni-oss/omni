@@ -5,7 +5,7 @@
 ## Goal
 
 Built-in native handler discovering JavaScript/TypeScript projects from `package.json`
-for npm, Yarn, pnpm and Bun, behind the `project_discovery` capability. Manifest roots
+for npm, Yarn, pnpm and Bun, behind the `project_discovery` module. Manifest roots
 with tracked lockfile-assisted inference; never lockfile-only project creation.
 
 ## RFC references

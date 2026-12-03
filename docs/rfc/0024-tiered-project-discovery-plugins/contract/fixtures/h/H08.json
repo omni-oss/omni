@@ -23,8 +23,7 @@
             "cache",
             "meta",
             "output_logs",
-            "max_retries",
-            "retry_interval"
+            "retry"
         ],
         "dynamic_fields": ["args", "meta", "env"],
         "aliases": {},
@@ -65,6 +64,7 @@
         "documented_consequences": [
             "`base` is a task template, not a project base alias",
             "the `enabled` condition runs only for selected execution, never during discovery",
+            "task `retry` is the canonical nested object; `max_retries`/`retry_interval` are removed",
             "task `redact` and task `cache.remote` remain plugin-forbidden"
         ]
     }

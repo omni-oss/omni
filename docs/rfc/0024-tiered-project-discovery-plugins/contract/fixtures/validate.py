@@ -371,6 +371,8 @@ def classify_query(case: dict) -> str:
         return "claim_access_denied"
     if case.get("scope", {}).get("kind") == "slot" and not case.get("slot_bound", True):
         return "claim_access_denied"
+    if case.get("scope", {}).get("kind") == "slot" and not case.get("read_claims", True):
+        return "claim_access_denied"
     if case.get("api", "claims.query") == "claims.query" and not case.get("type_declared", True):
         return "claim_access_denied"
     if case.get("scope", {}).get("kind", "all") == "all" and case.get("authorized_views", 1) == 0:

@@ -37,7 +37,7 @@ The package-level waves further down are a coarse summary; the task graph supers
 
 ## Status
 
-Bug fixes B01-B04 and refactors R01-R10 are merged. Of the standalone features, **F01, F02, F04,
+Bug fixes B01-B04 and refactors R01-R11 are merged or agreed. Of the standalone features, **F01, F02, F04,
 F05, F06, F08 and F10 are done** (the first consumer, contained script reads, is in [#200](https://github.com/omni-oss/omni/pull/200); see [What remains](#what-remains)); F03 is done except the plugin-scoped variants (moved to P04.3 and P08.3), F07 is done (F07.1-F07.5 merged; the plugin host is P-series work); F09 is done. The per-feature status is in the
 [features table](#features-new-capability-useful-on-its-own), and the merged batches are:
 
@@ -68,7 +68,7 @@ F05, F06, F08 and F10 are done** (the first consumer, contained script reads, is
 - F10 diagnostics ([#179](https://github.com/omni-oss/omni/pull/179)): `InputError` is an `omni_diagnostic` diagnostic under the prefix `input_view` (stable codes and hints), every failure names the workspace-relative path and the reason, and the post-merge maintainer decisions are recorded in the [plan](features/F10-implementation-plan.md#diagnostics-and-maintainer-decisions-after-merge).
 - [RFC 0032](../../0032-pre-v1-migration-infrastructure.md) pre-v1 migration infrastructure: plan ([#166](https://github.com/omni-oss/omni/pull/166), follow-ups [#168](https://github.com/omni-oss/omni/pull/168)), slice 1 contract-proof harness ([#170](https://github.com/omni-oss/omni/pull/170)), slices 2 and 3 ([#173](https://github.com/omni-oss/omni/pull/173)), and the [consumer wiring plan](../../0032-consumer-wiring-plan.md) ([#210](https://github.com/omni-oss/omni/pull/210)-[#215](https://github.com/omni-oss/omni/pull/215)). Six stores observe through zero-step catalogs; no migration runs and no persisted version changed.
 
-Open decisions that remain: none. D3 is fully implemented by [F08.7](features/F08.7-reference-driven-retention.md) (steps 1b, 3, 4, 5 and 6; the age/size flip shipped 2026-11-29 in [#218](https://github.com/omni-oss/omni/pull/218)); D1 is decided (no bump now, see below). The F10.2 decisions D2, D5, D8 and D9 are recorded, as are the decision 1 amendment, the all-OS D9 scope, `max_observations_per_path` and view-local `DenyReason` ([confirmed decisions](features/F10-implementation-plan.md#confirmed-maintainer-decisions)); no maintainer confirmation is pending. Plugins (P): P01 (specification closure), P02 (`omni_plugin_configurations` and the `plugins` workspace key), P03 (`omni_plugin` contract crate, items 1–4 and 5–9), the P04.1 `inference` controls and P05 (marker indexing, root classification and the virtual-loading seam) are done ([#223](https://github.com/omni-oss/omni/pull/223)); P03.2 (restricted contribution payload) remains gated on P04.2, and the rest of P04 follows (the remaining P work waits on the F03, F05 and F06 wiring).
+Open decisions that remain: none. D3 is fully implemented by [F08.7](features/F08.7-reference-driven-retention.md) (steps 1b, 3, 4, 5 and 6; the age/size flip shipped 2026-11-29 in [#218](https://github.com/omni-oss/omni/pull/218)); D1 is decided (no bump now, see below). The F10.2 decisions D2, D5, D8 and D9 are recorded, as are the decision 1 amendment, the all-OS D9 scope, `max_observations_per_path` and view-local `DenyReason` ([confirmed decisions](features/F10-implementation-plan.md#confirmed-maintainer-decisions)); no maintainer confirmation is pending. Plugins (P): P01 (specification closure), P02 (`omni_plugin_configurations` and the `plugins` workspace key), P03 (`omni_plugin` contract crate, items 1–4 and 5–9), the P04.1 `inference` controls and P05 (marker indexing, root classification and the virtual-loading seam) are done ([#223](https://github.com/omni-oss/omni/pull/223)); [R11](refactoring/R11-plugin-modules-and-contribution-canonicalization.md) now reworks P02/P03 to plugin modules, dependency read grants and canonical contributions, P03.2 adds the restricted contribution validators in `omni_plugin`, P04.2 consumes them, and the rest of P04 follows (the remaining P work waits on the F03, F05 and F06 wiring).
  (feat(plugin): add runtime-neutral omni_plugin contract crate)
 
 Known gaps carried forward from the merged refactors:
@@ -110,6 +110,7 @@ Known gaps carried forward from the merged refactors:
 | [R09](refactoring/R09-task-merge-simplification.md)       | Object-only task declarations, `TaskMap` and layer `inherit` | R04, R05   | L    | Done ([#229](https://github.com/omni-oss/omni/pull/229))                                                                                                                                                                                                                                                                       |
 | [R09.1](refactoring/R09.1-config-collection-profiles.md)  | Profiled `DictConfig` / `ListConfig` and `TaskMap` alias     | R09        | L    | Done ([#229](https://github.com/omni-oss/omni/pull/229))                                                                                                                                                                                                                                                                       |
 | [R10](refactoring/R10-presence-aware-layer-fields.md)     | Presence-aware layer fields and eager-merge removal          | R09, R09.1 | L    | Done ([#231](https://github.com/omni-oss/omni/pull/231))                                                                                                                                                                                                                                                                       |
+| [R11](refactoring/R11-plugin-modules-and-contribution-canonicalization.md) | Plugin modules, dependency read grants, canonical contributions | R09, R10, P02, P03 | L | Agreed; docs updated, code rework pending |
 
 ### Features (new capability useful on its own)
 
@@ -212,8 +213,9 @@ The plugin-specific packages (P01-P16: configuration, contract, host, inference 
 pass integration, native JavaScript/Rust adapters, Wasm runtime, feature flags,
 conformance, stabilization) live in [plugins/README.md](plugins/README.md), each gated on
 the groundwork packages above. P01 (specification closure), P02 (configuration
-crate + `plugins` key) and P03 (`omni_plugin` contract crate) are done; P03.2
-(restricted contribution payload) remains gated on P04.2.
+crate + `plugins` key) and P03 (`omni_plugin` contract crate) are done; [R11](refactoring/R11-plugin-modules-and-contribution-canonicalization.md)
+now reworks P02/P03 to plugin modules, dependency read grants and canonical
+contributions. P03.2 adds the restricted contribution validators; P04.2 consumes them.
 
 ## Out of scope for part 1 (covered by part 2)
 

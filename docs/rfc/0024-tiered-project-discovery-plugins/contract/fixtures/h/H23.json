@@ -4,7 +4,7 @@
     "check": "closed_record",
     "executable": true,
     "rfc_excerpt": "H23 | Arbitrary valid argument/metadata key versus unknown fixed-record field | Dynamic key valid under its type/bounds; unknown field rejected before generic-map conversion",
-    "rationale": "Typed dictionaries accept their declared key domain, while closed records reject unknown fields before decoding can drop a sibling.",
+    "rationale": "Typed dictionaries accept their declared key domain, while closed records reject unknown fields before decoding can drop a sibling. In this fixture `field: env` with `key: NODE_ENV` is shorthand for the canonical `env.vars.NODE_ENV` path.",
     "input": {
         "record": "TaskContribution + project meta/args maps",
         "allowed_fields": [
