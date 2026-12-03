@@ -1,0 +1,37 @@
+error[E0277]: the trait bound `T: serde::Serialize` is not satisfied
+  --> tests/ui/missing_target_bounds.rs:12:1
+   |
+12 | / declare_generic_pipeline!(
+13 | |     module: missing_bounds,
+14 | |     generics: [T],
+15 | |     target: T,
+16 | |     bounds: {},
+17 | |     stages: [Stage],
+18 | | );
+   | | ^
+   | | |
+   | |_the trait `Serialize` is not implemented for `T`
+   |   required by a bound introduced by this call
+   |
+   = note: for local types consider adding `#[derive(serde::Serialize)]` to your `T` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = note: this error originates in the macro `$crate::__serde_validate_declare_generic_value_pipeline` which comes from the expansion of the macro `declare_generic_pipeline` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: consider further restricting type parameter `T` with trait `Serialize`
+  --> src/pipeline.rs
+   |
+   |                 __S: serde::Serializer, T: serde::Serialize
+   |                                         +++++++++++++++++++
+
+error[E0277]: the trait bound `T: serde::Deserialize<'de>` is not satisfied
+  --> tests/ui/missing_target_bounds.rs:15:13
+   |
+15 |     target: T,
+   |             ^ the trait `Deserialize<'de>` is not implemented for `T`
+   |
+   = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `T` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+help: consider further restricting type parameter `T` with trait `Deserialize`
+  --> src/pipeline.rs
+   |
+   |                 __D: serde::Deserializer<'de>, T: serde::Deserialize<'de>
+   |                                                ++++++++++++++++++++++++++

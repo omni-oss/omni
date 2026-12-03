@@ -10810,6 +10810,8 @@ name = "serde_validate"
 version = "0.3.0"
 dependencies = [
  "serde",
+ "serde_json",
+ "trybuild",
 ]
 
 [[package]]
