@@ -170,7 +170,7 @@ Checks per batch: tests for touched crates, clippy `-D warnings`, fmt, wasm32 wo
 
 ## 6b as built
 
-`cache.remote` is an `Option<Replace<bool>>` on `CacheConfiguration` and `CacheLayer`, merged like
+`cache.remote` is an `Option<bool>` on `CacheConfiguration` and a `Presence<Option<bool>>` on `CacheLayer`, merged like
 `enabled` (so an absent value never drops an inherited `false`; tested through composition and
 project-to-task inheritance) and carried in `CacheInfo::cache_remote`. `--no-remote-cache`
 (`ExecutionConfig::no_remote_cache`, also in the API request) marks every task. Before the first

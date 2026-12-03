@@ -1,6 +1,6 @@
 ---
 title: "Task declarations are objects"
-description: "Release note (pre-v1): string and list task shorthands are rejected, the implicit upstream self-dependency is gone, and `inherit` can reset a task"
+description: "Release note (pre-v1): string and list task shorthands are rejected, the implicit upstream self-dependency is gone, `inherit` can reset a task, and optional fields accept `null` to clear"
 ---
 
 Task values in `project.omni.yaml` must be objects. The string shorthand
@@ -49,8 +49,38 @@ tasks:
 
 With no other field, `{ inherit: false }` removes the task from the composed
 project. `inherit` is layer-only, defaults to `true`, accepts `true` explicitly,
-and rejects `null`. It never appears on a finalized task. See
+and rejects `null`. It never appears on a finalized task. `base: false` is
+absence-equivalent, so `{ inherit: false, base: false }` suppresses while
+`{ inherit: false, base: true }` starts a fresh template. Because an explicit
+`null` is a declaration, `{ inherit: false, exec: null }` is a fresh
+commandless task rather than a suppression. See
 [Omitted fields and `extends`](/docs/guides/extends-and-omitted-fields) for the merge rules.
+
+## Clearing a field with `null`
+
+Fields that are optional in the finalized configuration accept `null` to clear
+earlier declarations in the composed layer chain. Omitted fields still inherit.
+
+```yaml
+# app/project.omni.yaml
+name: app
+tasks:
+    build:
+        output_logs: null # clears the task-layer value only; the project value applies
+        cache:
+            enabled: null # clears the task layer; project/applied/plugin tiers still decide
+            remote: null
+            key: { defaults: null }
+```
+
+Clearing is scoped. A task `null` never clears a project or workspace value, and
+a tiered `cache.enabled` clear never overrides an applied or plugin decision.
+Fields without a nullable eager shape reject `null`; clear them with their
+collection operator (`replace: []` / `replace: {}`) or their layer-specific
+reset instead. `extends` keeps `null` rejected and uses `[]` to clear.
+
+`env.vars` is non-nullable for projects and tasks. Use `replace: {}` to clear it;
+an absent or empty map is omitted from serialized output.
 
 ## What to expect
 

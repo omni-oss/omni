@@ -19,6 +19,11 @@ pub trait ListConfigProfile<T> {
     fn removes_items() -> bool {
         false
     }
+
+    #[cfg(feature = "schemars")]
+    fn schema_name() -> Option<std::borrow::Cow<'static, str>> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -28,6 +33,17 @@ impl<T: Merge> ListConfigProfile<T> for DefaultListConfigProfile {
     fn merge_item(base: &mut T, incoming: T) -> MergeDecision<T> {
         base.merge(incoming);
         MergeDecision::Keep
+    }
+}
+
+/// A replace-only list profile for finalized values whose element does not
+/// implement [`Merge`]. A positional `merge` replaces the paired element.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EagerListConfigProfile;
+
+impl<T> ListConfigProfile<T> for EagerListConfigProfile {
+    fn merge_item(_base: &mut T, incoming: T) -> MergeDecision<T> {
+        MergeDecision::Replace(incoming)
     }
 }
 
@@ -143,12 +159,19 @@ where
     P: ListConfigProfile<T>,
 {
     fn schema_name() -> std::borrow::Cow<'static, str> {
-        "ListConfig".into()
+        P::schema_name().unwrap_or_else(|| {
+            format!(
+                "ListConfigOf{}",
+                <T as schemars::JsonSchema>::schema_name()
+            )
+            .into()
+        })
     }
 
     fn schema_id() -> std::borrow::Cow<'static, str> {
         format!(
-            "ListConfig<{},{}>",
+            "{}<{},{}>",
+            <Self as schemars::JsonSchema>::schema_name(),
             <T as schemars::JsonSchema>::schema_id(),
             std::any::type_name::<P>()
         )
@@ -168,6 +191,12 @@ impl<T: Merge> Default for ListConfig<T, DefaultListConfigProfile> {
     }
 }
 
+impl<T> Default for ListConfig<T, EagerListConfigProfile> {
+    fn default() -> Self {
+        Self::value_with_profile(Vec::new())
+    }
+}
+
 impl<T, P: ListConfigProfile<T>> ListConfig<T, P> {
     pub fn value_with_profile(value: Vec<T>) -> Self {
         Self {
@@ -175,7 +204,6 @@ impl<T, P: ListConfigProfile<T>> ListConfig<T, P> {
             _profile: PhantomData,
         }
     }
-
     pub fn merge_with_profile(merge: Vec<T>) -> Self {
         Self {
             repr: ListConfigRepr::Merge { merge },
@@ -228,6 +256,33 @@ impl<T: Merge> ListConfig<T, DefaultListConfigProfile> {
 
     #[inline(always)]
     pub fn replace(replace: Vec<T>) -> Self {
+        Self::replace_with_profile(replace)
+    }
+}
+
+impl<T> ListConfig<T, EagerListConfigProfile> {
+    #[inline(always)]
+    pub fn eager_value(value: Vec<T>) -> Self {
+        Self::value_with_profile(value)
+    }
+
+    #[inline(always)]
+    pub fn eager_merge(merge: Vec<T>) -> Self {
+        Self::merge_with_profile(merge)
+    }
+
+    #[inline(always)]
+    pub fn eager_append(append: Vec<T>) -> Self {
+        Self::append_with_profile(append)
+    }
+
+    #[inline(always)]
+    pub fn eager_prepend(prepend: Vec<T>) -> Self {
+        Self::prepend_with_profile(prepend)
+    }
+
+    #[inline(always)]
+    pub fn eager_replace(replace: Vec<T>) -> Self {
         Self::replace_with_profile(replace)
     }
 }
@@ -548,6 +603,33 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn eager_profile_defaults_without_merge() {
+        #[derive(Debug, Clone, Default, PartialEq, Eq)]
+        struct NotMerge(i32);
+
+        let empty: ListConfig<NotMerge, EagerListConfigProfile> =
+            ListConfig::default();
+        assert!(empty.as_vec().is_empty());
+
+        let mut merged: ListConfig<NotMerge, EagerListConfigProfile> =
+            ListConfig::eager_value(vec![NotMerge(1)]);
+        merged.merge(ListConfig::eager_merge(vec![NotMerge(2)]));
+        assert_eq!(merged.as_vec(), &[NotMerge(2)]);
+    }
+
+    #[cfg(feature = "schemars")]
+    #[test]
+    fn schema_names_use_the_element_name() {
+        use schemars::JsonSchema;
+
+        let name = <ListConfig<Replace<String>> as JsonSchema>::schema_name();
+        assert!(name.starts_with("ListConfigOf"), "{name}");
+        let eager =
+            <ListConfig<Replace<String>, EagerListConfigProfile> as JsonSchema>::schema_name();
+        assert_eq!(name, eager);
     }
 }
 

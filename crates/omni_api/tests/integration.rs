@@ -2343,10 +2343,10 @@ async fn local_source_manifests_still_honor_workspace_ignores() {
 
 #[test]
 fn project_config_response_with_root_references_serializes() {
-    use config_utils::{DictConfig, ListConfig};
+    use config_utils::ListConfig;
     use omni_configurations::{
-        ProjectConfiguration, TaskConfiguration, TaskDependencyConfiguration,
-        TaskReferenceOrigin,
+        ProjectConfiguration, TaskConfiguration, TaskConfigurationMap,
+        TaskDependencyConfiguration, TaskReferenceOrigin,
     };
     use omni_path_utils::{ProjectRootId, WorkspacePath};
 
@@ -2362,7 +2362,7 @@ fn project_config_response_with_root_references_serializes() {
     };
     let mut config: ProjectConfiguration =
         serde_json::from_str(r#"{"name":"alpha"}"#).unwrap();
-    config.tasks = DictConfig::value(
+    config.tasks = TaskConfigurationMap::eager_value(
         [(
             "run".to_string(),
             TaskConfiguration {

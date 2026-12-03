@@ -222,7 +222,6 @@ pub(crate) enum TaskExtensionErrorInner {
 
 #[cfg(test)]
 mod tests {
-    use config_utils::Replace;
     use omni_command_config::CommandConfig;
 
     use crate::{
@@ -261,8 +260,8 @@ mod tests {
             .clone()
     }
 
-    fn shell(command: &str) -> Option<Replace<CommandConfig>> {
-        Some(Replace::new(CommandConfig::Shell(command.to_string())))
+    fn shell(command: &str) -> Option<CommandConfig> {
+        Some(CommandConfig::Shell(command.to_string()))
     }
 
     #[test]
@@ -288,7 +287,7 @@ mod tests {
         assert!(!derived.base);
         assert_eq!(derived.extends, None);
 
-        let vars = derived.env.vars.as_ref().expect("env vars").to_map_inner();
+        let vars = derived.env.vars.to_map_inner();
         assert_eq!(vars.get("A").map(String::as_str), Some("1"));
         assert_eq!(vars.get("B").map(String::as_str), Some("2"));
     }

@@ -1,4 +1,4 @@
-use config_utils::{DictConfig, ListConfig, Replace, merge::Merge};
+use config_utils::{DictConfig, EagerDictConfigProfile, ListConfig, Replace};
 use garde::Validate;
 use omni_config_types::SingleOrMany;
 use omni_types::OmniPath;
@@ -12,13 +12,12 @@ use crate::{
 use super::TaskConfiguration;
 
 #[derive(
-    Deserialize, Serialize, JsonSchema, Clone, Debug, PartialEq, Merge, Validate,
+    Deserialize, Serialize, JsonSchema, Clone, Debug, PartialEq, Validate,
 )]
 #[garde(allow_unvalidated)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectConfiguration {
     #[serde(default)]
-    #[merge(strategy = config_utils::replace)]
     pub base: bool,
 
     // `extends` is inheritable: an overriding layer that omits it (or sets it to
@@ -27,15 +26,12 @@ pub struct ProjectConfiguration {
     // the whole config language on one deletion rule. `base`, by contrast, is a
     // non-inheritable structural marker and stays a plain replace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = config_utils::replace_if_some)]
     pub extends: Option<SingleOrMany<OmniPath>>,
 
-    #[merge(strategy = config_utils::replace)]
     pub name: String,
 
-    #[merge(strategy = merge::option::recurse)]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<Replace<String>>,
+    pub description: Option<String>,
 
     #[serde(default = "list_config_default::<Replace<String>>")]
     pub dependencies: ListConfig<Replace<String>>,
@@ -47,7 +43,6 @@ pub struct ProjectConfiguration {
     pub cache: CacheConfiguration,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
     pub output_logs: Option<omni_task_output_logs::OutputLogsConfiguration>,
 
     #[serde(default)]
@@ -58,8 +53,13 @@ pub struct ProjectConfiguration {
     pub redact: crate::RedactConfiguration,
 
     #[serde(default)]
-    pub tasks: DictConfig<TaskConfiguration>,
+    pub tasks: TaskConfigurationMap,
 }
+
+/// The finalized task map. Tasks no longer merge after finalization, so the
+/// eager replace-only profile supplies `Default` without a `T: Merge` bound.
+pub type TaskConfigurationMap =
+    DictConfig<TaskConfiguration, EagerDictConfigProfile>;
 
 #[derive(
     Deserialize,
@@ -69,100 +69,24 @@ pub struct ProjectConfiguration {
     Debug,
     PartialEq,
     Eq,
-    Merge,
     Default,
     Validate,
 )]
 #[serde(deny_unknown_fields)]
 #[garde(allow_unvalidated)]
 pub struct ProjectEnvConfiguration {
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "crate::utils::dict_config_is_empty"
+    )]
     pub vars: DictConfig<Replace<String>>,
 }
 
 #[cfg(test)]
 mod tests {
-    use omni_task_output_logs::{
-        LogsDisplay, OutputLogsConfiguration, OutputLogsSplit,
-    };
+    use omni_task_output_logs::LogsDisplay;
 
     use super::*;
-
-    #[test]
-    fn test_merge_output_logs_project_to_task_semantics() {
-        let mut base = ProjectConfiguration {
-            base: false,
-            extends: None,
-            name: "base".to_string(),
-            description: None,
-            dependencies: list_config_default(),
-            env: ProjectEnvConfiguration::default(),
-            cache: CacheConfiguration::default(),
-            output_logs: Some(OutputLogsConfiguration::Uniform(
-                LogsDisplay::Failed,
-            )),
-            meta: MetaConfiguration::default(),
-            redact: Default::default(),
-            tasks: DictConfig::default(),
-        };
-
-        let derived = ProjectConfiguration {
-            base: false,
-            extends: None,
-            name: "derived".to_string(),
-            description: None,
-            dependencies: list_config_default(),
-            env: ProjectEnvConfiguration::default(),
-            cache: CacheConfiguration::default(),
-            output_logs: Some(OutputLogsConfiguration::Split(
-                OutputLogsSplit {
-                    new: Some(LogsDisplay::All),
-                    cached: None,
-                },
-            )),
-            meta: MetaConfiguration::default(),
-            redact: Default::default(),
-            tasks: DictConfig::default(),
-        };
-
-        base.merge(derived);
-
-        assert_eq!(
-            base.output_logs.unwrap().normalized(),
-            (Some(LogsDisplay::All), Some(LogsDisplay::Failed))
-        );
-    }
-
-    #[test]
-    fn test_merge_output_logs_none_keeps_base() {
-        let mut base = ProjectConfiguration {
-            base: false,
-            extends: None,
-            name: "base".to_string(),
-            description: None,
-            dependencies: list_config_default(),
-            env: ProjectEnvConfiguration::default(),
-            cache: CacheConfiguration::default(),
-            output_logs: Some(OutputLogsConfiguration::Uniform(
-                LogsDisplay::All,
-            )),
-            meta: MetaConfiguration::default(),
-            redact: Default::default(),
-            tasks: DictConfig::default(),
-        };
-
-        let derived = ProjectConfiguration {
-            output_logs: None,
-            ..base.clone()
-        };
-
-        base.merge(derived);
-
-        assert_eq!(
-            base.output_logs.unwrap().normalized(),
-            (Some(LogsDisplay::All), Some(LogsDisplay::All))
-        );
-    }
 
     #[test]
     fn test_schema_contains_output_logs() {
@@ -225,54 +149,5 @@ mod tests {
         let project: ProjectConfiguration =
             serde_json::from_str(r#"{"name":"p"}"#).unwrap();
         assert_eq!(project.extends, None);
-    }
-
-    #[test]
-    fn test_merge_extends_kept_when_override_omits() {
-        // Omitting `extends` in the overriding layer inherits the base's value
-        // instead of clearing it (matches task-level `extends`).
-        let mut base: ProjectConfiguration =
-            serde_json::from_str(r#"{"name":"base","extends":"a.yaml"}"#)
-                .unwrap();
-        let derived: ProjectConfiguration =
-            serde_json::from_str(r#"{"name":"derived"}"#).unwrap();
-
-        base.merge(derived);
-
-        assert_eq!(
-            base.extends,
-            Some(SingleOrMany::Single(OmniPath::new("a.yaml")))
-        );
-    }
-
-    #[test]
-    fn test_merge_extends_replaced_when_override_present() {
-        let mut base: ProjectConfiguration =
-            serde_json::from_str(r#"{"name":"base","extends":"a.yaml"}"#)
-                .unwrap();
-        let derived: ProjectConfiguration =
-            serde_json::from_str(r#"{"name":"derived","extends":"b.yaml"}"#)
-                .unwrap();
-
-        base.merge(derived);
-
-        assert_eq!(
-            base.extends,
-            Some(SingleOrMany::Single(OmniPath::new("b.yaml")))
-        );
-    }
-
-    #[test]
-    fn test_merge_extends_cleared_with_empty_list() {
-        // An explicit empty list clears an inherited `extends`.
-        let mut base: ProjectConfiguration =
-            serde_json::from_str(r#"{"name":"base","extends":"a.yaml"}"#)
-                .unwrap();
-        let derived: ProjectConfiguration =
-            serde_json::from_str(r#"{"name":"derived","extends":[]}"#).unwrap();
-
-        base.merge(derived);
-
-        assert_eq!(base.extends, Some(SingleOrMany::Many(vec![])));
     }
 }

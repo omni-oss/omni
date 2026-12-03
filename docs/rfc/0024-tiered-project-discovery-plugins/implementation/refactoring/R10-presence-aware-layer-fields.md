@@ -108,8 +108,8 @@ Field usage:
 pub name: Presence<String>,
 
 #[serde(default, skip_serializing_if = "Presence::is_absent")]
-#[merge(strategy = presence::merge_nullable)]
-pub description: Presence<Option<Replace<String>>>,
+#[merge(strategy = presence::replace_nullable)]
+pub description: Presence<Option<String>>,
 ```
 
 `merge_present` is only for `T: Merge` values that merge recursively. Scalars and lists with no
@@ -244,6 +244,30 @@ Use the eager field as the source of truth:
 This replaces the hand-maintained hybrid table. Nullability follows the eager field’s
 optionality, not a per-field judgement.
 
+### Finalized optionality and `Replace`
+
+`Replace<T>` is a layer and collection merge marker, not a finalized scalar
+field type. The finalized types no longer use `Option<Replace<T>>`:
+
+- `ProjectConfiguration.description` is `Option<String>`.
+- Task `exec`/`retry_exec` are `Option<CommandConfig>` and `description` is
+  `Option<String>`. `enabled` is a concrete `TeraExprBoolean` defaulting to
+  true; `interactive`/`persistent` are concrete `bool`s defaulting to false.
+- Cache `enabled`/`remote` are `Option<bool>`.
+- Every `RetryConfiguration` scalar field is `Option<T>`.
+
+`Replace<T>` remains only as a collection element (`env.vars`, dependencies and
+glob patterns), where it marks an entry replacement.
+
+`Option` itself stays only where absence is observably meaningful after
+finalization: no description, no command, no redaction policy, no retry block,
+or no cache declaration. Fields whose only eager default is applied later keep
+their `Option` so layer omission and explicit `null` still map cleanly to
+"absent" before lowering; retry scalars apply their defaults in
+`into_policy`. Task `enabled`/`interactive`/`persistent` no longer keep an
+`Option`: they are concrete fields with defaults, so their layer fields are
+`Presence<T>` and `null` is rejected.
+
 ### Optional eager fields (R10 scope)
 
 Only these fields become `Presence<Option<T>>` and accept `null`:
@@ -251,7 +275,7 @@ Only these fields become `Presence<Option<T>>` and accept `null`:
 | Eager type              | Optional fields                                                                                     |
 | ----------------------- | --------------------------------------------------------------------------------------------------- |
 | `ProjectConfiguration`  | `description`, `output_logs`                                                                        |
-| `TaskConfiguration`     | `exec`, `retry_exec`, `description`, `enabled`, `interactive`, `persistent`, `output_logs`, `retry` |
+| `TaskConfiguration`     | `exec`, `retry_exec`, `description`, `output_logs`, `retry`                                             |
 | `CacheConfiguration`    | `enabled`, `remote`                                                                                 |
 | `CacheKeyConfiguration` | `defaults`                                                                                          |
 | `RedactConfiguration`   | `mode`, `args`, `inputs`, `env`                                                                     |
@@ -267,8 +291,7 @@ Everything else is `Presence<T>` with `null` rejected.
 ### Resulting nullable layer fields
 
 - Project: `description`, `output_logs`
-- Task: `exec`, `retry_exec`, `description`, `enabled`, `interactive`, `persistent`,
-  `output_logs`, `retry`
+- Task: `exec`, `retry_exec`, `description`, `output_logs`, `retry`
 - Cache: `cache.enabled`, `cache.remote`, `cache.key.defaults`
 - Redact: `redact.mode`, `redact.args`, `redact.inputs`, `redact.env`, and `all` in a detailed
   policy
@@ -408,7 +431,7 @@ element.
 
 `inherit: false` with a `null` field is a **fresh task**, because `Value(None)` is a present
 field. `{ inherit: false, exec: null }` must produce a fresh commandless task, not a suppression.
-Change `has_fields_beyond_inherit` to `base || extends.is_present() || ...` for every other
+Change `has_fields_beyond_inherit` to `base || extends.is_value() || ...` for every other
 `Presence` field. `base: true` must still count as a field; `{ inherit: false, base: true }` is a
 fresh template. `{ inherit: false, base: false }` is absence-equivalent and suppresses. Add both
 fixtures and update RFC 007.01 and R09 fixture 5/C27.
@@ -456,15 +479,16 @@ test in S1/S2.
       when every disputed facet is masked; a `{ new: null }` record remains unmasked if `cached` is
       also disputed and not masked.
     - Use `Presence<Option<T>>::declares_some()` (or a trait) **only** for the tiered
-      `cache.enabled` mask. Plain-field and output-log facet masks use `is_present()` so a clear
+      `cache.enabled` mask. Plain-field and output-log facet masks use `is_value()` so a clear
       masks; non-nullable `Presence<T>` fields cannot clear.
 - Drop `Leaf::Cleared`: a clear produces no override record for tiered `cache.enabled`; for plain
   fields the clear is represented as an explicit mask, not a leaf value. Document this split.
 - Contributor layers must not contain any `Presence::Value(None)`. Add a generic
   `Guard::no_clears` walk over every layer field, including nested `output_logs`, `retry` and
-  task fields (`exec`, `retry_exec`, `enabled`, `interactive`, `persistent`, `retry.*`), and
-  reject as `ForbiddenForm` (additive-only invariant). Also reject contributor `extends: []`,
-  which is a structural clear. Add fixtures for `tasks.t.exec: null`,
+  task `exec`/`retry_exec`/`retry.*`, and reject as `ForbiddenForm` (additive-only invariant).
+  Task `enabled`/`interactive`/`persistent` are non-nullable `Presence<T>` fields and reject
+  `null` during deserialization. Also reject contributor `extends: []`, which is a structural
+  clear. Add fixtures for `tasks.t.exec: null`,
   `tasks.t.output_logs.new: null`, `tasks.t.retry.max_retries: null`, project `description: null`,
   project `output_logs: null` and `extends: []`.
 - Fixtures:
@@ -593,7 +617,7 @@ test in S1/S2.
   `remote` and `key.defaults`; derive `cache.enabled` from `CacheEnabled::resolve` after
   validating the pre-derivation value. Do not fold task-only or copy whole `key` subtrees.
 - Add `merge_task_map_present` and preserve the R09.1 re-merge test.
-- Change `has_fields_beyond_inherit` to `base || extends.is_present() || ...`; add
+- Change `has_fields_beyond_inherit` to `base || extends.is_value() || ...`; add
   `{ inherit: false, base: true }` and `{ inherit: false, base: false }` fixtures, plus
   `{ inherit: false, exec: null }`.
 - Implement `OutputLogsLayer`/`MergeGlobLayer` serde/schema/merge, including the decided bare
@@ -723,8 +747,7 @@ exclude side; `include: null` is rejected; `replace: []` clears the include side
 17. `ProvenanceMismatch` still fires for a corrupted side channel; a task
     `cache.enabled: null` does not fire it.
 18. Non-nullable structured `Presence<T>` (for example `Presence<DictConfig<...>>`) rejects
-    `null`; `Presence<Option<Replace<String>>>` finalizes to the eager
-    `Option<Replace<String>>`.
+    `null`; `Presence<Option<String>>` finalizes to the eager `Option<String>`.
 19. `TeraExprBoolean` does not gain `Copy`/`Eq` assumptions through `Presence`; the
     `TaskConfiguration.enabled` derive set stays correct.
 20. `ProjectLayer.tasks` remains optional, non-nullable, and uses the
@@ -744,8 +767,8 @@ exclude side; `include: null` is rejected; `replace: []` clears the include side
       override project/workspace values.
     - Env vars are non-nullable; their clear is `replace: {}`, not `null`.
 - Fields using `Presence<T>`: explicit `null` is rejected. `cache: null`, `env: null`,
-  `redact: null` and `extends: null` are rejected; clear their children, use `[]` for `extends`,
-  or use collection operators.
+  `redact: null`, `extends: null`, and task `enabled`/`interactive`/`persistent` are rejected;
+  clear their children, use `[]` for `extends`, or use collection operators.
 - `{ inherit: false, exec: null }` changes from suppression to a fresh commandless task.
 - `{ inherit: false, base: false }` changes from `Fresh` (because `base: Some(false)` counted as
   a field) to suppression, matching “base false is absence-equivalent.” State this in the R09

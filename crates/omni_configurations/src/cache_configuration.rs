@@ -1,5 +1,4 @@
 use config_utils::{ListConfig, Replace};
-use merge::Merge;
 use omni_glob_config::MergeGlobConfig;
 use omni_types::OmniPath;
 use schemars::JsonSchema;
@@ -18,7 +17,6 @@ use crate::{
     Serialize,
     Deserialize,
     JsonSchema,
-    Merge,
     PartialOrd,
     Ord,
 )]
@@ -30,20 +28,18 @@ pub struct CacheConfiguration {
         default = "default_enabled",
         skip_serializing_if = "Option::is_none"
     )]
-    #[merge(strategy = merge::option::recurse)]
-    pub enabled: Option<Replace<bool>>,
+    pub enabled: Option<bool>,
     /// `false` keeps this task, and every task it depends on, off the remote
     /// cache for the run: it neither reads nor writes remotely. Inherited and
     /// overridable like `enabled`. Release, deploy and signing tasks set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub remote: Option<Replace<bool>>,
+    pub remote: Option<bool>,
     #[serde(default)]
     pub output: TaskOutputConfiguration,
 }
 
 #[inline(always)]
-fn default_enabled() -> Option<Replace<bool>> {
+fn default_enabled() -> Option<bool> {
     None
 }
 
@@ -71,7 +67,6 @@ impl Default for CacheConfiguration {
     Serialize,
     Deserialize,
     JsonSchema,
-    Merge,
     PartialOrd,
     Ord,
 )]
@@ -81,7 +76,6 @@ pub struct CacheKeyConfiguration {
         default = "default_defaults",
         skip_serializing_if = "Option::is_none"
     )]
-    #[merge(strategy = config_utils::replace_if_some)]
     pub defaults: Option<bool>,
 
     #[serde(default = "super::utils::list_config_default::<Replace<String>>")]
@@ -109,82 +103,6 @@ impl Default for CacheKeyConfiguration {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_cache_key_merge_defaults() {
-        // It should only replace if the right side is Some
-        let mut default = CacheKeyConfiguration {
-            defaults: Some(true),
-            ..Default::default()
-        };
-        let custom = CacheKeyConfiguration {
-            defaults: None,
-            ..Default::default()
-        };
-
-        let mut default2 = CacheKeyConfiguration {
-            defaults: Some(true),
-            ..Default::default()
-        };
-
-        let custom2 = CacheKeyConfiguration {
-            defaults: Some(false),
-            ..Default::default()
-        };
-
-        default.merge(custom);
-        default2.merge(custom2);
-        assert_eq!(default.defaults, Some(true));
-        assert_eq!(default2.defaults, Some(false));
-    }
-
-    #[test]
-    fn test_cache_configuration_merging() {
-        let mut a = CacheConfiguration {
-            key: CacheKeyConfiguration {
-                defaults: Some(false),
-                ..Default::default()
-            },
-            enabled: Some(Replace::new(false)),
-            remote: Some(Replace::new(false)),
-            output: Default::default(),
-        };
-
-        let b = CacheConfiguration {
-            key: CacheKeyConfiguration {
-                defaults: Some(true),
-                ..Default::default()
-            },
-            enabled: None,
-            remote: None,
-            output: Default::default(),
-        };
-
-        a.merge(b);
-
-        assert_eq!(a.key.defaults, Some(true));
-        assert_eq!(a.enabled, Some(Replace::new(false)));
-        // An absent `remote` never drops an inherited `false`.
-        assert_eq!(a.remote, Some(Replace::new(false)));
-    }
-
-    #[test]
-    fn remote_false_can_be_overridden_and_is_read_from_config() {
-        let mut inherited: CacheConfiguration =
-            serde_json::from_str(r#"{"remote": false}"#).unwrap();
-        let task_default: CacheConfiguration =
-            serde_json::from_str(r#"{}"#).unwrap();
-        inherited.merge(task_default);
-        assert_eq!(inherited.remote, Some(Replace::new(false)));
-        let override_true: CacheConfiguration =
-            serde_json::from_str(r#"{"remote": true}"#).unwrap();
-        inherited.merge(override_true);
-        assert_eq!(inherited.remote, Some(Replace::new(true)));
-        assert!(
-            serde_json::from_str::<CacheConfiguration>(r#"{"remot": false}"#)
-                .is_err()
-        );
-    }
 
     #[test]
     fn test_cache_key_deserializes_valid() {

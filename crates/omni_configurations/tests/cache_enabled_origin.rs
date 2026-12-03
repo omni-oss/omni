@@ -27,10 +27,7 @@ fn decided(p: &FinalizedProject, task: &str) -> CacheEnabled {
 
 /// What the data extractor computed before this change.
 fn legacy_value(p: &FinalizedProject, task: &str) -> bool {
-    p.task_cache[task]
-        .enabled
-        .map(|e| *e.as_ref())
-        .unwrap_or(true)
+    p.task_cache[task].enabled.unwrap_or(true)
 }
 
 use CacheEnabledSource::*;

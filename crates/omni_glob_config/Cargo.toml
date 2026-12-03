@@ -10,19 +10,10 @@ repository.workspace = true
 name = "omni_glob_config"
 path = "src/lib.rs"
 
-[features]
-default = ["serde", "schemars"]
-serde = [
-    "dep:serde",
-    "dep:serde-untagged",
-    "dep:serde_json",
-    "dep:serde_path_to_error",
-]
-schemars = ["dep:schemars"]
-
 [dependencies]
 omni_glob = { workspace = true }
 omni_config_types = { workspace = true }
+config_utils = { workspace = true, default-features = false }
 merge = { workspace = true }
 serde = { workspace = true, optional = true }
 serde-untagged = { workspace = true, optional = true }
@@ -32,7 +23,17 @@ schemars = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
-config_utils = { workspace = true }
+
+[features]
+default = ["serde", "schemars"]
+serde = [
+    "dep:serde",
+    "dep:serde-untagged",
+    "dep:serde_json",
+    "dep:serde_path_to_error",
+    "config_utils/serde",
+]
+schemars = ["dep:schemars", "config_utils/schemars"]
 
 [lints]
 workspace = true

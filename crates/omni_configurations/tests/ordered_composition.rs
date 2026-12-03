@@ -8,9 +8,10 @@ use std::sync::Arc;
 use merge::Merge;
 use omni_configurations::{
     CacheEnabledSource, ComposeError, Composed, Contribution, ContributorId,
-    DeclarationSource, EnabledDecl, EnabledScope, FinalizedProject,
+    DeclarationSource, EnabledDecl, EnabledScope, FieldPath, FinalizedProject,
     LoadedLayer, Origin, ProjectLayer, compose_ordered,
 };
+use omni_task_output_logs::LogsDisplay;
 use omni_types::OmniPath;
 use serde_json::Value;
 
@@ -91,11 +92,7 @@ fn named() -> LoadedLayer {
 }
 
 fn description(p: &FinalizedProject) -> String {
-    p.config
-        .description
-        .as_ref()
-        .map(|d| d.as_ref().clone())
-        .unwrap()
+    p.config.description.clone().unwrap()
 }
 
 fn env_var(p: &FinalizedProject, key: &str) -> Value {
@@ -400,6 +397,9 @@ fn destructive_or_host_owned_forms_are_rejected_by_field() {
             "cache.output.files",
         ),
         (r#"{"redact":{}}"#, "redact"),
+        (r#"{"description":null}"#, "description"),
+        (r#"{"output_logs":null}"#, "output_logs"),
+        (r#"{"extends":[]}"#, "extends"),
         (r#"{"tasks":{"replace":{"t":{"exec":"x"}}}}"#, "tasks"),
         (
             r#"{"tasks":{"t":{"exec":"x","inherit":false}}}"#,
@@ -425,10 +425,320 @@ fn destructive_or_host_owned_forms_are_rejected_by_field() {
             r#"{"tasks":{"t":{"exec":"x","redact":{}}}}"#,
             "tasks.t.redact",
         ),
+        (r#"{"tasks":{"t":{"exec":null}}}"#, "tasks.t.exec"),
+        (
+            r#"{"tasks":{"t":{"output_logs":{"new":null}}}}"#,
+            "tasks.t.output_logs.new",
+        ),
+        (
+            r#"{"tasks":{"t":{"retry":{"max_retries":null}}}}"#,
+            "tasks.t.retry.max_retries",
+        ),
+        (r#"{"tasks":{"t":{"retry":null}}}"#, "tasks.t.retry"),
+        (
+            r#"{"cache":{"key":{"defaults":null}}}"#,
+            "cache.key.defaults",
+        ),
+        (
+            r#"{"tasks":{"t":{"cache":{"key":{"defaults":null}}}}}"#,
+            "tasks.t.cache.key.defaults",
+        ),
     ];
     for (json, field) in cases {
         assert_eq!(field_of(forbidden(json)), field, "{json}");
     }
+}
+
+#[test]
+fn an_explicit_description_clear_masks_the_contributor_notice() {
+    let composed = try_compose(
+        &["a", "b"],
+        vec![
+            contribution("a", r#"{"description":"one"}"#),
+            contribution("b", r#"{"description":"two"}"#),
+        ],
+        vec![explicit(
+            "app/project.yaml",
+            r#"{"name":"web","description":null}"#,
+        )],
+    )
+    .unwrap();
+    let finalized = composed.layer.finalize_composed().unwrap();
+    assert!(finalized.config.description.is_none());
+    let record = composed
+        .overrides
+        .iter()
+        .find(|record| record.field == FieldPath::Description)
+        .expect("description override record");
+    assert!(record.masked_by_explicit);
+}
+
+#[test]
+fn an_output_logs_facet_clear_masks_only_that_facet() {
+    let composed = try_compose(
+        &["a", "b"],
+        vec![
+            contribution(
+                "a",
+                r#"{"output_logs":{"new":"all","cached":"all"}}"#,
+            ),
+            contribution(
+                "b",
+                r#"{"output_logs":{"new":"failed","cached":"all"}}"#,
+            ),
+        ],
+        vec![explicit(
+            "app/project.yaml",
+            r#"{"name":"web","output_logs":{"new":null}}"#,
+        )],
+    )
+    .unwrap();
+    let record = composed
+        .overrides
+        .iter()
+        .find(|record| record.field == FieldPath::OutputLogs)
+        .expect("output logs record");
+    assert!(record.masked_by_explicit);
+    let finalized = composed.layer.finalize_composed().unwrap();
+    assert_eq!(
+        finalized.config.output_logs.unwrap().normalized(),
+        (None, Some(LogsDisplay::All))
+    );
+}
+
+#[test]
+fn a_project_enabled_value_then_omission_still_masks_plugins() {
+    let mut a = contribution("a", r#"{"tasks":{"t":{"exec":"x"}}}"#);
+    a.enabled.push(emitted("a", EnabledScope::Project, false));
+    let mut b = contribution("b", r#"{"tasks":{"t":{"exec":"x"}}}"#);
+    b.enabled.push(emitted("b", EnabledScope::Project, true));
+    let composed = try_compose(
+        &["a", "b"],
+        vec![a, b],
+        vec![
+            explicit(
+                "app/base.yaml",
+                r#"{"name":"web","cache":{"enabled":true}}"#,
+            ),
+            explicit("app/project.yaml", r#"{"tasks":{"t":{"exec":"x"}}}"#),
+        ],
+    )
+    .unwrap();
+    let finalized = composed.layer.finalize_composed().unwrap();
+    assert_eq!(
+        finalized.task_cache_enabled["t"].source,
+        CacheEnabledSource::ProjectExplicit
+    );
+    assert!(finalized.task_cache_enabled["t"].value);
+    let record = composed
+        .overrides
+        .iter()
+        .find(|record| record.field == FieldPath::ProjectCacheEnabled)
+        .expect("plugin project record");
+    assert!(record.masked_by_explicit);
+}
+
+#[test]
+fn a_two_layer_cache_defaults_value_then_clear_masks_the_contributor_notice() {
+    let composed = try_compose(
+        &["a", "b"],
+        vec![
+            contribution("a", r#"{"cache":{"key":{"defaults":true}}}"#),
+            contribution("b", r#"{"cache":{"key":{"defaults":false}}}"#),
+        ],
+        vec![
+            explicit(
+                "app/base.yaml",
+                r#"{"name":"web","cache":{"key":{"defaults":true}}}"#,
+            ),
+            explicit(
+                "app/project.yaml",
+                r#"{"cache":{"key":{"defaults":null}}}"#,
+            ),
+        ],
+    )
+    .unwrap();
+    let finalized = composed.layer.finalize_composed().unwrap();
+    assert!(finalized.config.cache.key.defaults.is_none());
+    let record = composed
+        .overrides
+        .iter()
+        .find(|record| record.field == FieldPath::CacheKeyDefaults)
+        .expect("cache defaults record");
+    assert!(record.masked_by_explicit);
+}
+
+#[test]
+fn a_two_layer_explicit_description_clear_masks_the_contributor_notice() {
+    let composed = try_compose(
+        &["a", "b"],
+        vec![
+            contribution("a", r#"{"description":"one"}"#),
+            contribution("b", r#"{"description":"two"}"#),
+        ],
+        vec![
+            explicit("app/base.yaml", r#"{"name":"web","description":"x"}"#),
+            explicit("app/project.yaml", r#"{"description":null}"#),
+        ],
+    )
+    .unwrap();
+    let finalized = composed.layer.finalize_composed().unwrap();
+    assert!(finalized.config.description.is_none());
+    let record = composed
+        .overrides
+        .iter()
+        .find(|record| record.field == FieldPath::Description)
+        .expect("description override record");
+    assert!(record.masked_by_explicit);
+}
+
+#[test]
+fn a_task_enabled_clear_unmasks_the_plugin_without_applied() {
+    let mut a = contribution("a", r#"{"tasks":{"t":{"exec":"x"}}}"#);
+    a.enabled
+        .push(emitted("a", EnabledScope::Task("t".into()), false));
+    let mut b = contribution("b", r#"{"tasks":{"t":{"exec":"x"}}}"#);
+    b.enabled
+        .push(emitted("b", EnabledScope::Task("t".into()), true));
+    let composed = try_compose(
+        &["a", "b"],
+        vec![a, b],
+        vec![
+            explicit(
+                "app/base.yaml",
+                r#"{"name":"web","tasks":{"t":{"exec":"x","cache":{"enabled":true}}}}"#,
+            ),
+            explicit(
+                "app/project.yaml",
+                r#"{"tasks":{"t":{"cache":{"enabled":null}}}}"#,
+            ),
+        ],
+    )
+    .unwrap();
+    let finalized = composed.layer.finalize_composed().unwrap();
+    assert_eq!(
+        finalized.task_cache_enabled["t"].source,
+        CacheEnabledSource::Plugin
+    );
+    assert!(finalized.task_cache_enabled["t"].value);
+    let emitted_record = composed
+        .overrides
+        .iter()
+        .find(|record| {
+            record.field == FieldPath::TaskCacheEnabled("t".into())
+                && record.tier == omni_configurations::OverrideTier::Emitted
+        })
+        .expect("plugin task record");
+    assert!(!emitted_record.masked_by_explicit);
+}
+
+#[test]
+fn a_task_enabled_clear_leaves_an_applied_declaration_deciding() {
+    let mut a = contribution("a", r#"{"tasks":{"t":{"exec":"x"}}}"#);
+    a.enabled
+        .push(emitted("a", EnabledScope::Task("t".into()), false));
+    let mut b = contribution("b", r#"{"tasks":{"t":{"exec":"x"}}}"#);
+    b.enabled
+        .push(emitted("b", EnabledScope::Task("t".into()), true));
+    b.enabled
+        .push(applied("apply.yaml", EnabledScope::Task("t".into()), true));
+    let composed = try_compose(
+        &["a", "b"],
+        vec![a, b],
+        vec![
+            explicit(
+                "app/base.yaml",
+                r#"{"name":"web","tasks":{"t":{"exec":"x","cache":{"enabled":true}}}}"#,
+            ),
+            explicit(
+                "app/project.yaml",
+                r#"{"tasks":{"t":{"cache":{"enabled":null}}}}"#,
+            ),
+        ],
+    )
+    .unwrap();
+    let finalized = composed.layer.finalize_composed().unwrap();
+    assert_eq!(
+        finalized.task_cache_enabled["t"].source,
+        CacheEnabledSource::TaskExplicit
+    );
+    assert!(finalized.task_cache_enabled["t"].value);
+    assert!(finalized.task_cache_enabled_applied.contains_key("t"));
+    let emitted_record = composed
+        .overrides
+        .iter()
+        .find(|record| {
+            record.field == FieldPath::TaskCacheEnabled("t".into())
+                && record.tier == omni_configurations::OverrideTier::Emitted
+        })
+        .expect("plugin task record");
+    assert!(emitted_record.masked_by_explicit);
+}
+
+#[test]
+fn a_project_enabled_value_then_clear_unmasks_the_plugin_without_applied() {
+    let mut a = contribution("a", r#"{"tasks":{"t":{"exec":"x"}}}"#);
+    a.enabled.push(emitted("a", EnabledScope::Project, false));
+    let mut b = contribution("b", r#"{"tasks":{"t":{"exec":"x"}}}"#);
+    b.enabled.push(emitted("b", EnabledScope::Project, true));
+    let composed = try_compose(
+        &["a", "b"],
+        vec![a, b],
+        vec![
+            explicit(
+                "app/base.yaml",
+                r#"{"name":"web","cache":{"enabled":true}}"#,
+            ),
+            explicit("app/project.yaml", r#"{"cache":{"enabled":null}}"#),
+        ],
+    )
+    .unwrap();
+    let finalized = composed.layer.finalize_composed().unwrap();
+    assert_eq!(
+        finalized.task_cache_enabled["t"].source,
+        CacheEnabledSource::Plugin
+    );
+    assert!(finalized.task_cache_enabled["t"].value);
+    let record = composed
+        .overrides
+        .iter()
+        .find(|record| record.field == FieldPath::ProjectCacheEnabled)
+        .expect("plugin project record");
+    assert!(!record.masked_by_explicit);
+}
+
+#[test]
+fn a_project_enabled_clear_leaves_an_applied_declaration_masking_plugins() {
+    let mut a = contribution("a", r#"{"tasks":{"t":{"exec":"x"}}}"#);
+    a.enabled.push(emitted("a", EnabledScope::Project, false));
+    let mut b = contribution("b", r#"{"tasks":{"t":{"exec":"x"}}}"#);
+    b.enabled.push(emitted("b", EnabledScope::Project, true));
+    b.enabled
+        .push(applied("apply.yaml", EnabledScope::Project, true));
+    let composed = try_compose(
+        &["a", "b"],
+        vec![a, b],
+        vec![
+            explicit(
+                "app/base.yaml",
+                r#"{"name":"web","cache":{"enabled":true}}"#,
+            ),
+            explicit("app/project.yaml", r#"{"cache":{"enabled":null}}"#),
+        ],
+    )
+    .unwrap();
+    let finalized = composed.layer.finalize_composed().unwrap();
+    assert_eq!(
+        finalized.task_cache_enabled["t"].source,
+        CacheEnabledSource::ProjectExplicit
+    );
+    assert!(finalized.task_cache_enabled["t"].value);
+    let record = composed
+        .overrides
+        .iter()
+        .find(|record| record.field == FieldPath::ProjectCacheEnabled)
+        .expect("plugin project record");
+    assert!(record.masked_by_explicit);
 }
 
 #[test]

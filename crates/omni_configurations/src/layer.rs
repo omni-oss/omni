@@ -7,26 +7,30 @@
 //! name); that happens when composed layers are finalized.
 //!
 //! Merging layers follows the same per-field rules as the eager types, with an
-//! omitted field contributing nothing. An explicit `null` deserializes as
-//! omitted. `base` is the exception: it is a per-declaration marker, so the
-//! later layer's value always replaces the earlier one, as for
-//! [`crate::ProjectConfiguration`].
+//! omitted field contributing nothing. A field whose eager type is optional
+//! keeps three states: omitted (`Absent`), explicit `null` (`Value(None)`) and
+//! a value (`Value(Some(_))`). An explicit `null` clears earlier declarations
+//! within the composed layer chain; non-nullable fields reject it. `base` is a
+//! per-declaration marker, so the later layer's value always replaces the
+//! earlier one, as for [`crate::ProjectConfiguration`].
 
 use std::path::Path;
 use std::sync::Arc;
 
 use config_utils::{
     DictConfig, DictConfigProfile, DuplicateKeyPolicy, DynValue, ListConfig,
-    MergeDecision, Replace,
+    MergeDecision, Presence, Replace,
 };
 use enum_map::EnumMap;
 use merge::Merge;
 use omni_command_config::CommandConfig;
 use omni_config_types::{SingleOrMany, TeraExprBoolean};
 use omni_core::TaskAliases;
-use omni_glob_config::MergeGlobConfig;
-use omni_retry_config::RetryConfiguration;
-use omni_task_output_logs::OutputLogsConfiguration;
+use omni_glob_config::MergeGlobLayer;
+use omni_retry_config::RetryLayer;
+use omni_task_output_logs::{
+    LogsDisplay, OutputLogsConfiguration, OutputLogsSplit,
+};
 use omni_types::{OmniPath, Root};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -39,7 +43,7 @@ use crate::{
     LoadConfigError, MetaConfiguration, Origin, OverrideLocation, OverrideTier,
     ProjectConfiguration, ProjectEnvConfiguration, RedactConfiguration,
     TaskConfiguration, TaskConfigurationLongForm, TaskDependencyConfiguration,
-    TaskEnvConfiguration, TaskOutputConfiguration, replace_if_present,
+    TaskEnvConfiguration, TaskOutputConfiguration, Tracked, apply_tracked,
     resolve_plugin_tier, utils,
 };
 
@@ -48,13 +52,13 @@ use crate::{
 )]
 #[serde(deny_unknown_fields)]
 pub struct TaskOutputLayer {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub files: Option<MergeGlobConfig<OmniPath>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::merge_present)]
+    pub files: Presence<MergeGlobLayer<OmniPath>>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = config_utils::replace_if_some)]
-    pub logs: Option<bool>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::replace_present)]
+    pub logs: Presence<bool>,
 }
 
 #[derive(
@@ -62,17 +66,17 @@ pub struct TaskOutputLayer {
 )]
 #[serde(deny_unknown_fields)]
 pub struct CacheKeyLayer {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = config_utils::replace_if_some)]
-    pub defaults: Option<bool>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::replace_nullable)]
+    pub defaults: Presence<Option<bool>>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub env: Option<ListConfig<Replace<String>>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::merge_present)]
+    pub env: Presence<ListConfig<Replace<String>>>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub files: Option<MergeGlobConfig<OmniPath>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::merge_present)]
+    pub files: Presence<MergeGlobLayer<OmniPath>>,
 }
 
 #[derive(
@@ -80,21 +84,21 @@ pub struct CacheKeyLayer {
 )]
 #[serde(deny_unknown_fields)]
 pub struct CacheLayer {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub key: Option<CacheKeyLayer>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::merge_present)]
+    pub key: Presence<CacheKeyLayer>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub enabled: Option<Replace<bool>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::replace_nullable)]
+    pub enabled: Presence<Option<bool>>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub remote: Option<Replace<bool>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::replace_nullable)]
+    pub remote: Presence<Option<bool>>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub output: Option<TaskOutputLayer>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::merge_present)]
+    pub output: Presence<TaskOutputLayer>,
 }
 
 #[derive(
@@ -102,9 +106,324 @@ pub struct CacheLayer {
 )]
 #[serde(deny_unknown_fields)]
 pub struct ProjectEnvLayer {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub vars: Option<DictConfig<Replace<String>>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::merge_present)]
+    pub vars: Presence<DictConfig<Replace<String>>>,
+}
+
+/// The layering counterpart of [`TaskEnvConfiguration`]. Vars are normalized
+/// to the same non-optional dictionary as the project's.
+#[derive(
+    Debug, Clone, Default, PartialEq, Serialize, Deserialize, Merge, JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct TaskEnvLayer {
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::merge_present)]
+    pub vars: Presence<DictConfig<Replace<String>>>,
+}
+
+impl TaskEnvLayer {
+    pub fn into_config(self) -> TaskEnvConfiguration {
+        TaskEnvConfiguration {
+            vars: self.vars.into_value().unwrap_or_default(),
+        }
+    }
+}
+
+/// The layering counterpart of [`OutputLogsConfiguration`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputLogsLayer {
+    /// Applies to both facets.
+    Uniform(LogsDisplay),
+    /// Per-facet declaration.
+    Split(OutputLogsSplitLayer),
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    Merge,
+    JsonSchema,
+)]
+pub struct OutputLogsSplitLayer {
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::replace_nullable)]
+    pub new: Presence<Option<LogsDisplay>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::replace_nullable)]
+    pub cached: Presence<Option<LogsDisplay>>,
+}
+
+impl OutputLogsLayer {
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Uniform(_) => false,
+            Self::Split(split) => {
+                split.new.is_absent() && split.cached.is_absent()
+            }
+        }
+    }
+
+    fn to_split_layer(self) -> OutputLogsSplitLayer {
+        match self {
+            Self::Uniform(display) => OutputLogsSplitLayer {
+                new: Presence::Value(Some(display)),
+                cached: Presence::Value(Some(display)),
+            },
+            Self::Split(split) => split,
+        }
+    }
+
+    /// The only layer-to-eager conversion.
+    pub fn into_config(self) -> OutputLogsConfiguration {
+        match self {
+            Self::Uniform(display) => OutputLogsConfiguration::Uniform(display),
+            Self::Split(split) => {
+                OutputLogsConfiguration::Split(OutputLogsSplit {
+                    new: split.new.into_value().flatten(),
+                    cached: split.cached.into_value().flatten(),
+                })
+            }
+        }
+    }
+}
+
+impl Serialize for OutputLogsLayer {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            Self::Uniform(display) => display.serialize(serializer),
+            Self::Split(split) => split.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for OutputLogsLayer {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        serde_untagged::UntaggedEnumVisitor::new()
+            .string(|s| {
+                serde_json::from_value::<LogsDisplay>(
+                    serde_json::Value::String(s.to_owned()),
+                )
+                .map(Self::Uniform)
+                .map_err(serde::de::Error::custom)
+            })
+            .map(|map| map.deserialize().map(Self::Split))
+            .deserialize(deserializer)
+    }
+}
+
+impl schemars::JsonSchema for OutputLogsLayer {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "OutputLogsLayer".into()
+    }
+
+    fn json_schema(
+        generator: &mut schemars::SchemaGenerator,
+    ) -> schemars::Schema {
+        schemars::json_schema!({
+            "oneOf": [
+                generator.subschema_for::<LogsDisplay>(),
+                generator.subschema_for::<OutputLogsSplitLayer>(),
+            ]
+        })
+    }
+}
+
+impl Merge for OutputLogsLayer {
+    fn merge(&mut self, other: Self) {
+        let mut base = self.to_split_layer();
+        base.merge(other.to_split_layer());
+        *self = Self::Split(base);
+    }
+}
+
+/// Deserialize an optional output-logs layer, normalizing an empty split
+/// (`{}`) to absence so it neither contributes nor masks.
+fn deserialize_output_logs_layer<'de, D>(
+    deserializer: D,
+) -> Result<Presence<Option<OutputLogsLayer>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<OutputLogsLayer>::deserialize(deserializer)?;
+    Ok(match value {
+        None => Presence::Value(None),
+        Some(layer) if layer.is_empty() => Presence::Absent,
+        Some(layer) => Presence::Value(Some(layer)),
+    })
+}
+
+#[derive(
+    Debug, Clone, Default, PartialEq, Serialize, Deserialize, Merge, JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct RedactLayer {
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::replace_nullable)]
+    pub mode: Presence<Option<crate::RedactMode>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::merge_nullable)]
+    pub args: Presence<Option<RedactPolicyLayer>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::merge_nullable)]
+    pub inputs: Presence<Option<RedactPolicyLayer>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::merge_nullable)]
+    pub env: Presence<Option<RedactPolicyLayer>>,
+}
+
+impl RedactLayer {
+    /// The only layer-to-eager conversion.
+    pub fn into_config(self) -> RedactConfiguration {
+        RedactConfiguration {
+            mode: self.mode.into_value().flatten(),
+            args: self.args.into_value().flatten().map(|p| p.into_config()),
+            inputs: self.inputs.into_value().flatten().map(|p| p.into_config()),
+            env: self.env.into_value().flatten().map(|p| p.into_config()),
+        }
+    }
+}
+
+/// The layering counterpart of [`crate::RedactPolicyConfiguration`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RedactPolicyLayer {
+    /// Shorthand: names added to `only`. Never changes `all`.
+    Only(Vec<String>),
+    Detailed(RedactPolicyDetailLayer),
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    Merge,
+    JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct RedactPolicyDetailLayer {
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::replace_nullable)]
+    pub all: Presence<Option<bool>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = merge_redact_names)]
+    pub only: Presence<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = merge_redact_names)]
+    pub except: Presence<Vec<String>>,
+}
+
+fn merge_redact_names(
+    left: &mut Presence<Vec<String>>,
+    right: Presence<Vec<String>>,
+) {
+    if let Presence::Value(from) = right {
+        match left {
+            Presence::Absent => *left = Presence::Value(from),
+            Presence::Value(into) => {
+                for value in from {
+                    if !into.contains(&value) {
+                        into.push(value);
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl RedactPolicyLayer {
+    fn into_detail_layer(self) -> RedactPolicyDetailLayer {
+        match self {
+            Self::Only(only) => RedactPolicyDetailLayer {
+                all: Presence::Absent,
+                only: Presence::Value(only),
+                except: Presence::Absent,
+            },
+            Self::Detailed(detail) => detail,
+        }
+    }
+
+    /// The only layer-to-eager conversion.
+    pub fn into_config(self) -> crate::RedactPolicyConfiguration {
+        match self {
+            Self::Only(only) => crate::RedactPolicyConfiguration::Only(only),
+            Self::Detailed(detail) => {
+                crate::RedactPolicyConfiguration::Detailed(
+                    crate::RedactPolicyDetail {
+                        all: detail.all.into_value().flatten(),
+                        only: detail.only.into_value().unwrap_or_default(),
+                        except: detail.except.into_value().unwrap_or_default(),
+                    },
+                )
+            }
+        }
+    }
+}
+
+impl Serialize for RedactPolicyLayer {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            Self::Only(only) => only.serialize(serializer),
+            Self::Detailed(detail) => detail.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RedactPolicyLayer {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        serde_untagged::UntaggedEnumVisitor::new()
+            .seq(|seq| seq.deserialize().map(Self::Only))
+            .map(|map| map.deserialize().map(Self::Detailed))
+            .deserialize(deserializer)
+    }
+}
+
+impl schemars::JsonSchema for RedactPolicyLayer {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "RedactPolicyLayer".into()
+    }
+
+    fn json_schema(
+        generator: &mut schemars::SchemaGenerator,
+    ) -> schemars::Schema {
+        schemars::json_schema!({
+            "oneOf": [
+                generator.subschema_for::<Vec<String>>(),
+                generator.subschema_for::<RedactPolicyDetailLayer>(),
+            ]
+        })
+    }
+}
+
+impl Merge for RedactPolicyLayer {
+    fn merge(&mut self, other: Self) {
+        let mut base =
+            std::mem::replace(self, Self::Only(Vec::new())).into_detail_layer();
+        base.merge(other.into_detail_layer());
+        *self = Self::Detailed(base);
+    }
 }
 
 fn default_true() -> bool {
@@ -128,100 +447,112 @@ pub struct TaskLongFormLayer {
     #[merge(strategy = config_utils::replace)]
     pub inherit: bool,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// A structural marker. `false` and absence are equivalent, so it never
+    /// counts as a field that makes `inherit: false` a fresh task.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[merge(strategy = config_utils::replace)]
-    pub base: Option<bool>,
+    pub base: bool,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = config_utils::replace_if_some)]
-    pub extends: Option<SingleOrMany<String>>,
+    /// `extends` is the one optional field that does not gain a `null`-clear
+    /// syntax: omission inherits and `[]` clears.
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::replace_present)]
+    pub extends: Presence<SingleOrMany<String>>,
 
     #[serde(
         default,
         alias = "command",
-        skip_serializing_if = "Option::is_none"
+        skip_serializing_if = "Presence::is_absent"
     )]
-    #[merge(strategy = merge::option::recurse)]
-    pub exec: Option<Replace<CommandConfig>>,
+    #[merge(strategy = config_utils::presence::replace_nullable)]
+    pub exec: Presence<Option<CommandConfig>>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub retry_exec: Option<Replace<CommandConfig>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::replace_nullable)]
+    pub retry_exec: Presence<Option<CommandConfig>>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub args: Option<DictConfig<DynValue>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::merge_present)]
+    pub args: Presence<DictConfig<DynValue>>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub dependencies: Option<ListConfig<TaskDependencyConfiguration>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::merge_present)]
+    pub dependencies: Presence<ListConfig<TaskDependencyConfiguration>>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub with: Option<ListConfig<TaskDependencyConfiguration>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::merge_present)]
+    pub with: Presence<ListConfig<TaskDependencyConfiguration>>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub description: Option<Replace<String>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::replace_nullable)]
+    pub description: Presence<Option<String>>,
 
-    #[serde(default, alias = "if", skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub enabled: Option<TeraExprBoolean>,
+    #[serde(
+        default,
+        alias = "if",
+        skip_serializing_if = "Presence::is_absent"
+    )]
+    #[merge(strategy = config_utils::presence::replace_present)]
+    pub enabled: Presence<TeraExprBoolean>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub interactive: Option<Replace<bool>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::replace_present)]
+    pub interactive: Presence<bool>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub persistent: Option<Replace<bool>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::replace_present)]
+    pub persistent: Presence<bool>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub env: Option<TaskEnvConfiguration>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::merge_present)]
+    pub env: Presence<TaskEnvLayer>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub redact: Option<RedactConfiguration>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::merge_present)]
+    pub redact: Presence<RedactLayer>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub cache: Option<CacheLayer>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::merge_present)]
+    pub cache: Presence<CacheLayer>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub output_logs: Option<OutputLogsConfiguration>,
+    #[serde(
+        default,
+        skip_serializing_if = "Presence::is_absent",
+        deserialize_with = "deserialize_output_logs_layer"
+    )]
+    #[merge(strategy = config_utils::presence::merge_nullable)]
+    pub output_logs: Presence<Option<OutputLogsLayer>>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub meta: Option<MetaConfiguration>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::merge_present)]
+    pub meta: Presence<MetaConfiguration>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub retry: Option<RetryConfiguration>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::merge_nullable)]
+    pub retry: Presence<Option<RetryLayer>>,
 }
 
 impl Default for TaskLongFormLayer {
     fn default() -> Self {
         Self {
             inherit: true,
-            base: None,
-            extends: None,
-            exec: None,
-            retry_exec: None,
-            args: None,
-            dependencies: None,
-            with: None,
-            description: None,
-            enabled: None,
-            interactive: None,
-            persistent: None,
-            env: None,
-            redact: None,
-            cache: None,
-            output_logs: None,
-            meta: None,
-            retry: None,
+            base: false,
+            extends: Presence::Absent,
+            exec: Presence::Absent,
+            retry_exec: Presence::Absent,
+            args: Presence::Absent,
+            dependencies: Presence::Absent,
+            with: Presence::Absent,
+            description: Presence::Absent,
+            enabled: Presence::Absent,
+            interactive: Presence::Absent,
+            persistent: Presence::Absent,
+            env: Presence::Absent,
+            redact: Presence::Absent,
+            cache: Presence::Absent,
+            output_logs: Presence::Absent,
+            meta: Presence::Absent,
+            retry: Presence::Absent,
         }
     }
 }
@@ -229,23 +560,23 @@ impl Default for TaskLongFormLayer {
 impl TaskLongFormLayer {
     /// Whether this declaration sets any field besides the `inherit` marker.
     fn has_fields_beyond_inherit(&self) -> bool {
-        self.base.is_some()
-            || self.extends.is_some()
-            || self.exec.is_some()
-            || self.retry_exec.is_some()
-            || self.args.is_some()
-            || self.dependencies.is_some()
-            || self.with.is_some()
-            || self.description.is_some()
-            || self.enabled.is_some()
-            || self.interactive.is_some()
-            || self.persistent.is_some()
-            || self.env.is_some()
-            || self.redact.is_some()
-            || self.cache.is_some()
-            || self.output_logs.is_some()
-            || self.meta.is_some()
-            || self.retry.is_some()
+        self.base
+            || self.extends.is_value()
+            || self.exec.is_value()
+            || self.retry_exec.is_value()
+            || self.args.is_value()
+            || self.dependencies.is_value()
+            || self.with.is_value()
+            || self.description.is_value()
+            || self.enabled.is_value()
+            || self.interactive.is_value()
+            || self.persistent.is_value()
+            || self.env.is_value()
+            || self.redact.is_value()
+            || self.cache.is_value()
+            || self.output_logs.is_value()
+            || self.meta.is_value()
+            || self.retry.is_value()
     }
 }
 
@@ -278,11 +609,11 @@ impl TaskDeclarations {
     }
 
     pub(crate) fn base(&self) -> bool {
-        self.0.last().and_then(|d| d.task.base) == Some(true)
+        self.0.last().is_some_and(|d| d.task.base)
     }
 
     pub(crate) fn extends(&self) -> Option<&SingleOrMany<String>> {
-        self.0.iter().rev().find_map(|d| d.task.extends.as_ref())
+        self.0.iter().rev().find_map(|d| d.task.extends.as_value())
     }
 
     fn len(&self) -> usize {
@@ -516,15 +847,6 @@ impl TaskLayer {
                 .collect(),
             TaskLayer::Alias(_) => Vec::new(),
         }
-    }
-
-    /// Whether any declaration of this task sets its own `cache.enabled`.
-    pub(crate) fn declares_cache_enabled(&self) -> bool {
-        self.long_forms().into_iter().any(|task| {
-            task.cache
-                .as_ref()
-                .is_some_and(|cache| cache.enabled.is_some())
-        })
     }
 
     /// Whether this authored entry starts fresh or suppresses an earlier task.
@@ -860,18 +1182,31 @@ fn resolve_task_entry_map(
     resolved
 }
 
-fn merge_task_map(base: &mut Option<TaskMap>, other: Option<TaskMap>) {
-    match (base.as_mut(), other) {
-        (None, None) => {}
-        (None, Some(other)) => *base = Some(resolve_task_map(other)),
-        (Some(base), None) => {
-            let current = std::mem::replace(
-                base,
-                TaskMap::value_with_profile(maps::Map::default()),
-            );
-            *base = resolve_task_map(current);
+/// Merge a task map with presence semantics.
+///
+/// An absent incoming map is not a no-op: it resolves the accumulated base
+/// again, which drops stale suppression entries (the R09.1 re-merge rule). A
+/// present incoming map merges normally.
+fn merge_task_map_present(
+    base: &mut Presence<TaskMap>,
+    other: Presence<TaskMap>,
+) {
+    match other {
+        Presence::Absent => {
+            if let Presence::Value(current) = base {
+                let resolved = resolve_task_map(std::mem::replace(
+                    current,
+                    TaskMap::value_with_profile(maps::Map::default()),
+                ));
+                *current = resolved;
+            }
         }
-        (Some(base), Some(other)) => base.merge(other),
+        Presence::Value(other) => match base {
+            Presence::Absent => {
+                *base = Presence::Value(resolve_task_map(other));
+            }
+            Presence::Value(base) => base.merge(other),
+        },
     }
 }
 
@@ -880,53 +1215,60 @@ fn merge_task_map(base: &mut Option<TaskMap>, other: Option<TaskMap>) {
 )]
 #[serde(deny_unknown_fields)]
 pub struct ProjectLayer {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// A structural marker. `false` and absence are equivalent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[merge(strategy = config_utils::replace)]
-    pub base: Option<bool>,
+    pub base: bool,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = config_utils::replace_if_some)]
-    pub extends: Option<SingleOrMany<OmniPath>>,
+    /// `extends` is the one optional field that does not gain a `null`-clear
+    /// syntax: omission inherits and `[]` clears.
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::replace_present)]
+    pub extends: Presence<SingleOrMany<OmniPath>>,
 
     /// Required only once layers are finalized, not when one is parsed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = config_utils::replace_if_some)]
-    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::replace_present)]
+    pub name: Presence<String>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub description: Option<Replace<String>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::replace_nullable)]
+    pub description: Presence<Option<String>>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub dependencies: Option<ListConfig<Replace<String>>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::merge_present)]
+    pub dependencies: Presence<ListConfig<Replace<String>>>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub env: Option<ProjectEnvLayer>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::merge_present)]
+    pub env: Presence<ProjectEnvLayer>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub cache: Option<CacheLayer>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::merge_present)]
+    pub cache: Presence<CacheLayer>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub output_logs: Option<OutputLogsConfiguration>,
+    #[serde(
+        default,
+        skip_serializing_if = "Presence::is_absent",
+        deserialize_with = "deserialize_output_logs_layer"
+    )]
+    #[merge(strategy = config_utils::presence::merge_nullable)]
+    pub output_logs: Presence<Option<OutputLogsLayer>>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub meta: Option<MetaConfiguration>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::merge_present)]
+    pub meta: Presence<MetaConfiguration>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub redact: Option<RedactConfiguration>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    #[merge(strategy = config_utils::presence::merge_present)]
+    pub redact: Presence<RedactLayer>,
 
     /// The project's tasks and aliases, keyed by declaration key (the shared
     /// reference grammar: `\#`, `\:`, `\\` and `\^` write literal characters).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
     #[schemars(with = "TaskMap")]
-    #[merge(strategy = merge_task_map)]
-    pub tasks: Option<TaskMap>,
+    #[merge(strategy = merge_task_map_present)]
+    pub tasks: Presence<TaskMap>,
 }
 
 /// The raw task name a declaration key spells.
@@ -1010,13 +1352,21 @@ impl CacheLayer {
     fn resolve_project_paths(&mut self, bases: &EnumMap<Root, &Path>) {
         let globs = self
             .key
-            .iter_mut()
-            .filter_map(|key| key.files.as_mut())
-            .chain(self.output.iter_mut().filter_map(|o| o.files.as_mut()));
+            .as_value_mut()
+            .into_iter()
+            .filter_map(|key| key.files.as_value_mut())
+            .chain(
+                self.output
+                    .as_value_mut()
+                    .into_iter()
+                    .filter_map(|output| output.files.as_value_mut()),
+            );
         for glob in globs {
-            glob.iter_mut()
-                .filter(|path| path.is_rooted(Root::Project))
-                .for_each(|path| path.resolve_in_place(bases));
+            for path in glob.iter_mut() {
+                if path.is_rooted(Root::Project) {
+                    path.resolve_in_place(bases);
+                }
+            }
         }
     }
 }
@@ -1044,13 +1394,13 @@ impl ProjectLayer {
 
     fn authored_cache_layers(&mut self) -> Vec<&mut CacheLayer> {
         let mut caches = Vec::new();
-        if let Some(cache) = self.cache.as_mut() {
+        if let Some(cache) = self.cache.as_value_mut() {
             caches.push(cache);
         }
-        if let Some(tasks) = self.tasks.as_mut() {
+        if let Some(tasks) = self.tasks.as_value_mut() {
             for task in tasks.as_map_mut().values_mut() {
                 for declaration in task.long_forms_mut() {
-                    if let Some(cache) = declaration.cache.as_mut() {
+                    if let Some(cache) = declaration.cache.as_value_mut() {
                         caches.push(cache);
                     }
                 }
@@ -1093,8 +1443,9 @@ pub struct LoadedLayer {
     source: DeclarationSource,
     layer: ProjectLayer,
     /// The winning project-level `cache.enabled` and who declared it.
-    /// Maintained only by composition.
-    pub(crate) cache_enabled: Option<Declared<bool>>,
+    /// Maintained only by composition. `Cleared` records an explicit task- or
+    /// project-tier `null`; it has no origin of its own.
+    pub(crate) cache_enabled: Tracked<bool>,
     /// Side `cache.enabled` declarations in composition order. Never part of
     /// `layer`; empty for explicit-only composition.
     pub(crate) enabled: Vec<EnabledDecl>,
@@ -1111,7 +1462,7 @@ impl LoadedLayer {
             source: DeclarationSource::file(file),
             dir,
             layer,
-            cache_enabled: None,
+            cache_enabled: Tracked::Absent,
             enabled: Vec::new(),
         }
     }
@@ -1122,7 +1473,7 @@ impl LoadedLayer {
             source: DeclarationSource::Fileless { id },
             dir,
             layer,
-            cache_enabled: None,
+            cache_enabled: Tracked::Absent,
             enabled: Vec::new(),
         }
     }
@@ -1137,7 +1488,7 @@ impl LoadedLayer {
             source: DeclarationSource::contributor(id),
             dir,
             layer,
-            cache_enabled: None,
+            cache_enabled: Tracked::Absent,
             enabled: Vec::new(),
         }
     }
@@ -1159,7 +1510,8 @@ impl LoadedLayer {
     /// composition, so a previously composed layer cannot leave a stale value.
     pub fn with_layer(mut self, layer: ProjectLayer) -> Self {
         self.layer = layer;
-        self.cache_enabled = None;
+        self.cache_enabled = Tracked::Absent;
+        self.retain_declared_side_tasks();
         self
     }
 
@@ -1186,8 +1538,10 @@ impl LoadedLayer {
         &mut self,
         edit: impl FnOnce(&mut ProjectLayer) -> R,
     ) -> R {
-        self.cache_enabled = None;
-        edit(&mut self.layer)
+        self.cache_enabled = Tracked::Absent;
+        let result = edit(&mut self.layer);
+        self.retain_declared_side_tasks();
+        result
     }
 
     /// The file the layer was read from; empty for a fileless layer.
@@ -1215,22 +1569,42 @@ impl LoadedLayer {
     /// Declarations already attributed by an earlier composition are kept.
     fn attribute(&mut self) {
         let origin = self.origin();
-        if self.cache_enabled.is_none() {
-            replace_if_present(
-                &mut self.cache_enabled,
-                self.layer
-                    .cache
-                    .as_ref()
-                    .and_then(|cache| cache.enabled.as_ref())
-                    .map(|enabled| *enabled.as_ref()),
-                &origin,
-            );
+        if self.cache_enabled.is_absent() {
+            self.cache_enabled = match self.layer.cache.as_value() {
+                Some(cache) => match &cache.enabled {
+                    Presence::Value(None) => Tracked::Cleared,
+                    Presence::Value(Some(enabled)) => {
+                        Tracked::Value(Declared {
+                            value: *enabled,
+                            origin: Arc::clone(&origin),
+                        })
+                    }
+                    Presence::Absent => Tracked::Absent,
+                },
+                None => Tracked::Absent,
+            };
         }
-        if let Some(tasks) = self.layer.tasks.as_mut() {
+        if let Some(tasks) = self.layer.tasks.as_value_mut() {
             for task in tasks.as_map_mut().values_mut() {
                 task.attribute(&origin);
             }
         }
+    }
+
+    /// Drop side `cache.enabled` declarations for tasks the layer no longer
+    /// declares, so an edit cannot leave an orphan behind.
+    fn retain_declared_side_tasks(&mut self) {
+        let declared: std::collections::HashSet<String> = self
+            .layer
+            .tasks
+            .as_value()
+            .into_iter()
+            .flat_map(|tasks| tasks.as_map().keys().cloned())
+            .collect();
+        self.enabled.retain(|decl| match &decl.scope {
+            EnabledScope::Project => true,
+            EnabledScope::Task(task) => declared.contains(task),
+        });
     }
 }
 
@@ -1241,11 +1615,9 @@ impl Merge for LoadedLayer {
         // A higher layer that replaces the task map, resets or suppresses a
         // task, or turns one into an alias discards what earlier side
         // declarations said about those tasks. One effect decides them all.
-        let effect = task_map_effect(other.layer.tasks.as_ref());
+        let effect = task_map_effect(other.layer.tasks.as_value());
         log_task_directives(&effect, other.source(), other.dir());
-        if other.cache_enabled.is_some() {
-            self.cache_enabled = other.cache_enabled;
-        }
+        apply_tracked(&mut self.cache_enabled, other.cache_enabled);
         self.enabled.retain(|decl| effect.retains(&decl.scope));
         self.enabled.extend(other.enabled);
         self.dir = other.dir;
@@ -1262,7 +1634,7 @@ impl omni_core::ExtensionGraphNode for LoadedLayer {
     }
 
     fn extendee_ids(&self) -> &[Self::Id] {
-        match &self.layer.extends {
+        match self.layer.extends.as_value() {
             Some(SingleOrMany::Single(path)) => std::slice::from_ref(path),
             Some(SingleOrMany::Many(paths)) => paths.as_slice(),
             None => &[],
@@ -1292,7 +1664,7 @@ pub struct FinalizedProject {
     pub task_cache: maps::Map<String, CacheConfiguration>,
     /// Each task's effective `cache.enabled` with the tier that decided it. The
     /// value always equals what `task_cache` resolves; this adds the origin,
-    /// which `Replace<bool>` loses once layers are merged.
+    /// which the plain `cache.enabled` value loses once layers are merged.
     pub task_cache_enabled: maps::Map<String, CacheEnabled>,
     /// Files that supplied effective authored `cache.enabled` settings.
     /// Defaults and declarations without a loaded file have no entry.
@@ -1524,7 +1896,7 @@ impl LoadedLayer {
             ..
         } = self;
         let side_slots = SideSlots::fold(side_decls);
-        if layer.name.is_none() {
+        if layer.name.is_absent() {
             return Err(MissingProjectName.into());
         }
         let mut task_cache = maps::Map::default();
@@ -1537,11 +1909,14 @@ impl LoadedLayer {
         let mut aliases = TaskAliases::default();
         let mut provenance_mismatch: Option<String> = None;
         log_task_directives(
-            &task_map_effect(layer.tasks.as_ref()),
+            &task_map_effect(layer.tasks.as_value()),
             &directive_source,
             &directive_dir,
         );
-        let resolved_tasks = layer.tasks.take().map(resolve_task_map);
+        let project_cache = layer.cache.clone();
+        let resolved_tasks = std::mem::take(&mut layer.tasks)
+            .into_value()
+            .map(resolve_task_map);
         let declared_tasks = resolved_tasks
             .as_ref()
             .map(|tasks| {
@@ -1561,10 +1936,11 @@ impl LoadedLayer {
                 task: orphan.to_owned(),
             });
         }
-        let tasks = if layer.base == Some(true) {
+        let tasks = if layer.base {
             resolved_tasks.map(finalize_tasks).unwrap_or_default()
         } else if let Some(mut tasks) = resolved_tasks {
-            let project_name = layer.name.clone().unwrap_or_default();
+            let project_name =
+                layer.name.as_value().cloned().unwrap_or_default();
             let declared = crate::task_alias::take_aliases(&mut tasks);
             let task_names = tasks.keys().cloned().collect();
             let canonical = crate::task_alias::resolve_aliases(
@@ -1582,44 +1958,63 @@ impl LoadedLayer {
                 |target| tasks.as_map().contains_key(target),
             )?;
             finalize_tasks_with(tasks, |name, task| {
-                let mut cache = layer.cache.clone();
-                let mut meta = layer.meta.clone();
-                // Fold the task's own settings and its effective project
-                // settings from the same declarations, in the same order.
-                let mut task_declared: Option<Declared<bool>> = None;
+                // Seed the task cache from the project cache and fold every task
+                // declaration over it. Nullable leaves are restored from the
+                // project afterwards, so a task `null` never clears a project
+                // value. Only the three leaves are restored, never the whole
+                // `key`/`files` subtree.
+                let mut cache = project_cache.clone().into_value();
+                let mut meta = layer.meta.as_value().cloned();
+                let mut task_enabled: Tracked<bool> = Tracked::Absent;
                 let task = task.finalize_with(
                     resolved_extensions,
                     |patch, origin| {
-                        merge::option::recurse(&mut cache, patch.cache.clone());
-                        merge::option::recurse(&mut meta, patch.meta.clone());
-                        replace_if_present(
-                            &mut task_declared,
-                            patch
-                                .cache
-                                .as_ref()
-                                .and_then(|cache| cache.enabled.as_ref())
-                                .map(|enabled| *enabled.as_ref()),
-                            origin,
-                        );
+                        if let Presence::Value(patch_cache) = &patch.cache {
+                            match &mut cache {
+                                Some(cache) => cache.merge(patch_cache.clone()),
+                                None => cache = Some(patch_cache.clone()),
+                            }
+                            apply_tracked(
+                                &mut task_enabled,
+                                match &patch_cache.enabled {
+                                    Presence::Absent => Tracked::Absent,
+                                    Presence::Value(None) => Tracked::Cleared,
+                                    Presence::Value(Some(enabled)) => {
+                                        Tracked::Value(Declared {
+                                            value: *enabled,
+                                            origin: Arc::clone(origin),
+                                        })
+                                    }
+                                },
+                            );
+                        }
+                        match &patch.meta {
+                            Presence::Value(patch_meta) => match &mut meta {
+                                Some(meta) => meta.merge(patch_meta.clone()),
+                                None => meta = Some(patch_meta.clone()),
+                            },
+                            Presence::Absent => {}
+                        }
                     },
                 )?;
+                restore_task_cache_leaves(&mut cache, &project_cache);
                 // The value and tier the program uses come from the replayed
                 // declarations. The merged value must agree with them.
-                let replay_decided = match (&task_declared, &project_declared) {
-                    (Some(declared), _) => Some((
-                        CacheEnabledSource::TaskExplicit,
-                        declared.clone(),
-                    )),
-                    (None, Some(declared)) => Some((
-                        CacheEnabledSource::ProjectExplicit,
-                        declared.clone(),
-                    )),
-                    (None, None) => None,
-                };
+                let replay_decided = task_enabled
+                    .declared()
+                    .or_else(|| project_declared.declared())
+                    .map(|declared| {
+                        let source = if task_enabled.declared().is_some() {
+                            CacheEnabledSource::TaskExplicit
+                        } else {
+                            CacheEnabledSource::ProjectExplicit
+                        };
+                        (source, declared.clone())
+                    });
                 let merged = cache
                     .as_ref()
-                    .and_then(|cache| cache.enabled.as_ref())
-                    .map(|enabled| *enabled.as_ref());
+                    .and_then(|cache| cache.enabled.as_value().copied())
+                    .flatten();
                 if replay_decided.as_ref().map(|(_, declared)| declared.value)
                     != merged
                 {
@@ -1634,12 +2029,18 @@ impl LoadedLayer {
                     // Side declarations take part: authored is the replayed
                     // (explicit) value, else the applied one; the plugin tier
                     // resolves task over project before it competes.
-                    let task_auth = task_declared
-                        .clone()
-                        .or_else(|| side.applied_task.cloned());
-                    let project_auth = project_declared
-                        .clone()
-                        .or_else(|| side.applied_project.cloned());
+                    let task_auth = match &task_enabled {
+                        Tracked::Value(declared) => Some(declared.clone()),
+                        Tracked::Absent | Tracked::Cleared => {
+                            side.applied_task.cloned()
+                        }
+                    };
+                    let project_auth = match &project_declared {
+                        Tracked::Value(declared) => Some(declared.clone()),
+                        Tracked::Absent | Tracked::Cleared => {
+                            side.applied_project.cloned()
+                        }
+                    };
                     let plugin = resolve_plugin_tier(
                         side.plugin_task.cloned(),
                         side.plugin_project.cloned(),
@@ -1675,10 +2076,10 @@ impl LoadedLayer {
                     };
                     let from_applied = match resolved.source {
                         CacheEnabledSource::TaskExplicit => {
-                            task_declared.is_none()
+                            !matches!(task_enabled, Tracked::Value(_))
                         }
                         CacheEnabledSource::ProjectExplicit => {
-                            project_declared.is_none()
+                            !matches!(project_declared, Tracked::Value(_))
                         }
                         _ => false,
                     };
@@ -1686,7 +2087,7 @@ impl LoadedLayer {
                         // The merged `cache` holds replayed values only, so
                         // write the decided value into the effective cache.
                         cache.get_or_insert_with(Default::default).enabled =
-                            Some(Replace::new(declared.value));
+                            Presence::Value(Some(declared.value));
                         (resolved.source, declared, scope, from_applied)
                     })
                 };
@@ -1725,7 +2126,7 @@ impl LoadedLayer {
                 Some(task)
             })
         } else {
-            DictConfig::default()
+            crate::TaskConfigurationMap::default()
         };
         if let Some(task) = provenance_mismatch {
             return Err(FinalizeError::ProvenanceMismatch { task });
@@ -1747,6 +2148,35 @@ impl LoadedLayer {
     }
 }
 
+/// Restore a task's three nullable cache leaves from the project base when the
+/// task layer did not contribute a value. The fold can leave `Value(None)` from
+/// a task clear; restoring from the project keeps the project value. Nested
+/// `key` maps and glob sides are never copied whole.
+fn restore_task_cache_leaves(
+    cache: &mut Option<CacheLayer>,
+    project: &Presence<CacheLayer>,
+) {
+    let Some(cache) = cache else { return };
+    let Some(project) = project.as_value() else {
+        return;
+    };
+    if !cache.remote.declares_some() {
+        cache.remote = project.remote;
+    }
+    if !cache.enabled.declares_some() {
+        cache.enabled = project.enabled;
+    }
+    if let Some(project_key) = project.key.as_value() {
+        let key = cache
+            .key
+            .as_value_mut()
+            .expect("a project key means the seeded task key exists");
+        if !key.defaults.declares_some() {
+            key.defaults = project_key.defaults;
+        }
+    }
+}
+
 /// A project layer has no `name`, which every finalized project requires.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("project configuration has no `name`")]
@@ -1756,8 +2186,12 @@ impl TaskOutputLayer {
     /// Fill every omitted field with its default.
     pub fn finalize(self) -> TaskOutputConfiguration {
         TaskOutputConfiguration {
-            files: self.files.unwrap_or_else(utils::merge_glob_config_default),
-            logs: self.logs.unwrap_or(true),
+            files: self
+                .files
+                .into_value()
+                .map(MergeGlobLayer::into_config)
+                .unwrap_or_else(utils::merge_glob_config_default),
+            logs: self.logs.into_value().unwrap_or(true),
         }
     }
 }
@@ -1766,9 +2200,16 @@ impl CacheKeyLayer {
     /// Fill every omitted field with its default.
     pub fn finalize(self) -> CacheKeyConfiguration {
         CacheKeyConfiguration {
-            defaults: self.defaults,
-            env: self.env.unwrap_or_else(utils::list_config_default),
-            files: self.files.unwrap_or_else(utils::merge_glob_config_default),
+            defaults: self.defaults.into_value().flatten(),
+            env: self
+                .env
+                .into_value()
+                .unwrap_or_else(utils::list_config_default),
+            files: self
+                .files
+                .into_value()
+                .map(MergeGlobLayer::into_config)
+                .unwrap_or_else(utils::merge_glob_config_default),
         }
     }
 }
@@ -1777,11 +2218,16 @@ impl CacheLayer {
     /// Fill every omitted field with its default.
     pub fn finalize(self) -> CacheConfiguration {
         CacheConfiguration {
-            key: self.key.map(CacheKeyLayer::finalize).unwrap_or_default(),
-            enabled: self.enabled,
-            remote: self.remote,
+            key: self
+                .key
+                .into_value()
+                .map(CacheKeyLayer::finalize)
+                .unwrap_or_default(),
+            enabled: self.enabled.into_value().flatten(),
+            remote: self.remote.into_value().flatten(),
             output: self
                 .output
+                .into_value()
                 .map(TaskOutputLayer::finalize)
                 .unwrap_or_default(),
         }
@@ -1791,7 +2237,7 @@ impl CacheLayer {
 impl ProjectEnvLayer {
     pub fn finalize(self) -> ProjectEnvConfiguration {
         ProjectEnvConfiguration {
-            vars: self.vars.unwrap_or_default(),
+            vars: self.vars.into_value().unwrap_or_default(),
         }
     }
 }
@@ -1800,25 +2246,52 @@ impl TaskLongFormLayer {
     /// Fill every omitted field with its default.
     pub fn finalize(self) -> TaskConfigurationLongForm {
         TaskConfigurationLongForm {
-            base: self.base.unwrap_or(false),
-            extends: self.extends,
-            exec: self.exec,
-            retry_exec: self.retry_exec,
-            args: self.args.unwrap_or_default(),
+            base: self.base,
+            extends: self.extends.into_value(),
+            exec: self.exec.into_value().flatten(),
+            retry_exec: self.retry_exec.into_value().flatten(),
+            args: self.args.into_value().unwrap_or_default(),
             dependencies: self
                 .dependencies
+                .into_value()
                 .unwrap_or_else(utils::list_config_default),
-            with: self.with.unwrap_or_else(utils::list_config_default),
-            description: self.description,
-            enabled: self.enabled,
-            interactive: self.interactive,
-            persistent: self.persistent,
-            env: self.env.unwrap_or_default(),
-            redact: self.redact.unwrap_or_default(),
-            cache: self.cache.map(CacheLayer::finalize).unwrap_or_default(),
-            output_logs: self.output_logs,
-            meta: self.meta.unwrap_or_default(),
-            retry: self.retry,
+            with: self
+                .with
+                .into_value()
+                .unwrap_or_else(utils::list_config_default),
+            description: self.description.into_value().flatten(),
+            enabled: self
+                .enabled
+                .into_value()
+                .unwrap_or_else(crate::task_configuration::default_true_if),
+            interactive: self.interactive.into_value().unwrap_or(false),
+            persistent: self.persistent.into_value().unwrap_or(false),
+            env: self
+                .env
+                .into_value()
+                .map(TaskEnvLayer::into_config)
+                .unwrap_or_default(),
+            redact: self
+                .redact
+                .into_value()
+                .map(RedactLayer::into_config)
+                .unwrap_or_default(),
+            cache: self
+                .cache
+                .into_value()
+                .map(CacheLayer::finalize)
+                .unwrap_or_default(),
+            output_logs: self
+                .output_logs
+                .into_value()
+                .flatten()
+                .map(OutputLogsLayer::into_config),
+            meta: self.meta.into_value().unwrap_or_default(),
+            retry: self
+                .retry
+                .into_value()
+                .flatten()
+                .map(RetryLayer::into_config),
         }
     }
 }
@@ -1840,21 +2313,21 @@ impl TaskLayer {
             TaskLayer::Alias(_) => return None,
         };
         if resolved_extensions {
-            task.base = None;
-            task.extends = None;
+            task.base = false;
+            task.extends = Presence::Absent;
         }
         Some(task.finalize())
     }
 }
 
-fn finalize_tasks(tasks: TaskMap) -> DictConfig<TaskConfiguration> {
+fn finalize_tasks(tasks: TaskMap) -> crate::TaskConfigurationMap {
     finalize_tasks_with(tasks, |_, layer| layer.finalize())
 }
 
 fn finalize_tasks_with(
     tasks: TaskMap,
     mut task: impl FnMut(&str, TaskLayer) -> Option<TaskConfiguration>,
-) -> DictConfig<TaskConfiguration> {
+) -> crate::TaskConfigurationMap {
     let mut finalize = |map: maps::Map<String, TaskLayer>| {
         map.into_iter()
             .filter_map(|(k, v)| {
@@ -1867,11 +2340,11 @@ fn finalize_tasks_with(
     let merge = tasks.is_merge();
     let map = finalize(tasks.into_map());
     if replace {
-        DictConfig::replace(map)
+        crate::TaskConfigurationMap::eager_replace(map)
     } else if merge {
-        DictConfig::merge(map)
+        crate::TaskConfigurationMap::eager_merge(map)
     } else {
-        DictConfig::value(map)
+        crate::TaskConfigurationMap::eager_value(map)
     }
 }
 
@@ -1882,13 +2355,12 @@ impl ProjectLayer {
         mut self,
     ) -> Result<ProjectConfiguration, MissingProjectName> {
         log_task_directives(
-            &task_map_effect(self.tasks.as_ref()),
+            &task_map_effect(self.tasks.as_value()),
             &DeclarationSource::default(),
             &OmniPath::default(),
         );
-        let tasks = self
-            .tasks
-            .take()
+        let tasks = std::mem::take(&mut self.tasks)
+            .into_value()
             .map(resolve_task_map)
             .map(finalize_tasks)
             .unwrap_or_default();
@@ -1897,21 +2369,38 @@ impl ProjectLayer {
 
     fn finalize_with_tasks(
         self,
-        tasks: DictConfig<TaskConfiguration>,
+        tasks: crate::TaskConfigurationMap,
     ) -> Result<ProjectConfiguration, MissingProjectName> {
         Ok(ProjectConfiguration {
-            base: self.base.unwrap_or(false),
-            extends: self.extends,
-            name: self.name.ok_or(MissingProjectName)?,
-            description: self.description,
+            base: self.base,
+            extends: self.extends.into_value(),
+            name: self.name.into_value().ok_or(MissingProjectName)?,
+            description: self.description.into_value().flatten(),
             dependencies: self
                 .dependencies
+                .into_value()
                 .unwrap_or_else(utils::list_config_default),
-            env: self.env.map(ProjectEnvLayer::finalize).unwrap_or_default(),
-            cache: self.cache.map(CacheLayer::finalize).unwrap_or_default(),
-            output_logs: self.output_logs,
-            meta: self.meta.unwrap_or_default(),
-            redact: self.redact.unwrap_or_default(),
+            env: self
+                .env
+                .into_value()
+                .map(ProjectEnvLayer::finalize)
+                .unwrap_or_default(),
+            cache: self
+                .cache
+                .into_value()
+                .map(CacheLayer::finalize)
+                .unwrap_or_default(),
+            output_logs: self
+                .output_logs
+                .into_value()
+                .flatten()
+                .map(OutputLogsLayer::into_config),
+            meta: self.meta.into_value().unwrap_or_default(),
+            redact: self
+                .redact
+                .into_value()
+                .map(RedactLayer::into_config)
+                .unwrap_or_default(),
             tasks,
         })
     }
@@ -1939,13 +2428,29 @@ mod tests {
                 r#"{"name":"p","cache":{"enabled":true},"tasks":{"t":{"exec":"x"}}}"#,
             ),
         );
-        loaded.cache_enabled = Some(Declared {
+        loaded.cache_enabled = Tracked::Value(Declared {
             value: false,
             origin: Arc::new(Origin::new(
                 DeclarationSource::file(OmniPath::new("other.yaml")),
                 OmniPath::default(),
             )),
         });
+        assert!(matches!(
+            loaded.finalize_composed(),
+            Err(FinalizeError::ProvenanceMismatch { ref task }) if task == "t"
+        ));
+    }
+
+    #[test]
+    fn a_corrupted_cleared_side_channel_is_a_mismatch() {
+        let mut loaded = LoadedLayer::from_file(
+            OmniPath::new("p.yaml"),
+            OmniPath::default(),
+            layer(
+                r#"{"name":"p","cache":{"enabled":true},"tasks":{"t":{"exec":"x"}}}"#,
+            ),
+        );
+        loaded.cache_enabled = Tracked::Cleared;
         assert!(matches!(
             loaded.finalize_composed(),
             Err(FinalizeError::ProvenanceMismatch { ref task }) if task == "t"
@@ -1969,7 +2474,7 @@ mod tests {
         };
 
         let unchanged = merged();
-        let declared = unchanged.cache_enabled.clone().unwrap();
+        let declared = unchanged.cache_enabled.clone().into_declared().unwrap();
         assert!(declared.value);
         assert_eq!(
             declared.origin.source.file_path(),
@@ -1979,14 +2484,12 @@ mod tests {
 
         let mut edited = merged();
         edited.update_layer(|layer| {
-            layer.cache.as_mut().unwrap().enabled = Some(false.into());
+            layer.cache.as_value_mut().unwrap().enabled =
+                Presence::Value(Some(false.into()));
         });
-        assert!(edited.cache_enabled.is_none());
+        assert!(edited.cache_enabled.is_absent());
         let finalized = edited.finalize_composed().unwrap();
-        assert_eq!(
-            finalized.config.cache.enabled.map(|e| *e.as_ref()),
-            Some(false)
-        );
+        assert_eq!(finalized.config.cache.enabled, Some(false));
     }
 
     #[test]
@@ -1999,9 +2502,63 @@ mod tests {
             ),
         );
         loaded.attribute();
-        assert!(loaded.cache_enabled.is_some());
+        assert!(!loaded.cache_enabled.is_absent());
         let loaded = loaded.with_layer(layer(r#"{"name":"p"}"#));
-        assert!(loaded.cache_enabled.is_none());
+        assert!(loaded.cache_enabled.is_absent());
+    }
+
+    #[test]
+    fn edit_and_clear_rederive_tracked_cache_enabled() {
+        let mut loaded = LoadedLayer::unattributed(layer(
+            r#"{"name":"p","cache":{"enabled":true},"tasks":{"t":{"exec":"x"}}}"#,
+        ));
+        loaded.attribute();
+        assert!(matches!(loaded.cache_enabled, Tracked::Value(_)));
+
+        loaded.update_layer(|layer| {
+            layer.cache.as_value_mut().unwrap().enabled = Presence::Absent;
+        });
+        assert!(loaded.cache_enabled.is_absent());
+        loaded.merge(LoadedLayer::unattributed(layer(r#"{}"#)));
+        assert!(loaded.cache_enabled.is_absent());
+
+        let mut retained = LoadedLayer::unattributed(layer(
+            r#"{"name":"p","cache":{"enabled":true},"tasks":{"t":{"exec":"x"}}}"#,
+        ));
+        retained.update_layer(|layer| {
+            layer.cache.as_value_mut().unwrap().enabled = Presence::Value(None);
+        });
+        assert!(retained.cache_enabled.is_absent());
+        retained.merge(LoadedLayer::unattributed(layer(r#"{}"#)));
+        assert!(retained.cache_enabled.is_cleared());
+    }
+
+    #[test]
+    fn edits_drop_side_enabled_declarations_for_removed_tasks() {
+        let decl = || EnabledDecl {
+            scope: EnabledScope::Task("t".into()),
+            value: true,
+            origin: Arc::new(Origin::new(
+                DeclarationSource::file(OmniPath::new("a.yaml")),
+                OmniPath::default(),
+            )),
+        };
+        let loaded = LoadedLayer::unattributed(layer(
+            r#"{"name":"p","tasks":{"t":{"exec":"x"}}}"#,
+        ))
+        .with_enabled([decl()]);
+        assert_eq!(loaded.enabled.len(), 1);
+        let loaded = loaded.with_layer(layer(r#"{"name":"p"}"#));
+        assert!(loaded.enabled.is_empty());
+
+        let mut loaded = LoadedLayer::unattributed(layer(
+            r#"{"name":"p","tasks":{"t":{"exec":"x"}}}"#,
+        ))
+        .with_enabled([decl()]);
+        loaded.update_layer(|layer| {
+            layer.tasks = Presence::Absent;
+        });
+        assert!(loaded.enabled.is_empty());
     }
 
     #[test]
@@ -2011,8 +2568,65 @@ mod tests {
     }
 
     #[test]
-    fn null_is_absent() {
-        assert_eq!(layer(r#"{"name":null,"cache":null}"#), layer("{}"));
+    fn non_nullable_layer_fields_reject_null() {
+        for json in [
+            r#"{"name":null}"#,
+            r#"{"cache":null}"#,
+            r#"{"dependencies":null}"#,
+            r#"{"env":null}"#,
+            r#"{"redact":null}"#,
+            r#"{"extends":null}"#,
+            r#"{"cache":{"key":{"files":{"include":null}}}}"#,
+            r#"{"tasks":null}"#,
+            r#"{"meta":null}"#,
+            r#"{"cache":{"key":null}}"#,
+            r#"{"cache":{"output":null}}"#,
+            r#"{"cache":{"output":{"logs":null}}}"#,
+            r#"{"tasks":{"t":{"args":null}}}"#,
+            r#"{"tasks":{"t":{"enabled":null}}}"#,
+            r#"{"tasks":{"t":{"interactive":null}}}"#,
+            r#"{"tasks":{"t":{"persistent":null}}}"#,
+            r#"{"tasks":{"t":{"meta":null}}}"#,
+            r#"{"tasks":{"t":{"exec":{"command":null}}}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<ProjectLayer>(json).is_err(),
+                "{json}"
+            );
+        }
+    }
+
+    #[test]
+    fn nullable_layer_fields_keep_absent_null_and_value_distinct() {
+        let absent = layer("{}");
+        assert!(absent.description.is_absent());
+        assert!(absent.cache.is_absent());
+
+        let cleared = layer(
+            r#"{"description":null,"cache":{"enabled":null,
+            "remote":null,"key":{"defaults":null}}}"#,
+        );
+        assert_eq!(cleared.description, Presence::Value(None));
+        let cache = cleared.cache.into_value().unwrap();
+        assert_eq!(cache.enabled, Presence::Value(None));
+        assert_eq!(cache.remote, Presence::Value(None));
+        assert_eq!(
+            cache.key.into_value().unwrap().defaults,
+            Presence::Value(None)
+        );
+
+        let valued = layer(
+            r#"{"description":"d","cache":{"enabled":true,
+            "remote":false,"key":{"defaults":true}}}"#,
+        );
+        assert_eq!(valued.description, Presence::Value(Some("d".to_string())));
+        let cache = valued.cache.into_value().unwrap();
+        assert_eq!(cache.enabled, Presence::Value(Some(true)));
+        assert_eq!(cache.remote, Presence::Value(Some(false)));
+        assert_eq!(
+            cache.key.into_value().unwrap().defaults,
+            Presence::Value(Some(true))
+        );
     }
 
     #[test]
@@ -2023,40 +2637,49 @@ mod tests {
             "output":{"files":[],"logs":true}},
             "env":{"vars":{}},"meta":{},"tasks":{}}"#,
         );
-        assert_eq!(l.base, Some(false));
-        assert_eq!(l.dependencies, Some(ListConfig::value(vec![])));
-        let cache = l.cache.unwrap();
-        assert_eq!(cache.enabled, Some(Replace::new(true)));
-        let key = cache.key.unwrap();
-        assert_eq!(key.defaults, Some(false));
-        assert_eq!(key.env, Some(ListConfig::value(vec![])));
-        assert!(key.files.is_some());
-        let out = cache.output.unwrap();
-        assert!(out.files.is_some());
-        assert_eq!(out.logs, Some(true));
-        assert!(l.env.unwrap().vars.is_some());
-        assert!(l.meta.is_some());
-        assert!(l.tasks.is_some());
+        assert!(!l.base);
+        assert_eq!(l.dependencies, Presence::Value(ListConfig::value(vec![])));
+        let cache = l.cache.into_value().unwrap();
+        assert_eq!(cache.enabled, Presence::Value(Some(true)));
+        let key = cache.key.into_value().unwrap();
+        assert_eq!(key.defaults, Presence::Value(Some(false)));
+        assert_eq!(key.env, Presence::Value(ListConfig::value(vec![])));
+        assert!(key.files.is_value());
+        let out = cache.output.into_value().unwrap();
+        assert!(out.files.is_value());
+        assert_eq!(out.logs, Presence::Value(true));
+        assert!(l.env.into_value().unwrap().vars.is_value());
+        assert!(l.meta.is_value());
+        assert!(l.tasks.is_value());
     }
 
     #[test]
     fn omitted_nested_fields_stay_absent() {
         let l = layer(r#"{"cache":{"key":{"env":["A"]}}}"#);
-        let cache = l.cache.unwrap();
-        assert!(cache.enabled.is_none() && cache.output.is_none());
-        let key = cache.key.unwrap();
-        assert!(key.defaults.is_none() && key.files.is_none());
+        let cache = l.cache.into_value().unwrap();
+        assert!(cache.enabled.is_absent() && cache.output.is_absent());
+        let key = cache.key.into_value().unwrap();
+        assert!(key.defaults.is_absent() && key.files.is_absent());
     }
 
     #[test]
     fn glob_sides_keep_their_presence() {
         let l = layer(r#"{"cache":{"key":{"files":{"exclude":["x"]}}}}"#);
-        let files = l.cache.unwrap().key.unwrap().files.unwrap();
+        let files = l
+            .cache
+            .into_value()
+            .unwrap()
+            .key
+            .into_value()
+            .unwrap()
+            .files
+            .into_value()
+            .unwrap();
         assert!(matches!(
             files,
-            MergeGlobConfig::IncludeAndExclude {
-                include: None,
-                exclude: Some(_)
+            MergeGlobLayer::IncludeAndExclude {
+                include: Presence::Absent,
+                exclude: Presence::Value(_)
             }
         ));
     }
@@ -2068,9 +2691,28 @@ mod tests {
             "env":{"vars":{"replace":{"A":"1"}}},
             "cache":{"key":{"env":{"replace":["X"]}}}}"#,
         );
-        assert!(l.dependencies.unwrap().is_prepend());
-        assert!(l.env.unwrap().vars.unwrap().is_replace());
-        assert!(l.cache.unwrap().key.unwrap().env.unwrap().is_replace());
+        assert!(l.dependencies.into_value().unwrap().is_prepend());
+        assert!(
+            l.env
+                .into_value()
+                .unwrap()
+                .vars
+                .into_value()
+                .unwrap()
+                .is_replace()
+        );
+        assert!(
+            l.cache
+                .into_value()
+                .unwrap()
+                .key
+                .into_value()
+                .unwrap()
+                .env
+                .into_value()
+                .unwrap()
+                .is_replace()
+        );
     }
 
     #[test]
@@ -2102,20 +2744,20 @@ mod tests {
             "c":{"command":"c","if":"true","cache":{"enabled":false}},
             "d":{"alias":"a"}}}"#,
         );
-        let tasks = l.tasks.as_ref().unwrap().as_map();
+        let tasks = l.tasks.as_value().unwrap().as_map();
         let TaskLayer::Normal(a) = &tasks["a"] else {
             panic!("normal task")
         };
         assert_eq!(
             a.first_task().unwrap().exec,
-            Some(Replace::new(CommandConfig::Shell("echo hi".into())))
+            Presence::Value(Some(CommandConfig::Shell("echo hi".into())))
         );
         let TaskLayer::Normal(c) = &tasks["c"] else {
             panic!("normal task")
         };
         let c = c.first_task().unwrap();
-        assert!(c.exec.is_some() && c.enabled.is_some());
-        assert!(c.interactive.is_none() && c.retry.is_none());
+        assert!(c.exec.is_value() && c.enabled.is_value());
+        assert!(c.interactive.is_absent() && c.retry.is_absent());
         assert!(matches!(tasks["d"], TaskLayer::Alias(_)));
     }
 
@@ -2166,19 +2808,19 @@ mod tests {
     fn a_higher_layer_without_tasks_still_resolves_the_lower_map() {
         let mut lower = layer(r#"{"tasks":{"t":{"inherit":false}}}"#);
         lower.merge(layer(r#"{"name":"p"}"#));
-        assert!(lower.tasks.as_ref().unwrap().as_map().is_empty());
+        assert!(lower.tasks.as_value().unwrap().as_map().is_empty());
     }
 
     #[test]
     fn absent_and_explicit_empty_tasks_round_trip() {
         let absent = layer(r#"{"name":"p"}"#);
-        assert!(absent.tasks.is_none());
+        assert!(absent.tasks.is_absent());
         let absent_json = serde_json::to_string(&absent).unwrap();
         assert!(!absent_json.contains("\"tasks\""), "{absent_json}");
         assert_eq!(layer(&absent_json), absent);
 
         let empty = layer(r#"{"name":"p","tasks":{}}"#);
-        assert!(empty.tasks.as_ref().unwrap().as_map().is_empty());
+        assert!(empty.tasks.as_value().unwrap().as_map().is_empty());
         let empty_json = serde_json::to_string(&empty).unwrap();
         assert!(empty_json.contains("\"tasks\":{}"), "{empty_json}");
         assert_eq!(layer(&empty_json), empty);
@@ -2192,7 +2834,7 @@ mod tests {
         ] {
             let keys = layer(json)
                 .tasks
-                .as_ref()
+                .as_value()
                 .unwrap()
                 .as_map()
                 .keys()
@@ -2200,6 +2842,62 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(keys, ["z", "a"], "{json}");
         }
+    }
+
+    #[test]
+    fn layer_schema_nullability_follows_the_eager_field() {
+        let schema =
+            serde_json::to_value(schemars::schema_for!(ProjectLayer)).unwrap();
+        let text = schema.to_string();
+        assert!(text.contains("DictConfigOf"), "{text}");
+        assert!(text.contains("ListConfigOf"), "{text}");
+
+        let props = &schema["properties"];
+        assert!(!props["name"].to_string().contains("\"null\""));
+        assert!(
+            props["description"].to_string().contains("\"null\""),
+            "{}",
+            props["description"]
+        );
+        assert!(!props["tasks"].to_string().contains("\"null\""));
+        assert!(!props["extends"].to_string().contains("\"null\""));
+
+        let cache = &schema["$defs"]["CacheLayer"]["properties"];
+        assert!(cache["enabled"].to_string().contains("\"null\""));
+        assert!(cache["remote"].to_string().contains("\"null\""));
+        assert!(!cache["key"].to_string().contains("\"null\""));
+        let key = &schema["$defs"]["CacheKeyLayer"]["properties"];
+        assert!(key["defaults"].to_string().contains("\"null\""));
+        assert!(!key["env"].to_string().contains("\"null\""));
+
+        let task = &schema["$defs"]["TaskLongFormLayer"]["properties"];
+        assert!(task["retry"].to_string().contains("\"null\""));
+        assert!(!task["cache"].to_string().contains("\"null\""));
+        assert!(!task["env"].to_string().contains("\"null\""));
+        for field in ["enabled", "interactive", "persistent"] {
+            assert!(
+                !task[field].to_string().contains("\"null\""),
+                "task `{field}` must reject null: {}",
+                task[field]
+            );
+        }
+
+        let glob = schema["$defs"]["MergeGlobLayer"]["anyOf"]
+            .as_array()
+            .expect("MergeGlobLayer anyOf");
+        let object = glob
+            .iter()
+            .find(|branch| branch["properties"]["include"].is_object())
+            .expect("include/exclude object arm");
+        assert!(
+            object.get("required").is_none()
+                || !object["required"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|side| side == "include" || side == "exclude"),
+            "glob sides must be optional: {object}"
+        );
     }
 
     #[test]
@@ -2276,24 +2974,36 @@ mod tests {
             r#"{"name":"a","cache":{"enabled":false,"key":{"defaults":false}}}"#,
         );
         base.merge(layer(r#"{"cache":{"key":{"env":["E"]}}}"#));
-        let cache = base.cache.unwrap();
-        assert_eq!(cache.enabled, Some(Replace::new(false)));
-        assert_eq!(cache.key.unwrap().defaults, Some(false));
-        assert_eq!(base.name.as_deref(), Some("a"));
+        let cache = base.cache.into_value().unwrap();
+        assert_eq!(cache.enabled, Presence::Value(Some(false)));
+        assert_eq!(
+            cache.key.into_value().unwrap().defaults,
+            Presence::Value(Some(false))
+        );
+        assert_eq!(base.name.as_value().map(String::as_str), Some("a"));
     }
 
     #[test]
     fn explicit_default_overrides_on_merge() {
         let mut base = layer(r#"{"cache":{"key":{"defaults":false}}}"#);
         base.merge(layer(r#"{"cache":{"key":{"defaults":true}}}"#));
-        assert_eq!(base.cache.unwrap().key.unwrap().defaults, Some(true));
+        assert_eq!(
+            base.cache
+                .into_value()
+                .unwrap()
+                .key
+                .into_value()
+                .unwrap()
+                .defaults,
+            Presence::Value(Some(true))
+        );
     }
 
     #[test]
     fn base_is_replaced_not_inherited() {
         let mut l = layer(r#"{"base":true}"#);
         l.merge(layer(r#"{"name":"c"}"#));
-        assert_eq!(l.base, None);
+        assert!(!l.base);
     }
 
     #[test]
@@ -2312,7 +3022,7 @@ mod tests {
         });
         composed.merge(layer(&higher.to_string()));
         assert!(serde_json::to_value(&composed).is_err());
-        let tasks = composed.tasks.take().unwrap();
+        let tasks = std::mem::take(&mut composed.tasks).into_value().unwrap();
         let mut map = resolve_task_map(tasks).into_map();
         let TaskLayer::Normal(declarations) =
             map.shift_remove("build").unwrap()
@@ -2323,67 +3033,6 @@ mod tests {
             serde_json::to_value(declarations.fold(|_, _| {}).finalize())
                 .unwrap();
         assert_eq!(finalized["dependencies"], append);
-    }
-
-    /// Replaying layers equals merging the eager types, for the fields whose
-    /// eager defaults are the identity of the merge.
-    #[test]
-    fn replay_matches_eager_merge() {
-        let docs = [
-            r#"{"name":"a","extends":"x.yaml","dependencies":["d1"],
-            "env":{"vars":{"A":"1","B":"2"}},
-            "cache":{"enabled":true,"key":{"env":["E1"],"files":["f1"]},
-                     "output":{"files":["o1"],"logs":false}},
-            "tasks":{"t":{"exec":"a","dependencies":["^t"]},"s":{"exec":"echo"}}}"#,
-            r#"{"name":"b","dependencies":{"prepend":["d0"]},
-            "env":{"vars":{"merge":{"B":"3"}}},
-            "cache":{"key":{"env":{"replace":["E2"]},"files":{"exclude":["f2"]}}},
-            "tasks":{"t":{"exec":"b","cache":{"enabled":false}}}}"#,
-            r#"{"name":"c","dependencies":{"append":["d2"]},
-            "env":{"vars":{"replace":{"C":"4"}}},
-            "tasks":{"s":{"exec":"z"},"u":{"exec":"u"}}}"#,
-        ];
-        let mut e = eager(docs[0]);
-        let mut l = layer(docs[0]);
-        for d in &docs[1..] {
-            e.merge(eager(d));
-            l.merge(layer(d));
-        }
-        assert_eq!(l.name.as_ref(), Some(&e.name));
-        assert_eq!(l.extends, e.extends);
-        assert_eq!(l.dependencies.unwrap(), e.dependencies);
-        assert_eq!(l.env.unwrap().vars.unwrap(), e.env.vars);
-        let (lc, ec) = (l.cache.unwrap(), e.cache);
-        assert_eq!(lc.enabled, ec.enabled);
-        let lk = lc.key.unwrap();
-        // The eager type folds the operator into its default; the layer keeps
-        // it, so compare the resulting values.
-        assert_eq!(lk.env.unwrap().into_vec(), ec.key.env.into_vec());
-        assert_eq!(lk.files.unwrap().normalize(), ec.key.files.normalize());
-        let lo = lc.output.unwrap();
-        assert_eq!(lo.files.unwrap().normalize(), ec.output.files.normalize());
-        // Known divergence: the eager `logs` is a plain bool, so a later layer
-        // that omits it resets it to `true`. The layer keeps the earlier value.
-        assert_eq!(lo.logs, Some(false));
-        assert!(ec.output.logs);
-        let lt = l.tasks.as_ref().unwrap();
-        let mut keys: Vec<_> = lt.as_map().keys().cloned().collect();
-        let mut ekeys: Vec<_> = e.tasks.keys().cloned().collect();
-        keys.sort();
-        ekeys.sort();
-        assert_eq!(keys, ekeys);
-        let TaskLayer::Normal(declarations) = &lt.as_map()["t"] else {
-            panic!()
-        };
-        assert_eq!(declarations.0.len(), 2);
-        let t = declarations.clone().fold(|_, _| {}).finalize();
-        let et = &e.tasks.as_map()["t"];
-        assert_eq!(t.exec, et.exec);
-        assert_eq!(
-            t.dependencies.into_vec(),
-            et.dependencies.clone().into_vec()
-        );
-        assert_eq!(t.cache.enabled, et.cache.enabled);
     }
 
     fn finalized(json: &str) -> ProjectConfiguration {
@@ -2442,8 +3091,8 @@ mod tests {
         ));
         assert_eq!(a.file(), &OmniPath::new("b/p.yaml"));
         assert_eq!(a.dir(), &OmniPath::new("b"));
-        assert_eq!(a.layer.name.as_deref(), Some("a"));
-        assert_eq!(a.layer.base, None);
+        assert_eq!(a.layer.name.as_value().map(String::as_str), Some("a"));
+        assert!(!a.layer.base);
     }
 
     fn composed(docs: &[&str]) -> FinalizedProject {
@@ -2453,78 +3102,6 @@ mod tests {
             acc.merge(next);
         }
         acc.finalize_composed().unwrap()
-    }
-
-    /// Where the old behavior was correct (nothing resets an omitted value),
-    /// composing layers equals merging eager configurations.
-    #[test]
-    fn composition_equals_the_eager_merge_where_old_behavior_was_correct() {
-        let docs = [
-            r#"{"name":"a","dependencies":["d1"],"env":{"vars":{"A":"1"}},
-            "cache":{"enabled":true,"key":{"env":["E1"],"files":["f1"]},
-                     "output":{"files":["o1"],"logs":false}},
-            "tasks":{"tpl":{"base":true,"exec":"t","env":{"vars":{"X":"1"}}},
-                     "t":{"extends":"tpl","dependencies":["^t"]},"s":{"exec":"echo"}}}"#,
-            r#"{"name":"b","dependencies":{"prepend":["d0"]},
-            "cache":{"key":{"files":{"exclude":["f2"]}},
-                     "output":{"logs":false}},
-            "tasks":{"t":{"exec":"b","cache":{"output":{"logs":false}}}}}"#,
-            r#"{"name":"c","dependencies":{"replace":["only"]},
-            "tasks":{"s":{"exec":"z"},"u":{"exec":"u"}}}"#,
-        ];
-        let mut e = eager(docs[0]);
-        for d in &docs[1..] {
-            e.merge(eager(d));
-        }
-        let got = composed(&docs).config;
-        // Operators are folded differently (`Value` vs `Append`), so compare
-        // effective values. `logs` is the documented divergence.
-        assert_eq!(got.name, e.name);
-        assert_eq!(got.dependencies.into_vec(), e.dependencies.into_vec());
-        assert_eq!(got.env, e.env);
-        assert_eq!(got.cache.enabled, e.cache.enabled);
-        assert_eq!(got.cache.key.env.into_vec(), e.cache.key.env.into_vec());
-        assert_eq!(
-            got.cache.key.files.normalize(),
-            e.cache.key.files.normalize()
-        );
-        assert_eq!(
-            got.cache.output.files.normalize(),
-            e.cache.output.files.normalize()
-        );
-        // Tasks (template resolution is covered in `task_extension`): the
-        // `tpl` template is dropped and `t` inherits it.
-        let mut names = got.tasks.keys().cloned().collect::<Vec<_>>();
-        names.sort();
-        assert_eq!(names, ["s", "t", "u"]);
-        let t = got.tasks.as_map()["t"].clone();
-        assert_eq!(
-            t.exec,
-            Some(Replace::new(CommandConfig::Shell("b".into())))
-        );
-        assert_eq!(
-            t.env
-                .vars
-                .as_ref()
-                .unwrap()
-                .to_map_inner()
-                .get("X")
-                .cloned(),
-            Some("1".to_string())
-        );
-        assert_eq!(
-            t.dependencies.into_vec(),
-            vec![TaskDependencyConfiguration::Upstream { task: "t".into() }]
-        );
-        assert!(!t.cache.output.logs);
-        // A long-form task over another long-form task keeps the earlier
-        // fields and has no implicit upstream dependency.
-        let s = got.tasks.as_map()["s"].clone();
-        assert_eq!(
-            s.exec,
-            Some(Replace::new(CommandConfig::Shell("z".into())))
-        );
-        assert!(s.dependencies.into_vec().is_empty());
     }
 
     #[test]
@@ -2548,9 +3125,9 @@ mod tests {
                      "u":{"exec":"y","cache":{"remote":true}}}}"#,
             r#"{"tasks":{"t":{"cache":{"key":{"env":["T"]}}}}}"#,
         ]);
-        assert_eq!(out.task_cache["t"].remote, Some(Replace::new(false)));
-        assert_eq!(out.task_cache["s"].remote, Some(Replace::new(false)));
-        assert_eq!(out.task_cache["u"].remote, Some(Replace::new(true)));
+        assert_eq!(out.task_cache["t"].remote, Some(false));
+        assert_eq!(out.task_cache["s"].remote, Some(false));
+        assert_eq!(out.task_cache["u"].remote, Some(true));
     }
 
     #[test]
@@ -2613,6 +3190,305 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn task_nulls_keep_project_cache_values_and_do_not_mismatch() {
+        let out = composed(&[
+            r#"{"name":"a","cache":{"enabled":false,"remote":false,
+            "key":{"defaults":false,"env":["PROJECT"],
+            "files":{"include":["src/**"],"exclude":["generated/**"]}}},
+            "tasks":{"t":{"exec":"x"}}}"#,
+            r#"{"tasks":{"t":{"cache":{"enabled":null,"remote":null,
+            "key":{"defaults":null}}}}}"#,
+        ]);
+        let cache = &out.task_cache["t"];
+        assert_eq!(cache.enabled, Some(false));
+        assert_eq!(cache.remote, Some(false));
+        assert_eq!(cache.key.defaults, Some(false));
+        assert_eq!(cache.key.env.to_vec_inner(), ["PROJECT"]);
+        let files = cache.key.files.clone().normalize();
+        assert_eq!(files.include.len(), 1);
+        assert_eq!(files.exclude.len(), 1);
+        assert!(out.task_cache_enabled.contains_key("t"));
+    }
+
+    #[test]
+    fn task_null_defaults_keeps_project_env_and_files() {
+        let out = composed(&[
+            r#"{"name":"a","cache":{"key":{"env":["PROJECT"],
+            "files":["src/**"]}},"tasks":{"t":{"exec":"x"}}}"#,
+            r#"{"tasks":{"t":{"cache":{"key":{"defaults":null}}}}}"#,
+        ]);
+        let key = &out.task_cache["t"].key;
+        assert_eq!(key.env.to_vec_inner(), ["PROJECT"]);
+        assert_eq!(key.files.clone().normalize().include.len(), 1);
+    }
+
+    #[test]
+    fn a_task_replace_barrier_is_not_resurrected_by_the_project() {
+        let out = composed(&[
+            r#"{"name":"a","cache":{"key":{"env":["PROJECT"]}},
+            "tasks":{"t":{"exec":"x"}}}"#,
+            r#"{"tasks":{"t":{"cache":{"key":{"env":{"replace":[]}}}}}}"#,
+            r#"{"tasks":{"t":{"cache":{"key":{"env":{"append":["NEW"]}}}}}}"#,
+        ]);
+        assert_eq!(
+            out.task_cache["t"].key.env.to_vec_inner(),
+            vec!["NEW".to_string()]
+        );
+    }
+
+    #[test]
+    fn glob_include_append_keeps_the_project_exclude_side() {
+        let out = composed(&[
+            r#"{"name":"a","cache":{"key":{"files":{"include":["src/**"],
+            "exclude":["generated/**"]}}},"tasks":{"t":{"exec":"x"}}}"#,
+            r#"{"tasks":{"t":{"cache":{"key":{"files":
+            {"include":{"append":["extra/**"]}}}}}}}"#,
+        ]);
+        let files = out.task_cache["t"].key.files.clone().normalize();
+        assert_eq!(files.include.len(), 2);
+        assert_eq!(files.exclude.len(), 1);
+    }
+
+    #[test]
+    fn glob_bare_append_folds_into_the_include_side() {
+        let out = composed(&[
+            r#"{"name":"a","cache":{"key":{"files":{"include":["src/**"],
+            "exclude":["generated/**"]}}},"tasks":{"t":{"exec":"x"}}}"#,
+            r#"{"tasks":{"t":{"cache":{"key":{"files":
+            {"append":["extra/**"]}}}}}}"#,
+        ]);
+        let files = out.task_cache["t"].key.files.clone().normalize();
+        assert_eq!(files.include.len(), 2);
+        assert_eq!(files.exclude.len(), 1);
+    }
+
+    #[test]
+    fn glob_side_null_is_rejected_and_replace_clears_the_side() {
+        assert!(
+            serde_json::from_str::<ProjectLayer>(
+                r#"{"cache":{"key":{"files":{"include":null}}}}"#
+            )
+            .is_err()
+        );
+        let out = composed(&[
+            r#"{"name":"a","cache":{"key":{"files":{"include":["src/**"],
+            "exclude":["generated/**"]}}},"tasks":{"t":{"exec":"x"}}}"#,
+            r#"{"tasks":{"t":{"cache":{"key":{"files":
+            {"include":{"replace":[]}}}}}}}"#,
+        ]);
+        let files = out.task_cache["t"].key.files.clone().normalize();
+        assert!(files.include.is_empty());
+        assert_eq!(files.exclude.len(), 1);
+    }
+
+    #[test]
+    fn output_logs_null_clears_only_the_task_layer() {
+        let out = composed(&[r#"{"name":"a","output_logs":"failed",
+            "tasks":{"t":{"exec":"x","output_logs":{"new":"all"}},
+            "u":{"exec":"y","output_logs":null}}}"#]);
+        let t = out.config.tasks.as_map()["t"].output_logs.unwrap();
+        assert_eq!(t.normalized().0, Some(LogsDisplay::All));
+        assert!(out.config.tasks.as_map()["u"].output_logs.is_none());
+        assert!(out.config.output_logs.is_some());
+    }
+
+    #[test]
+    fn output_logs_empty_split_is_absent_but_a_facet_clear_is_present() {
+        let empty = layer(r#"{"tasks":{"t":{"output_logs":{}}}}"#);
+        let TaskLayer::Normal(declarations) =
+            &empty.tasks.as_value().unwrap().as_map()["t"]
+        else {
+            panic!("normal task")
+        };
+        assert!(declarations.first_task().unwrap().output_logs.is_absent());
+
+        let cleared = layer(r#"{"tasks":{"t":{"output_logs":{"new":null}}}}"#);
+        let TaskLayer::Normal(declarations) =
+            &cleared.tasks.as_value().unwrap().as_map()["t"]
+        else {
+            panic!("normal task")
+        };
+        assert!(matches!(
+            declarations.first_task().unwrap().output_logs,
+            Presence::Value(Some(OutputLogsLayer::Split(_)))
+        ));
+    }
+
+    #[test]
+    fn output_logs_keeps_the_eager_unknown_field_behavior() {
+        let out =
+            composed(&[r#"{"name":"a","tasks":{"t":{"exec":"x","output_logs":
+            {"new":"all","unknown":1}}}}"#]);
+        let logs = out.config.tasks.as_map()["t"].output_logs.unwrap();
+        assert_eq!(logs.normalized().0, Some(LogsDisplay::All));
+    }
+
+    #[test]
+    fn redaction_names_reject_null_and_the_outer_policy_accepts_it() {
+        for json in [
+            r#"{"redact":{"env":{"only":null}}}"#,
+            r#"{"redact":{"env":{"except":null}}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<ProjectLayer>(json).is_err(),
+                "{json}"
+            );
+        }
+        let cleared = layer(r#"{"redact":{"args":null}}"#);
+        let redact = cleared.redact.into_value().unwrap();
+        assert_eq!(redact.args, Presence::Value(None));
+    }
+
+    #[test]
+    fn env_vars_reject_null_for_projects_and_tasks() {
+        assert!(
+            serde_json::from_str::<ProjectLayer>(r#"{"env":{"vars":null}}"#)
+                .is_err()
+        );
+        assert!(
+            serde_json::from_str::<ProjectLayer>(
+                r#"{"tasks":{"t":{"env":{"vars":null}}}}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn two_explicit_layers_can_clear_description() {
+        let out = composed(&[
+            r#"{"name":"a","description":"x","tasks":{"t":{"exec":"x"}}}"#,
+            r#"{"description":null}"#,
+        ]);
+        assert!(out.config.description.is_none());
+    }
+
+    #[test]
+    fn redact_mode_and_inputs_null_are_absence_equivalent() {
+        let cleared = layer(r#"{"redact":{"mode":null,"inputs":null}}"#);
+        let redact = cleared.redact.into_value().unwrap();
+        assert_eq!(redact.mode, Presence::Value(None));
+        assert_eq!(redact.inputs, Presence::Value(None));
+
+        let out = composed(&[
+            r#"{"name":"a","tasks":{"t":{"exec":"x","redact":{"mode":"all"}}}}"#,
+        ]);
+        assert_eq!(
+            out.config.tasks.as_map()["t"].redact.mode,
+            Some(crate::RedactMode::All)
+        );
+        assert!(out.config.tasks.as_map()["t"].redact.check(false).is_err());
+    }
+
+    #[test]
+    fn an_extends_template_value_is_cleared_by_a_task_null() {
+        let out = composed(&[
+            r#"{"name":"a","tasks":{"tpl":{"base":true,"exec":"t",
+            "description":"template"},"t":{"extends":"tpl"}}}"#,
+            r#"{"tasks":{"t":{"description":null}}}"#,
+        ]);
+        assert!(out.config.tasks.as_map()["t"].description.is_none());
+    }
+
+    #[test]
+    fn redaction_only_names_union_across_layers() {
+        let out = composed(&[
+            r#"{"name":"a","redact":{"env":["SECRET"]},"tasks":{"t":{"exec":"x"}}}"#,
+            r#"{"redact":{"env":{"only":["OTHER"]}}}"#,
+        ]);
+        let env = out.config.redact.env.unwrap().detail();
+        assert_eq!(env.only, vec!["SECRET", "OTHER"]);
+    }
+
+    #[test]
+    fn task_redact_clear_keeps_the_project_policy() {
+        let out = composed(&[r#"{"name":"a","redact":{"env":["SECRET"]},
+            "tasks":{"t":{"exec":"x","redact":{"env":["TASK"]}},
+            "u":{"exec":"y","redact":{"env":null}}}}"#]);
+        let t = out.config.tasks.as_map()["t"].redact.env.as_ref().unwrap();
+        assert_eq!(t.detail().only, vec!["TASK"]);
+        assert!(out.config.tasks.as_map()["u"].redact.env.is_none());
+        assert!(out.config.redact.env.is_some());
+    }
+
+    #[test]
+    fn redaction_all_null_clears_the_facet() {
+        let mut first =
+            layer(r#"{"redact":{"env":{"all":true,"only":["A"]}}}"#);
+        first.merge(layer(r#"{"redact":{"env":{"all":null}}}"#));
+        let env = first.redact.into_value().unwrap().env;
+        let Presence::Value(Some(policy)) = env else {
+            panic!("policy present")
+        };
+        let RedactPolicyLayer::Detailed(detail) = policy else {
+            panic!("detailed")
+        };
+        assert_eq!(detail.all, Presence::Value(None));
+        assert_eq!(detail.only, Presence::Value(vec!["A".to_string()]));
+    }
+
+    #[test]
+    fn env_vars_absent_empty_and_replace_round_trip() {
+        let absent = layer(r#"{"name":"a"}"#);
+        assert!(!serde_json::to_string(&absent).unwrap().contains("env"));
+
+        let empty = layer(r#"{"name":"a","env":{"vars":{}}}"#);
+        let json = serde_json::to_string(&empty).unwrap();
+        assert!(json.contains(r#""env":{"vars":{}}"#), "{json}");
+        assert_eq!(layer(&json), empty);
+
+        let replace = layer(r#"{"name":"a","env":{"vars":{"replace":{}}}}"#);
+        let json = serde_json::to_string(&replace).unwrap();
+        assert!(json.contains(r#""env":{"vars":{"replace":{}}}"#), "{json}");
+        assert_eq!(layer(&json), replace);
+
+        let finalized = empty.finalize().unwrap();
+        assert!(!serde_json::to_string(&finalized).unwrap().contains("vars"));
+    }
+
+    #[test]
+    fn inherit_false_with_a_null_exec_is_a_fresh_commandless_task() {
+        let out = composed(&[
+            r#"{"name":"a","tasks":{"t":{"exec":"old"}}}"#,
+            r#"{"tasks":{"t":{"inherit":false,"exec":null}}}"#,
+        ]);
+        let t = &out.config.tasks.as_map()["t"];
+        assert!(t.exec.is_none());
+        assert!(!t.base);
+    }
+
+    #[test]
+    fn inherit_false_base_markers_are_fresh_or_suppressing() {
+        // A fresh template replaces the earlier task, then resolves: the
+        // extender sees no inherited command instead of the earlier one.
+        let fresh = composed(&[
+            r#"{"name":"a","tasks":{"t":{"exec":"old"}}}"#,
+            r#"{"tasks":{"t":{"inherit":false,"base":true},
+            "u":{"extends":"t"}}}"#,
+        ]);
+        assert!(!fresh.config.tasks.as_map().contains_key("t"));
+        assert!(fresh.config.tasks.as_map()["u"].exec.is_none());
+
+        let suppressed = composed(&[
+            r#"{"name":"a","tasks":{"t":{"exec":"old"}}}"#,
+            r#"{"tasks":{"t":{"inherit":false,"base":false}}}"#,
+        ]);
+        assert!(!suppressed.config.tasks.as_map().contains_key("t"));
+    }
+
+    #[test]
+    fn explicit_project_enabled_then_clear_does_not_mismatch() {
+        let out = composed(&[
+            r#"{"name":"a","cache":{"enabled":true},"tasks":{"t":{"exec":"x"}}}"#,
+            r#"{"cache":{"enabled":null}}"#,
+        ]);
+        assert!(out.config.cache.enabled.is_none());
+        assert_eq!(
+            out.task_cache_enabled["t"].source,
+            CacheEnabledSource::HostFallback
+        );
+    }
+
     mod side_enabled {
         use super::*;
         use crate::ContributorId;
@@ -2665,7 +3541,7 @@ mod tests {
         }
 
         fn effective(p: &FinalizedProject) -> Option<bool> {
-            p.task_cache["t"].enabled.map(|e| *e.as_ref())
+            p.task_cache["t"].enabled
         }
 
         const BARE: &str = r#"{"name":"a","tasks":{"t":{"exec":"echo"}}}"#;
@@ -2868,6 +3744,80 @@ mod tests {
             );
             let p = a.finalize_composed().unwrap();
             assert_eq!(decided(&p), (false, Plugin));
+        }
+        #[test]
+        fn a_task_enabled_clear_lets_an_applied_task_declaration_decide() {
+            // The second layer clears the explicit task tier; the applied
+            // declaration still decides.
+            let p = {
+                let mut loaded = LoadedLayer::unattributed(layer(
+                    r#"{"name":"a","tasks":{"t":{"exec":"x","cache":{"enabled":true}}}}"#,
+                ));
+                loaded.merge(LoadedLayer::unattributed(layer(
+                    r#"{"tasks":{"t":{"cache":{"enabled":null}}}}"#,
+                )));
+                loaded
+                    .with_enabled([task_decl(
+                        "t",
+                        false,
+                        applied("apply.yaml"),
+                    )])
+                    .finalize_composed()
+                    .unwrap()
+            };
+            assert_eq!(decided(&p), (false, TaskExplicit));
+            assert!(p.task_cache_enabled_applied.contains_key("t"));
+            assert!(p.task_cache_enabled_file.contains_key("t"));
+            assert_eq!(effective(&p), Some(false));
+        }
+
+        #[test]
+        fn a_task_enabled_clear_without_applied_or_plugin_falls_back() {
+            let p = {
+                let mut loaded = LoadedLayer::unattributed(layer(
+                    r#"{"name":"a","tasks":{"t":{"exec":"x","cache":{"enabled":true}}}}"#,
+                ));
+                loaded.merge(LoadedLayer::unattributed(layer(
+                    r#"{"tasks":{"t":{"cache":{"enabled":null}}}}"#,
+                )));
+                loaded.finalize_composed().unwrap()
+            };
+            assert_eq!(decided(&p), (true, HostFallback));
+        }
+
+        #[test]
+        fn a_task_enabled_clear_falls_back_to_the_project_tier() {
+            let p = {
+                let mut loaded = LoadedLayer::unattributed(layer(
+                    r#"{"name":"a","cache":{"enabled":false},
+                    "tasks":{"t":{"exec":"x","cache":{"enabled":true}}}}"#,
+                ));
+                loaded.merge(LoadedLayer::unattributed(layer(
+                    r#"{"tasks":{"t":{"cache":{"enabled":null}}}}"#,
+                )));
+                loaded.finalize_composed().unwrap()
+            };
+            assert_eq!(decided(&p), (false, ProjectExplicit));
+        }
+
+        #[test]
+        fn a_project_enabled_clear_lets_an_applied_project_declaration_decide()
+        {
+            let p = {
+                let mut loaded = LoadedLayer::unattributed(layer(
+                    r#"{"name":"a","cache":{"enabled":true},
+                    "tasks":{"t":{"exec":"x"}}}"#,
+                ));
+                loaded.merge(LoadedLayer::unattributed(layer(
+                    r#"{"cache":{"enabled":null}}"#,
+                )));
+                loaded
+                    .with_enabled([project_decl(false, applied("apply.yaml"))])
+                    .finalize_composed()
+                    .unwrap()
+            };
+            assert_eq!(decided(&p), (false, ProjectExplicit));
+            assert!(p.task_cache_enabled_applied.contains_key("t"));
         }
     }
 }

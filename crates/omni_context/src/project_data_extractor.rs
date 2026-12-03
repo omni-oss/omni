@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use config_utils::{IntoInner as _, ListConfig};
+use config_utils::ListConfig;
 use derive_new::new;
 use env::{ExpansionError, expand_into_with_command_config};
 use env_loader::EnvLoaderError;
@@ -285,12 +285,12 @@ impl<'a, TSys: EnvCacheSys> ProjectDataExtractor<'a, TSys> {
             for (name, task) in project_config.tasks.iter() {
                 let project_name = project_config.name.as_str();
                 if let Some(env) = task.env()
-                    && let Some(vars) = env.vars.as_ref()
+                    && !env.vars.as_map().is_empty()
                 {
                     task_env_var_overrides.insert(
                         project_name,
                         name,
-                        vars.to_map_to_inner(),
+                        env.vars.to_map_to_inner(),
                     );
                 }
 
@@ -395,10 +395,7 @@ impl<'a, TSys: EnvCacheSys> ProjectDataExtractor<'a, TSys> {
                     CacheInfo {
                         cache_enabled: enabled.value,
                         cache_enabled_source: enabled.source,
-                        cache_remote: cache
-                            .remote
-                            .map(|i| i.into_inner())
-                            .unwrap_or(true),
+                        cache_remote: cache.remote.unwrap_or(true),
                         key_defaults: use_defaults,
                         key_env_keys: cache.key.env.to_vec_to_inner(),
                         key_input_files,
@@ -427,8 +424,7 @@ impl<'a, TSys: EnvCacheSys> ProjectDataExtractor<'a, TSys> {
                             project: project_config.env.vars.to_map_to_inner(),
                             task: task
                                 .env()
-                                .and_then(|e| e.vars.as_ref())
-                                .map(|v| v.to_map_to_inner())
+                                .map(|e| e.vars.to_map_to_inner())
                                 .unwrap_or_default(),
                         },
                     },
@@ -635,13 +631,14 @@ mod tests {
         );
         if !extends.is_empty() {
             l.update_layer(|layer| {
-                layer.extends =
-                    Some(omni_configurations::types::SingleOrMany::Many(
+                layer.extends = config_utils::Presence::Value(
+                    omni_configurations::types::SingleOrMany::Many(
                         extends
                             .iter()
                             .map(|e| OmniPath::from(PathBuf::from(e)))
                             .collect(),
-                    ));
+                    ),
+                );
             });
         }
         l
@@ -740,8 +737,11 @@ mod tests {
             origin: origin.clone(),
         };
         app.update_layer(|layer| {
-            let TaskLayer::Normal(declarations) =
-                &mut layer.tasks.as_mut().unwrap().as_map_mut()["template"]
+            let TaskLayer::Normal(declarations) = &mut layer
+                .tasks
+                .as_value_mut()
+                .unwrap()
+                .as_map_mut()["template"]
             else {
                 panic!("expected a normal task template");
             };
@@ -749,8 +749,13 @@ mod tests {
                 .first_task_mut()
                 .expect("a parsed task has one declaration");
             template.dependencies =
-                Some(ListConfig::append(vec![reference("build")]));
-            template.with = Some(ListConfig::append(vec![reference("watch")]));
+                config_utils::Presence::Value(ListConfig::append(vec![
+                    reference("build"),
+                ]));
+            template.with =
+                config_utils::Presence::Value(ListConfig::append(vec![
+                    reference("watch"),
+                ]));
         });
         app.merge(configured_layer(
             "app",
@@ -1093,6 +1098,41 @@ mod tests {
         };
         assert_eq!(tags("own"), serde_json::json!(["task"]));
         assert_eq!(tags("plain"), serde_json::json!(["project"]));
+    }
+
+    #[test]
+    fn an_absent_or_empty_task_env_produces_no_override_entry() {
+        use omni_configurations::ProjectLayer;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        let file = root.join("app/project.omni.yaml");
+        let file = file.to_str().unwrap();
+        let composed = layer(file, &[]).with_layer(
+            serde_json::from_str::<ProjectLayer>(
+                r#"{"name":"app","tasks":{
+                    "absent":{"exec":"x"},
+                    "empty":{"exec":"y","env":{"vars":{}}}}}"#,
+            )
+            .unwrap(),
+        );
+        let graph = ExtensionGraph::from_nodes(vec![composed.clone()]).unwrap();
+        let finalized = composed.finalize_composed().unwrap();
+        let workspace: WorkspaceConfiguration =
+            serde_json::from_str(r#"{"projects":["**"]}"#).unwrap();
+        let mut env_loader = EnvLoader::new(RealSys, root.clone(), vec![]);
+        let data = ProjectDataExtractor::new(
+            &RealSys,
+            &root,
+            &mut env_loader,
+            false,
+            &workspace,
+        )
+        .extract_all(&[finalized], &[PathBuf::from(file)], &graph)
+        .unwrap();
+
+        assert!(data.task_env_var_overrides.get("app", "absent").is_none());
+        assert!(data.task_env_var_overrides.get("app", "empty").is_none());
     }
 
     /// Environment the loader resolved for project `app` after extraction.

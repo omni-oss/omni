@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use config_utils::{DictConfig, DynValue};
+use config_utils::{DictConfig, DynValue, Presence};
 use omni_task_output_logs::OutputLogsSplit;
 use omni_types::OmniPath;
 
@@ -103,15 +103,27 @@ fn meta_leaves(
     }
 }
 
+fn output_logs_split(logs: &crate::OutputLogsLayer) -> OutputLogsSplit {
+    match logs {
+        crate::OutputLogsLayer::Uniform(display) => OutputLogsSplit {
+            new: Some(*display),
+            cached: Some(*display),
+        },
+        crate::OutputLogsLayer::Split(split) => OutputLogsSplit {
+            new: split.new.as_value().copied().flatten(),
+            cached: split.cached.as_value().copied().flatten(),
+        },
+    }
+}
+
 fn leaves(layer: &ProjectLayer) -> Vec<(FieldPath, Leaf)> {
     let mut out = Vec::new();
-    if let Some(description) = &layer.description {
-        out.push((
-            FieldPath::Description,
-            Leaf::Str(description.as_ref().clone()),
-        ));
+    if let Presence::Value(Some(description)) = &layer.description {
+        out.push((FieldPath::Description, Leaf::Str(description.clone())));
     }
-    if let Some(vars) = layer.env.as_ref().and_then(|e| e.vars.as_ref()) {
+    if let Presence::Value(env) = &layer.env
+        && let Presence::Value(vars) = &env.vars
+    {
         for (key, value) in vars.as_map() {
             out.push((
                 FieldPath::EnvVar(key.clone()),
@@ -119,19 +131,17 @@ fn leaves(layer: &ProjectLayer) -> Vec<(FieldPath, Leaf)> {
             ));
         }
     }
-    if let Some(meta) = &layer.meta {
+    if let Presence::Value(meta) = &layer.meta {
         meta_leaves(&mut out, &mut Vec::new(), &meta.0);
     }
-    if let Some(defaults) = layer
-        .cache
-        .as_ref()
-        .and_then(|c| c.key.as_ref())
-        .and_then(|k| k.defaults)
+    if let Presence::Value(cache) = &layer.cache
+        && let Presence::Value(key) = &cache.key
+        && let Presence::Value(Some(defaults)) = &key.defaults
     {
-        out.push((FieldPath::CacheKeyDefaults, Leaf::Bool(defaults)));
+        out.push((FieldPath::CacheKeyDefaults, Leaf::Bool(*defaults)));
     }
-    if let Some(logs) = &layer.output_logs {
-        out.push((FieldPath::OutputLogs, Leaf::Logs(logs.to_split())));
+    if let Presence::Value(Some(logs)) = &layer.output_logs {
+        out.push((FieldPath::OutputLogs, Leaf::Logs(output_logs_split(logs))));
     }
     out
 }
@@ -196,33 +206,51 @@ fn meta_masks(
 impl Masks {
     fn from_explicit(explicit: &[LoadedLayer]) -> Self {
         let mut masks = Masks::default();
+        let mut project_enabled = false;
+        let mut tasks_enabled = BTreeSet::new();
         for loaded in explicit {
             let layer = loaded.layer();
-            masks.description |= layer.description.is_some();
-            if let Some(vars) = layer.env.as_ref().and_then(|e| e.vars.as_ref())
+            masks.description |= layer.description.is_value();
+            if let Presence::Value(env) = &layer.env
+                && let Presence::Value(vars) = &env.vars
             {
                 if vars.is_replace() {
                     masks.env_replaced = true;
                 }
                 masks.env_keys.extend(vars.as_map().keys().cloned());
             }
-            if let Some(meta) = &layer.meta {
+            if let Presence::Value(meta) = &layer.meta {
                 if meta.0.is_replace() {
                     masks.meta_replaced = true;
                 }
                 meta_masks(&mut masks, &mut Vec::new(), &meta.0);
             }
-            if let Some(cache) = &layer.cache {
-                masks.key_defaults |=
-                    cache.key.as_ref().is_some_and(|k| k.defaults.is_some());
-                masks.explicit_project_enabled |= cache.enabled.is_some();
+            if let Presence::Value(cache) = &layer.cache {
+                if let Presence::Value(key) = &cache.key {
+                    masks.key_defaults |= key.defaults.is_value();
+                }
+                match &cache.enabled {
+                    Presence::Absent => {}
+                    Presence::Value(None) => project_enabled = false,
+                    Presence::Value(Some(_)) => project_enabled = true,
+                }
             }
-            if let Some(logs) = &layer.output_logs {
-                let split = logs.to_split();
-                masks.logs_new |= split.new.is_some();
-                masks.logs_cached |= split.cached.is_some();
+            match &layer.output_logs {
+                Presence::Absent => {}
+                Presence::Value(None) => {
+                    masks.logs_new = true;
+                    masks.logs_cached = true;
+                }
+                Presence::Value(Some(crate::OutputLogsLayer::Uniform(_))) => {
+                    masks.logs_new = true;
+                    masks.logs_cached = true;
+                }
+                Presence::Value(Some(crate::OutputLogsLayer::Split(split))) => {
+                    masks.logs_new |= split.new.is_value();
+                    masks.logs_cached |= split.cached.is_value();
+                }
             }
-            if let Some(tasks) = &layer.tasks {
+            if let Some(tasks) = layer.tasks.as_value() {
                 masks.tasks_replaced |= tasks.is_replace();
                 for (name, task) in tasks.as_map() {
                     if matches!(task, TaskLayer::Alias(_)) {
@@ -231,12 +259,24 @@ impl Masks {
                     if task.resets_inheritance() {
                         masks.tasks_reset.insert(name.clone());
                     }
-                    if task.declares_cache_enabled() {
-                        masks.explicit_tasks_enabled.insert(name.clone());
+                    for declaration in task.long_forms() {
+                        if let Presence::Value(cache) = &declaration.cache {
+                            match &cache.enabled {
+                                Presence::Absent => {}
+                                Presence::Value(None) => {
+                                    tasks_enabled.remove(name);
+                                }
+                                Presence::Value(Some(_)) => {
+                                    tasks_enabled.insert(name.clone());
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
+        masks.explicit_project_enabled = project_enabled;
+        masks.explicit_tasks_enabled = tasks_enabled;
         masks.authored_project_enabled = masks.explicit_project_enabled;
         masks.authored_tasks_enabled = masks.explicit_tasks_enabled.clone();
         masks

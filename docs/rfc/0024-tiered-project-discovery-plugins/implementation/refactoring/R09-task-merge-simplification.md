@@ -430,7 +430,8 @@ not load until its own configs and tests are updated. Those stay in one PR.
 4. **Fresh base template:** `{ inherit: false, base: true, exec: ... }` is a fresh template, not a
    suppression; it is dropped from runnable output and can still be extended.
 5. **First declaration:** `{ inherit: false }` alone on a key with no earlier task yields no
-   task; `{ inherit: false, description: ... }` yields one fresh commandless task.
+   task; `{ inherit: false, description: ... }` and `{ inherit: false, exec: null }` yield one
+   fresh commandless task. R10 makes the explicit `null` a present declaration.
 6. **Alias interaction:** normal -> alias remains atomic; alias -> `{ inherit: false, ... }`
    starts fresh and does not import the alias target.
 7. **Cache side declarations:** an earlier authored task-level `cache.enabled` side declaration
@@ -485,6 +486,9 @@ Resolved in this plan:
 - `inherit: true` is accepted as the explicit default; `null` is rejected.
 - Suppression and fresh resets emit a debug/trace log only; no public inspection record is added.
 - `{ inherit: false, base: true }` is a fresh template, not a suppression.
+- R10 changes `{ inherit: false, exec: null }` from suppression to a fresh commandless task, and
+  `{ inherit: false, base: false }` from fresh to suppression because `base: false` is
+  absence-equivalent.
 - The new fixture is numbered C27 in §7.5, after C26.
 
 ## Status
