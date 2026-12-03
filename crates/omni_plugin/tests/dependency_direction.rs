@@ -9,10 +9,9 @@ const FORBIDDEN_PREFIXES: [&str; 8] = [
     "wasmtime", "wasmer", "rquickjs", "quickjs", "boa", "deno", "rusty_v8",
     "v8",
 ];
-const ALLOWED: [&str; 16] = [
+const ALLOWED: [&str; 15] = [
     "serde",
     "serde_validate",
-    "serde_with",
     "serde_json",
     "async-trait",
     "semver",
@@ -92,6 +91,10 @@ fn direct_dependencies_are_documented() {
     assert!(
         unexpected.is_empty(),
         "unexpected dependencies: {unexpected:?}"
+    );
+    assert!(
+        !deps().iter().any(|dep| dep == "serde_with"),
+        "serde_with must not be a direct dependency"
     );
 }
 

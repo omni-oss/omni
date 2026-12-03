@@ -6,13 +6,13 @@
 //! post-deserialization validator alone cannot do this: by the time it runs,
 //! the duplicate key has already been dropped.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
-use serde_validate::StaticValidator;
+use serde_validate::{Adapter, StaticValidator, Validate, declare_adapter};
 
 /// A JSON value whose object keys are unique at every nesting level.
 #[derive(Clone, PartialEq)]
@@ -60,8 +60,8 @@ impl Serialize for StrictJson {
 
 impl<'de> Deserialize<'de> for StrictJson {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let raw =
-            serde_validate::validate_static::<UniqueJsonKeys, RawJson, _>(d)?;
+        let raw = RawJson::deserialize(d)?;
+        UniqueJsonKeys::validate(&raw).map_err(serde::de::Error::custom)?;
         Ok(Self(raw.into_value()))
     }
 }
@@ -181,6 +181,12 @@ impl<'de> Visitor<'de> for RawJsonVisitor {
 
 struct UniqueJsonKeys;
 
+impl Validate<RawJson> for UniqueJsonKeys {
+    fn validate(value: &RawJson) -> Result<(), String> {
+        Self::validate_static(value)
+    }
+}
+
 impl StaticValidator<RawJson> for UniqueJsonKeys {
     fn validate_static(value: &RawJson) -> Result<(), String> {
         match value {
@@ -205,129 +211,121 @@ impl StaticValidator<RawJson> for UniqueJsonKeys {
 }
 
 /// `serde(with)` adapter for a single arbitrary JSON value.
-pub mod strict_value {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-    use serde_json::Value;
+struct StrictJsonAdapter;
 
-    use super::StrictJson;
-
-    pub fn serialize<S: Serializer>(
-        value: &Value,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        value.serialize(serializer)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(
+impl Adapter<Value> for StrictJsonAdapter {
+    fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Value, D::Error> {
         Ok(StrictJson::deserialize(deserializer)?.into_value())
     }
 }
 
-/// `serde(with)` adapter for an optional arbitrary JSON value.
-pub mod strict_value_opt {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-    use serde_json::Value;
+declare_adapter!(
+    module: strict_value,
+    target: Value,
+    adapter: StrictJsonAdapter,
+);
 
-    use super::StrictJson;
-
-    pub fn serialize<S: Serializer>(
-        value: &Option<Value>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        value.serialize(serializer)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Option<Value>, D::Error> {
-        Ok(Option::<StrictJson>::deserialize(deserializer)?
-            .map(StrictJson::into_value))
-    }
-}
+pub use strict_value::option as strict_value_opt;
 
 /// `serde(with)` adapter for a map of arbitrary JSON values.
-pub mod strict_value_map {
-    use std::collections::BTreeMap;
+struct StrictJsonMapAdapter;
 
-    use serde::de::Error as _;
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-    use serde_json::Value;
-
-    use super::StrictJson;
-
-    pub fn serialize<S: Serializer>(
-        value: &BTreeMap<String, Value>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        value.serialize(serializer)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(
+impl Adapter<BTreeMap<String, Value>> for StrictJsonMapAdapter {
+    fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<BTreeMap<String, Value>, D::Error> {
         match StrictJson::deserialize(deserializer)?.into_value() {
             Value::Object(map) => Ok(map.into_iter().collect()),
-            _ => Err(D::Error::custom("expected an object")),
+            _ => Err(serde::de::Error::custom("expected an object")),
         }
     }
 }
 
-/// `serde(with)` adapter for an optional map of arbitrary JSON values.
-pub mod strict_value_map_opt {
-    use std::collections::BTreeMap;
+declare_adapter!(
+    module: strict_value_map,
+    target: BTreeMap<String, Value>,
+    adapter: StrictJsonMapAdapter,
+);
 
-    use serde::de::Error as _;
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-    use serde_json::Value;
-
-    use super::StrictJson;
-
-    pub fn serialize<S: Serializer>(
-        value: &Option<BTreeMap<String, Value>>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        value.serialize(serializer)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Option<BTreeMap<String, Value>>, D::Error> {
-        Option::<StrictJson>::deserialize(deserializer)?
-            .map(|value| match value.into_value() {
-                Value::Object(map) => Ok(map.into_iter().collect()),
-                _ => Err(D::Error::custom("expected an object")),
-            })
-            .transpose()
-    }
-}
+pub use strict_value_map::option as strict_value_map_opt;
 
 /// Deserializes a `BTreeMap` and rejects duplicate keys.
 pub mod strict_map {
-    use std::collections::BTreeMap;
-    use std::fmt;
-    use std::hash::Hash;
+    pub use serde_validate::unique_map::{deserialize, deserialize_opt};
+}
 
-    use serde::{Deserialize, Deserializer};
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    pub fn deserialize_opt<'de, D, K, V>(
-        d: D,
-    ) -> Result<Option<BTreeMap<K, V>>, D::Error>
-    where
-        D: Deserializer<'de>,
-        K: Deserialize<'de> + Ord + Hash + fmt::Display,
-        V: Deserialize<'de>,
-    {
-        deserialize(d).map(Some)
+    #[allow(dead_code)]
+    #[derive(Debug, Deserialize)]
+    struct StrictValueHolder {
+        #[serde(with = "strict_value")]
+        value: Value,
     }
 
-    pub fn deserialize<'de, D, K, V>(d: D) -> Result<BTreeMap<K, V>, D::Error>
-    where
-        D: Deserializer<'de>,
-        K: Deserialize<'de> + Ord + Hash + fmt::Display,
-        V: Deserialize<'de>,
-    {
-        serde_with::rust::maps_duplicate_key_is_error::deserialize(d)
+    #[allow(dead_code)]
+    #[derive(Debug, Deserialize)]
+    struct StrictValueMapHolder {
+        #[serde(with = "strict_value_map")]
+        map: BTreeMap<String, Value>,
+    }
+
+    #[allow(dead_code)]
+    #[derive(Debug, Deserialize)]
+    struct OptionalStrictMapHolder {
+        #[serde(default, deserialize_with = "strict_map::deserialize_opt")]
+        map: Option<BTreeMap<String, String>>,
+    }
+
+    #[test]
+    fn strict_json_rejects_nested_duplicates() {
+        assert!(
+            serde_json::from_str::<StrictJson>(r#"{"a":{"b":1,"b":2}}"#)
+                .is_err()
+        );
+        assert!(serde_json::from_str::<StrictJson>(r#"{"a":{"b":1}}"#).is_ok());
+    }
+
+    #[test]
+    fn strict_value_map_requires_an_object() {
+        let error =
+            serde_json::from_str::<StrictValueMapHolder>(r#"{"map":[]}"#)
+                .unwrap_err()
+                .to_string();
+        assert!(error.contains("expected an object"), "{error}");
+    }
+
+    #[test]
+    fn strict_value_rejects_nested_duplicates() {
+        assert!(
+            serde_json::from_str::<StrictValueHolder>(
+                r#"{"value":{"a":{"b":1,"b":2}}}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn strict_map_deserialize_opt_rejects_null() {
+        let error =
+            serde_json::from_str::<OptionalStrictMapHolder>(r#"{"map":null}"#)
+                .unwrap_err()
+                .to_string();
+        assert!(error.contains("invalid type: null"), "{error}");
+    }
+
+    #[test]
+    fn unique_json_keys_matches_validate_static() {
+        for value in [r#"{"a":1}"#, r#"{"a":1,"a":2}"#] {
+            let raw: RawJson = serde_json::from_str(value).unwrap();
+            assert_eq!(
+                UniqueJsonKeys::validate_static(&raw),
+                UniqueJsonKeys::validate(&raw)
+            );
+        }
     }
 }

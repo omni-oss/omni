@@ -3994,7 +3994,7 @@ dependencies = [
  "bstr",
  "gix-error",
  "itoa",
- "jiff 0.2.29",
+ "jiff",
 ]
 
 [[package]]
@@ -5744,35 +5744,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "34f877a98676d2fb664698d74cc6a51ce6c484ce8c770f05d0108ec9090aeb46"
 dependencies = [
  "defmt 1.1.0",
- "jiff-static 0.2.29",
+ "jiff-static",
  "jiff-tzdb-platform",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
  "windows-link",
-]
-
-[[package]]
-name = "jiff"
-version = "1.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "107f2e89536b6818514025f6787b0d94d819e54fe3b40365275fc753de485b3f"
-dependencies = [
- "jiff-core",
- "jiff-static 1.0.3",
- "portable-atomic",
- "portable-atomic-util",
- "serde_core",
-]
-
-[[package]]
-name = "jiff-core"
-version = "1.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d44c923edf2bf456a982253f1a9ee1f6e89e421dffd0065d9b9a581da0def58f"
-dependencies = [
- "log",
 ]
 
 [[package]]
@@ -5783,7 +5761,7 @@ checksum = "0e67c2beaae8b10a82d849b9aabb698a43a682f32b17bcdc035d5ecadb44d646"
 dependencies = [
  "icu_calendar",
  "icu_time",
- "jiff 0.2.29",
+ "jiff",
 ]
 
 [[package]]
@@ -5795,18 +5773,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "jiff-static"
-version = "1.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4996f71e569e3a3e32b925c28ef8f0027dc30bb1d594b33eeda409eea185f5c8"
-dependencies = [
- "jiff-core",
- "proc-macro2",
- "quote",
- "syn 3.0.10",
 ]
 
 [[package]]
@@ -7979,7 +7945,6 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_validate",
- "serde_with",
  "strum 0.28.0",
  "thiserror 2.0.21",
  "toml",
@@ -10815,23 +10780,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "serde_with"
-version = "3.25.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "56cb1ca7c93ae63d6439b5250f6b6b040f7e121f32e5dd2f5d523dd4149b3204"
-dependencies = [
- "base64 0.23.1",
- "bs58",
- "chrono",
- "hex",
- "jiff 0.2.29",
- "jiff 1.0.3",
- "serde_core",
- "serde_json",
- "time",
-]
-
-[[package]]
 name = "serde_yaml"
 version = "0.9.34+deprecated"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10933,7 +10881,7 @@ dependencies = [
  "const_format",
  "git2",
  "is_debug",
- "jiff 0.2.29",
+ "jiff",
 ]
 
 [[package]]
@@ -11645,7 +11593,7 @@ dependencies = [
  "icu_datetime",
  "icu_locale",
  "icu_time",
- "jiff 0.2.29",
+ "jiff",
  "jiff-icu",
  "percent-encoding",
  "rand 0.10.3",
