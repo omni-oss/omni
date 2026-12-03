@@ -92,11 +92,7 @@ fn named() -> LoadedLayer {
 }
 
 fn description(p: &FinalizedProject) -> String {
-    p.config
-        .description
-        .as_ref()
-        .map(|d| d.as_ref().clone())
-        .unwrap()
+    p.config.description.clone().unwrap()
 }
 
 fn env_var(p: &FinalizedProject, key: &str) -> Value {

@@ -108,8 +108,8 @@ Field usage:
 pub name: Presence<String>,
 
 #[serde(default, skip_serializing_if = "Presence::is_absent")]
-#[merge(strategy = presence::merge_nullable)]
-pub description: Presence<Option<Replace<String>>>,
+#[merge(strategy = presence::replace_nullable)]
+pub description: Presence<Option<String>>,
 ```
 
 `merge_present` is only for `T: Merge` values that merge recursively. Scalars and lists with no
@@ -243,6 +243,28 @@ Use the eager field as the source of truth:
 
 This replaces the hand-maintained hybrid table. Nullability follows the eager field’s
 optionality, not a per-field judgement.
+
+### Finalized optionality and `Replace`
+
+`Replace<T>` is a layer and collection merge marker, not a finalized scalar
+field type. The finalized types no longer use `Option<Replace<T>>`:
+
+- `ProjectConfiguration.description` is `Option<String>`.
+- Task `exec`/`retry_exec` are `Option<CommandConfig>`, `description` is
+  `Option<String>`, and `interactive`/`persistent` are `Option<bool>`.
+- Cache `enabled`/`remote` are `Option<bool>`.
+- Every `RetryConfiguration` scalar field is `Option<T>`.
+
+`Replace<T>` remains only as a collection element (`env.vars`, dependencies and
+glob patterns), where it marks an entry replacement.
+
+`Option` itself stays only where absence is observably meaningful after
+finalization: no description, no command, no redaction policy, no retry block,
+or no cache declaration. Fields whose only eager default is applied later keep
+their `Option` so layer omission and explicit `null` still map cleanly to
+"absent" before lowering; `interactive`, `persistent` and retry scalars apply
+their defaults in `into_task`/`into_policy`. Removing those options would erase
+the layer-level clear without changing the effective default.
 
 ### Optional eager fields (R10 scope)
 
@@ -408,7 +430,7 @@ element.
 
 `inherit: false` with a `null` field is a **fresh task**, because `Value(None)` is a present
 field. `{ inherit: false, exec: null }` must produce a fresh commandless task, not a suppression.
-Change `has_fields_beyond_inherit` to `base || extends.is_present() || ...` for every other
+Change `has_fields_beyond_inherit` to `base || extends.is_value() || ...` for every other
 `Presence` field. `base: true` must still count as a field; `{ inherit: false, base: true }` is a
 fresh template. `{ inherit: false, base: false }` is absence-equivalent and suppresses. Add both
 fixtures and update RFC 007.01 and R09 fixture 5/C27.
@@ -456,7 +478,7 @@ test in S1/S2.
       when every disputed facet is masked; a `{ new: null }` record remains unmasked if `cached` is
       also disputed and not masked.
     - Use `Presence<Option<T>>::declares_some()` (or a trait) **only** for the tiered
-      `cache.enabled` mask. Plain-field and output-log facet masks use `is_present()` so a clear
+      `cache.enabled` mask. Plain-field and output-log facet masks use `is_value()` so a clear
       masks; non-nullable `Presence<T>` fields cannot clear.
 - Drop `Leaf::Cleared`: a clear produces no override record for tiered `cache.enabled`; for plain
   fields the clear is represented as an explicit mask, not a leaf value. Document this split.
@@ -593,7 +615,7 @@ test in S1/S2.
   `remote` and `key.defaults`; derive `cache.enabled` from `CacheEnabled::resolve` after
   validating the pre-derivation value. Do not fold task-only or copy whole `key` subtrees.
 - Add `merge_task_map_present` and preserve the R09.1 re-merge test.
-- Change `has_fields_beyond_inherit` to `base || extends.is_present() || ...`; add
+- Change `has_fields_beyond_inherit` to `base || extends.is_value() || ...`; add
   `{ inherit: false, base: true }` and `{ inherit: false, base: false }` fixtures, plus
   `{ inherit: false, exec: null }`.
 - Implement `OutputLogsLayer`/`MergeGlobLayer` serde/schema/merge, including the decided bare
@@ -723,8 +745,7 @@ exclude side; `include: null` is rejected; `replace: []` clears the include side
 17. `ProvenanceMismatch` still fires for a corrupted side channel; a task
     `cache.enabled: null` does not fire it.
 18. Non-nullable structured `Presence<T>` (for example `Presence<DictConfig<...>>`) rejects
-    `null`; `Presence<Option<Replace<String>>>` finalizes to the eager
-    `Option<Replace<String>>`.
+    `null`; `Presence<Option<String>>` finalizes to the eager `Option<String>`.
 19. `TeraExprBoolean` does not gain `Copy`/`Eq` assumptions through `Presence`; the
     `TaskConfiguration.enabled` derive set stays correct.
 20. `ProjectLayer.tasks` remains optional, non-nullable, and uses the

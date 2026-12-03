@@ -31,7 +31,7 @@ pub struct ProjectConfiguration {
     pub name: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<Replace<String>>,
+    pub description: Option<String>,
 
     #[serde(default = "list_config_default::<Replace<String>>")]
     pub dependencies: ListConfig<Replace<String>>,

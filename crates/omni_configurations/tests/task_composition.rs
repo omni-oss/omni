@@ -1,7 +1,6 @@
 //! Field-wise task composition, atomic alias transitions and layer-only
 //! `inherit` (RFC 0024 §7.2 / §17.9).
 
-use config_utils::Replace;
 use merge::Merge;
 use omni_command_config::CommandConfig;
 use omni_configurations::{
@@ -51,8 +50,8 @@ fn own(name: &str) -> TaskDependencyConfiguration {
     TaskDependencyConfiguration::Own { task: name.into() }
 }
 
-fn shell(cmd: &str) -> Option<Replace<CommandConfig>> {
-    Some(Replace::new(CommandConfig::Shell(cmd.into())))
+fn shell(cmd: &str) -> Option<CommandConfig> {
+    Some(CommandConfig::Shell(cmd.into()))
 }
 
 fn doc(task: &str) -> String {
@@ -349,7 +348,7 @@ fn inherit_false_alone_on_a_new_key_stays_absent() {
 
     let t = task(&[&project(&[r#""t":{"inherit":false,"description":"d"}"#])]);
     assert!(t.exec.is_none());
-    assert_eq!(t.description, Some(Replace::new("d".to_string())));
+    assert_eq!(t.description, Some("d".to_string()));
 }
 
 #[test]
@@ -360,7 +359,7 @@ fn a_fresh_declaration_after_an_alias_does_not_import_the_alias_target() {
     ];
     let t = task(&[&docs[0], &docs[1]]);
     assert!(t.exec.is_none());
-    assert_eq!(t.description, Some(Replace::new("d".to_string())));
+    assert_eq!(t.description, Some("d".to_string()));
 }
 
 #[test]
@@ -441,7 +440,7 @@ fn a_recomposed_layer_does_not_keep_an_active_inherit_marker() {
     let merged = composed.finalize_composed().unwrap();
     let t = merged.config.tasks.as_map()["t"].clone();
     assert_eq!(t.exec, shell("first"));
-    assert_eq!(t.description, Some(Replace::new("d".to_string())));
+    assert_eq!(t.description, Some("d".to_string()));
     assert!(t.env.vars.as_map().is_empty());
 }
 

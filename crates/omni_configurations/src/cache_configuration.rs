@@ -28,18 +28,18 @@ pub struct CacheConfiguration {
         default = "default_enabled",
         skip_serializing_if = "Option::is_none"
     )]
-    pub enabled: Option<Replace<bool>>,
+    pub enabled: Option<bool>,
     /// `false` keeps this task, and every task it depends on, off the remote
     /// cache for the run: it neither reads nor writes remotely. Inherited and
     /// overridable like `enabled`. Release, deploy and signing tasks set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remote: Option<Replace<bool>>,
+    pub remote: Option<bool>,
     #[serde(default)]
     pub output: TaskOutputConfiguration,
 }
 
 #[inline(always)]
-fn default_enabled() -> Option<Replace<bool>> {
+fn default_enabled() -> Option<bool> {
     None
 }
 

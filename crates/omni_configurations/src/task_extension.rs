@@ -222,7 +222,6 @@ pub(crate) enum TaskExtensionErrorInner {
 
 #[cfg(test)]
 mod tests {
-    use config_utils::Replace;
     use omni_command_config::CommandConfig;
 
     use crate::{
@@ -261,8 +260,8 @@ mod tests {
             .clone()
     }
 
-    fn shell(command: &str) -> Option<Replace<CommandConfig>> {
-        Some(Replace::new(CommandConfig::Shell(command.to_string())))
+    fn shell(command: &str) -> Option<CommandConfig> {
+        Some(CommandConfig::Shell(command.to_string()))
     }
 
     #[test]

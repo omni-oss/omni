@@ -71,7 +71,7 @@ fn project_config_result(
     ProjectConfigResult {
         name: config.name.clone(),
         dir: dir.unresolved_path().to_string_lossy().to_string(),
-        description: config.description.as_ref().map(|d| d.as_ref().clone()),
+        description: config.description.clone(),
         tasks,
         warnings,
     }

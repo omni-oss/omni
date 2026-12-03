@@ -82,5 +82,5 @@ fn unchanged_cases_stay_identical() {
     let files = n.cache.key.files.normalize();
     assert_eq!(files.include.len(), 2);
     assert_eq!(files.exclude.len(), 1);
-    assert_eq!(n.cache.enabled.map(|e| *e.as_ref()), Some(true));
+    assert_eq!(n.cache.enabled, Some(true));
 }

@@ -281,13 +281,13 @@ impl Guard<'_> {
         let Some(cache) = cache.as_value() else {
             return Ok(());
         };
-        if cache.enabled.is_present() {
+        if cache.enabled.is_value() {
             return self.forbid(
                 &format!("{scope}cache.enabled"),
                 "declare it as a typed `cache.enabled` declaration",
             );
         }
-        if cache.remote.is_present() {
+        if cache.remote.is_value() {
             return self.forbid(
                 &format!("{scope}cache.remote"),
                 "only explicit configuration sets it",
@@ -361,7 +361,7 @@ impl Guard<'_> {
         self.dict(&format!("{scope}args"), &task.args)?;
         self.list(&format!("{scope}dependencies"), &task.dependencies)?;
         self.list(&format!("{scope}with"), &task.with)?;
-        if task.redact.is_present() {
+        if task.redact.is_value() {
             return self.forbid(&format!("{scope}redact"), "host-owned");
         }
         if let Presence::Value(env) = &task.env {
@@ -410,7 +410,7 @@ fn guard(contribution: &Contribution) -> Result<(), ComposeError> {
     if let Presence::Value(meta) = &layer.meta {
         g.dict_value("meta", &meta.0)?;
     }
-    if layer.redact.is_present() {
+    if layer.redact.is_value() {
         return g.forbid("redact", "host-owned");
     }
     g.cache("", &layer.cache)?;

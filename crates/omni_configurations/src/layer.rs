@@ -90,11 +90,11 @@ pub struct CacheLayer {
 
     #[serde(default, skip_serializing_if = "Presence::is_absent")]
     #[merge(strategy = config_utils::presence::replace_nullable)]
-    pub enabled: Presence<Option<Replace<bool>>>,
+    pub enabled: Presence<Option<bool>>,
 
     #[serde(default, skip_serializing_if = "Presence::is_absent")]
     #[merge(strategy = config_utils::presence::replace_nullable)]
-    pub remote: Presence<Option<Replace<bool>>>,
+    pub remote: Presence<Option<bool>>,
 
     #[serde(default, skip_serializing_if = "Presence::is_absent")]
     #[merge(strategy = config_utils::presence::merge_present)]
@@ -465,11 +465,11 @@ pub struct TaskLongFormLayer {
         skip_serializing_if = "Presence::is_absent"
     )]
     #[merge(strategy = config_utils::presence::replace_nullable)]
-    pub exec: Presence<Option<Replace<CommandConfig>>>,
+    pub exec: Presence<Option<CommandConfig>>,
 
     #[serde(default, skip_serializing_if = "Presence::is_absent")]
     #[merge(strategy = config_utils::presence::replace_nullable)]
-    pub retry_exec: Presence<Option<Replace<CommandConfig>>>,
+    pub retry_exec: Presence<Option<CommandConfig>>,
 
     #[serde(default, skip_serializing_if = "Presence::is_absent")]
     #[merge(strategy = config_utils::presence::merge_present)]
@@ -484,8 +484,8 @@ pub struct TaskLongFormLayer {
     pub with: Presence<ListConfig<TaskDependencyConfiguration>>,
 
     #[serde(default, skip_serializing_if = "Presence::is_absent")]
-    #[merge(strategy = config_utils::presence::merge_nullable)]
-    pub description: Presence<Option<Replace<String>>>,
+    #[merge(strategy = config_utils::presence::replace_nullable)]
+    pub description: Presence<Option<String>>,
 
     #[serde(
         default,
@@ -496,12 +496,12 @@ pub struct TaskLongFormLayer {
     pub enabled: Presence<Option<TeraExprBoolean>>,
 
     #[serde(default, skip_serializing_if = "Presence::is_absent")]
-    #[merge(strategy = config_utils::presence::merge_nullable)]
-    pub interactive: Presence<Option<Replace<bool>>>,
+    #[merge(strategy = config_utils::presence::replace_nullable)]
+    pub interactive: Presence<Option<bool>>,
 
     #[serde(default, skip_serializing_if = "Presence::is_absent")]
-    #[merge(strategy = config_utils::presence::merge_nullable)]
-    pub persistent: Presence<Option<Replace<bool>>>,
+    #[merge(strategy = config_utils::presence::replace_nullable)]
+    pub persistent: Presence<Option<bool>>,
 
     #[serde(default, skip_serializing_if = "Presence::is_absent")]
     #[merge(strategy = config_utils::presence::merge_present)]
@@ -561,22 +561,22 @@ impl TaskLongFormLayer {
     /// Whether this declaration sets any field besides the `inherit` marker.
     fn has_fields_beyond_inherit(&self) -> bool {
         self.base
-            || self.extends.is_present()
-            || self.exec.is_present()
-            || self.retry_exec.is_present()
-            || self.args.is_present()
-            || self.dependencies.is_present()
-            || self.with.is_present()
-            || self.description.is_present()
-            || self.enabled.is_present()
-            || self.interactive.is_present()
-            || self.persistent.is_present()
-            || self.env.is_present()
-            || self.redact.is_present()
-            || self.cache.is_present()
-            || self.output_logs.is_present()
-            || self.meta.is_present()
-            || self.retry.is_present()
+            || self.extends.is_value()
+            || self.exec.is_value()
+            || self.retry_exec.is_value()
+            || self.args.is_value()
+            || self.dependencies.is_value()
+            || self.with.is_value()
+            || self.description.is_value()
+            || self.enabled.is_value()
+            || self.interactive.is_value()
+            || self.persistent.is_value()
+            || self.env.is_value()
+            || self.redact.is_value()
+            || self.cache.is_value()
+            || self.output_logs.is_value()
+            || self.meta.is_value()
+            || self.retry.is_value()
     }
 }
 
@@ -1232,8 +1232,8 @@ pub struct ProjectLayer {
     pub name: Presence<String>,
 
     #[serde(default, skip_serializing_if = "Presence::is_absent")]
-    #[merge(strategy = config_utils::presence::merge_nullable)]
-    pub description: Presence<Option<Replace<String>>>,
+    #[merge(strategy = config_utils::presence::replace_nullable)]
+    pub description: Presence<Option<String>>,
 
     #[serde(default, skip_serializing_if = "Presence::is_absent")]
     #[merge(strategy = config_utils::presence::merge_present)]
@@ -1575,7 +1575,7 @@ impl LoadedLayer {
                     Presence::Value(None) => Tracked::Cleared,
                     Presence::Value(Some(enabled)) => {
                         Tracked::Value(Declared {
-                            value: **enabled,
+                            value: *enabled,
                             origin: Arc::clone(&origin),
                         })
                     }
@@ -1664,7 +1664,7 @@ pub struct FinalizedProject {
     pub task_cache: maps::Map<String, CacheConfiguration>,
     /// Each task's effective `cache.enabled` with the tier that decided it. The
     /// value always equals what `task_cache` resolves; this adds the origin,
-    /// which `Replace<bool>` loses once layers are merged.
+    /// which the plain `cache.enabled` value loses once layers are merged.
     pub task_cache_enabled: maps::Map<String, CacheEnabled>,
     /// Files that supplied effective authored `cache.enabled` settings.
     /// Defaults and declarations without a loaded file have no entry.
@@ -1981,7 +1981,7 @@ impl LoadedLayer {
                                     Presence::Value(None) => Tracked::Cleared,
                                     Presence::Value(Some(enabled)) => {
                                         Tracked::Value(Declared {
-                                            value: **enabled,
+                                            value: *enabled,
                                             origin: Arc::clone(origin),
                                         })
                                     }
@@ -2014,7 +2014,7 @@ impl LoadedLayer {
                 let merged = cache
                     .as_ref()
                     .and_then(|cache| cache.enabled.as_value().copied())
-                    .and_then(|enabled| enabled.map(|enabled| *enabled));
+                    .flatten();
                 if replay_decided.as_ref().map(|(_, declared)| declared.value)
                     != merged
                 {
@@ -2087,7 +2087,7 @@ impl LoadedLayer {
                         // The merged `cache` holds replayed values only, so
                         // write the decided value into the effective cache.
                         cache.get_or_insert_with(Default::default).enabled =
-                            Presence::Value(Some(Replace::new(declared.value)));
+                            Presence::Value(Some(declared.value));
                         (resolved.source, declared, scope, from_applied)
                     })
                 };
@@ -2486,10 +2486,7 @@ mod tests {
         });
         assert!(edited.cache_enabled.is_absent());
         let finalized = edited.finalize_composed().unwrap();
-        assert_eq!(
-            finalized.config.cache.enabled.map(|e| *e.as_ref()),
-            Some(false)
-        );
+        assert_eq!(finalized.config.cache.enabled, Some(false));
     }
 
     #[test]
@@ -2616,13 +2613,10 @@ mod tests {
             r#"{"description":"d","cache":{"enabled":true,
             "remote":false,"key":{"defaults":true}}}"#,
         );
-        assert_eq!(
-            valued.description,
-            Presence::Value(Some(Replace::new("d".to_string())))
-        );
+        assert_eq!(valued.description, Presence::Value(Some("d".to_string())));
         let cache = valued.cache.into_value().unwrap();
-        assert_eq!(cache.enabled, Presence::Value(Some(Replace::new(true))));
-        assert_eq!(cache.remote, Presence::Value(Some(Replace::new(false))));
+        assert_eq!(cache.enabled, Presence::Value(Some(true)));
+        assert_eq!(cache.remote, Presence::Value(Some(false)));
         assert_eq!(
             cache.key.into_value().unwrap().defaults,
             Presence::Value(Some(true))
@@ -2640,17 +2634,17 @@ mod tests {
         assert!(!l.base);
         assert_eq!(l.dependencies, Presence::Value(ListConfig::value(vec![])));
         let cache = l.cache.into_value().unwrap();
-        assert_eq!(cache.enabled, Presence::Value(Some(Replace::new(true))));
+        assert_eq!(cache.enabled, Presence::Value(Some(true)));
         let key = cache.key.into_value().unwrap();
         assert_eq!(key.defaults, Presence::Value(Some(false)));
         assert_eq!(key.env, Presence::Value(ListConfig::value(vec![])));
-        assert!(key.files.is_present());
+        assert!(key.files.is_value());
         let out = cache.output.into_value().unwrap();
-        assert!(out.files.is_present());
+        assert!(out.files.is_value());
         assert_eq!(out.logs, Presence::Value(true));
-        assert!(l.env.into_value().unwrap().vars.is_present());
-        assert!(l.meta.is_present());
-        assert!(l.tasks.is_present());
+        assert!(l.env.into_value().unwrap().vars.is_value());
+        assert!(l.meta.is_value());
+        assert!(l.tasks.is_value());
     }
 
     #[test]
@@ -2750,15 +2744,13 @@ mod tests {
         };
         assert_eq!(
             a.first_task().unwrap().exec,
-            Presence::Value(Some(Replace::new(CommandConfig::Shell(
-                "echo hi".into(),
-            ))))
+            Presence::Value(Some(CommandConfig::Shell("echo hi".into())))
         );
         let TaskLayer::Normal(c) = &tasks["c"] else {
             panic!("normal task")
         };
         let c = c.first_task().unwrap();
-        assert!(c.exec.is_present() && c.enabled.is_present());
+        assert!(c.exec.is_value() && c.enabled.is_value());
         assert!(c.interactive.is_absent() && c.retry.is_absent());
         assert!(matches!(tasks["d"], TaskLayer::Alias(_)));
     }
@@ -2970,7 +2962,7 @@ mod tests {
         );
         base.merge(layer(r#"{"cache":{"key":{"env":["E"]}}}"#));
         let cache = base.cache.into_value().unwrap();
-        assert_eq!(cache.enabled, Presence::Value(Some(Replace::new(false))));
+        assert_eq!(cache.enabled, Presence::Value(Some(false)));
         assert_eq!(
             cache.key.into_value().unwrap().defaults,
             Presence::Value(Some(false))
@@ -3120,9 +3112,9 @@ mod tests {
                      "u":{"exec":"y","cache":{"remote":true}}}}"#,
             r#"{"tasks":{"t":{"cache":{"key":{"env":["T"]}}}}}"#,
         ]);
-        assert_eq!(out.task_cache["t"].remote, Some(Replace::new(false)));
-        assert_eq!(out.task_cache["s"].remote, Some(Replace::new(false)));
-        assert_eq!(out.task_cache["u"].remote, Some(Replace::new(true)));
+        assert_eq!(out.task_cache["t"].remote, Some(false));
+        assert_eq!(out.task_cache["s"].remote, Some(false));
+        assert_eq!(out.task_cache["u"].remote, Some(true));
     }
 
     #[test]
@@ -3196,8 +3188,8 @@ mod tests {
             "key":{"defaults":null}}}}}"#,
         ]);
         let cache = &out.task_cache["t"];
-        assert_eq!(cache.enabled, Some(Replace::new(false)));
-        assert_eq!(cache.remote, Some(Replace::new(false)));
+        assert_eq!(cache.enabled, Some(false));
+        assert_eq!(cache.remote, Some(false));
         assert_eq!(cache.key.defaults, Some(false));
         assert_eq!(cache.key.env.to_vec_inner(), ["PROJECT"]);
         let files = cache.key.files.clone().normalize();
@@ -3536,7 +3528,7 @@ mod tests {
         }
 
         fn effective(p: &FinalizedProject) -> Option<bool> {
-            p.task_cache["t"].enabled.map(|e| *e.as_ref())
+            p.task_cache["t"].enabled
         }
 
         const BARE: &str = r#"{"name":"a","tasks":{"t":{"exec":"echo"}}}"#;

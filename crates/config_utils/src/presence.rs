@@ -6,7 +6,21 @@
 /// Derives follow `T`: `Copy`, `PartialOrd`/`Ord`, `Eq` and `Hash` are only
 /// available when `T` is. No enclosing type in R10 needs `Hash`; `RetryLayer`
 /// contains an `f64` and therefore is not `Eq`/`Hash`, which the derives respect.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+///
+/// `strum::EnumIs` supplies `is_absent`/`is_value`; do not hand-write parallel
+/// predicate helpers (see `docs/patterns/strum.md`).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    strum::EnumIs,
+)]
 pub enum Presence<T> {
     #[default]
     Absent,
@@ -14,16 +28,6 @@ pub enum Presence<T> {
 }
 
 impl<T> Presence<T> {
-    #[inline(always)]
-    pub fn is_absent(&self) -> bool {
-        matches!(self, Self::Absent)
-    }
-
-    #[inline(always)]
-    pub fn is_present(&self) -> bool {
-        matches!(self, Self::Value(_))
-    }
-
     #[inline(always)]
     pub fn as_value(&self) -> Option<&T> {
         match self {

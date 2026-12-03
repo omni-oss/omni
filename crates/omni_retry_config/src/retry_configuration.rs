@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use config_utils::{IntoInner, Replace};
 use merge::Merge;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -95,7 +94,8 @@ pub enum RetryConfigurationError {
     MaxDelayBelowBase,
 }
 
-/// One layer of retry settings. Layers merge per field.
+/// The finalized retry settings. [`RetryLayer`] is the layer type that owns
+/// per-field merge; this value defaults at `into_policy`.
 #[derive(
     Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema, Merge,
 )]
@@ -103,33 +103,33 @@ pub enum RetryConfigurationError {
 pub struct RetryConfiguration {
     /// Maximum number of retries after the first attempt. Defaults to 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub max_retries: Option<Replace<u8>>,
+    #[merge(strategy = config_utils::replace_if_some)]
+    pub max_retries: Option<u8>,
     /// Backoff strategy. Defaults to `exponential`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub strategy: Option<Replace<RetryStrategy>>,
+    #[merge(strategy = config_utils::replace_if_some)]
+    pub strategy: Option<RetryStrategy>,
     /// Delay before the first retry. Defaults to `1s`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub base: Option<Replace<ConfigDuration>>,
+    #[merge(strategy = config_utils::replace_if_some)]
+    pub base: Option<ConfigDuration>,
     /// Upper bound for any single delay. Defaults to `60s`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub max_delay: Option<Replace<ConfigDuration>>,
+    #[merge(strategy = config_utils::replace_if_some)]
+    pub max_delay: Option<ConfigDuration>,
     /// Randomization applied to each delay. Defaults to `none`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub jitter: Option<Replace<JitterConfiguration>>,
+    #[merge(strategy = config_utils::replace_if_some)]
+    pub jitter: Option<JitterConfiguration>,
     /// Added to the delay after every retry. `linear` only. Defaults to `base`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub step: Option<Replace<ConfigDuration>>,
+    #[merge(strategy = config_utils::replace_if_some)]
+    pub step: Option<ConfigDuration>,
     /// Multiplies the delay after every retry. `exponential` only.
     /// Defaults to 2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[merge(strategy = merge::option::recurse)]
-    pub factor: Option<Replace<f64>>,
+    #[merge(strategy = config_utils::replace_if_some)]
+    pub factor: Option<f64>,
 }
 
 // `factor` is validated finite, so equality is reflexive.
@@ -145,7 +145,7 @@ impl Ord for RetryConfiguration {
                 c.max_delay,
                 c.jitter,
                 c.step,
-                c.factor.map(|f| f.into_inner().to_bits()),
+                c.factor.map(f64::to_bits),
             )
         };
         key(self).cmp(&key(other))
@@ -162,7 +162,7 @@ impl RetryConfiguration {
     /// Checks one layer on its own. A `step` or `factor` is only rejected
     /// when this layer names a conflicting strategy itself.
     pub fn check_layer(&self) -> Result<(), RetryConfigurationError> {
-        if let Some(strategy) = self.strategy.as_ref().map(|s| **s) {
+        if let Some(strategy) = self.strategy {
             if self.step.is_some() && strategy != RetryStrategy::Linear {
                 return Err(RetryConfigurationError::StepWithoutLinear);
             }
@@ -175,7 +175,7 @@ impl RetryConfiguration {
         {
             return Err(RetryConfigurationError::MaxDelayBelowBase);
         }
-        if let Some(factor) = self.factor.as_ref().map(|f| **f)
+        if let Some(factor) = self.factor
             && !(factor.is_finite() && factor >= 1.0)
         {
             return Err(RetryConfigurationError::InvalidFactor);
@@ -186,38 +186,33 @@ impl RetryConfiguration {
     /// Resolves merged layers into a policy, filling defaults. A `step` or
     /// `factor` that does not apply to the effective strategy is ignored.
     pub fn into_policy(self) -> Result<RetryPolicy, RetryConfigurationError> {
-        if let Some(f) = self.factor.as_ref().map(|f| **f)
+        if let Some(f) = self.factor
             && !(f.is_finite() && f >= 1.0)
         {
             return Err(RetryConfigurationError::InvalidFactor);
         }
         let d = RetryPolicy::default();
-        let base = self.base.map_or(d.base, |v| v.into_inner().0);
-        let max_delay =
-            self.max_delay.map_or(d.max_delay, |v| v.into_inner().0);
+        let base = self.base.map_or(d.base, |v| v.0);
+        let max_delay = self.max_delay.map_or(d.max_delay, |v| v.0);
         if max_delay < base {
             return Err(RetryConfigurationError::MaxDelayBelowBase);
         }
-        let backoff = match self
-            .strategy
-            .map_or(RetryStrategy::Exponential, |v| v.into_inner())
+        let backoff = match self.strategy.unwrap_or(RetryStrategy::Exponential)
         {
             RetryStrategy::Fixed => Backoff::Fixed,
             RetryStrategy::Linear => Backoff::Linear {
-                step: self.step.map_or(base, |v| v.into_inner().0),
+                step: self.step.map_or(base, |v| v.0),
             },
             RetryStrategy::Exponential => Backoff::Exponential {
-                factor: self.factor.map_or(2.0, |v| v.into_inner()),
+                factor: self.factor.unwrap_or(2.0),
             },
         };
         Ok(RetryPolicy {
-            max_retries: self
-                .max_retries
-                .map_or(d.max_retries, |v| v.into_inner()),
+            max_retries: self.max_retries.unwrap_or(d.max_retries),
             backoff,
             base,
             max_delay,
-            jitter: self.jitter.map_or(d.jitter, |v| v.into_inner().into()),
+            jitter: self.jitter.map_or(d.jitter, |v| v.into()),
         })
     }
 }
@@ -236,43 +231,43 @@ pub struct RetryLayer {
         skip_serializing_if = "config_utils::Presence::is_absent"
     )]
     #[merge(strategy = config_utils::presence::replace_nullable)]
-    pub max_retries: config_utils::Presence<Option<Replace<u8>>>,
+    pub max_retries: config_utils::Presence<Option<u8>>,
     #[serde(
         default,
         skip_serializing_if = "config_utils::Presence::is_absent"
     )]
     #[merge(strategy = config_utils::presence::replace_nullable)]
-    pub strategy: config_utils::Presence<Option<Replace<RetryStrategy>>>,
+    pub strategy: config_utils::Presence<Option<RetryStrategy>>,
     #[serde(
         default,
         skip_serializing_if = "config_utils::Presence::is_absent"
     )]
     #[merge(strategy = config_utils::presence::replace_nullable)]
-    pub base: config_utils::Presence<Option<Replace<ConfigDuration>>>,
+    pub base: config_utils::Presence<Option<ConfigDuration>>,
     #[serde(
         default,
         skip_serializing_if = "config_utils::Presence::is_absent"
     )]
     #[merge(strategy = config_utils::presence::replace_nullable)]
-    pub max_delay: config_utils::Presence<Option<Replace<ConfigDuration>>>,
+    pub max_delay: config_utils::Presence<Option<ConfigDuration>>,
     #[serde(
         default,
         skip_serializing_if = "config_utils::Presence::is_absent"
     )]
     #[merge(strategy = config_utils::presence::replace_nullable)]
-    pub jitter: config_utils::Presence<Option<Replace<JitterConfiguration>>>,
+    pub jitter: config_utils::Presence<Option<JitterConfiguration>>,
     #[serde(
         default,
         skip_serializing_if = "config_utils::Presence::is_absent"
     )]
     #[merge(strategy = config_utils::presence::replace_nullable)]
-    pub step: config_utils::Presence<Option<Replace<ConfigDuration>>>,
+    pub step: config_utils::Presence<Option<ConfigDuration>>,
     #[serde(
         default,
         skip_serializing_if = "config_utils::Presence::is_absent"
     )]
     #[merge(strategy = config_utils::presence::replace_nullable)]
-    pub factor: config_utils::Presence<Option<Replace<f64>>>,
+    pub factor: config_utils::Presence<Option<f64>>,
 }
 
 impl RetryLayer {
@@ -399,10 +394,7 @@ mod tests {
 
         let value: RetryLayer =
             serde_json::from_str(r#"{"max_retries":3}"#).unwrap();
-        assert_eq!(
-            value.max_retries,
-            config_utils::Presence::Value(Some(Replace::new(3)))
-        );
+        assert_eq!(value.max_retries, config_utils::Presence::Value(Some(3)));
         assert!(value.clone().into_config().check_layer().is_ok());
     }
 

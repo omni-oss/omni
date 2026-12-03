@@ -148,9 +148,10 @@ for retries.
 
 ### 4.2 Configuration (`omni_configurations`)
 
-The configuration is one flat struct that only uses derives. It follows the
-existing `Option<Replace<T>>` and `merge::option::recurse` pattern, so layers
-merge per field.
+The finalized configuration is one flat struct that only uses derives. R10 made
+`RetryLayer` the layer type that owns per-field merge; the finalized struct now
+stores `Option<T>` and keeps `Merge` with `replace_if_some` for the run-level
+retry override.
 
 ```rust
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
@@ -171,19 +172,19 @@ pub struct ConfigDuration(#[serde(with = "humantime_serde")] pub Duration);
 #[garde(custom(validate_layer))]
 pub struct RetryConfiguration {
     /// Maximum number of retries after the first attempt. Defaults to 0.
-    pub max_retries: Option<Replace<u8>>,
+    pub max_retries: Option<u8>,
     /// Backoff strategy. Defaults to `exponential`.
-    pub strategy: Option<Replace<RetryStrategy>>,
+    pub strategy: Option<RetryStrategy>,
     /// Delay before the first retry. Defaults to `1s`.
-    pub base: Option<Replace<ConfigDuration>>,
+    pub base: Option<ConfigDuration>,
     /// Upper bound for any single delay. Defaults to `60s`.
-    pub max_delay: Option<Replace<ConfigDuration>>,
+    pub max_delay: Option<ConfigDuration>,
     /// Randomization applied to each delay. Defaults to `none`.
-    pub jitter: Option<Replace<Jitter>>,
+    pub jitter: Option<Jitter>,
     /// Added to the delay after every retry. `linear` only.
-    pub step: Option<Replace<ConfigDuration>>,
+    pub step: Option<ConfigDuration>,
     /// Multiplies the delay after every retry. `exponential` only.
-    pub factor: Option<Replace<f64>>,
+    pub factor: Option<f64>,
 }
 
 // in TaskConfigurationLongForm, replacing max_retries and retry_interval:

@@ -2,7 +2,6 @@ use std::path::PathBuf;
 
 use clap::Args;
 use clap_utils::EnumValueAdapter;
-use config_utils::Replace;
 use maps::UnorderedMap;
 use omni_configurations::{
     RedactMode, RedactOverrides, Ui, WorkspaceConfiguration,
@@ -231,7 +230,7 @@ impl RunArgs {
             builder.retry(retry.clone());
         } else if self.no_retry {
             builder.retry(RetryConfiguration {
-                max_retries: Some(Replace::new(0)),
+                max_retries: Some(0),
                 ..Default::default()
             });
         }

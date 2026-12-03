@@ -119,10 +119,7 @@ fn output_logs_split(logs: &crate::OutputLogsLayer) -> OutputLogsSplit {
 fn leaves(layer: &ProjectLayer) -> Vec<(FieldPath, Leaf)> {
     let mut out = Vec::new();
     if let Presence::Value(Some(description)) = &layer.description {
-        out.push((
-            FieldPath::Description,
-            Leaf::Str(description.as_ref().clone()),
-        ));
+        out.push((FieldPath::Description, Leaf::Str(description.clone())));
     }
     if let Presence::Value(env) = &layer.env
         && let Presence::Value(vars) = &env.vars
@@ -213,7 +210,7 @@ impl Masks {
         let mut tasks_enabled = BTreeSet::new();
         for loaded in explicit {
             let layer = loaded.layer();
-            masks.description |= layer.description.is_present();
+            masks.description |= layer.description.is_value();
             if let Presence::Value(env) = &layer.env
                 && let Presence::Value(vars) = &env.vars
             {
@@ -230,7 +227,7 @@ impl Masks {
             }
             if let Presence::Value(cache) = &layer.cache {
                 if let Presence::Value(key) = &cache.key {
-                    masks.key_defaults |= key.defaults.is_present();
+                    masks.key_defaults |= key.defaults.is_value();
                 }
                 match &cache.enabled {
                     Presence::Absent => {}
@@ -249,8 +246,8 @@ impl Masks {
                     masks.logs_cached = true;
                 }
                 Presence::Value(Some(crate::OutputLogsLayer::Split(split))) => {
-                    masks.logs_new |= split.new.is_present();
-                    masks.logs_cached |= split.cached.is_present();
+                    masks.logs_new |= split.new.is_value();
+                    masks.logs_cached |= split.cached.is_value();
                 }
             }
             if let Some(tasks) = layer.tasks.as_value() {

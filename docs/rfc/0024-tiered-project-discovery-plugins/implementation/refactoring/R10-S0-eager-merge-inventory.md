@@ -70,7 +70,7 @@ additive-only:
 - Contributor `extends: []` and `cache.enabled`/`cache.remote`/`redact` remain
   forbidden.
 - Explicit layers may clear. Plain-field clears are represented as masks
-  (`is_present()`), while tiered `cache.enabled` uses `declares_some()` and the
+  (`is_value()`), while tiered `cache.enabled` uses `declares_some()` and the
   per-task state machine so a clear does not mask applied/plugin decisions.
 
 ## Post-finalization helpers
@@ -86,6 +86,27 @@ values.
 - `OutputLogsConfiguration::merge`.
 - `MergeGlobConfig::merge`.
 - `RetryConfiguration::merge` in `batch_executor.rs`.
+
+## Finalized optionality reevaluation
+
+After layers became the merge owners, finalized scalar fields stopped carrying
+`Replace<T>`:
+
+| Field | Finalized type | Why it stays optional |
+| --- | --- | --- |
+| `ProjectConfiguration.description` | `Option<String>` | A project may have no description. |
+| `TaskConfiguration.exec` / `retry_exec` | `Option<CommandConfig>` | A task may be commandless. |
+| `TaskConfiguration.description` | `Option<String>` | A task may have no description. |
+| `TaskConfiguration.enabled` / `interactive` / `persistent` | `Option<...>` | Preserves layer omission/clear; lowering applies the default. |
+| `CacheConfiguration.enabled` / `remote` | `Option<bool>` | Distinguishes "not declared" from an explicit value; tier resolution uses it. |
+| `CacheKeyConfiguration.defaults` | `Option<bool>` | Distinguishes "use key defaults" from an explicit policy. |
+| `RedactConfiguration` and policy leaves | `Option<...>` | Absence means no policy/all declaration at that level. |
+| `RetryConfiguration` scalars | `Option<T>` | Fields default at `into_policy`; layer clears still map to `None`. |
+| `OutputLogsSplit` facets | `Option<LogsDisplay>` | One facet may be omitted while the other is set. |
+
+`Replace<T>` remains only for collection entries (`DictConfig`/`ListConfig`
+values and glob patterns), where it marks entry-level replacement. No finalized
+top-level field is `Option<Replace<T>>`.
 
 ## Remaining decisions
 

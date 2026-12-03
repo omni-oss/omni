@@ -1,4 +1,4 @@
-use config_utils::{DictConfig, DynValue, IntoInner, ListConfig, Replace};
+use config_utils::{DictConfig, DynValue, ListConfig, Replace};
 use garde::Validate;
 use omni_command_config::CommandConfig;
 use omni_config_types::{SingleOrMany, TeraExprBoolean};
@@ -34,10 +34,10 @@ pub struct TaskConfiguration {
         alias = "command",
         skip_serializing_if = "Option::is_none"
     )]
-    pub exec: Option<Replace<CommandConfig>>,
+    pub exec: Option<CommandConfig>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub retry_exec: Option<Replace<CommandConfig>>,
+    pub retry_exec: Option<CommandConfig>,
 
     #[serde(default)]
     pub args: DictConfig<DynValue>,
@@ -53,7 +53,7 @@ pub struct TaskConfiguration {
     pub with: ListConfig<TaskDependencyConfiguration>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<Replace<String>>,
+    pub description: Option<String>,
 
     #[serde(
         default = "default_if",
@@ -66,13 +66,13 @@ pub struct TaskConfiguration {
         default = "default_interactive",
         skip_serializing_if = "Option::is_none"
     )]
-    pub interactive: Option<Replace<bool>>,
+    pub interactive: Option<bool>,
 
     #[serde(
         default = "default_persistent",
         skip_serializing_if = "Option::is_none"
     )]
-    pub persistent: Option<Replace<bool>>,
+    pub persistent: Option<bool>,
 
     #[serde(default)]
     pub env: TaskEnvConfiguration,
@@ -108,9 +108,9 @@ struct TaskConfigurationObject {
     #[serde(default)]
     extends: Option<SingleOrMany<String>>,
     #[serde(default, alias = "command")]
-    exec: Option<Replace<CommandConfig>>,
+    exec: Option<CommandConfig>,
     #[serde(default)]
-    retry_exec: Option<Replace<CommandConfig>>,
+    retry_exec: Option<CommandConfig>,
     #[serde(default)]
     args: DictConfig<DynValue>,
     #[serde(
@@ -122,13 +122,13 @@ struct TaskConfigurationObject {
     )]
     with: ListConfig<TaskDependencyConfiguration>,
     #[serde(default)]
-    description: Option<Replace<String>>,
+    description: Option<String>,
     #[serde(default, alias = "if")]
     enabled: Option<TeraExprBoolean>,
     #[serde(default)]
-    interactive: Option<Replace<bool>>,
+    interactive: Option<bool>,
     #[serde(default)]
-    persistent: Option<Replace<bool>>,
+    persistent: Option<bool>,
     #[serde(default)]
     env: TaskEnvConfiguration,
     #[serde(default)]
@@ -217,12 +217,12 @@ fn default_if() -> Option<TeraExprBoolean> {
 }
 
 #[inline(always)]
-fn default_persistent() -> Option<Replace<bool>> {
+fn default_persistent() -> Option<bool> {
     None
 }
 
 #[inline(always)]
-fn default_interactive() -> Option<Replace<bool>> {
+fn default_interactive() -> Option<bool> {
     None
 }
 
@@ -304,13 +304,13 @@ impl TaskConfiguration {
         let with = lower("with", with)?;
 
         Ok(Task::new(
-            command.map(|x| x.into_inner()),
-            retry_command.map(|x| x.into_inner()),
+            command,
+            retry_command,
             dependencies,
-            description.map(|e| e.into_inner()),
+            description,
             enabled.unwrap_or(true.into()),
-            interactive.map(|e| e.into_inner()).unwrap_or(false),
-            persistent.map(|e| e.into_inner()).unwrap_or(false),
+            interactive.unwrap_or(false),
+            persistent.unwrap_or(false),
             with,
             retry.unwrap_or_default(),
         ))
@@ -386,10 +386,7 @@ mod tests {
     fn object_task_input_parses() {
         let task: TaskConfiguration =
             serde_json::from_str(r#"{"exec": "echo hi"}"#).unwrap();
-        assert_eq!(
-            task.exec,
-            Some(Replace::new(CommandConfig::Shell("echo hi".into())))
-        );
+        assert_eq!(task.exec, Some(CommandConfig::Shell("echo hi".into())));
     }
 
     #[test]
@@ -406,10 +403,7 @@ mod tests {
     fn command_alias_parses() {
         let task: TaskConfiguration =
             serde_json::from_str(r#"{"command": "echo hi"}"#).unwrap();
-        assert_eq!(
-            task.exec,
-            Some(Replace::new(CommandConfig::Shell("echo hi".into())))
-        );
+        assert_eq!(task.exec, Some(CommandConfig::Shell("echo hi".into())));
     }
 
     #[test]
@@ -534,9 +528,7 @@ mod tests {
                 "a".to_string(),
                 "b".to_string(),
             ])),
-            exec: Some(Replace::new(CommandConfig::Shell(
-                "echo hi".to_string(),
-            ))),
+            exec: Some(CommandConfig::Shell("echo hi".to_string())),
             ..Default::default()
         };
 
