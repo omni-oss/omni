@@ -48,8 +48,20 @@ impl<T: Serialize, A: Adapter<T>> Adapter<Option<T>> for OptionAdapter<A> {
     where
         S: Serializer,
     {
+        struct AdaptedValue<'a, A, T>(&'a T, PhantomData<A>);
+
+        impl<T: Serialize, A: Adapter<T>> Serialize for AdaptedValue<'_, A, T> {
+            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+            where
+                S: Serializer,
+            {
+                A::serialize(self.0, serializer)
+            }
+        }
+
         match value {
-            Some(value) => A::serialize(value, serializer),
+            Some(value) => serializer
+                .serialize_some(&AdaptedValue::<A, T>(value, PhantomData)),
             None => serializer.serialize_none(),
         }
     }

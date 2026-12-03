@@ -314,7 +314,18 @@ pub mod strict_map {
 
     use super::UniqueMap;
 
-    pub use super::unique_map_adapter::{deserialize, option};
+    pub use super::unique_map_adapter::{option, serialize};
+
+    pub fn deserialize<'de, D, K, V>(
+        deserializer: D,
+    ) -> Result<BTreeMap<K, V>, D::Error>
+    where
+        D: Deserializer<'de>,
+        K: DeserializeOwned + Ord,
+        V: DeserializeOwned,
+    {
+        <UniqueMap<K, V> as Adapter<BTreeMap<K, V>>>::deserialize(deserializer)
+    }
 
     pub fn deserialize_opt<'de, D, K, V>(
         deserializer: D,
@@ -324,8 +335,7 @@ pub mod strict_map {
         K: DeserializeOwned + Ord,
         V: DeserializeOwned,
     {
-        <UniqueMap<K, V> as Adapter<BTreeMap<K, V>>>::deserialize(deserializer)
-            .map(Some)
+        deserialize(deserializer).map(Some)
     }
 }
 
@@ -372,6 +382,13 @@ mod tests {
     struct DeserializeOnlyMapHolder {
         #[serde(default, deserialize_with = "strict_map::deserialize_opt")]
         map: Option<BTreeMap<DeserializeOnlyKey, DeserializeOnlyValue>>,
+    }
+
+    #[allow(dead_code)]
+    #[derive(Debug, Deserialize)]
+    struct RequiredDeserializeOnlyMapHolder {
+        #[serde(deserialize_with = "strict_map::deserialize")]
+        map: BTreeMap<DeserializeOnlyKey, DeserializeOnlyValue>,
     }
 
     #[test]
@@ -422,12 +439,17 @@ mod tests {
     }
 
     #[test]
-    fn strict_map_deserialize_opt_accepts_deserialize_only_types() {
+    fn strict_map_accepts_deserialize_only_types() {
         let value: DeserializeOnlyMapHolder =
             serde_json::from_str(r#"{"map":{"a":{}}}"#).unwrap();
         let map = value.map.unwrap();
         assert_eq!(map.len(), 1);
         assert_eq!(map.keys().next().unwrap().0, "a");
+
+        let value: RequiredDeserializeOnlyMapHolder =
+            serde_json::from_str(r#"{"map":{"b":{}}}"#).unwrap();
+        assert_eq!(value.map.len(), 1);
+        assert_eq!(value.map.keys().next().unwrap().0, "b");
     }
 
     #[test]
