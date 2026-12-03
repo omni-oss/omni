@@ -85,7 +85,7 @@
     ],
     "documented_consequences": [
       "byte-identical payloads from two distinct publishers are two rows; only same-owner duplicates coalesce",
-      "the `all` view renders one view (`frontend`, the smallest authorized slot name), so per-slot duplication would show as four rows",
+      "the `all` view renders one view (`frontend`, the smallest slot authorized for the row's claim type and package system; all slots here use one core system), so per-slot duplication would show as four rows",
       "an explicitly slot-scoped query renders the requested slot (`javascript`), not the smallest one",
       "distinct publishing roots stay distinguishable even for equal payloads"
     ],

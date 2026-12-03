@@ -21,8 +21,9 @@ and the `plugins` workspace key; P03 adds the `omni_plugin` contract crate
 (items 1–4 and 5–9); P05 adds marker indexing, root classification and the
 virtual-loading seam. [R11](../refactoring/R11-plugin-modules-and-contribution-canonicalization.md)
 now reworks P02/P03 to plugin modules, dependency `read` grants, `infer-projects`
-and canonical contributions. P03.2 adds the restricted contribution validators in
-`omni_plugin`; P04.2 consumes them; the rest of P04 remains pending. P01.5's
+and canonical contributions. P02.1 applies the modules/read-grant/package-system
+vocabulary; P03.2 adds the restricted contribution validators in `omni_plugin`;
+P04.2 consumes them; the rest of P04 remains pending. P01.5's
 [budget-accounting design](P01.5-budget-accounting.md) supplies the counter
 ownership, lifetimes and worked checks.
 
@@ -30,15 +31,15 @@ ownership, lifetimes and worked checks.
 | -------------------------------------------------- | --------------------------------------------------------------------------- | -------------------------------------- | ---- |
 | [P01](P01-contract-and-adapter-specs.md)           | Close the specification gaps (contract, fixtures, adapters)                 | none (can start now, in parallel)      | L    |
 | [P02](P02-plugin-configuration-crate.md)           | `omni_plugin_configurations` and `plugins` workspace config                 | R01                                    | M    |
-| [P03](P03-plugin-contract-crate.md)                | `omni_plugin` runtime-neutral contract crate                                | P01, P02, R02 (P03.2 adds validators; P04.2 consumes) | L    |
-| [P04](P04-project-inference-controls-and-apply.md) | Project `inference` controls, `apply`, `defaults`, canonical contributions | R04, R05, F03, F05, F07, P02, P03.2, P06.0 | XL   |
+| [P03](P03-plugin-contract-crate.md)                | `omni_plugin` runtime-neutral contract crate                                | P01, P02, R02 (P02.1 reworks; P03.2 adds validators) | L    |
+| [P04](P04-project-inference-controls-and-apply.md) | Project `inference` controls, `apply`, `defaults`, canonical contributions | R04, R05, F03, F05, F07, P02, P02.1, P03.2, P06.0 | XL   |
 | [P05](P05-marker-indexing-and-discovery.md)        | Marker indexing, candidate grouping, virtual-root loading                   | R07, F01, P02                          | L    |
 
 ### Phase B: host and infrastructure
 
 | ID                                                   | Title                                                         | Groundwork gate                 | Size |
 | ---------------------------------------------------- | ------------------------------------------------------------- | ------------------------------- | ---- |
-| [P06](P06-plugin-host.md)                            | `omni_plugin_host`: scheduling, claims, transactions, budgets | P03.2, P05, F05.2 (cache fixes) | XL   |
+| [P06](P06-plugin-host.md)                            | `omni_plugin_host`: scheduling, claims, transactions, budgets | P02.1, P03.2, P05, F05.2 (cache fixes) | XL   |
 | [P07](P07-inference-cache.md)                        | Inference cache (records, indexes, publication)               | R08, P06                        | L    |
 | [P08](P08-pass-integration-and-semantic-identity.md) | Full-pass integration into `Context` and execution identity   | F06, F10, P04, P06, P07         | L    |
 | [P09](P09-plugin-sources-and-artifacts.md)           | Plugin source contributor, manifests, captured artifacts      | F08, F02, P02                   | L    |
@@ -76,7 +77,7 @@ Wave P2 (needs R04/R05/F03/F05/F07)
   P09 (needs F08, F02)
 
 Wave P3
-  P06 host        <- P03.2, P05   (see the package table for the full gate set)
+  P06 host        <- P02.1, P03.2, P05   (see the package table for the full gate set)
   P07 inf. cache  <- R08, P06
   P08 pass wiring <- F06, F10, P04, P06, P07
 
@@ -90,7 +91,7 @@ Wave P5
 ## Cross-cutting rules for every P package
 
 1. **Spec before types.** Hook/claim/query payloads (§6.4), adapter tables and the
-   fixture cases (H01-H24, C01-C26) are inputs, not afterthoughts. Convert the Markdown
+   fixture cases (H01-H25, C01-C26) are inputs, not afterthoughts. Convert the Markdown
    cases into executable fixtures inside the package that implements the behavior.
 2. **Host owns policy.** Plugins return data; the host validates, composes, caches and
    enforces permissions, budgets and cancellation. A plugin never gets write, process

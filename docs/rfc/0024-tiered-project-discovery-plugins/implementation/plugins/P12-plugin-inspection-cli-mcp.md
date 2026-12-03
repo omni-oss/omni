@@ -17,7 +17,8 @@ notice channel.
 
 1. Inspection data: enabled activations with effective ids, artifact identity,
    negotiated versions/features, each dependency slot's declared and effective
-   `read.claims`/`read.contributions` grants (equal in v0; a per-activation deny is future), per-root dispositions,
+   `read.claims`/`read.contributions` grants (equal in v0; a per-activation deny is future),
+   each module's declared `package_systems.publishes`/`consumes`, per-root dispositions,
    inference-cache hit/miss status,
    field provenance (F07), cache eligibility (F09), skipped optional modules,
    unmatched-patch reasons, bounded claim summaries.
@@ -31,6 +32,7 @@ notice channel.
 
 - Snapshot tests per surface; redaction of paths/values; bounded output on large
   workspaces. The plugin snapshot asserts each dependency slot's declared and
-  effective `read.claims`/`read.contributions` pair (equal in v0).
+  effective `read.claims`/`read.contributions` pair (equal in v0) and each module's
+  declared `package_systems.publishes`/`consumes`.
 - Notices absent for rejected passes.
 - Docs pages for plugin configuration and inspection.

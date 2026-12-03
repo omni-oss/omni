@@ -110,7 +110,7 @@ Known gaps carried forward from the merged refactors:
 | [R09](refactoring/R09-task-merge-simplification.md)       | Object-only task declarations, `TaskMap` and layer `inherit` | R04, R05   | L    | Done ([#229](https://github.com/omni-oss/omni/pull/229))                                                                                                                                                                                                                                                                       |
 | [R09.1](refactoring/R09.1-config-collection-profiles.md)  | Profiled `DictConfig` / `ListConfig` and `TaskMap` alias     | R09        | L    | Done ([#229](https://github.com/omni-oss/omni/pull/229))                                                                                                                                                                                                                                                                       |
 | [R10](refactoring/R10-presence-aware-layer-fields.md)     | Presence-aware layer fields and eager-merge removal          | R09, R09.1 | L    | Done ([#231](https://github.com/omni-oss/omni/pull/231))                                                                                                                                                                                                                                                                       |
-| [R11](refactoring/R11-plugin-modules-and-contribution-canonicalization.md) | Plugin modules, dependency read grants, canonical contributions | R09, R10, P02, P03 | L | Agreed; docs updated, code rework pending |
+| [R11](refactoring/R11-plugin-modules-and-contribution-canonicalization.md) | Plugin modules, read grants, package systems, canonical contributions | R09, R10, P02, P03 | L | Agreed; docs updated, code rework pending |
 
 ### Features (new capability useful on its own)
 
@@ -215,7 +215,7 @@ conformance, stabilization) live in [plugins/README.md](plugins/README.md), each
 the groundwork packages above. P01 (specification closure), P02 (configuration
 crate + `plugins` key) and P03 (`omni_plugin` contract crate) are done; [R11](refactoring/R11-plugin-modules-and-contribution-canonicalization.md)
 now reworks P02/P03 to plugin modules, dependency read grants and canonical
-contributions. P03.2 adds the restricted contribution validators; P04.2 consumes them.
+contributions. P02.1 applies the modules/read-grant/package-system vocabulary; P03.2 adds the restricted contribution validators; P04.2 consumes them.
 
 ## Out of scope for part 1 (covered by part 2)
 

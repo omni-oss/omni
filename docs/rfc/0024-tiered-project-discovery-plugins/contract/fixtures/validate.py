@@ -9,7 +9,7 @@ What this checks
 ----------------
 1. Envelope: every fixture is a JSON object with `id`, `title`, `input`,
    `expected`, `rfc_excerpt`, `rationale`, `check`, `executable`.
-2. Coverage: the H fixtures are exactly H01..H24, the JavaScript fixtures are
+2. Coverage: the H fixtures are exactly H01..H25, the JavaScript fixtures are
    exactly JS01..JS12, the Cargo fixtures are exactly CG01..CG10; ids are unique
    and match their directory.
 3. Mechanical invariants: each `check` kind in `MECHANICAL` is *computed* from
@@ -47,7 +47,7 @@ FAMILIES = {
     "h": {
         "dir": FIXTURES / "h",
         "prefix": "H",
-        "ids": [f"H{i:02d}" for i in range(1, 25)],
+        "ids": [f"H{i:02d}" for i in range(1, 26)],
     },
     "javascript": {
         "dir": FIXTURES / "javascript",
@@ -545,6 +545,31 @@ def check_split_classification(fixture: dict) -> None:
         raise CheckError("no attempt may publish partial data")
 
 
+PACKAGE_SYSTEM_EXTENSION = re.compile(
+    r"^@[A-Za-z0-9._-]+/[A-Za-z0-9._-]+(?::[a-z0-9._-]+)?$"
+)
+
+
+def classify_package_system(case: dict) -> str:
+    """Core ids or namespaced extensions; bare unknown values are rejected."""
+    value = case["value"]
+    if value in {"npm", "cargo"}:
+        return "valid"
+    if PACKAGE_SYSTEM_EXTENSION.fullmatch(value):
+        return "valid"
+    return "invalid"
+
+
+def check_package_system(fixture: dict) -> None:
+    got = [
+        {"classification": classify_package_system(case)}
+        for case in fixture["input"]["cases"]
+    ]
+    want = fixture["expected"]["cases"]
+    if got != want:
+        raise CheckError(f"package-system mismatch\n  got  {got}\n  want {want}")
+
+
 def classify_tracked_read(case: dict) -> str:
     """Tracked-read classification from §6.4 "Tracked reads and expected absence"."""
     if case.get("phase") == "revalidate":
@@ -594,6 +619,7 @@ MECHANICAL = {
     "paging": check_paging,
     "split_classification": check_split_classification,
     "tracked_read": check_tracked_read,
+    "package_system": check_package_system,
     "manager_precedence": None,  # filled in below
     "dependency_kind_policy": None,
     "partial_workspace": None,

@@ -10,7 +10,7 @@ semantics.
 
 Read this before implementing `omni_plugin` (P03), `omni_plugin_host` (P06), the
 native adapters (P10/P11) or the Wasm WIT package (P13.1). The conformance cases are
-[H01-H24](fixtures/h/), and are run by
+[H01-H25](fixtures/h/), and are run by
 [`fixtures/validate.py`](fixtures/validate.py).
 
 Encoding: this is the logical contract. The Component Model/WIT spelling is
@@ -113,6 +113,9 @@ modules:
         claims:
             publishes: [package-identity, workspace-membership, package-dependency]
             consumes: [package-identity, workspace-membership]
+        package_systems:
+            publishes: [npm, cargo, "@acme/python"]
+            consumes: [npm, cargo, "@acme/python"]
         discovery:
             markers: [package.json, tsconfig.json]
             inputs:
@@ -126,9 +129,9 @@ modules:
 
 Top-level manifest fields are identity, artifact and the closed `modules` map:
 `name`, `version`, `protocol`, `runtime`, `entry`, `modules`. Module settings
-(`api`, `required`, `requires_features`, `hooks`, `claims`, `participation`,
-`discovery`, `dependencies`) live inside the module entry. An unknown module key is
-a load error.
+(`api`, `required`, `requires_features`, `hooks`, `claims`, `package_systems`,
+`participation`, `discovery`, `dependencies`) live inside the module entry. An
+unknown module key is a load error.
 
 The activation mirrors the module key; `options`, `apply`, `defaults` and
 `dependency_bindings` live inside it:
@@ -198,6 +201,113 @@ is the right to receive the bound producer's read-only project contribution duri
 `infer-projects` and the producer to produce contributions; a `resolution-only`
 module cannot request it. The resolved pair is part of the inference cache
 identity.
+
+### Package systems
+
+`PackageSystem` identifies the package identity and dependency model a claim
+belongs to. It is not a package manager, registry or manifest format: `npm` covers
+npm, Yarn, pnpm and Bun; `cargo` covers Cargo packages and workspaces.
+
+Core systems are host-interpreted and closed:
+
+| Core      | Notes                                                              |
+| --------- | ------------------------------------------------------------------ |
+| `npm`     | npm/Yarn/pnpm/Bun package and workspace semantics                  |
+| `cargo`   | Cargo package and workspace semantics                              |
+
+Third-party systems are namespaced extensions owned by their plugin:
+
+```text
+@scope/name
+@scope/name:system
+```
+
+`@scope/name` follows the plugin-name grammar. The optional `:system` suffix is
+`[a-z0-9._-]+`. The owner is the full id when there is no `:system` suffix, or
+the id up to the single `:` that introduces the suffix. Only that canonical plugin
+name may publish the extension; only `publishes` is owner-checked, while
+`consumes` may reference another plugin's extension namespace. `::`-composed
+names are not valid canonical plugin names and cannot own one. A bare unknown value such as `python` is rejected. Examples use
+`@acme/python` as an id owned by a plugin of that canonical name; a plugin named
+`@acme/frontend` would publish `@acme/frontend:python`.
+
+The Rust shape is:
+
+```rust
+pub enum PackageSystemCore {
+    Npm,
+    Cargo,
+}
+
+pub enum PackageSystem {
+    Core(PackageSystemCore),
+    Extension(ExtensionPackageSystem),
+}
+```
+
+`PackageSystemId` is the validated manifest-side string; `ExtensionPackageSystem`
+is guaranteed to hold an extension id. The wire value stays one string, and
+sorting uses its UTF-8 bytes.
+
+A module declares the systems it may publish and query:
+
+```yaml
+package_systems:
+    publishes: [npm, cargo, "@acme/python"]
+    consumes: [npm, cargo, "@acme/python"]
+```
+
+Rules:
+
+- Omitted `package_systems`, or an empty object, means no systems. `publishes`
+  and `consumes` are optional and default empty; `package_systems: null` and a null
+  `publishes`/`consumes` are rejected; core systems are not implicit; a
+  module that publishes or queries package claims must declare them.
+- An output claim whose `package_system` is not in `publishes` is
+  `invalid_output`. An extension system must be owned by the emitting plugin.
+- A view is authorized per `(claim type, package system)` pair. Self is
+  authorized for a system in the activation's `publishes`; `consumes` is not
+  required for self. A slot is authorized for a system in the consumer's
+  `consumes` and the bound producer's `publishes`. A slot whose intersection is
+  empty contributes no view. An explicit self or slot selector outside its
+  authorized view is `claim_access_denied`.
+- `scope: all` is the union of the authorized self view and each bound slot's
+  authorized view. It filters rows per view and never exposes a system outside the
+  view that owns the row. It is denied only when no authorized `(view, system)`
+  pair exists for the requested claim type; a view with zero matching rows is a
+  successful empty page.
+- A malformed id, or an unknown bare system id is `invalid_query` at the query boundary
+  and `invalid_output` at the claim boundary. At the query boundary, a valid but
+  undeclared or unauthorized system on an explicit selector is
+  `claim_access_denied`; `all` filters rather than denying for systems outside a
+  view. At the claim
+  boundary, a system outside `publishes` or an extension not owned by the
+  emitter is `invalid_output`.
+- Ownership compares the plugin's canonical manifest `name` exactly, case-sensitively
+  in UTF-8, never its effective activation id or a workspace alias. A manifest that declares an extension in
+  `publishes` outside its name is a load error; a claim under an unowned extension
+  that reaches output validation is `invalid_output`. Aliasing changes references,
+  not ownership. Multiple activations of the same canonical name share the
+  namespace and are not distinguished by this rule; a different artifact that
+  declares the same canonical name is a pre-existing identity-trust limitation.
+  This is a namespace rule, not a cryptographic publisher identity; an unscoped
+  plugin name cannot own an `@scope/...` extension.
+- The host interprets only `npm` and `cargo`: source-kind tables, name/version
+  grammars, renamed-package rules and compatibility mappings. Extension systems
+  are opaque: the host validates the closed `Claim` and `SourceDescriptor` shapes,
+  but the producing plugin owns semantic validation.
+- Extension systems use the existing `registry`, `path`, `workspace` and `git`
+  source descriptors. A new descriptor shape is a claim-union change, not a
+  package-system extension.
+- The extension id is a stable namespace, not a semver. Incompatible semantics
+  use a new id; the workspace binds a pinned producer activation, and the host
+  does not mediate extension-system semantics. A consumer cannot pin the
+  producer version in its own manifest.
+- `PackageSystem` loses `Copy`, keeps `Clone`; ordering is by `as_str()` in UTF-8
+  bytes. `package_system` values are bounded by `max_package_system_bytes`; an
+  over-limit value is `limit_exceeded` with that limit id at the `activation`
+  scope at both the claim and query boundaries. The `publishes`/`consumes` list length is bounded by the
+  `max_manifest_bytes`; v0 adds no separate count limit.
 
 ## Hook requests and results
 
@@ -648,7 +758,7 @@ every `items[].claim` in a claim query use exactly this union.
 
 | Field            | Type             | Required | Bounds                                    |
 | ---------------- | ---------------- | -------- | ----------------------------------------- |
-| `package_system` | `npm \| cargo`   | yes      | Versioned enum; unknown values rejected    |
+| `package_system` | `PackageSystem`  | yes      | Core `npm`/`cargo` or a namespaced extension; bounded by `max_package_system_bytes` |
 | `name`           | string           | yes      | ≤ `max_package_name_bytes`; ecosystem name |
 | `project_root`   | `WorkspacePath`  | yes      | Described root                             |
 | `version`        | string           | no       | Only if known from tracked inputs; ≤ `max_version_bytes` |
@@ -656,7 +766,15 @@ every `items[].claim` in a claim query use exactly this union.
 Conflict: one publisher cannot publish two `package-identity` claims with the same
 `(package_system, project_root)` and a different `name` or `version`. The same
 `(package_system, name)` at different roots is valid and returned as an ambiguous
-match.
+match. `package_system` may be an extension:
+
+```yaml
+type: package-identity
+package_system: "@acme/python"
+name: "acme-web"
+project_root: packages/web
+version: "2.4.0"
+```
 
 ### `workspace-membership`
 
@@ -669,7 +787,7 @@ or write authority.
 
 | Field             | Type                            | Required | Notes                                        |
 | ----------------- | ------------------------------- | -------- | -------------------------------------------- |
-| `package_system`  | `npm \| cargo`                  | yes      | —                                            |
+| `package_system`  | `PackageSystem`                 | yes      | Core or namespaced extension                  |
 | `source_root`     | `WorkspacePath`                 | yes      | Root whose declaration is described          |
 | `dependency_name` | string                          | yes      | Declared name, including an alias            |
 | `requested`       | `{package_name?, version?, source?}` | yes | `version`, `source` or both; `{}` when neither |
@@ -704,7 +822,9 @@ privately.
 
 **(P01 shape).** The host rejects a combination the emitting system does not declare. This table is
 the adapter-level answer §6.4 requires; extend it additively when an adapter gains a
-form.
+form. It covers the core systems only. Extension systems are opaque: the host
+validates the closed `SourceDescriptor` shape but not ecosystem-specific
+combinations; the producing plugin owns that policy.
 
 | `source.kind` | `npm`                                                     | `cargo`                                                    |
 | ------------- | --------------------------------------------------------- | ---------------------------------------------------------- |
@@ -748,14 +868,20 @@ result:
 
 Classification of a request, in this order (§6.4):
 
-1. Unsupported type/selector vocabulary, malformed scope, a selector/kind conflict
+1. Unsupported type/selector vocabulary, a malformed id, or an unknown bare
+   `package_system`, malformed scope, a selector/kind conflict
    or an out-of-range page limit → `invalid_query`.
 2. A cursor whose bound activation, stage, API/mapping, snapshot, grant set
-   (including each slot's resolved `read` pair), normalized query or page limit
+   (including each slot's resolved `read` pair and the per-view/self package-system sets (and their union for `all`)), normalized query or page limit
    differs → `invalid_cursor`.
-3. A supported but undeclared type, an unbound slot, a slot whose resolved
-   `read.claims` is false, `all` with no authorized view, or an explicit subject outside
-   the authorized view → `claim_access_denied`.
+3. A supported but undeclared type, a package system outside the applicable view
+   on an explicit selector (self: `publishes`; slot: `consumes` ∩ producer
+   `publishes`), an unbound
+   slot, a slot whose resolved
+   `read.claims` is false, `all` with no authorized `(view, system)` pair, or an explicit subject outside
+   the authorized view → `claim_access_denied`. `all` does not fail merely because
+   a producer publishes other systems; it filters each row to its own authorized
+   self or slot view.
 4. Otherwise success; a declared authorized view with zero matching rows is a
    successful empty page.
 
@@ -769,8 +895,8 @@ Ownership and ordering:
   `publisher.view` names the producer via `self` or a bound slot, not a host
   identifier.
 - Multiple slots bound to one producer do not duplicate a claim in an `all` query:
-  render via `self` if applicable, otherwise the smallest authorized slot name in
-  UTF-8 byte order. An explicitly slot-scoped query uses that slot.
+  render via `self` if applicable, otherwise the smallest slot authorized for the
+  row's claim type and package system, in UTF-8 byte order. An explicitly slot-scoped query uses that slot.
 - Exact duplicates from the same owner occur once. Conflicting package identities
   from one owner fail inference rather than selecting a winner.
 - Order by the type's typed payload tuple, then view (`self` before slots, slots in
@@ -1015,6 +1141,7 @@ enabled: `max_restarts_per_command` defaults to `0` (§8.1, P01.5).
 | Limit                           | Unit        | Scope                          | Source                       |
 | ------------------------------- | ----------- | ------------------------------ | ---------------------------- |
 | `max_path_bytes`                | bytes       | `WorkspacePath` value          | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
+| `max_manifest_bytes`            | bytes       | one plugin manifest            | P09 shape                    |
 | `max_task_name_bytes`           | bytes       | `LocalTaskName`                | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
 | `max_state_bytes`               | bytes       | one `StateValue`               | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
 | `max_notice_bytes`              | bytes       | one `Notice.message`           | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
@@ -1023,6 +1150,7 @@ enabled: `max_restarts_per_command` defaults to `0` (§8.1, P01.5).
 | `max_claim_bytes`               | bytes       | one claim payload              | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
 | `max_claims_total`              | count       | aggregate accepted claims      | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) (aggregate claim count) |
 | `max_package_name_bytes`        | bytes       | `package-identity.name`        | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
+| `max_package_system_bytes`      | bytes       | one `package_system` value     | [Package systems](#package-systems) |
 | `max_version_bytes`             | bytes       | `package-identity.version`     | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
 | `max_queries_per_call`          | count       | one bulk query call            | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
 | `max_page_size`                 | count       | one page                       | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
@@ -1071,13 +1199,13 @@ separate access-time obligation ([Permissions](permissions.md)).
 
 ## Conformance cases
 
-The §6.4 cases H01-H24 are conformance fixtures under [`fixtures/h/`](fixtures/h/).
+The §6.4 cases H01-H25 are conformance fixtures under [`fixtures/h/`](fixtures/h/).
 Each fixture names one `check` kind; the harness computes the mechanical ones and
 records the rest as exact classified expectations:
 
 | Mechanically executed (`executable: true`) | Documented only (`executable: false`) |
 | ------------------------------------------ | ------------------------------------ |
-| H01, H02, H03 (outcome tags); H04 (root coverage); H05, H06 (paths); H07 (declaration-relative); H08, H23 (closed records and duplicates); H09 (self-view isolation); H10, H11, H12, H18, H21 (query/cursor classification); H13, H14 (ownership, duplicates, ordering); H19, H20 (tracked reads); H22 (split classification); H24 (paging arithmetic) | H15, H16, H17 (admission/filter timing) |
+| H01, H02, H03 (outcome tags); H04 (root coverage); H05, H06 (paths); H07 (declaration-relative); H08, H23 (closed records and duplicates); H09 (self-view isolation); H10, H11, H12, H18, H21 (query/cursor classification); H13, H14 (ownership, duplicates, ordering); H19, H20 (tracked reads); H22 (split classification); H24 (paging arithmetic); H25 (package-system grammar) | H15, H16, H17 (admission/filter timing) |
 
 H15-H17 stay documented because executing them would mean implementing the host's
 admission and filter timing; their fixtures state the exact expected classification

@@ -26,15 +26,24 @@ configuration (empty by default) with validation. Vocabulary and shapes follow
    `dependency_bindings`.
 3. Manifest types (`plugin.omni.*`): `name`, `version`, `protocol`, `runtime`, `entry`,
    and a closed `modules` struct with `project_discovery` (`api`, `required` default
-   true, `requires_features`, `hooks`, `claims.publishes/consumes`, `participation`,
+   true, `requires_features`, `hooks`, `claims.publishes/consumes`,
+   `package_systems.publishes/consumes` using the validated `PackageSystemId`
+   (core or namespaced extension), `participation`,
    `discovery.markers/inputs`, `dependencies` with `plugin` and `read`). Strict
    unknown-field rejection; unknown module keys and duplicate module entries are
    structural errors.
 4. Static validation (no source access): id syntax, explicit-id collisions among
    enabled entries, disabled ids reserve nothing, binding slot existence where known,
-   `read.contributions` requires the consumer to declare `infer-projects`, and an
-   all-false `read` object is rejected. Checking that the bound producer actually
-   produces contributions needs the producer manifest; defer that to P09/P06.1.
+   `read.contributions` requires the consumer to declare `infer-projects`, an
+   all-false `read` object is rejected, `read: null` is rejected, and
+   `package_systems` ids use the core-or-namespaced-extension grammar at load; an
+   extension id in `publishes` must be owned by the manifest `name`, otherwise the
+   manifest is rejected. `max_package_system_bytes` is a host boundary limit
+   enforced at claim/query once P15 sets it, not a source-free static default. Omitted `package_systems`,
+   or an empty object, means none; `null` and null `publishes`/`consumes` are rejected;
+   core systems are not implicit. Checking that
+   the bound producer actually produces contributions or publishes a declared
+   package system needs the producer manifest; defer that to P09/P06.1.
 5. Wire into `omni_configurations` workspace config as `plugins: []`; schema generation.
 6. If compiled without plugin features (P14), a non-empty enabled list yields the
    "unsupported feature" diagnostic. Keep this residual code tiny.

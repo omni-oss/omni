@@ -19,7 +19,7 @@ reviewers auditing a fixture against the RFC.
 | [`permissions.md`](permissions.md)                | Read-only discovery permission profile and containment-at-access mapping    |
 | [`adapters/javascript.md`](adapters/javascript.md) | `@omni/javascript` manifest/lockfile/ownership/script/task policy          |
 | [`adapters/cargo.md`](adapters/cargo.md)          | `@omni/rust` workspace/dependency/task policy                              |
-| [`fixtures/h/`](fixtures/h/)                      | H01-H24 conformance fixtures                                               |
+| [`fixtures/h/`](fixtures/h/)                      | H01-H25 conformance fixtures                                               |
 | [`fixtures/javascript/`](fixtures/javascript/)    | JS01-JS12 adapter fixtures                                                 |
 | [`fixtures/cargo/`](fixtures/cargo/)              | CG01-CG10 adapter fixtures                                                 |
 | [`fixtures/validate.py`](fixtures/validate.py)    | Dependency-free validator for everything above                             |
@@ -65,7 +65,7 @@ Every fixture is one JSON object:
   `slot_scoped` and `local_edge_inferred` (`claim_ownership`), `reuse_valid_after`
   (`tracked_read`), `split_permitted` and `publishes_partial`
   (`split_classification`), and `read_granted` (`declared_relative_path`).
-- Ids are stable: `H01`-`H24`, `JS01`-`JS12`, `CG01`-`CG10`. Do not renumber; add a new
+- Ids are stable: `H01`-`H25`, `JS01`-`JS12`, `CG01`-`CG10`. Do not renumber; add a new
   family member and extend `FAMILIES` in the validator.
 - Windows portability: `/` separators in identities, no OS-specific absolute paths in
   new fixtures (an `os_constructor` case may name a native form because that is the
@@ -86,6 +86,7 @@ simulation.
 | `inference_outcome`       | Tag exclusivity, required `project` on `accepted`, no declined payload        | [§6.4 Hook requests and results](../006.04-hook-and-claim-schemas.md#hook-requests-and-results) |
 | `root_coverage`           | Exactly one result per assigned root: missing/duplicate/unassigned            | [§6.4](../006.04-hook-and-claim-schemas.md#hook-requests-and-results) |
 | `closed_record`           | Unknown field and duplicate-alias rejection, dynamic-key acceptance            | [§6.4 Common types](../006.04-hook-and-claim-schemas.md#common-types) |
+| `package_system`          | Core `npm`/`cargo` and namespaced extension grammar                           | [§6.4 Package systems](../006.04-hook-and-claim-schemas.md#package-systems) |
 | `claim_view_isolation`    | A `self` inference view exposes only stage-start committed data               | [§6.1 Snapshot access](../006.01-claims-and-queries.md#snapshot-access-not-whole-workspace-copies) |
 | `query_classification`    | `invalid_query` / `invalid_cursor` / `claim_access_denied` / `ok` precedence  | [§6.4 Claim and catalog queries](../006.04-hook-and-claim-schemas.md#claim-and-catalog-queries) |
 | `claim_ownership`         | Exact-duplicate coalescing, one row per owner, slot rendering, tuple ordering, conflict detection | [§6.4 Claim and catalog queries](../006.04-hook-and-claim-schemas.md#claim-and-catalog-queries) |

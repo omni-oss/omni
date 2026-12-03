@@ -81,6 +81,9 @@ modules:
     claims:
       publishes: [package-identity, workspace-membership, package-dependency]
       consumes: [package-identity, workspace-membership]
+    package_systems:
+      publishes: [npm, cargo, "@acme/frontend:python"]
+      consumes: [npm, cargo, "@acme/frontend:python"]
     discovery:
       markers: [package.json, tsconfig.json]
       inputs:
@@ -119,7 +122,8 @@ Rules:
 
 - Top-level manifest fields are identity, artifact and the closed `modules` map:
   `name`, `version`, `protocol`, `runtime`, `entry`, `modules`.
-- `discovery` and module dependencies live inside the module entry.
+- `claims`, `package_systems`, `discovery` and module dependencies live inside the
+  module entry.
 - Top-level activation fields are identity, source and source-specific locator
   fields: `id`, `source`, `path`/`uri`, `name` (builtin locator), `rev`,
   `subdir`, `enabled`, `modules`. §5/P02 own the exact activation schema.
@@ -203,6 +207,71 @@ Resolved meaning:
   identity. `read: all` and the equivalent detailed object are the same identity.
 - Reads are still bounded per claim kind, slot, subject, page and budget. The
   grant does not expose files, state or arbitrary producer data.
+
+## Package systems
+
+`PackageSystem` identifies the package identity and dependency model, not a
+package manager, registry or manifest format. `npm` covers npm/Yarn/pnpm/Bun;
+`cargo` covers Cargo packages and workspaces.
+
+```rust
+pub enum PackageSystemCore {
+    Npm,
+    Cargo,
+}
+
+pub enum PackageSystem {
+    Core(PackageSystemCore),
+    Extension(ExtensionPackageSystem),
+}
+```
+
+`PackageSystemCore` is the closed, host-interpreted set. `ExtensionPackageSystem`
+is a validated namespaced id:
+
+```text
+@scope/name
+@scope/name:system
+```
+
+The owner is the full id when there is no `:system` suffix, or the id up to the
+single `:` that introduces it. So only `@acme/tooling` may publish
+`@acme/tooling:python`; `::`-composed names are not valid canonical plugin names
+and cannot own an extension. A bare unknown id (`python`) is rejected. `PackageSystemId`
+is the validated manifest-side string; `omni_plugin` converts it to the enum.
+`PackageSystem` loses `Copy`, keeps `Clone`; `Ord` is by `as_str()` UTF-8 bytes.
+
+A module declares the systems it publishes and consumes:
+
+```yaml
+package_systems:
+  publishes: [npm, cargo, "@acme/frontend:python"]
+  consumes: [npm, cargo, "@acme/frontend:python"]
+```
+
+- Omitted `package_systems`, or an empty object, means no systems; `null` and null `publishes`/`consumes` are rejected; core systems are not implicit.
+- Output: the system must be in `publishes`; an extension must be owned by the
+  emitting plugin's canonical manifest name; otherwise `invalid_output`.
+- A view is authorized per `(claim type, package system)` pair. Self uses the
+  activation's `publishes` (`consumes` not required); a slot uses the consumer's
+  `consumes` ∩ the bound producer's `publishes`, and an empty intersection
+  contributes no view. An explicit self or slot selector outside its view is
+  `claim_access_denied`. `all` is the union of the authorized self and slot views,
+  filtering each row by its own view; it is denied only when no authorized
+  `(view, system)` pair exists for the type.
+- Ownership compares the canonical manifest name exactly, case-sensitively in
+  UTF-8, never the effective activation id or alias. It is a namespace rule, not a publisher identity proof; an
+  unscoped name cannot own an `@scope/...` extension.
+- Core systems keep host tables for source kinds, name/version grammar,
+  renamed-package rules and compatibility mappings. Extension systems are opaque:
+  the host validates the closed claim/descriptor shape; the producer owns
+  semantics.
+- Extension systems use the existing `registry`, `path`, `workspace` and `git`
+  descriptors. A new descriptor shape is a claim-union change.
+- The id is a stable namespace, not a semver; incompatible semantics use a new
+  id. The workspace binds a pinned producer activation; a consumer cannot pin
+  the producer version in its own manifest.
+- Values are bounded by `max_package_system_bytes`.
 
 ## Prior contributions while inferring
 
@@ -545,10 +614,11 @@ though this revision is docs-only.
 
 - **Affected:** `omni_plugin_configurations` (manifest and activation modules,
   `read` grants, `dependencies`/`dependency_bindings`), `omni_plugin` (request
-  types, prior-contribution view, canonical DTOs, errors), `omni_plugin_host`
+  types, package systems, prior-contribution view, canonical DTOs, errors), `omni_plugin_host`
   (P04.2 lowering), the contract fixtures, and the inference cache identity.
-- **Not affected by this revision:** no Rust code, build, test, data, migration
-  or deployment artifact changes. No user data moves.
+- **Not affected by this revision:** no runtime code, build, data, migration or
+  deployment artifact changes; only the test-only fixture ownership guard
+  changes with H25. No user data moves.
 - **Undo:** `git revert <this commit>` restores the previous docs. Because the
   commit is docs-only, the revert is safe and immediate. Once the code lands,
   revert the code first or supersede this record; do not leave code implementing a
@@ -556,7 +626,7 @@ though this revision is docs-only.
 - **Compatibility:** `project_discovery` v0 is experimental and unreleased. The
   old capability/additive shapes are rejected rather than aliased; there is no
   migration promise inside v0. A released host must version any later break.
-- **Rollout:** docs now; P02.1 reworks the module/read-grant vocabulary and
+- **Rollout:** docs now; P02.1 reworks the module/read-grant and package-system vocabulary and
   contract types, P03.2 adds the canonical contribution validators, and P04.2
   lowers them. The lowering follows P06.0's scaffold and the pending PRs' merge.
 
@@ -572,6 +642,15 @@ though this revision is docs-only.
   alias or `extends`.
 - **Add a reconciler/consume graph.** Rejected for v0; it adds a second precedence
   system before a concrete need exists.
+- **Use an open, unnamespaced package-system string.** Rejected because two
+  plugins could mean different things by `python`; extensions are namespaced to the
+  owning plugin instead.
+- **Let the host interpret extension semantics.** Rejected because the host cannot
+  know every ecosystem's version/source grammar; extension systems are opaque and
+  producer-owned.
+- **Make `all` a single consumer/producer intersection.** Rejected because it
+  would drop an authorized self view and deny a legitimate union; `all` filters
+  each row by its own authorized view instead.
 - **Reuse host configuration types for the wire.** Rejected because they still
   carry `extends`, profiles and `Merge`, which would widen the plugin contract.
 

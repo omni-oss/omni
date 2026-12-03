@@ -97,9 +97,9 @@ These named limits have no value in the RFC. They must be finite, host-owned and
 positive before release; P15 publishes the selected values. The identifiers, units
 and scopes are those in the [contract limits table](project-discovery-v0.md#limits).
 
-`max_path_bytes`, `max_task_name_bytes`, `max_state_bytes`, `max_notice_bytes`,
+`max_path_bytes`, `max_manifest_bytes`, `max_task_name_bytes`, `max_state_bytes`, `max_notice_bytes`,
 `max_notices_per_response`, `max_claims_per_root`, `max_claim_bytes`,
-`max_claims_total`, `max_package_name_bytes`, `max_version_bytes`,
+`max_claims_total`, `max_package_name_bytes`, `max_package_system_bytes`, `max_version_bytes`,
 `max_queries_per_call`, `max_page_size`, `max_page_bytes`,
 `max_prior_contributions_per_root`, `max_prior_contribution_bytes`,
 `max_index_entries`,

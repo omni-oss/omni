@@ -26,7 +26,7 @@ with tracked lockfile-assisted inference; never lockfile-only project creation.
    execution.
 4. **Naming and claims:** declared name; fallback to workspace-relative path; no
    fabricated `package-identity` for the fallback; `package-identity`, membership and
-   `package-dependency` claims.
+   `package-dependency` claims. Declare `package_systems.publishes` and `.consumes` with `npm`; core systems are not implicit.
 5. **Project edges:** local normal/dev/optional deps via ecosystem resolution evidence
    (not name matching), same-name externals, deduped targets, partial-workspace handling
    (retain claim, no invalid edge, bounded notice), peers per spec.

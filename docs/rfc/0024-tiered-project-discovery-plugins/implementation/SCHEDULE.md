@@ -153,7 +153,7 @@ A task may start once every dependency is merged. All tasks in a wave are depend
 | Task | Title | Size | Deps | Domains |
 | ---- | ----- | ---- | ---- | ------- |
 | F10.3 | Revalidation (content identity, negative reads) | M | F10.2 | capability |
-| P02.1 | Apply R11 modules, read grants and canonical contract | M | P02, P03 | plugin-config, plugin-contract |
+| P02.1 | Apply R11 modules, read grants, package systems and canonical contract | M | P02, P03 | plugin-config, plugin-contract |
 | P09.1 | Plugin contributor and subsystem selection | M | F08.5, P02 | source, cli |
 | P13.1 | WIT package | M | P03, P01.1 | plugin-wasm |
 | R04.3 ⚠ | Replay and finalize (defaults after composition) | L | R04.2 | loader, extractor |

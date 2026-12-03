@@ -1,0 +1,42 @@
+{
+  "id": "H25",
+  "title": "Package-system core and namespaced extension grammar",
+  "check": "package_system",
+  "executable": true,
+  "rfc_excerpt": "H25 | Package-system values `npm`, `cargo`, `@scope/name`, `@scope/name:system` | Core values and namespaced extensions accepted; bare unknown and malformed ids rejected",
+  "rationale": "Core package systems stay closed and host-interpreted; third-party systems are namespaced to their owning plugin so a bare unknown value cannot claim unnegotiated semantics.",
+  "input": {
+    "cases": [
+      { "value": "npm" },
+      { "value": "cargo" },
+      { "value": "@acme/python" },
+      { "value": "@acme/tooling:python" },
+      { "value": "@acme/tooling:python-v2" },
+      { "value": "python" },
+      { "value": "@acme/python:" },
+      { "value": "@acme//python" },
+      { "value": "@acme/python:UPPER" },
+      { "value": "@acme/tooling::python" },
+      { "value": "@acme/tooling:python:extra" }
+    ]
+  },
+  "expected": {
+    "cases": [
+      { "classification": "valid" },
+      { "classification": "valid" },
+      { "classification": "valid" },
+      { "classification": "valid" },
+      { "classification": "valid" },
+      { "classification": "invalid" },
+      { "classification": "invalid" },
+      { "classification": "invalid" },
+      { "classification": "invalid" },
+      { "classification": "invalid" },
+      { "classification": "invalid" }
+    ],
+    "documented_consequences": [
+      "a malformed id or an unknown bare id is invalid_query at the query boundary and invalid_output at the claim boundary",
+      "an extension id's owner is the full id, or the id up to the single colon that introduces the optional system suffix"
+    ]
+  }
+}

@@ -879,7 +879,7 @@ fn fixture_ownership_guard() {
             }
         }
     }
-    assert_eq!(ids.len(), 46);
+    assert_eq!(ids.len(), 47);
     let unique: std::collections::HashSet<&str> =
         ids.iter().map(String::as_str).collect();
     assert_eq!(unique.len(), ids.len(), "duplicate fixture ids: {ids:?}");
@@ -892,6 +892,7 @@ fn fixture_ownership_guard() {
     .collect();
     let owners: std::collections::HashMap<&str, &str> = [
         ("H15", "plugin-host"),
+        ("H25", "plugin-contract"),
         ("H16", "plugin-host"),
         ("H17", "plugin-host"),
         ("JS01", "javascript-adapter"),

@@ -1,6 +1,6 @@
 # P06: `omni_plugin_host`
 
-**Size:** XL (split) · **Depends on:** P03.2, P05, F05.2 · **Unblocks:** P04.2, P07, P08, P10, P11, P13
+**Size:** XL (split) · **Depends on:** P02.1, P03.2, P05, F05.2 · **Unblocks:** P04.2, P07, P08, P10, P11, P13
 
 ## Goal
 
@@ -23,8 +23,14 @@ registry supplied by the composition root and imports no concrete builtins or en
 1. **Activation graph:** resolve enabled descriptors, effective ids, producer bindings
    (canonical-name default, explicit id), graph validation (missing, invalid,
    cycles) before any hook. A `read.contributions` slot must bind a producer that
-   declares `infer-projects`; otherwise it is a load error, not an empty view. No
-   implicit enabling or fetching.
+   declares `infer-projects`; otherwise it is a load error, not an empty view.
+   `package_systems` declarations are validated per module: core ids are
+   host-known; an extension id in `publishes` must be owned by its declaring
+   plugin's canonical manifest name (not the effective activation id or alias),
+   and a violation is a load error. Multiple activations of the same canonical name
+   share the namespace; a different artifact claiming the same name is an
+   identity-trust limitation, not a package-system check. A consumer may
+   `consumes` another plugin's extension id. No implicit enabling or fetching.
 2. **Negotiation + hook-set validation** (P03) before scheduling.
 3. **Stage engine:** frozen stage-start snapshots, root assigned to at most one
    invocation per activation/stage, bounded batches (by count and bytes), worker pool,
@@ -40,7 +46,14 @@ registry supplied by the composition root and imports no concrete builtins or en
    host `invalid_prior_contribution` rather than omitting invalid producer output.
 6. **Claims and queries:** a binding selects the producer, not the grant. Claim queries
    require a bound slot, resolved `read.claims: true`, and the
-   `publishes`/`consumes` intersection; `read.contributions` gates the prior view.
+   `publishes`/`consumes` intersection. Self reads use the module's
+   `package_systems.publishes`; slot reads use the consumer's
+   `package_systems.consumes` ∩ the producer's `package_systems.publishes`, and a
+   slot with an empty intersection contributes no view.
+   `all` is the union of the authorized self and slot views, filtering each row
+   by its own view; an explicit selector outside its applicable view is denied,
+   and `all` is denied only when no authorized `(view, system)` pair exists. `read.contributions`
+   gates the prior view.
    Scoped bounded queries with paging; denied, unbound or ungranted = error, not empty;
    negative queries participate in snapshot validity. The effective grant set and the
    semantic producer-contribution content are part of cache identity.
@@ -62,7 +75,17 @@ registry supplied by the composition root and imports no concrete builtins or en
   no transitive view, declined-root empty vector, both limits and
   `invalid_prior_contribution`. A changed producer contribution invalidates the
   consumer's inference cache (P07).
+- Package-system gates: an output system outside `publishes`, or an extension not
+  owned by the emitter, is `invalid_output`; an explicit self selector outside
+  `publishes` or slot selector outside the consumer/producer pair is
+  `claim_access_denied`; `all` filters each row by its own view and is denied only
+  when no authorized `(view, system)` pair exists; a malformed id, or an unknown
+  bare id is `invalid_query`.
 - Declined-root claims visible only via normal authorization; empty successful queries
   distinct from failures.
+- Tests must include the per-pair negatives: an explicit self selector outside
+  `package_systems.publishes`, an explicit slot selector outside the
+  consumer/producer pair, and `all` with a type-authorized but package-system-empty
+  slot denying rather than returning an empty page.
 - Test with a mock in-process plugin only (native adapters come in P10/P11).
 - No-plugin invocations do not initialize host or registry.

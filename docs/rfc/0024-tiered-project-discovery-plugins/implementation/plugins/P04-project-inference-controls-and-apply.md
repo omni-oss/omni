@@ -1,6 +1,6 @@
 # P04: Project `inference` controls, `apply`, `defaults`, canonical contributions
 
-**Size:** XL (split) · **Depends on:** R04, R05, F03, F05, F07, P02, P03.2, P06.0
+**Size:** XL (split) · **Depends on:** R04, R05, F03, F05, F07, P02, P02.1, P03.2, P06.0
 
 ## Goal
 

@@ -140,8 +140,8 @@ requires the literal/expandable distinction through composition.
 - file content in any hook other than `infer-projects`;
 - content or producer inference from `filter-candidates`' index handle;
 - any manifest read during `resolve-dependencies`;
-- claim data outside declared `publishes`/`consumes` intersections, bound
-  producers, and slots whose resolved `read.claims` is true (claim authority is
+- claim data outside declared `publishes`/`consumes` and `package_systems`
+  intersections, bound producers, and slots whose resolved `read.claims` is true (claim authority is
   separate from filesystem authority);
 - producer project/task fragments unless the dependency explicitly sets
   `read.contributions: true` for that producer and root;

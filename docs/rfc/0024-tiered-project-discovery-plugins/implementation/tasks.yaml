@@ -552,7 +552,7 @@ tasks:
     }
   P02.1:
     {
-      title: "Apply R11 modules, read grants and canonical contract",
+      title: "Apply R11 modules, read grants, package systems and canonical contract",
       parent: P02,
       kind: code,
       size: M,

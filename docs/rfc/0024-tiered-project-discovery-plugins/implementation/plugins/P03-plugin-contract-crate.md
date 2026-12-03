@@ -32,8 +32,13 @@ and typed module registration with negotiation. No engine dependency.
    validators in `omni_plugin`; P04.2 lowering consumes them. P03 itself does not
    depend on P04.
 5. `StateValue`/`StateUpdate` (`keep`/`replace`/`clear`; omission = keep), `Notice`,
-   `Cursor`, claim types (package identity, workspace membership, package dependency),
-   query request/response with paging.
+   `Cursor`, `PackageSystem` (`PackageSystemCore` + namespaced extension) and claim
+   types (package identity, workspace membership, package dependency),
+   query request/response with paging. P02 owns `PackageSystemId`;
+   `omni_plugin` owns `PackageSystemCore`/`ExtensionPackageSystem` and converts via
+   `From<PackageSystemId>`. `PackageSystem` is `Clone`, `Eq`, `Hash` but not `Copy`; `Ord` is by
+   `as_str()` in UTF-8 bytes. Serde is a custom string serializer/deserializer
+   through `PackageSystemId`, not the derived enum representation.
 6. Host-service trait views: tracked reads/exists/list, claim query, cancellation,
    budget; async and cancellable.
 7. Typed error taxonomy including transport-overflow classification (not decided from
@@ -54,6 +59,11 @@ and typed module registration with negotiation. No engine dependency.
   overclaiming manifests.
 - Fixed records vs dynamic maps, duplicate fields, accepted/declined shape errors,
   canonical command/cache/retry shapes, rejected `append`/alias/`inherit` fields.
+- `PackageSystem` round-trips for `npm`/`cargo`; namespaced extensions parse; bare
+  unknown ids, malformed extensions and core ids in the extension slot are rejected;
+  output/query gate tests for an undeclared or owner-mismatched extension.
+- `max_package_system_bytes` is a typed limit id (bytes, claim and query values) with an
+  over-limit test for claim and query values.
 - Prior-contribution DTO shape and validation round trips; host enforcement tests
   (bound-producer only, same root, earlier validated, read-only) live in P06.
 - `cargo tree` shows no runtime-engine dependency.
