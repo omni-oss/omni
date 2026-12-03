@@ -319,9 +319,35 @@ macro_rules! __serde_validate_declare_generic_value_pipeline {
                     __S: serde::Serializer,
                     $($bounds)*
                 {
+                    struct __SerializeSome<'a, $($generic),+>(
+                        &'a $target,
+                        ::core::marker::PhantomData<($($generic),+)>,
+                    );
+
+                    impl<'a, $($generic),+> serde::Serialize
+                        for __SerializeSome<'a, $($generic),+>
+                    where
+                        $($bounds)*
+                    {
+                        fn serialize<__S2>(
+                            &self,
+                            serializer: __S2,
+                        ) -> ::core::result::Result<__S2::Ok, __S2::Error>
+                        where
+                            __S2: serde::Serializer,
+                        {
+                            super::serialize::<__S2, $($generic),+>(
+                                self.0, serializer,
+                            )
+                        }
+                    }
+
                     match value {
-                        Some(value) => super::serialize::<__S, $($generic),+>(
-                            value, serializer,
+                        Some(value) => serializer.serialize_some(
+                            &__SerializeSome::<$($generic),+>(
+                                value,
+                                ::core::marker::PhantomData,
+                            ),
                         ),
                         None => serializer.serialize_none(),
                     }
@@ -450,9 +476,35 @@ macro_rules! __serde_validate_declare_generic_adapter_pipeline {
                     __S: serde::Serializer,
                     $($bounds)*
                 {
+                    struct __SerializeSome<'a, $($generic),+>(
+                        &'a $target,
+                        ::core::marker::PhantomData<($($generic),+)>,
+                    );
+
+                    impl<'a, $($generic),+> serde::Serialize
+                        for __SerializeSome<'a, $($generic),+>
+                    where
+                        $($bounds)*
+                    {
+                        fn serialize<__S2>(
+                            &self,
+                            serializer: __S2,
+                        ) -> ::core::result::Result<__S2::Ok, __S2::Error>
+                        where
+                            __S2: serde::Serializer,
+                        {
+                            super::serialize::<__S2, $($generic),+>(
+                                self.0, serializer,
+                            )
+                        }
+                    }
+
                     match value {
-                        Some(value) => super::serialize::<__S, $($generic),+>(
-                            value, serializer,
+                        Some(value) => serializer.serialize_some(
+                            &__SerializeSome::<$($generic),+>(
+                                value,
+                                ::core::marker::PhantomData,
+                            ),
                         ),
                         None => serializer.serialize_none(),
                     }
