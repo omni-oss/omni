@@ -5,9 +5,7 @@ extends:
   - "@workspace/omni/presets/rust-lib.omni.yaml"
 
 dependencies:
-  - omni_serde_validators
   - omni_tera
-  - serde_validate
   - maps
   - sets
   - omni_config_types

@@ -1,18 +1,12 @@
 use std::borrow::Borrow;
 
-use serde_validate::{StaticValidator, Validate, declare_pipeline};
+use serde_validate::{Validate, declare_pipeline};
 
 #[derive(Debug, Copy, Clone, Default)]
 pub struct NameValidator;
 
 impl<V: Borrow<String>> Validate<V> for NameValidator {
     fn validate(value: &V) -> Result<(), String> {
-        Self::validate_static(value)
-    }
-}
-
-impl<V: Borrow<String>> StaticValidator<V> for NameValidator {
-    fn validate_static(value: &V) -> Result<(), String> {
         if value.borrow().is_empty() {
             return Err("cannot be empty".to_string());
         }
@@ -46,7 +40,7 @@ mod tests {
 
     #[test]
     fn test_validate_name() {
-        let validate = NameValidator::validate_static;
+        let validate = NameValidator::validate;
 
         assert!(validate(&"hello".to_string()).is_ok());
         assert!(validate(&"hello_world".to_string()).is_ok());
@@ -60,16 +54,5 @@ mod tests {
         assert!(validate(&"hello world".to_string()).is_err());
         assert!(validate(&"hello-world".to_string()).is_err());
         assert!(validate(&"hello world!".to_string()).is_err());
-    }
-
-    #[test]
-    fn validate_matches_validate_static() {
-        for value in ["hello", "hello_world", "", "123", "hello-world"] {
-            let value = value.to_string();
-            assert_eq!(
-                NameValidator::validate_static(&value),
-                NameValidator::validate(&value)
-            );
-        }
     }
 }

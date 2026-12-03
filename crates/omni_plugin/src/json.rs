@@ -12,7 +12,7 @@ use std::fmt;
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
-use serde_validate::{Adapter, StaticValidator, Validate, declare_adapter};
+use serde_validate::{Adapter, Validate, declare_adapter};
 
 /// A JSON value whose object keys are unique at every nesting level.
 #[derive(Clone, PartialEq)]
@@ -183,16 +183,10 @@ struct UniqueJsonKeys;
 
 impl Validate<RawJson> for UniqueJsonKeys {
     fn validate(value: &RawJson) -> Result<(), String> {
-        Self::validate_static(value)
-    }
-}
-
-impl StaticValidator<RawJson> for UniqueJsonKeys {
-    fn validate_static(value: &RawJson) -> Result<(), String> {
         match value {
             RawJson::Array(items) => {
                 for item in items {
-                    Self::validate_static(item)?;
+                    Self::validate(item)?;
                 }
             }
             RawJson::Object(entries) => {
@@ -201,7 +195,7 @@ impl StaticValidator<RawJson> for UniqueJsonKeys {
                     if !seen.insert(key.as_str()) {
                         return Err(format!("duplicate key `{key}`"));
                     }
-                    Self::validate_static(value)?;
+                    Self::validate(value)?;
                 }
             }
             _ => {}
@@ -316,16 +310,5 @@ mod tests {
                 .unwrap_err()
                 .to_string();
         assert!(error.contains("invalid type: null"), "{error}");
-    }
-
-    #[test]
-    fn unique_json_keys_matches_validate_static() {
-        for value in [r#"{"a":1}"#, r#"{"a":1,"a":2}"#] {
-            let raw: RawJson = serde_json::from_str(value).unwrap();
-            assert_eq!(
-                UniqueJsonKeys::validate_static(&raw),
-                UniqueJsonKeys::validate(&raw)
-            );
-        }
     }
 }

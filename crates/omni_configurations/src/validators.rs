@@ -2,7 +2,7 @@ use std::borrow::Borrow;
 use std::marker::PhantomData;
 
 use lazy_regex::{Lazy, Regex, regex};
-use serde_validate::{StaticValidator, Validate, declare_pipeline};
+use serde_validate::{Validate, declare_pipeline};
 use sets::unordered_set;
 
 use crate::{
@@ -48,17 +48,6 @@ where
     L: SourceKindLabel,
 {
     fn validate(value: &T) -> Result<(), String> {
-        Self::validate_static(value)
-    }
-}
-
-impl<P, L, T> StaticValidator<T> for SourcesValidator<P, L>
-where
-    P: SourceConfigProfile,
-    T: Borrow<Vec<SourceConfig<P>>>,
-    L: SourceKindLabel,
-{
-    fn validate_static(value: &T) -> Result<(), String> {
         let value = value.borrow();
         let mut encountered_uri = unordered_set!();
 
@@ -105,18 +94,10 @@ impl<T: Borrow<Vec<SourceConfig<ProjectionProfile>>>> Validate<T>
     for ProjectionSourcesValidator
 {
     fn validate(value: &T) -> Result<(), String> {
-        Self::validate_static(value)
-    }
-}
-
-impl<T: Borrow<Vec<SourceConfig<ProjectionProfile>>>> StaticValidator<T>
-    for ProjectionSourcesValidator
-{
-    fn validate_static(value: &T) -> Result<(), String> {
         let sources = value.borrow();
 
         // Reuse the shared git-uri dedup for projection sources.
-        SourcesValidator::<ProjectionProfile, ProjectionLabel>::validate_static(
+        SourcesValidator::<ProjectionProfile, ProjectionLabel>::validate(
             sources,
         )?;
 
@@ -150,18 +131,10 @@ impl<T: Borrow<Vec<SourceConfig<PackProfile>>>> Validate<T>
     for PackSourcesValidator
 {
     fn validate(value: &T) -> Result<(), String> {
-        Self::validate_static(value)
-    }
-}
-
-impl<T: Borrow<Vec<SourceConfig<PackProfile>>>> StaticValidator<T>
-    for PackSourcesValidator
-{
-    fn validate_static(value: &T) -> Result<(), String> {
         let sources = value.borrow();
 
         // Reuse the shared git-uri dedup for pack sources.
-        SourcesValidator::<PackProfile, PackLabel>::validate_static(sources)?;
+        SourcesValidator::<PackProfile, PackLabel>::validate(sources)?;
 
         let mut encountered_id = unordered_set!();
         for source in sources {
@@ -194,12 +167,6 @@ static SOURCE_NAME_REGEX: &Lazy<Regex> =
 
 impl<T: Borrow<String>> Validate<T> for SourceNameValidator {
     fn validate(value: &T) -> Result<(), String> {
-        Self::validate_static(value)
-    }
-}
-
-impl<T: Borrow<String>> StaticValidator<T> for SourceNameValidator {
-    fn validate_static(value: &T) -> Result<(), String> {
         let value = value.borrow();
 
         if !SOURCE_NAME_REGEX.is_match(value) {
@@ -230,32 +197,26 @@ mod tests {
     }
 
     #[test]
-    fn source_name_matches_validate_static() {
-        for value in ["@org/name", "name", "", "bad name"] {
-            let value = value.to_string();
-            assert_eq!(
-                SourceNameValidator::validate_static(&value),
-                SourceNameValidator::validate(&value)
-            );
+    fn source_name_validates() {
+        for value in ["@org/name", "name"] {
+            assert!(SourceNameValidator::validate(&value.to_string()).is_ok());
+        }
+        for value in ["", "bad name"] {
+            assert!(SourceNameValidator::validate(&value.to_string()).is_err());
         }
     }
 
     #[test]
-    fn sources_match_validate_static() {
+    fn sources_validate() {
         let empty: Vec<SourceConfig<()>> = Vec::new();
-        assert_eq!(
-            SourcesValidator::<(), GeneratorLabel>::validate_static(&empty),
-            SourcesValidator::<(), GeneratorLabel>::validate(&empty)
+        assert!(
+            SourcesValidator::<(), GeneratorLabel>::validate(&empty).is_ok()
         );
 
         let duplicate = vec![
             git_source("https://example.com/repo"),
             git_source("https://example.com/repo"),
         ];
-        assert_eq!(
-            SourcesValidator::<(), GeneratorLabel>::validate_static(&duplicate),
-            SourcesValidator::<(), GeneratorLabel>::validate(&duplicate)
-        );
         assert!(
             SourcesValidator::<(), GeneratorLabel>::validate(&duplicate)
                 .is_err()
@@ -263,17 +224,11 @@ mod tests {
     }
 
     #[test]
-    fn projection_and_pack_match_validate_static_on_empty() {
+    fn projection_and_pack_validate_empty() {
         let projection: Vec<SourceConfig<ProjectionProfile>> = Vec::new();
-        assert_eq!(
-            ProjectionSourcesValidator::validate_static(&projection),
-            ProjectionSourcesValidator::validate(&projection)
-        );
+        assert!(ProjectionSourcesValidator::validate(&projection).is_ok());
 
         let pack: Vec<SourceConfig<PackProfile>> = Vec::new();
-        assert_eq!(
-            PackSourcesValidator::validate_static(&pack),
-            PackSourcesValidator::validate(&pack)
-        );
+        assert!(PackSourcesValidator::validate(&pack).is_ok());
     }
 }

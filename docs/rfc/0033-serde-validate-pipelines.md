@@ -1,6 +1,6 @@
 # RFC 0033: `serde_validate` validation pipelines
 
-**Status:** Step 1 implemented and independently reviewed PASS. Steps 2–7 pending.
+**Status:** All steps implemented and independently reviewed PASS; PR pending.
 This revision replaces the adapter-only draft with a pipeline API built on
 `Validate`, a blanket `Adapter` implementation and four named-field macros:
 concrete `declare_adapter!` / `declare_pipeline!` for one target, and generic
@@ -1159,25 +1159,26 @@ cargo check --workspace --all-targets
 ```
 
 Expected: no removed-symbol hits outside the RFC/history. `deserialize_with`
-hits exactly these intentionally preserved fields:
+remains on the intentionally preserved fields:
 
+- `omni_plugin`: five duplicate-key map fields (`tasks`/`vars` on
+  `strict_map::deserialize_opt`; `bindings`/`roots`/`tasks` on
+  `strict_map::deserialize`);
 - `omni_configurations/src/layer.rs`: two `deserialize_output_logs_layer`
   fields (not serde_validate); `deserialize_tasks` appears here only on the
   stale local `main`, not at `dc4103c3` or `origin/main`;
-- `omni_plugin/src/contribution.rs`: `tasks` and `vars` on
-  `strict_map::deserialize_opt`;
-- `omni_plugin/src/hook.rs`, `services.rs`, `state.rs`: one
-  `strict_map::deserialize` each;
-- fourteen `JsonSchema`-deriving fields using generated `deserialize`:
-  `omni_config_types/src/tera_expr.rs` (1),
-  `omni_input_schema/src/base.rs` (2), and
-  `omni_generator_configurations/src/action_configuration.rs` (11).
+- 34 generated-module fields using `deserialize_with = "<module>::deserialize"`
+  or `"<module>::option::deserialize"` because their structs derive `JsonSchema`:
+  `omni_config_types` (1), `omni_input_schema` (2), `omni_configurations` (7),
+  `omni_generator_configurations` (22), `omni_projection_configurations` (2).
 
-That is 21 production hits at both `dc4103c3` and `origin/main`; it is 22 only
-if a different merge target still contains `deserialize_tasks`. No generator
-`UnorderedMap` field remains on `deserialize_with`; those use a generated value
-pipeline. Add a CI grep test for the pinned revision's exact list and re-run it
-at the merge target.
+That is 41 production hits at this revision; it is 42 only if a different merge
+target still contains `deserialize_tasks`. One inline test fixture in
+`omni_plugin/src/json.rs` and one doc mention in
+`serde_validate/src/unique_map.rs` also match the raw grep and are not field
+wiring. Generator `UnorderedMap` fields use generated module `deserialize`, not
+`UniqueMap`. Add a CI grep test for the pinned revision's reviewed list and
+re-run it at the merge target.
 
 ## Undo
 
@@ -1189,17 +1190,15 @@ format is involved.
 
 ## Status
 
-**Step 1 implemented; Steps 2–7 pending.** The design is settled around `Validate` as the
+**Steps 1–7 implemented and independently reviewed PASS.** The design is settled around `Validate` as the
 single value trait, a blanket `Adapter` implementation, concrete generated
 pipelines, hand-written `UniqueMap`, and fixed-order named-field
 concrete/generic macros. `StaticValidator` is removed in the final slice.
 Optional-map behavior is preserved per field (`deserialize_opt` rejects;
 `strict_value_map::option` accepts). Generic pipeline parameters must appear in
-`target`; stage-only parameters are unsupported. Step 6 is a PR against
-`feat/plugin-contract-crate`, owned by that branch's maintainer.
+`target`; stage-only parameters are unsupported. Step 6 was implemented on
+this branch based on `feat/plugin-contract-crate`.
 
-**Review:** independent High-risk review returned **PASS** on revision
-`083e21a6` (2026-12-03), after six review rounds and three blocked revisions.
-The only post-PASS edit was an editorial clarification that `deserialize_tasks`
-exists on the stale local `main`, not on `dc4103c3` or `origin/main`; no design
-or step changed.
+**Review:** the plan returned **PASS** on revision `083e21a6` (2026-12-03),
+after six rounds and three blocked revisions. Each implementation step was
+committed and independently reviewed; Step 7 returned PASS on `299e0bf1`.
