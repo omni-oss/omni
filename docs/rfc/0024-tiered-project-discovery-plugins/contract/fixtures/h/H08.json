@@ -1,102 +1,71 @@
 {
-  "id": "H08",
-  "title": "Task templates, conditions and display fields are ordinary fields",
-  "check": "closed_record",
-  "executable": true,
-  "rfc_excerpt": "H08 | Task `base: true`, condition `enabled: false` or ordinary `output_logs` | Structurally permitted normal fields; no alias for a template, no discovery-time condition execution",
-  "rationale": "Task-level `base`, the `enabled`/`if` condition and `output_logs` are ordinary declaration-local fields, not host-managed or plugin-forbidden ones.",
-  "input": {
-    "record": "TaskContribution",
-    "allowed_fields": [
-      "base",
-      "exec",
-      "command",
-      "retry_exec",
-      "args",
-      "dependencies",
-      "with",
-      "description",
-      "enabled",
-      "if",
-      "interactive",
-      "persistent",
-      "extends",
-      "env",
-      "cache",
-      "meta",
-      "output_logs",
-      "max_retries",
-      "retry_interval"
-    ],
-    "dynamic_fields": [
-      "args",
-      "meta",
-      "env"
-    ],
-    "aliases": {
-      "if": "enabled",
-      "command": "exec"
+    "id": "H08",
+    "title": "Task templates, conditions and display fields are ordinary fields",
+    "check": "closed_record",
+    "executable": true,
+    "rfc_excerpt": "H08 | Task `base: true`, `enabled: false` or ordinary `output_logs` | Structurally permitted canonical fields; no alias for a template, no discovery-time condition execution",
+    "rationale": "Task-level `base`, the canonical `enabled` condition and `output_logs` are ordinary declaration-local fields, not host-managed or plugin-forbidden ones. Plugin output does not accept the user-config `if`/`command` aliases.",
+    "input": {
+        "record": "TaskContribution",
+        "allowed_fields": [
+            "base",
+            "exec",
+            "retry_exec",
+            "args",
+            "dependencies",
+            "with",
+            "description",
+            "enabled",
+            "interactive",
+            "persistent",
+            "extends",
+            "env",
+            "cache",
+            "meta",
+            "output_logs",
+            "max_retries",
+            "retry_interval"
+        ],
+        "dynamic_fields": ["args", "meta", "env"],
+        "aliases": {},
+        "cases": [
+            {
+                "present": ["base", "enabled"]
+            },
+            {
+                "present": ["base", "output_logs"]
+            },
+            {
+                "present": ["base", "enabled", "if"]
+            },
+            {
+                "present": ["redact"]
+            }
+        ]
     },
-    "cases": [
-      {
-        "present": [
-          "base",
-          "enabled"
+    "expected": {
+        "cases": [
+            {
+                "classification": "valid",
+                "reason": null
+            },
+            {
+                "classification": "valid",
+                "reason": null
+            },
+            {
+                "classification": "invalid_output",
+                "reason": "unknown_field"
+            },
+            {
+                "classification": "invalid_output",
+                "reason": "unknown_field"
+            }
+        ],
+        "documented_consequences": [
+            "`base` is a task template, not a project base alias",
+            "the `enabled` condition runs only for selected execution, never during discovery",
+            "task `redact` and task `cache.remote` remain plugin-forbidden"
         ]
-      },
-      {
-        "present": [
-          "base",
-          "if"
-        ]
-      },
-      {
-        "present": [
-          "base",
-          "output_logs"
-        ]
-      },
-      {
-        "present": [
-          "base",
-          "enabled",
-          "if"
-        ]
-      },
-      {
-        "present": [
-          "redact"
-        ]
-      }
-    ]
-  },
-  "expected": {
-    "cases": [
-      {
-        "classification": "valid",
-        "reason": null
-      },
-      {
-        "classification": "valid",
-        "reason": null
-      },
-      {
-        "classification": "valid",
-        "reason": null
-      },
-      {
-        "classification": "invalid_output",
-        "reason": "duplicate_alias"
-      },
-      {
-        "classification": "invalid_output",
-        "reason": "unknown_field"
-      }
-    ],
-    "documented_consequences": [
-      "`base` is a task template, not a project base alias",
-      "the `enabled`/`if` condition runs only for selected execution, never during discovery",
-      "task `redact` and task `cache.remote` remain plugin-forbidden"
-    ]
-  }
+    }
 }

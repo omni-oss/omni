@@ -1,0 +1,34 @@
+[package]
+name = "omni_plugin"
+rust-version.workspace = true
+edition.workspace = true
+version = "0.1.0"
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+name = "omni_plugin"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { workspace = true }
+serde_validate = { workspace = true }
+serde_with = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+strum = { workspace = true }
+async-trait = { workspace = true }
+semver = { workspace = true, features = ["serde"] }
+globset = { workspace = true }
+base64 = { workspace = true }
+omni_plugin_configurations = { workspace = true }
+omni_command_config = { workspace = true }
+omni_configurations = { workspace = true }
+omni_task_output_logs = { workspace = true }
+omni_path_utils = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+toml = { workspace = true }
+
+[lints]
+workspace = true

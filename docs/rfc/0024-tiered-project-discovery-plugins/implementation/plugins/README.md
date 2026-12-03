@@ -14,11 +14,14 @@ cache-eligibility fixes (B01, B04, F05) come before everything here.
 
 ### Phase A: contract, configuration and composition (no runtime)
 
-P01, P02 and P05 are done, together with the P04.1 `inference` controls P05
+P01, P02, P03 and P05 are done, together with the P04.1 `inference` controls P05
 needs ([#223](https://github.com/omni-oss/omni/pull/223)). P01's [contract](../../contract/README.md) closes the specification gaps
 with executable fixtures and adapter specs; P02 adds `omni_plugin_configurations`
-and the `plugins` workspace key; P05 adds marker indexing, root classification
-and the virtual-loading seam. P03 and the rest of P04 remain pending. P01.5's [budget-accounting design](P01.5-budget-accounting.md)
+and the `plugins` workspace key; P03 adds the `omni_plugin` contract crate
+(items 1–4 and 5–9); P05 adds marker indexing, root classification and the
+virtual-loading seam. P03.2 (restricted contribution payload) remains gated on
+P04.2; the rest of P04 remains pending. P01.5's [budget-accounting design](P01.5-budget-accounting.md)
+ (feat(plugin): add runtime-neutral omni_plugin contract crate)
 supplies the counter ownership, lifetimes and worked checks.
 
 | ID                                                 | Title                                                                       | Groundwork gate                        | Size |
@@ -71,7 +74,7 @@ Wave P2 (needs R04/R05/F03/F05/F07)
   P09 (needs F08, F02)
 
 Wave P3
-  P06 host        <- P03, P05
+  P06 host        <- P03.2, P05   (see the package table for the full gate set)
   P07 inf. cache  <- R08, P06
   P08 pass wiring <- F06, F10, P04, P06, P07
 
