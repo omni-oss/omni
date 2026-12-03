@@ -52,13 +52,18 @@ module serves simple validators, composed pipelines and parse-time adapters.
 3. Every existing validator implements `Validate<T>` with the same validation
    rules and error strings.
 4. Every former `deserialize_with` field either uses `#[serde(with = "...")]`
-   / `::option`, or is a plugin duplicate-key `BTreeMap` field that keeps
-   `deserialize_with` against `UniqueMap`. Plugin `meta`/`args` keep their
-   `strict_value_map_opt` `null`-accepting semantics; generator `UnorderedMap`
-   fields use generated value pipelines. The unrelated
-   `deserialize_output_logs_layer` fields are excluded. `deserialize_tasks` is
-   absent from `dc4103c3` and `origin/main`; if a different merge target still
-   has it, exclude it too. No field types change.
+   / `::option`, or is one of these documented exceptions:
+   - a plugin duplicate-key `BTreeMap` field that keeps `deserialize_with`
+     against `UniqueMap`;
+   - a `JsonSchema`-deriving field that keeps
+     `deserialize_with = "<module>::deserialize"` because schemars 1.2.3
+     rejects `serde(with = "module")` on that field. Serialization remains the
+     field's default, so behavior is unchanged.
+   Plugin `meta`/`args` keep their `strict_value_map_opt` `null`-accepting
+   semantics; generator `UnorderedMap` fields use generated value pipelines. The
+   unrelated `deserialize_output_logs_layer` fields are excluded.
+   `deserialize_tasks` is absent from `dc4103c3` and `origin/main`; if a
+   different merge target still has it, exclude it too. No field types change.
 5. All four macros use fixed-order named fields only; `declare_pipeline!` and
    `declare_generic_pipeline!` support `short_circuits: true` (default) and
    `short_circuits: false` (compound), with tests for both.
@@ -175,6 +180,7 @@ bound narrowing has no external audience.
 | Compound errors | Join stage messages with `"; "` | Serde exposes one error string; avoids introducing a public error type |
 | Unique map | `UniqueMap<K,V>` with owned keys; duplicate message exactly `invalid entry: found duplicate key` | Matches the current `serde_with` error text; plugin keys are owned |
 | Map/optional behavior | Preserve each field's current adapter: duplicate-key `BTreeMap` fields keep `null` rejection; `strict_value_map_opt` fields keep `null -> None`; generator `UnorderedMap` fields use value pipelines | The plugin has two different map behaviors today; a single rule would change accepted input |
+| Schema-derived fields | Use `deserialize_with = "<module>::deserialize"` where `schemars::JsonSchema` is derived; use `with` elsewhere | Schemars 1.2.3 rejects `serde(with = "module")` on those fields; default serialization preserves behavior |
 | Old API | Remove after migration; no deprecation release | The crate is workspace-internal and has no published 0.3.0; add `publish = false` |
 | Strict JSON | Stays in `omni_plugin` as an `Adapter` | Keeps `serde_validate` free of `serde_json` |
 | Validate name collision | Generated code uses `$crate::Validate`; user impls use `serde_validate::Validate` or an alias | Config modules already import `garde::Validate` |
@@ -862,9 +868,11 @@ pub message: Option<String>,
 pub payload: Value,
 ```
 
-No field type changes, no `deserialize_with` for non-map validated fields, no
-`option_validate_*` functions. Plugin duplicate-key `BTreeMap` fields keep
-`deserialize_with` against the unique-map adapter to preserve their current
+No field type changes, no `option_validate_*` functions. Fields deriving
+`JsonSchema` use `deserialize_with = "<module>::deserialize"` rather than
+`serde(with = "module")`, because schemars 1.2.3 rejects the module form;
+serialization remains the field default. Plugin duplicate-key `BTreeMap` fields
+keep `deserialize_with` against the unique-map adapter to preserve their current
 `null` rejection; `meta`/`args` use `strict_value_map::option`, and generator
 `UnorderedMap` fields use a generated value pipeline.
 
@@ -1080,7 +1088,7 @@ so existing `deserialize_with` attributes stay valid; `serde_with` is removed.
 | Generic macro bounds are incomplete or over-constrained, or a stage-only parameter is unconstrained | Medium / compile failure or E0282 | Explicit `bounds:`; all generics must appear in `target`; bare target params need `Serialize + DeserializeOwned`; stage config uses concrete types; UI tests. |
 | Compound error format changes | Low / medium | Default short-circuit; tests assert stage order and `"; "` output. |
 | `trybuild` or differential tests are missing | Medium / unverified | Add `trybuild` dev-dependency and per-validator differential tests in Step 1/2–5. |
-| A field is missed or still uses `deserialize_with` | Medium / medium | Compiler and inventory; final targeted greps; integration tests including `omni_input_schema`, `omni_config_types` and `plugins`. |
+| A field is missed or still uses `deserialize_with` | Medium / medium | Compiler and inventory; final targeted greps; integration tests including `omni_input_schema`, `omni_config_types` and `plugins`. Schema-derived fields are documented exceptions using generated `deserialize`. |
 | `with` adds serialization where only `deserialize_with` existed | Low / low | Non-map adapter serialization delegates; map fields keep `deserialize_with`; schema/serialization tests. |
 | `serde_with` remains in the plugin graph | Low / medium | Remove it from `ALLOWED` in the dependency test and assert `!deps.contains("serde_with")`; inspect `cargo tree -p omni_plugin`. |
 | Plugin branch lands or changes underneath the migration | Medium / medium | Step 6 owner is the plugin branch owner; implement against the branch or rebase after it lands. |
@@ -1159,13 +1167,17 @@ hits exactly these intentionally preserved fields:
 - `omni_plugin/src/contribution.rs`: `tasks` and `vars` on
   `strict_map::deserialize_opt`;
 - `omni_plugin/src/hook.rs`, `services.rs`, `state.rs`: one
-  `strict_map::deserialize` each.
+  `strict_map::deserialize` each;
+- fourteen `JsonSchema`-deriving fields using generated `deserialize`:
+  `omni_config_types/src/tera_expr.rs` (1),
+  `omni_input_schema/src/base.rs` (2), and
+  `omni_generator_configurations/src/action_configuration.rs` (11).
 
-That is seven production hits at both `dc4103c3` and `origin/main`; it is eight
-only if a different merge target still contains `deserialize_tasks`. No
-generator `UnorderedMap` field remains on `deserialize_with`; those use a
-generated value pipeline. Add a CI grep test for the pinned revision's exact
-list and re-run it at the merge target.
+That is 21 production hits at both `dc4103c3` and `origin/main`; it is 22 only
+if a different merge target still contains `deserialize_tasks`. No generator
+`UnorderedMap` field remains on `deserialize_with`; those use a generated value
+pipeline. Add a CI grep test for the pinned revision's exact list and re-run it
+at the merge target.
 
 ## Undo
 

@@ -1,7 +1,7 @@
 use std::borrow::Borrow;
 
 use maps::UnorderedMap;
-use serde_validate::{StaticValidator, declare_static_validator};
+use serde_validate::{StaticValidator, Validate, declare_pipeline};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TeraExprValidator;
@@ -39,6 +39,12 @@ pub fn validate_string<V: Borrow<String>>(value: &V) -> Result<(), String> {
     validate_str(value.borrow())
 }
 
+impl<V: Borrow<String>> Validate<V> for TeraExprValidator {
+    fn validate(value: &V) -> Result<(), String> {
+        Self::validate_static(value)
+    }
+}
+
 impl<V: Borrow<String>> StaticValidator<V> for TeraExprValidator {
     fn validate_static(value: &V) -> Result<(), String> {
         validate_string(value)?;
@@ -47,15 +53,22 @@ impl<V: Borrow<String>> StaticValidator<V> for TeraExprValidator {
     }
 }
 
-declare_static_validator!(
-    TeraExprValidator,
-    String,
-    validate_tera_expr,
-    option_validate_tera_expr
+declare_pipeline!(
+    module: validate_tera_expr,
+    target: String,
+    stages: [TeraExprValidator],
 );
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UMapTeraExprValidator;
+
+impl<V: Borrow<UnorderedMap<String, String>>> Validate<V>
+    for UMapTeraExprValidator
+{
+    fn validate(value: &V) -> Result<(), String> {
+        Self::validate_static(value)
+    }
+}
 
 impl<V: Borrow<UnorderedMap<String, String>>> StaticValidator<V>
     for UMapTeraExprValidator
@@ -69,11 +82,10 @@ impl<V: Borrow<UnorderedMap<String, String>>> StaticValidator<V>
     }
 }
 
-declare_static_validator!(
-    UMapTeraExprValidator,
-    UnorderedMap<String, String>,
-    validate_umap_tera_expr,
-    option_validate_umap_tera_expr
+declare_pipeline!(
+    module: validate_umap_tera_expr,
+    target: UnorderedMap<String, String>,
+    stages: [UMapTeraExprValidator],
 );
 
 #[cfg(test)]
@@ -92,5 +104,37 @@ mod test {
 
         assert!(validate(&"{{ value".to_string()).is_err());
         assert!(validate(&"{{ value }".to_string()).is_err());
+    }
+
+    #[test]
+    fn validate_matches_validate_static() {
+        for value in ["true", "{{ value }}", "{ value }", "{{ value"] {
+            let value = value.to_string();
+            assert_eq!(
+                TeraExprValidator::validate_static(&value),
+                TeraExprValidator::validate(&value)
+            );
+        }
+    }
+
+    #[test]
+    fn umap_validate_matches_validate_static() {
+        let mut map = UnorderedMap::default();
+        assert_eq!(
+            UMapTeraExprValidator::validate_static(&map),
+            UMapTeraExprValidator::validate(&map)
+        );
+
+        map.insert("a".to_string(), "true".to_string());
+        assert_eq!(
+            UMapTeraExprValidator::validate_static(&map),
+            UMapTeraExprValidator::validate(&map)
+        );
+
+        map.insert("b".to_string(), "{{ value".to_string());
+        assert_eq!(
+            UMapTeraExprValidator::validate_static(&map),
+            UMapTeraExprValidator::validate(&map)
+        );
     }
 }

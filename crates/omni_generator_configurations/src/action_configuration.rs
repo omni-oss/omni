@@ -13,9 +13,7 @@ use garde::Validate;
 use maps::{Map, UnorderedMap};
 use omni_capabilities::CapabilityPolicyConfig;
 use omni_glob_config::GlobConfig;
-use omni_serde_validators::tera_expr::{
-    option_validate_tera_expr, validate_tera_expr,
-};
+use omni_serde_validators::tera_expr::validate_tera_expr;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strum::{
@@ -35,7 +33,7 @@ pub struct BaseActionConfiguration {
     /// - `env`: A dictionary containing the environment variables available for the output directory.
     #[serde(
         default,
-        deserialize_with = "option_validate_tera_expr",
+        deserialize_with = "validate_tera_expr::option::deserialize",
         skip_serializing_if = "Option::is_none"
     )]
     pub r#if: Option<String>,
@@ -48,7 +46,7 @@ pub struct BaseActionConfiguration {
     /// - `env`: A dictionary containing the environment variables available for the output directory.
     #[serde(
         default,
-        deserialize_with = "option_validate_tera_expr",
+        deserialize_with = "validate_tera_expr::option::deserialize",
         skip_serializing_if = "Option::is_none"
     )]
     pub name: Option<String>,
@@ -60,7 +58,7 @@ pub struct BaseActionConfiguration {
     /// - `env`: A dictionary containing the environment variables available for the output directory.
     #[serde(
         default,
-        deserialize_with = "option_validate_tera_expr",
+        deserialize_with = "validate_tera_expr::option::deserialize",
         skip_serializing_if = "Option::is_none"
     )]
     pub in_progress_message: Option<String>,
@@ -72,7 +70,7 @@ pub struct BaseActionConfiguration {
     /// - `env`: A dictionary containing the environment variables available for the output directory.
     #[serde(
         default,
-        deserialize_with = "option_validate_tera_expr",
+        deserialize_with = "validate_tera_expr::option::deserialize",
         skip_serializing_if = "Option::is_none"
     )]
     pub success_message: Option<String>,
@@ -85,7 +83,7 @@ pub struct BaseActionConfiguration {
     /// - `error`: A string containing the error message that was returned by the action.
     #[serde(
         default,
-        deserialize_with = "option_validate_tera_expr",
+        deserialize_with = "validate_tera_expr::option::deserialize",
         skip_serializing_if = "Option::is_none"
     )]
     pub error_message: Option<String>,
@@ -160,7 +158,7 @@ pub struct AddContentActionConfiguration {
 
     /// Accepts an inline tera template that will be evaluated to a string that will be used to produce the file.
     #[new(into)]
-    #[serde(deserialize_with = "validate_tera_expr")]
+    #[serde(deserialize_with = "validate_tera_expr::deserialize")]
     pub content: String,
 
     /// The path of the file to write to. Will be resolved relative to the output directory.
@@ -249,7 +247,7 @@ pub struct ModifyInlineContentEntry {
     #[serde(deserialize_with = "validate_regex")]
     pub pattern: String,
 
-    #[serde(deserialize_with = "validate_tera_expr")]
+    #[serde(deserialize_with = "validate_tera_expr::deserialize")]
     pub content: String,
 }
 
@@ -350,7 +348,7 @@ pub struct InsertInlineContentEntry {
     #[serde(deserialize_with = "validate_regex")]
     pub pattern: String,
 
-    #[serde(deserialize_with = "validate_tera_expr")]
+    #[serde(deserialize_with = "validate_tera_expr::deserialize")]
     pub content: String,
 }
 
@@ -449,7 +447,7 @@ pub struct RunCommandActionConfiguration {
     pub base: BaseActionConfiguration,
 
     /// The command to run.
-    #[serde(deserialize_with = "validate_tera_expr")]
+    #[serde(deserialize_with = "validate_tera_expr::deserialize")]
     pub command: String,
 
     #[serde(flatten)]
@@ -472,7 +470,7 @@ pub struct TransformActionConfiguration {
     /// the command exits successfully) becomes the file's new contents.
     /// The path of the file being processed is exposed to the command via the
     /// `FILEPATH` environment variable.
-    #[serde(deserialize_with = "validate_tera_expr")]
+    #[serde(deserialize_with = "validate_tera_expr::deserialize")]
     pub command: String,
 
     /// The file whose contents should be transformed. Does not support glob
@@ -501,7 +499,7 @@ pub struct TransformManyActionConfiguration {
     /// (when the command exits successfully) becomes that file's new contents.
     /// The path of the file being processed is exposed to the command via the
     /// `FILEPATH` environment variable.
-    #[serde(deserialize_with = "validate_tera_expr")]
+    #[serde(deserialize_with = "validate_tera_expr::deserialize")]
     pub command: String,
 
     /// Globs matched against the files that have pending writes in the current

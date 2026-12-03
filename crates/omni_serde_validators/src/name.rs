@@ -1,9 +1,15 @@
 use std::borrow::Borrow;
 
-use serde_validate::{StaticValidator, Validator, declare_static_validator};
+use serde_validate::{StaticValidator, Validate, declare_pipeline};
 
 #[derive(Debug, Copy, Clone, Default)]
 pub struct NameValidator;
+
+impl<V: Borrow<String>> Validate<V> for NameValidator {
+    fn validate(value: &V) -> Result<(), String> {
+        Self::validate_static(value)
+    }
+}
 
 impl<V: Borrow<String>> StaticValidator<V> for NameValidator {
     fn validate_static(value: &V) -> Result<(), String> {
@@ -28,17 +34,10 @@ impl<V: Borrow<String>> StaticValidator<V> for NameValidator {
     }
 }
 
-impl<V: Borrow<String>> Validator<V> for NameValidator {
-    fn validate(&self, value: &V) -> Result<(), String> {
-        Self::validate_static(value)
-    }
-}
-
-declare_static_validator!(
-    NameValidator,
-    String,
-    validate_name,
-    option_validate_name
+declare_pipeline!(
+    module: validate_name,
+    target: String,
+    stages: [NameValidator],
 );
 
 #[cfg(test)]
@@ -61,5 +60,16 @@ mod tests {
         assert!(validate(&"hello world".to_string()).is_err());
         assert!(validate(&"hello-world".to_string()).is_err());
         assert!(validate(&"hello world!".to_string()).is_err());
+    }
+
+    #[test]
+    fn validate_matches_validate_static() {
+        for value in ["hello", "hello_world", "", "123", "hello-world"] {
+            let value = value.to_string();
+            assert_eq!(
+                NameValidator::validate_static(&value),
+                NameValidator::validate(&value)
+            );
+        }
     }
 }

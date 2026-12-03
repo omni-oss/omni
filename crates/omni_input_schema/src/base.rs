@@ -23,7 +23,7 @@ pub struct ValidateConfiguration {
     /// Available context: `value` — the candidate value.
     #[serde(
         default,
-        deserialize_with = "omni_serde_validators::tera_expr::option_validate_tera_expr"
+        deserialize_with = "omni_serde_validators::tera_expr::validate_tera_expr::option::deserialize"
     )]
     pub error_message: Option<String>,
 }
@@ -70,7 +70,7 @@ impl<'de> Deserialize<'de> for BaseInput {
         /// `PathMapAccess` stays live through every key access.
         #[derive(Deserialize)]
         struct Inner {
-            #[serde(deserialize_with = "validate_name")]
+            #[serde(deserialize_with = "validate_name::deserialize")]
             name: String,
             r#if: Option<MaybeExpr<bool>>,
             #[serde(default)]
