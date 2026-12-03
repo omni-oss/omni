@@ -1,7 +1,7 @@
 use std::borrow::Borrow;
 
 use lazy_regex::{Lazy, Regex, regex};
-use serde_validate::{StaticValidator, declare_static_validator};
+use serde_validate::{StaticValidator, Validate, declare_pipeline};
 
 #[derive(Debug, Clone, Copy, Default)]
 struct ProjectionIdValidator;
@@ -23,6 +23,12 @@ fn is_windows_reserved_name(segment: &str) -> bool {
             };
             is_numbered("COM") || is_numbered("LPT")
         }
+    }
+}
+
+impl<T: Borrow<String>> Validate<T> for ProjectionIdValidator {
+    fn validate(value: &T) -> Result<(), String> {
+        Self::validate_static(value)
     }
 }
 
@@ -69,16 +75,15 @@ impl<T: Borrow<String>> StaticValidator<T> for ProjectionIdValidator {
     }
 }
 
-declare_static_validator!(
-    ProjectionIdValidator,
-    String,
-    validate_projection_id,
-    option_validate_projection_id,
+declare_pipeline!(
+    module: validate_projection_id,
+    target: String,
+    stages: [ProjectionIdValidator],
 );
 
 #[cfg(test)]
 mod tests {
-    use serde_validate::StaticValidator;
+    use serde_validate::{StaticValidator, Validate};
 
     use super::{ProjectionIdValidator, is_windows_reserved_name};
 
@@ -235,6 +240,17 @@ mod tests {
             assert!(
                 !is_windows_reserved_name(name),
                 "`{name}` should not be reserved"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_matches_validate_static() {
+        for id in ["a", "@myorg/pkg", "", "/absolute", "a/../b", "con"] {
+            let id = id.to_string();
+            assert_eq!(
+                ProjectionIdValidator::validate_static(&id),
+                ProjectionIdValidator::validate(&id)
             );
         }
     }

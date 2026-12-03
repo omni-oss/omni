@@ -80,7 +80,10 @@ pub struct WorkspaceConfiguration {
     /// are enabled by default; a disabled entry is not fetched, loaded or
     /// executed and reserves no effective id. Empty by default, so a workspace
     /// that enables no plugin is unchanged.
-    #[serde(default, deserialize_with = "validate_plugin_sources")]
+    #[serde(
+        default,
+        deserialize_with = "validate_plugin_sources::deserialize"
+    )]
     pub plugins: Vec<PluginSourceConfiguration>,
 
     #[serde(default)]

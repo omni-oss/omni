@@ -8,7 +8,7 @@ use std::borrow::Borrow;
 
 use maps::{Map, OrderedMap};
 use omni_source_configurations::SourceConfig;
-use serde_validate::{StaticValidator, declare_static_validator};
+use serde_validate::{StaticValidator, Validate, declare_pipeline};
 
 use crate::{
     entry::PluginSourceConfiguration,
@@ -408,6 +408,14 @@ pub fn validate_plugin_entries(
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct PluginSourcesValidator;
 
+impl<T: Borrow<Vec<PluginSourceConfiguration>>> Validate<T>
+    for PluginSourcesValidator
+{
+    fn validate(value: &T) -> Result<(), String> {
+        Self::validate_static(value)
+    }
+}
+
 impl<T: Borrow<Vec<PluginSourceConfiguration>>> StaticValidator<T>
     for PluginSourcesValidator
 {
@@ -416,9 +424,22 @@ impl<T: Borrow<Vec<PluginSourceConfiguration>>> StaticValidator<T>
     }
 }
 
-declare_static_validator!(
-    PluginSourcesValidator,
-    Vec<PluginSourceConfiguration>,
-    validate_plugin_sources,
-    option_validate_plugin_sources,
+declare_pipeline!(
+    module: validate_plugin_sources,
+    target: Vec<PluginSourceConfiguration>,
+    stages: [PluginSourcesValidator],
 );
+
+#[cfg(test)]
+mod pipeline_tests {
+    use super::*;
+
+    #[test]
+    fn plugin_sources_match_validate_static() {
+        let empty: Vec<PluginSourceConfiguration> = Vec::new();
+        assert_eq!(
+            PluginSourcesValidator::validate_static(&empty),
+            PluginSourcesValidator::validate(&empty)
+        );
+    }
+}
