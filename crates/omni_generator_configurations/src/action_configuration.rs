@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use crate::{
     Generator, OmniPath,
     validators::{
-        option_validate_target_path, validate_regex, validate_umap_serde_json,
+        validate_regex, validate_target_path, validate_umap_serde_json,
         validate_umap_target_path,
     },
 };
@@ -101,7 +101,10 @@ pub struct CommonAddConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
 
-    #[serde(default, deserialize_with = "validate_umap_serde_json")]
+    #[serde(
+        default,
+        deserialize_with = "validate_umap_serde_json::deserialize"
+    )]
     pub data: UnorderedMap<String, serde_json::Value>,
 
     // Whether to render the content as template before writing it to the file.
@@ -212,12 +215,12 @@ pub struct RunGeneratorActionConfiguration {
     /// Override the output directory for the generator. If relative, it will be resolved to the output directory of the calling generator.
     /// If not provided, defaults to the current output directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(deserialize_with = "option_validate_target_path")]
+    #[serde(deserialize_with = "validate_target_path::option::deserialize")]
     pub output_dir: Option<OmniPath>,
 
     /// Target directories to place the generated files.
     /// Overrides the targets in the generator configuration.
-    #[serde(deserialize_with = "validate_umap_target_path")]
+    #[serde(deserialize_with = "validate_umap_target_path::deserialize")]
     #[serde(default)]
     pub targets: UnorderedMap<String, OmniPath>,
 }
@@ -229,7 +232,10 @@ pub struct RunGeneratorActionConfiguration {
 pub struct CommonModifyConfiguration {
     pub target: String,
 
-    #[serde(default, deserialize_with = "validate_umap_serde_json")]
+    #[serde(
+        default,
+        deserialize_with = "validate_umap_serde_json::deserialize"
+    )]
     pub data: UnorderedMap<String, serde_json::Value>,
 
     // Whether to render the content as template before writing it to the file.
@@ -244,7 +250,7 @@ pub struct CommonModifyConfiguration {
 #[garde(allow_unvalidated)]
 #[serde(deny_unknown_fields)]
 pub struct ModifyInlineContentEntry {
-    #[serde(deserialize_with = "validate_regex")]
+    #[serde(deserialize_with = "validate_regex::deserialize")]
     pub pattern: String,
 
     #[serde(deserialize_with = "validate_tera_expr::deserialize")]
@@ -257,7 +263,7 @@ pub struct ModifyInlineContentEntry {
 #[garde(allow_unvalidated)]
 #[serde(deny_unknown_fields)]
 pub struct ModifyFileContentEntry {
-    #[serde(deserialize_with = "validate_regex")]
+    #[serde(deserialize_with = "validate_regex::deserialize")]
     pub pattern: String,
 
     /// Content will be loaded from the file at the path specified.
@@ -305,7 +311,10 @@ pub struct CommonInsertConfiguration {
     #[serde(default = "default_unique")]
     pub unique: bool,
 
-    #[serde(default, deserialize_with = "validate_umap_serde_json")]
+    #[serde(
+        default,
+        deserialize_with = "validate_umap_serde_json::deserialize"
+    )]
     pub data: UnorderedMap<String, serde_json::Value>,
 
     pub target: String,
@@ -345,7 +354,7 @@ pub struct AppendActionConfiguration {
 #[garde(allow_unvalidated)]
 #[serde(deny_unknown_fields)]
 pub struct InsertInlineContentEntry {
-    #[serde(deserialize_with = "validate_regex")]
+    #[serde(deserialize_with = "validate_regex::deserialize")]
     pub pattern: String,
 
     #[serde(deserialize_with = "validate_tera_expr::deserialize")]
@@ -358,7 +367,7 @@ pub struct InsertInlineContentEntry {
 #[garde(allow_unvalidated)]
 #[serde(deny_unknown_fields)]
 pub struct InsertFileContentEntry {
-    #[serde(deserialize_with = "validate_regex")]
+    #[serde(deserialize_with = "validate_regex::deserialize")]
     pub pattern: String,
 
     /// Content will be loaded from the file at the path specified.

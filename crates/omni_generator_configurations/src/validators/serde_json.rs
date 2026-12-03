@@ -2,11 +2,17 @@
 
 use maps::UnorderedMap;
 use omni_serde_validators::tera_expr::TeraExprValidator;
-use serde_validate::{StaticValidator, declare_static_validator};
+use serde_validate::{StaticValidator, Validate, declare_pipeline};
 use std::{borrow::Borrow, path::PathBuf};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SerdeJsonValidator;
+
+impl<V: Borrow<serde_json::Value>> Validate<V> for SerdeJsonValidator {
+    fn validate(value: &V) -> Result<(), String> {
+        Self::validate_static(value)
+    }
+}
 
 impl<V: Borrow<serde_json::Value>> StaticValidator<V> for SerdeJsonValidator {
     fn validate_static(value: &V) -> Result<(), String> {
@@ -37,15 +43,22 @@ impl<V: Borrow<serde_json::Value>> StaticValidator<V> for SerdeJsonValidator {
     }
 }
 
-declare_static_validator!(
-    SerdeJsonValidator,
-    serde_json::Value,
-    validate_serde_json,
-    option_validate_serde_json
+declare_pipeline!(
+    module: validate_serde_json,
+    target: serde_json::Value,
+    stages: [SerdeJsonValidator],
 );
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UmapSerdeJsonValidator;
+
+impl<V: Borrow<UnorderedMap<String, serde_json::Value>>> Validate<V>
+    for UmapSerdeJsonValidator
+{
+    fn validate(value: &V) -> Result<(), String> {
+        Self::validate_static(value)
+    }
+}
 
 impl<V: Borrow<UnorderedMap<String, serde_json::Value>>> StaticValidator<V>
     for UmapSerdeJsonValidator
@@ -61,9 +74,49 @@ impl<V: Borrow<UnorderedMap<String, serde_json::Value>>> StaticValidator<V>
     }
 }
 
-declare_static_validator!(
-    UmapSerdeJsonValidator,
-    UnorderedMap<String, serde_json::Value>,
-    validate_umap_serde_json,
-    option_validate_umap_serde_json
+declare_pipeline!(
+    module: validate_umap_serde_json,
+    target: UnorderedMap<String, serde_json::Value>,
+    stages: [UmapSerdeJsonValidator],
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serde_json_matches_validate_static() {
+        for value in [
+            serde_json::json!("true"),
+            serde_json::json!("{{ value"),
+            serde_json::json!(["true", "{{ value"]),
+            serde_json::json!({"a": "true"}),
+        ] {
+            assert_eq!(
+                SerdeJsonValidator::validate_static(&value),
+                SerdeJsonValidator::validate(&value)
+            );
+        }
+    }
+
+    #[test]
+    fn umap_serde_json_matches_validate_static() {
+        let mut map = UnorderedMap::default();
+        assert_eq!(
+            UmapSerdeJsonValidator::validate_static(&map),
+            UmapSerdeJsonValidator::validate(&map)
+        );
+
+        map.insert("a".to_string(), serde_json::json!("true"));
+        assert_eq!(
+            UmapSerdeJsonValidator::validate_static(&map),
+            UmapSerdeJsonValidator::validate(&map)
+        );
+
+        map.insert("b".to_string(), serde_json::json!("{{ value"));
+        assert_eq!(
+            UmapSerdeJsonValidator::validate_static(&map),
+            UmapSerdeJsonValidator::validate(&map)
+        );
+    }
+}
