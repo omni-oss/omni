@@ -4,6 +4,7 @@
 //! not inherited through `extends`: the merged layer keeps only the descendant
 //! file's value (including an absent value).
 
+use config_utils::Presence;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -58,26 +59,29 @@ impl ProjectInferenceConfiguration {
 )]
 #[serde(deny_unknown_fields)]
 pub struct ProjectInferenceLayer {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<InferenceMode>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub mode: Presence<InferenceMode>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plugins: Option<Vec<String>>,
+    /// `Absent` inherits nothing (the outer layer replaces it), `Value(None)`
+    /// clears the allowlist and `Value(Some(ids))` declares it.
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub plugins: Presence<Option<Vec<String>>>,
 }
 
 impl ProjectInferenceLayer {
     /// Finalize this layer's controls, filling defaults.
     pub fn finalize(self) -> ProjectInferenceConfiguration {
         ProjectInferenceConfiguration {
-            mode: self.mode.unwrap_or_default(),
-            plugins: self.plugins,
+            mode: self.mode.into_value().unwrap_or_default(),
+            plugins: self.plugins.into_option().flatten(),
         }
     }
 
     /// Validate combinations that do not depend on the workspace activation set.
     pub fn validate(&self) -> Result<(), String> {
-        if self.mode == Some(InferenceMode::Replace)
-            && self.plugins.as_ref().is_some_and(|p| !p.is_empty())
+        let plugins = self.plugins.as_value().and_then(|p| p.as_ref());
+        if self.mode == Presence::Value(InferenceMode::Replace)
+            && plugins.is_some_and(|p| !p.is_empty())
         {
             return Err(
                 "`inference.plugins` is invalid with `inference.mode: replace`"
@@ -119,8 +123,8 @@ mod tests {
     #[test]
     fn replace_with_plugins_is_rejected() {
         let layer = ProjectInferenceLayer {
-            mode: Some(InferenceMode::Replace),
-            plugins: Some(vec!["@omni/javascript".into()]),
+            mode: Presence::Value(InferenceMode::Replace),
+            plugins: Presence::Value(Some(vec!["@omni/javascript".into()])),
         };
         assert!(layer.validate().is_err());
     }
@@ -142,6 +146,22 @@ mod tests {
             layer.inference.into_value().unwrap().finalize().mode,
             InferenceMode::Extend
         );
+    }
+
+    #[test]
+    fn layer_presence_preserves_absent_empty_and_null() {
+        let absent: ProjectInferenceLayer = serde_json::from_str("{}").unwrap();
+        assert!(absent.plugins.is_absent());
+        assert_eq!(absent.finalize().plugins, None);
+
+        let empty: ProjectInferenceLayer =
+            serde_json::from_str(r#"{"plugins":[]}"#).unwrap();
+        assert!(empty.plugins.is_value());
+        assert_eq!(empty.finalize().plugins, Some(Vec::new()));
+
+        let null: ProjectInferenceLayer =
+            serde_json::from_str(r#"{"plugins":null}"#).unwrap();
+        assert_eq!(null.finalize().plugins, None);
     }
 
     #[test]
