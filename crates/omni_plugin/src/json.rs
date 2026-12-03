@@ -8,11 +8,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::marker::PhantomData;
 
-use serde::de::{MapAccess, SeqAccess, Visitor};
+use serde::de::{DeserializeOwned, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
-use serde_validate::{Adapter, Validate, declare_adapter};
+use serde_validate::{
+    Adapter, Validate, declare_adapter, declare_generic_adapter,
+};
 
 /// A JSON value whose object keys are unique at every nesting level.
 #[derive(Clone, PartialEq)]
@@ -245,9 +248,85 @@ declare_adapter!(
 
 pub use strict_value_map::option as strict_value_map_opt;
 
+/// A `BTreeMap` adapter that rejects duplicate keys.
+struct UniqueMap<K, V>(PhantomData<(K, V)>);
+
+impl<K, V> Adapter<BTreeMap<K, V>> for UniqueMap<K, V>
+where
+    K: DeserializeOwned + Ord,
+    V: DeserializeOwned,
+{
+    fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<K, V>, D::Error> {
+        struct MapVisitor<K, V>(PhantomData<(K, V)>);
+
+        impl<'de, K, V> Visitor<'de> for MapVisitor<K, V>
+        where
+            K: Deserialize<'de> + Ord,
+            V: Deserialize<'de>,
+        {
+            type Value = BTreeMap<K, V>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a map")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut out = BTreeMap::new();
+                while let Some((key, value)) = map.next_entry::<K, V>()? {
+                    if out.contains_key(&key) {
+                        return Err(serde::de::Error::custom(
+                            "invalid entry: found duplicate key",
+                        ));
+                    }
+                    out.insert(key, value);
+                }
+                Ok(out)
+            }
+        }
+
+        deserializer.deserialize_map(MapVisitor::<K, V>(PhantomData))
+    }
+}
+
+declare_generic_adapter!(
+    module: unique_map_adapter,
+    generics: [K, V],
+    target: BTreeMap<K, V>,
+    adapter: UniqueMap<K, V>,
+    bounds: {
+        K: Ord + Serialize + DeserializeOwned,
+        V: Serialize + DeserializeOwned,
+    },
+);
+
 /// Deserializes a `BTreeMap` and rejects duplicate keys.
 pub mod strict_map {
-    pub use serde_validate::unique_map::{deserialize, deserialize_opt};
+    use std::collections::BTreeMap;
+
+    use serde::Deserializer;
+    use serde::de::DeserializeOwned;
+    use serde_validate::Adapter;
+
+    use super::UniqueMap;
+
+    pub use super::unique_map_adapter::{deserialize, option};
+
+    pub fn deserialize_opt<'de, D, K, V>(
+        deserializer: D,
+    ) -> Result<Option<BTreeMap<K, V>>, D::Error>
+    where
+        D: Deserializer<'de>,
+        K: DeserializeOwned + Ord,
+        V: DeserializeOwned,
+    {
+        <UniqueMap<K, V> as Adapter<BTreeMap<K, V>>>::deserialize(deserializer)
+            .map(Some)
+    }
 }
 
 #[cfg(test)]
@@ -273,6 +352,13 @@ mod tests {
     struct OptionalStrictMapHolder {
         #[serde(default, deserialize_with = "strict_map::deserialize_opt")]
         map: Option<BTreeMap<String, String>>,
+    }
+
+    #[allow(dead_code)]
+    #[derive(Debug, Deserialize)]
+    struct RequiredStrictMapHolder {
+        #[serde(deserialize_with = "strict_map::deserialize")]
+        map: BTreeMap<String, String>,
     }
 
     #[test]
@@ -301,6 +387,25 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn strict_map_reports_exact_duplicate_and_non_object() {
+        let error = serde_json::from_str::<RequiredStrictMapHolder>(
+            r#"{"map":{"a":"1","a":"2"}}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("invalid entry: found duplicate key"),
+            "{error}"
+        );
+
+        let error =
+            serde_json::from_str::<RequiredStrictMapHolder>(r#"{"map":[]}"#)
+                .unwrap_err()
+                .to_string();
+        assert!(error.contains("expected a map"), "{error}");
     }
 
     #[test]

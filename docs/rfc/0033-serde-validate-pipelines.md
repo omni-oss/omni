@@ -24,8 +24,8 @@ inventory if that branch moves before Step 6/7.
 | --- | --- |
 | Kind | **Large.** This replaces the public API of `serde_validate` and migrates its consumers. At plugin-branch `dc4103c3` there are 15 `declare_static_validator!` calls, 15 concrete validator implementations including `UniqueJsonKeys` (17 `impl.*StaticValidator` lines before filtering the two infrastructure impls), and 41 `deserialize_with` occurrences (two are the unrelated `deserialize_output_logs_layer`; `deserialize_tasks` survives only on the stale local `main`, not on this branch head or `origin/main`). Several owners and multiple reviewable slices. |
 | Risk tier | **High.** Public API replacement, configuration parsing, and plugin wire-contract parsing. A missed field, changed stage order, or changed duplicate-key behavior can silently change what configurations and plugin payloads are accepted. |
-| How much changes? | `serde_validate` gains `Validate`, `Adapter`, a blanket `Adapter` bridge, `OptionAdapter`, `UniqueMap`, `declare_adapter!`, `declare_pipeline!`, `declare_generic_adapter!` and `declare_generic_pipeline!`; `StaticValidator`, `Validator`, `Validated`, the old macros and the free validation functions are removed. Consumers implement `Validate` and use `#[serde(with = "...")]`; plugin duplicate-key `BTreeMap` fields keep `deserialize_with` against the new unique-map adapter, while plugin `meta`/`args` keep `strict_value_map_opt` semantics and generator `UnorderedMap` fields use value pipelines. `omni_plugin` drops `serde_with`. No field types, wire formats or persisted data change. |
-| How much is unknown? | The design decisions are recorded below: fixed macro grammar, generic-adapter constraint, per-field option-map behavior, unique-map contract and self-contained generated code. The remaining coordination item is the unmerged `feat/plugin-contract-crate` branch: Step 6 is a PR against that branch, or a rebase after it lands. This revision still needs the fresh re-review recorded in [Status](#status). |
+| How much changes? | `serde_validate` gains `Validate`, `Adapter`, a blanket `Adapter` bridge, `OptionAdapter`, `declare_adapter!`, `declare_pipeline!`, `declare_generic_adapter!` and `declare_generic_pipeline!`; `omni_plugin` keeps its own `UniqueMap` and uses `declare_generic_adapter!` for its adapter boilerplate; `StaticValidator`, `Validator`, `Validated`, the old macros and the free validation functions are removed. Consumers implement `Validate` and use `#[serde(with = "...")]`; plugin duplicate-key `BTreeMap` fields keep `deserialize_with` against the new unique-map adapter, while plugin `meta`/`args` keep `strict_value_map_opt` semantics and generator `UnorderedMap` fields use value pipelines. `omni_plugin` drops `serde_with`. No field types, wire formats or persisted data change. |
+| How much is unknown? | The design decisions are recorded below: fixed macro grammar, generic-adapter constraint, per-field option-map behavior, unique-map contract and self-contained generated code. Step 6 was implemented on this branch based on the unmerged `feat/plugin-contract-crate` branch. |
 | How hard is it to undo? | Easy per slice: revert the slice and restore the old call sites and macros; the old API is removed only in the final slice. No data, stored format or wire version is involved. |
 | Who and how long? | One integration owner, per-slice implementers and an independent reviewer. Several PRs over days or weeks. |
 | Execution shape | Core API first, then shared validators and all their call sites, then independent configuration-crate slices, then `omni_plugin`, then removal. Each slice leaves the workspace working; the old API remains until the final slice. |
@@ -43,8 +43,8 @@ module serves simple validators, composed pipelines and parse-time adapters.
 
 1. `serde_validate` exposes `Validate<T>`, `Adapter<T>`, the blanket
    `Adapter<T> for V where V: Validate<T>`, `OptionAdapter<A>`,
-   `UniqueMap<K, V>`, `declare_adapter!`, `declare_pipeline!`,
-   `declare_generic_adapter!` and `declare_generic_pipeline!`.
+   `declare_adapter!`, `declare_pipeline!`, `declare_generic_adapter!` and
+   `declare_generic_pipeline!`. `omni_plugin` owns `UniqueMap`.
 2. `StaticValidator`, `Validator`, `Validated`, `validate`,
    `option_validate`, `validate_static`, `option_validate_static`,
    `declare_validator!`, `declare_static_validator!` and the tuple compound
@@ -97,7 +97,7 @@ module serves simple validators, composed pipelines and parse-time adapters.
 
 | Area | Files and consumers |
 | --- | --- |
-| Core API | `crates/serde_validate/src/{lib.rs,validate.rs,adapter.rs,pipeline.rs,unique_map.rs}` (new/rewritten), `Cargo.toml` (`serde_json`/`trybuild` dev-dependencies), `tests/`, `tests/ui/`; delete `validator.rs`, `validated.rs`, `macro_helpers.rs`, `impls.rs` |
+| Core API | `crates/serde_validate/src/{lib.rs,validate.rs,adapter.rs,pipeline.rs}` (new/rewritten), `Cargo.toml` (`serde_json`/`trybuild` dev-dependencies), `tests/`, `tests/ui/`; delete `validator.rs`, `validated.rs`, `macro_helpers.rs`, `impls.rs` |
 | Shared validators | `crates/omni_serde_validators/src/{name.rs,tera_expr.rs}` |
 | Config value type | `crates/omni_config_types/src/tera_expr.rs` |
 | Workspace configs | `crates/omni_configurations/src/{validators.rs,workspace_configuration.rs,owned_projection.rs,pack.rs}` |
@@ -105,7 +105,7 @@ module serves simple validators, composed pipelines and parse-time adapters.
 | Input schema | `crates/omni_input_schema/src/base.rs` |
 | Projection configs | `crates/omni_projection_configurations/src/{id_validator.rs,projection.rs}` |
 | Plugin configs | `crates/omni_plugin_configurations/src/validation.rs` |
-| Plugin contract (branch) | `crates/omni_plugin/src/json.rs`, `strict.rs`, and the `serde(with)` fields in `contribution.rs`, `hook.rs`, `services.rs`, `state.rs` |
+| Plugin contract (branch) | `crates/omni_plugin/src/json.rs` (`UniqueMap`, generated `unique_map_adapter`, `strict_map`), `strict.rs`, and the `serde(with)` fields in `contribution.rs`, `hook.rs`, `services.rs`, `state.rs` |
 | Dependency cleanup | `crates/omni_plugin/Cargo.toml`, workspace `Cargo.toml`, `Cargo.lock`, `crates/omni_plugin/tests/dependency_direction.rs`; `omni_input_schema` drops `serde_validate` but keeps `omni_serde_validators`; `omni_input_provider` drops both; update both `project.omni.yaml` lists; add `publish = false` to `serde_validate` and `omni_plugin` |
 
 **Inventory at plugin branch `dc4103c3`:** 15 `declare_static_validator!`
@@ -178,7 +178,7 @@ bound narrowing has no external audience.
 | Generic adapter target | Must be tied to the adapter's generics, not the bare target parameter | `A<T>: Adapter<T>` conflicts with the blanket impl; `UniqueMap<K,V>: Adapter<BTreeMap<K,V>>` does not |
 | Error behavior | `short_circuits` option; default `true` | Preserves current first-error behavior; compound mode is opt-in |
 | Compound errors | Join stage messages with `"; "` | Serde exposes one error string; avoids introducing a public error type |
-| Unique map | `UniqueMap<K,V>` with owned keys; duplicate message exactly `invalid entry: found duplicate key` | Matches the current `serde_with` error text; plugin keys are owned |
+| Unique map | `UniqueMap<K,V>` lives in `omni_plugin`; `declare_generic_adapter!` generates its serialize/deserialize/option boilerplate; `strict_map` wraps it and hand-writes only `deserialize_opt` | Keeps a plugin-specific adapter out of the shared crate while exercising the generic macro; owned keys and the exact `serde_with` message are preserved |
 | Map/optional behavior | Preserve each field's current adapter: duplicate-key `BTreeMap` fields keep `null` rejection; `strict_value_map_opt` fields keep `null -> None`; generator `UnorderedMap` fields use value pipelines | The plugin has two different map behaviors today; a single rule would change accepted input |
 | Schema-derived fields | Use `deserialize_with = "<module>::deserialize"` where `schemars::JsonSchema` is derived; use `with` elsewhere | Schemars 1.2.3 rejects `serde(with = "module")` on those fields; default serialization preserves behavior |
 | Old API | Remove after migration; no deprecation release | The crate is workspace-internal and has no published 0.3.0; add `publish = false` |
@@ -189,24 +189,22 @@ bound narrowing has no external audience.
 
 | Field | Current adapter | New mechanism | `null` |
 | --- | --- | --- | --- |
-| `PlaceholderProjectPayload.tasks` (inside `ProjectContribution`) | `strict_map::deserialize_opt` | `strict_map::deserialize_opt` re-exported from `unique_map` | rejected |
+| `PlaceholderProjectPayload.tasks` (inside `ProjectContribution`) | `strict_map::deserialize_opt` | `strict_map::deserialize_opt` local to `omni_plugin` | rejected |
 | `EnvVars.vars` | `strict_map::deserialize_opt` | same | rejected |
 | `meta`, `TaskContribution.args` | `strict_value_map_opt` | `strict_value_map::option` (or alias) | `None` |
-| `InferRootsRequest.bindings` | `strict_map::deserialize` | `strict_map::deserialize` re-exported from `unique_map` | rejected |
+| `InferRootsRequest.bindings` | `strict_map::deserialize` | `strict_map::deserialize` local to `omni_plugin` | rejected |
 | `StateSnapshot.roots`, `FinalProject.tasks` | `strict_map::deserialize` | same | rejected |
 | Generator `UnorderedMap` fields | `validate_umap_*` value validators | generated value pipeline (`with`) | n/a |
 
 No open decisions block Step 1.
 
-**Accepted trade-off:** the generic macros are not used by the migration. They
-are retained because the generic adapter/pipeline forms were explicitly
-requested and because Step 1 can prove them with compile tests for
-`UniqueMap<K,V>`, `NameValidator<T>` and a target-parameterized
-`Vec<SourceConfig<P>>`. The `validated_name`/`validated_sources` snippets are
-illustrative; production source pipelines stay per profile with their concrete
-labels (`GeneratorLabel`, `ProjectionLabel`, `PackLabel`). The decision is to
-include both generic macros in Step 1; dropping them would be a separate scope
-change.
+**Accepted trade-off:** `declare_generic_adapter!` has a production consumer:
+`omni_plugin` uses it for `UniqueMap`'s adapter boilerplate. `declare_generic_pipeline!`
+remains a tested API capability without a production consumer; the
+`validated_name`/`validated_sources` snippets are illustrative. Production
+source pipelines stay per profile with their concrete labels
+(`GeneratorLabel`, `ProjectionLabel`, `PackLabel`). The decision is to include
+both generic macros in Step 1; dropping them would be a separate scope change.
 
 ## API design
 
@@ -343,24 +341,43 @@ value, not a key.) If a future caller needs borrowed keys, add a separate
 generic module with `K: Deserialize<'de>`; do not weaken this adapter's
 blanket-compatible shape.
 
-`serde_validate::unique_map` is a **hand-written module**, not a
-`declare_generic_adapter!` expansion, because it also exposes the
-`deserialize_opt` compatibility entry point. It exposes:
+`UniqueMap` lives in `omni_plugin`, not `serde_validate`, because it is
+plugin-contract-specific. The plugin uses `declare_generic_adapter!` for the
+adapter boilerplate:
 
 ```rust
-pub fn serialize<S, K, V>(&BTreeMap<K, V>, S) -> Result<S::Ok, S::Error>;
-pub fn deserialize<'de, D, K, V>(D) -> Result<BTreeMap<K, V>, D::Error>;
-/// Compatibility entry point: rejects `null`, used by optional plugin maps.
-pub fn deserialize_opt<'de, D, K, V>(D)
-    -> Result<Option<BTreeMap<K, V>>, D::Error>;
-pub mod option { /* normal `null -> None` semantics via OptionAdapter */ }
+declare_generic_adapter!(
+    module: unique_map_adapter,
+    generics: [K, V],
+    target: BTreeMap<K, V>,
+    adapter: UniqueMap<K, V>,
+    bounds: {
+        K: Ord + Serialize + DeserializeOwned,
+        V: Serialize + DeserializeOwned,
+    },
+);
 ```
 
-`UniqueMap` is defined in `unique_map.rs` and re-exported as
-`serde_validate::UniqueMap`; the module and type paths are distinct. The
-`declare_generic_adapter!` macro generates only `serialize`, `deserialize` and
-`option`; if a generic module needs `deserialize_opt`, write it by hand as this
-module does.
+That generates `unique_map_adapter::{serialize, deserialize, option}`. The
+plugin's `strict_map` module wraps it and hand-writes only the compatibility
+`deserialize_opt` entry point, which rejects `null`:
+
+```rust
+pub mod strict_map {
+    pub use super::unique_map_adapter::{deserialize, option};
+
+    pub fn deserialize_opt<'de, D, K, V>(deserializer: D)
+        -> Result<Option<BTreeMap<K, V>>, D::Error>
+    where
+        K: DeserializeOwned + Ord + Serialize,
+        V: DeserializeOwned + Serialize,
+    { deserialize(deserializer).map(Some) }
+}
+```
+
+This is the intended division: the generic macro owns the repetitive
+serialize/deserialize/option boilerplate, while the plugin owns its
+`UniqueMap` and the `null`-rejecting compatibility wrapper.
 
 ### Why there is no separate `PipelineStage` trait
 
@@ -528,8 +545,8 @@ declare_pipeline! {
 
 `stages: [...]` takes `$stage:ty`, so generic arguments and commas are accepted,
 and `target:` is likewise a full type. The generated `Validator` is concrete for
-that target, which matches every existing `declare_static_validator!` call site:
-they already instantiate the validator and target concretely.
+that target, which matches the concrete validator/target pairs used by the
+migration.
 
 ### Generic macro forms
 
@@ -537,10 +554,10 @@ they already instantiate the validator and target concretely.
 
 ```rust
 declare_generic_adapter! {
-    module: unique_map_adapter, // illustrative; the real unique_map is hand-written
+    module: unique_map_adapter, // plugin-local adapter
     generics: [K, V],
     target: std::collections::BTreeMap<K, V>,
-    adapter: serde_validate::UniqueMap<K, V>,
+    adapter: UniqueMap<K, V>,
     bounds: {
         K: Ord + serde::Serialize + serde::de::DeserializeOwned,
         V: serde::Serialize + serde::de::DeserializeOwned,
@@ -601,7 +618,7 @@ pub mod unique_map_adapter {
         K: Ord + serde::Serialize + serde::de::DeserializeOwned,
         V: serde::Serialize + serde::de::DeserializeOwned,
     {
-        <serde_validate::UniqueMap<K, V> as $crate::Adapter<
+        <UniqueMap<K, V> as $crate::Adapter<
             std::collections::BTreeMap<K, V>,
         >>::serialize(value, serializer)
     }
@@ -614,7 +631,7 @@ pub mod unique_map_adapter {
         K: Ord + serde::Serialize + serde::de::DeserializeOwned,
         V: serde::Serialize + serde::de::DeserializeOwned,
     {
-        <serde_validate::UniqueMap<K, V> as $crate::Adapter<
+        <UniqueMap<K, V> as $crate::Adapter<
             std::collections::BTreeMap<K, V>,
         >>::deserialize(deserializer)
     }
@@ -623,7 +640,7 @@ pub mod unique_map_adapter {
         #[allow(unused_imports)]
         use super::*;
 
-        // <$crate::OptionAdapter<serde_validate::UniqueMap<K,V>>
+        // <$crate::OptionAdapter<UniqueMap<K,V>>
         //  as $crate::Adapter<Option<BTreeMap<K,V>>>>::deserialize(...)
         // (the generated code spells the full BTreeMap path)
     }
@@ -928,7 +945,7 @@ A map field uses `UniqueMap`, which detects duplicates while consuming
   for later checks.
 - **Option:** `None` skips all stages; `Some` runs the generated pipeline.
 - **Unique map:** duplicate keys return `invalid entry: found duplicate key`,
-  matching the current `serde_with` text. `unique_map::deserialize_opt` rejects
+  matching the current `serde_with` text. `strict_map::deserialize_opt` rejects
   `null`.
 - **Strict JSON:** duplicate nested keys keep the existing `duplicate key
   \`{key}\`` message.
@@ -950,7 +967,7 @@ function until the slice that owns it.
 | Step | Work | Depends on | Check | Undo |
 | --- | --- | --- | --- | --- |
 | 0 | Review this revision and the fixed-order macro grammar. Step 6 is a PR against `feat/plugin-contract-crate`, owned by that branch's maintainer; if the branch lands first, rebase the PR. No behavior decision is open. | — | Independent review returns PASS or lists blocking findings. | — |
-| 1 | Core: add `Validate`, `Adapter`, the blanket impl, `OptionAdapter`, a hand-written `unique_map.rs` (`UniqueMap`, `serialize`, `deserialize`, `deserialize_opt`, `option`), `declare_adapter!`, `declare_pipeline!`, `declare_generic_adapter!` and `declare_generic_pipeline!`; add `serde_json`/`trybuild` dev-dependencies, integration tests, UI tests and differential fixtures. Keep the old API. | Step 0 | `cargo fmt -p serde_validate -- --check`; `cargo clippy -p serde_validate -- -D warnings`; `cargo test -p serde_validate` | Revert the commit; old API untouched. |
+| 1 | Core: add `Validate`, `Adapter`, the blanket impl, `OptionAdapter`, `declare_adapter!`, `declare_pipeline!`, `declare_generic_adapter!` and `declare_generic_pipeline!`; add `serde_json`/`trybuild` dev-dependencies, integration tests, UI tests and differential fixtures. Keep the old API. | Step 0 | `cargo fmt -p serde_validate -- --check`; `cargo clippy -p serde_validate -- -D warnings`; `cargo test -p serde_validate` | Revert the commit; old API untouched. |
 | 2 | Shared validators: migrate `omni_serde_validators::{name,tera_expr}`; migrate **all** call sites of their generated functions in `omni_config_types`, `omni_input_schema`, `omni_generator_configurations` Tera fields, and any other file found by the inventory. Drop `NameValidator`'s old `Validator<V>` impl and update tests that call `validate_static` directly; keep `StaticValidator` impls for differential tests and direct callers until Step 7. Keep the `validate_str` helper permanently: it is a validation helper, not part of the removed trait API, and has callers in `omni_config_types`, `omni_command_config`, `omni_configurations` and `omni_generator_configurations`. | Step 1 | `cargo test -p omni_serde_validators -p omni_config_types -p omni_input_schema -p omni_generator_configurations`; fmt/clippy per crate; differential tests | Revert the commit; old validator impls/functions still exist in the prior commit. |
 | 3 | Workspace configs: migrate `omni_configurations`'s own validators and fields: `SourcesValidator`, `ProjectionSourcesValidator`, `PackSourcesValidator`, `SourceNameValidator`, and the `generators`, `tools`, `projections`, `packs`, source-name fields. Keep all four `StaticValidator` impls until Step 7 for differential tests; internal calls may use either trait during the slice. **Leave the `plugins` field on `validate_plugin_sources` for Step 5.** | Step 2 | `cargo test -p omni_configurations`; fmt/clippy; differential tests | Revert the commit. |
 | 4 | Generator configs: migrate the remaining regex, target-path and serde_json validators and fields, including the `UnorderedMap` `vars`/`targets`/`data` fields through generated value pipelines (not `UniqueMap`). Tera fields were migrated in Step 2; `TeraExprValidator`'s `StaticValidator` impl stays until Step 7 for its tests and any direct caller. | Step 2 | `cargo test -p omni_generator_configurations`; fmt/clippy; differential tests | Revert the commit. |
@@ -1071,8 +1088,8 @@ declare_adapter! {
 The current `strict_value_opt` / `strict_value_map_opt` modules become aliases
 to the generated `option` submodules, or their `with` paths change to
 `strict_value::option` / `strict_value_map::option`. The plugin's `strict_map`
-module re-exports `serde_validate::unique_map::{deserialize, deserialize_opt}`
-so existing `deserialize_with` attributes stay valid; `serde_with` is removed.
+module wraps the generated `unique_map_adapter` and adds `deserialize_opt`; existing
+`deserialize_with` attributes stay valid; `serde_with` is removed.
 
 ## Risks and mitigations
 
@@ -1174,9 +1191,8 @@ remains on the intentionally preserved fields:
 
 That is 41 production hits at this revision; it is 42 only if a different merge
 target still contains `deserialize_tasks`. One inline test fixture in
-`omni_plugin/src/json.rs` and one doc mention in
-`serde_validate/src/unique_map.rs` also match the raw grep and are not field
-wiring. Generator `UnorderedMap` fields use generated module `deserialize`, not
+`omni_plugin/src/json.rs` also matches the raw grep and is not field wiring.
+Generator `UnorderedMap` fields use generated module `deserialize`, not
 `UniqueMap`. Add a CI grep test for the pinned revision's reviewed list and
 re-run it at the merge target.
 

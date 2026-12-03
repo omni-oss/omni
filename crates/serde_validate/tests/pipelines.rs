@@ -9,6 +9,21 @@ use serde_validate::{
     declare_generic_pipeline, declare_pipeline,
 };
 
+struct TestMap<K, V>(PhantomData<(K, V)>);
+
+impl<K, V> Adapter<BTreeMap<K, V>> for TestMap<K, V>
+where
+    K: DeserializeOwned + Ord,
+    V: DeserializeOwned,
+{
+    fn deserialize<'de, D>(deserializer: D) -> Result<BTreeMap<K, V>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        BTreeMap::deserialize(deserializer)
+    }
+}
+
 struct NonEmpty;
 
 impl<T: Borrow<String>> Validate<T> for NonEmpty {
@@ -109,10 +124,10 @@ declare_adapter!(
 );
 
 declare_generic_adapter!(
-    module: unique_map_adapter,
+    module: test_map_adapter,
     generics: [K, V],
     target: std::collections::BTreeMap<K, V>,
-    adapter: serde_validate::UniqueMap<K, V>,
+    adapter: TestMap<K, V>,
     bounds: {
         K: Ord + Serialize + DeserializeOwned,
         V: Serialize + DeserializeOwned,
@@ -289,10 +304,10 @@ impl<K, V> Validate<BTreeMap<K, V>> for MapNonEmpty {
 }
 
 declare_generic_pipeline!(
-    module: unique_map_pipeline,
+    module: test_map_pipeline,
     generics: [K, V],
     target: std::collections::BTreeMap<K, V>,
-    adapter: serde_validate::UniqueMap<K, V>,
+    adapter: TestMap<K, V>,
     bounds: {
         K: Ord + Serialize + DeserializeOwned,
         V: Serialize + DeserializeOwned,
@@ -317,10 +332,10 @@ impl<K, V> Validate<BTreeMap<K, V>> for MapSecondError {
 }
 
 declare_generic_pipeline!(
-    module: unique_map_compound,
+    module: test_map_compound,
     generics: [K, V],
     target: std::collections::BTreeMap<K, V>,
-    adapter: serde_validate::UniqueMap<K, V>,
+    adapter: TestMap<K, V>,
     bounds: {
         K: Ord + Serialize + DeserializeOwned,
         V: Serialize + DeserializeOwned,
@@ -398,32 +413,10 @@ struct PrefixedConfig {
 
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
 struct MapConfig {
-    #[serde(with = "unique_map_adapter")]
+    #[serde(with = "test_map_adapter")]
     map: BTreeMap<String, String>,
-    #[serde(default, with = "unique_map_adapter::option")]
+    #[serde(default, with = "test_map_adapter::option")]
     maybe: Option<BTreeMap<String, String>>,
-}
-
-#[derive(Debug, Deserialize)]
-struct OptionalMapConfig {
-    #[serde(
-        default,
-        deserialize_with = "serde_validate::unique_map::deserialize_opt"
-    )]
-    map: Option<BTreeMap<String, String>>,
-}
-
-#[allow(dead_code)]
-#[derive(Debug, Deserialize, Serialize)]
-struct UniqueMapModuleConfig {
-    #[serde(with = "serde_validate::unique_map")]
-    map: BTreeMap<String, String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct UniqueMapOptionModuleConfig {
-    #[serde(default, with = "serde_validate::unique_map::option")]
-    map: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
@@ -461,7 +454,7 @@ struct FailingAdapterConfig {
 
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
 struct NumericMapConfig {
-    #[serde(with = "unique_map_adapter")]
+    #[serde(with = "test_map_adapter")]
     map: BTreeMap<u8, String>,
 }
 
@@ -502,7 +495,7 @@ struct WrapperConfig {
 
 #[derive(Debug, Deserialize)]
 struct GenericMapPipelineConfig {
-    #[serde(with = "unique_map_pipeline")]
+    #[serde(with = "test_map_pipeline")]
     map: BTreeMap<String, String>,
 }
 
@@ -516,7 +509,7 @@ struct PrefixedCompoundConfig {
 #[allow(dead_code)]
 #[derive(Debug, Deserialize)]
 struct GenericMapCompoundConfig {
-    #[serde(with = "unique_map_compound")]
+    #[serde(with = "test_map_compound")]
     map: BTreeMap<String, String>,
 }
 
@@ -602,17 +595,7 @@ fn adapter_without_stages_works() {
 }
 
 #[test]
-fn unique_map_rejects_duplicates_and_handles_options() {
-    let error = serde_json::from_str::<MapConfig>(
-        r#"{"map":{"a":"1","a":"2"},"maybe":null}"#,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(
-        error.contains("invalid entry: found duplicate key"),
-        "{error}"
-    );
-
+fn map_adapter_handles_options() {
     let config: MapConfig =
         serde_json::from_str(r#"{"map":{"a":"1"},"maybe":null}"#).unwrap();
     assert_eq!(config.map["a"], "1");
@@ -621,55 +604,14 @@ fn unique_map_rejects_duplicates_and_handles_options() {
     let config: MapConfig =
         serde_json::from_str(r#"{"map":{"a":"1"},"maybe":{"b":"2"}}"#).unwrap();
     assert_eq!(config.maybe.unwrap()["b"], "2");
-}
 
-#[test]
-fn unique_map_deserialize_opt_rejects_null() {
-    let error = serde_json::from_str::<OptionalMapConfig>(r#"{"map":null}"#)
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("invalid type: null"), "{error}");
-
-    let config: OptionalMapConfig =
-        serde_json::from_str(r#"{"map":{"a":"1"}}"#).unwrap();
-    assert_eq!(config.map.unwrap()["a"], "1");
-
-    let config: OptionalMapConfig = serde_json::from_str(r#"{}"#).unwrap();
-    assert!(config.map.is_none());
-}
-
-#[test]
-fn unique_map_module_functions_and_option() {
-    let error = serde_json::from_str::<UniqueMapModuleConfig>(
-        r#"{"map":{"a":"1","a":"2"}}"#,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(
-        error.contains("invalid entry: found duplicate key"),
-        "{error}"
-    );
-
-    let config: UniqueMapOptionModuleConfig =
-        serde_json::from_str(r#"{"map":null}"#).unwrap();
-    assert!(config.map.is_none());
-
-    let config: UniqueMapOptionModuleConfig =
-        serde_json::from_str(r#"{"map":{"a":"1"}}"#).unwrap();
-    assert_eq!(config.map.unwrap()["a"], "1");
-
-    let error =
-        serde_json::from_str::<UniqueMapModuleConfig>(r#"{"map":null}"#)
-            .unwrap_err()
-            .to_string();
-    assert!(error.contains("expected a map"), "{error}");
-
-    let config = UniqueMapModuleConfig {
+    let config = MapConfig {
         map: BTreeMap::from([("a".to_owned(), "1".to_owned())]),
+        maybe: None,
     };
     assert_eq!(
         serde_json::to_string(&config).unwrap(),
-        r#"{"map":{"a":"1"}}"#
+        r#"{"map":{"a":"1"},"maybe":null}"#
     );
 }
 
@@ -706,16 +648,6 @@ fn generic_adapter_pipeline_compound_joins_errors() {
 
 #[test]
 fn generic_adapter_pipeline_runs_adapter_and_stage() {
-    let error = serde_json::from_str::<GenericMapPipelineConfig>(
-        r#"{"map":{"a":"1","a":"2"}}"#,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(
-        error.contains("invalid entry: found duplicate key"),
-        "{error}"
-    );
-
     let error =
         serde_json::from_str::<GenericMapPipelineConfig>(r#"{"map":{}}"#)
             .unwrap_err()
@@ -766,16 +698,6 @@ fn second_generic_map_instantiation_works() {
     let config: NumericMapConfig =
         serde_json::from_str(r#"{"map":{"1":"one"}}"#).unwrap();
     assert_eq!(config.map[&1], "one");
-
-    let error = serde_json::from_str::<NumericMapConfig>(
-        r#"{"map":{"1":"one","1":"two"}}"#,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(
-        error.contains("invalid entry: found duplicate key"),
-        "{error}"
-    );
 }
 
 #[test]
