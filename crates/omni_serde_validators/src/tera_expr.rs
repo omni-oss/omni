@@ -1,7 +1,7 @@
 use std::borrow::Borrow;
 
 use maps::UnorderedMap;
-use serde_validate::{Validate, declare_pipeline};
+use serde_validate::{Validate, declare_adapter};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TeraExprValidator;
@@ -47,10 +47,10 @@ impl<V: Borrow<String>> Validate<V> for TeraExprValidator {
     }
 }
 
-declare_pipeline!(
+declare_adapter!(
     module: validate_tera_expr,
     target: String,
-    stages: [TeraExprValidator],
+    adapter: TeraExprValidator,
 );
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -68,10 +68,10 @@ impl<V: Borrow<UnorderedMap<String, String>>> Validate<V>
     }
 }
 
-declare_pipeline!(
+declare_adapter!(
     module: validate_umap_tera_expr,
     target: UnorderedMap<String, String>,
-    stages: [UMapTeraExprValidator],
+    adapter: UMapTeraExprValidator,
 );
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 use std::borrow::Borrow;
 
-use serde_validate::{Validate, declare_pipeline};
+use serde_validate::{Validate, declare_adapter};
 
 #[derive(Debug, Copy, Clone, Default)]
 pub struct NameValidator;
@@ -28,10 +28,10 @@ impl<V: Borrow<String>> Validate<V> for NameValidator {
     }
 }
 
-declare_pipeline!(
+declare_adapter!(
     module: validate_name,
     target: String,
-    stages: [NameValidator],
+    adapter: NameValidator,
 );
 
 #[cfg(test)]

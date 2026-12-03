@@ -8,7 +8,7 @@ use std::borrow::Borrow;
 
 use maps::{Map, OrderedMap};
 use omni_source_configurations::SourceConfig;
-use serde_validate::{Validate, declare_pipeline};
+use serde_validate::{Validate, declare_adapter};
 
 use crate::{
     entry::PluginSourceConfiguration,
@@ -416,10 +416,10 @@ impl<T: Borrow<Vec<PluginSourceConfiguration>>> Validate<T>
     }
 }
 
-declare_pipeline!(
+declare_adapter!(
     module: validate_plugin_sources,
     target: Vec<PluginSourceConfiguration>,
-    stages: [PluginSourcesValidator],
+    adapter: PluginSourcesValidator,
 );
 
 #[cfg(test)]

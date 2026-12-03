@@ -1,6 +1,6 @@
 use std::borrow::Borrow;
 
-use serde_validate::{Validate, declare_pipeline};
+use serde_validate::{Validate, declare_adapter};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RegexValidator;
@@ -15,10 +15,10 @@ impl<V: Borrow<String>> Validate<V> for RegexValidator {
     }
 }
 
-declare_pipeline!(
+declare_adapter!(
     module: validate_regex,
     target: String,
-    stages: [RegexValidator],
+    adapter: RegexValidator,
 );
 
 #[cfg(test)]

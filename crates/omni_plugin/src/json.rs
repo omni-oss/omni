@@ -361,6 +361,19 @@ mod tests {
         map: BTreeMap<String, String>,
     }
 
+    #[derive(Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+    struct DeserializeOnlyKey(String);
+
+    #[derive(Debug, Deserialize)]
+    struct DeserializeOnlyValue {}
+
+    #[allow(dead_code)]
+    #[derive(Debug, Deserialize)]
+    struct DeserializeOnlyMapHolder {
+        #[serde(default, deserialize_with = "strict_map::deserialize_opt")]
+        map: Option<BTreeMap<DeserializeOnlyKey, DeserializeOnlyValue>>,
+    }
+
     #[test]
     fn strict_json_rejects_nested_duplicates() {
         assert!(
@@ -406,6 +419,15 @@ mod tests {
                 .unwrap_err()
                 .to_string();
         assert!(error.contains("expected a map"), "{error}");
+    }
+
+    #[test]
+    fn strict_map_deserialize_opt_accepts_deserialize_only_types() {
+        let value: DeserializeOnlyMapHolder =
+            serde_json::from_str(r#"{"map":{"a":{}}}"#).unwrap();
+        let map = value.map.unwrap();
+        assert_eq!(map.len(), 1);
+        assert_eq!(map.keys().next().unwrap().0, "a");
     }
 
     #[test]

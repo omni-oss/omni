@@ -2,7 +2,7 @@ use std::borrow::Borrow;
 
 use maps::UnorderedMap;
 use omni_serde_validators::tera_expr::validate_str;
-use serde_validate::{Validate, declare_pipeline};
+use serde_validate::{Validate, declare_adapter};
 
 use crate::OmniPath;
 
@@ -22,10 +22,10 @@ impl<V: Borrow<OmniPath>> Validate<V> for TargetPathValidator {
     }
 }
 
-declare_pipeline!(
+declare_adapter!(
     module: validate_target_path,
     target: OmniPath,
-    stages: [TargetPathValidator],
+    adapter: TargetPathValidator,
 );
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -42,10 +42,10 @@ impl<V: Borrow<UnorderedMap<String, OmniPath>>> Validate<V>
     }
 }
 
-declare_pipeline!(
+declare_adapter!(
     module: validate_umap_target_path,
     target: UnorderedMap<String, OmniPath>,
-    stages: [UMapTargetPathValidator],
+    adapter: UMapTargetPathValidator,
 );
 
 #[cfg(test)]

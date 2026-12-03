@@ -1,7 +1,7 @@
 use std::borrow::Borrow;
 
 use lazy_regex::{Lazy, Regex, regex};
-use serde_validate::{Validate, declare_pipeline};
+use serde_validate::{Validate, declare_adapter};
 
 #[derive(Debug, Clone, Copy, Default)]
 struct ProjectionIdValidator;
@@ -69,10 +69,10 @@ impl<T: Borrow<String>> Validate<T> for ProjectionIdValidator {
     }
 }
 
-declare_pipeline!(
+declare_adapter!(
     module: validate_projection_id,
     target: String,
-    stages: [ProjectionIdValidator],
+    adapter: ProjectionIdValidator,
 );
 
 #[cfg(test)]

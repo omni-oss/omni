@@ -174,7 +174,7 @@ bound narrowing has no external audience.
 | Bridge | `impl<T, V: Validate<T>> Adapter<T> for V` | A validator is an adapter without an extra wrapper |
 | Pipeline representation | Generated concrete `Validator` types, not a generic `Pipeline<A, V>` | A generic pipeline implementing `Adapter<T>` conflicts with the blanket impl (E0119); concrete types do not |
 | Stage trait | No separate `PipelineStage`; `Validate<T>` is the value stage and `Adapter<T>` is the parse stage | A unified stage trait would mix `&T` and `Deserializer` inputs, duplicate `Validate`, and would not solve the generic-pipeline coherence issue |
-| Macros | Concrete `declare_adapter!` / `declare_pipeline!`; generic `declare_generic_adapter!` / `declare_generic_pipeline!`; fixed-order named fields | Concrete forms cover the migration; generic forms are an explicitly requested API capability with Step 1 tests, not a current migration consumer; fixed order makes `macro_rules!` implementable without a TT muncher |
+| Macros | Concrete `declare_adapter!` / `declare_pipeline!`; generic `declare_generic_adapter!` / `declare_generic_pipeline!`; fixed-order named fields | Single-stage production modules use `declare_adapter!`; `declare_pipeline!` is for composed stages; generic forms are tested API capability; fixed order makes `macro_rules!` implementable without a TT muncher |
 | Generic adapter target | Must be tied to the adapter's generics, not the bare target parameter | `A<T>: Adapter<T>` conflicts with the blanket impl; `UniqueMap<K,V>: Adapter<BTreeMap<K,V>>` does not |
 | Error behavior | `short_circuits` option; default `true` | Preserves current first-error behavior; compound mode is opt-in |
 | Compound errors | Join stage messages with `"; "` | Serde exposes one error string; avoids introducing a public error type |
@@ -1190,8 +1190,9 @@ remains on the intentionally preserved fields:
   `omni_generator_configurations` (22), `omni_projection_configurations` (2).
 
 That is 41 production hits at this revision; it is 42 only if a different merge
-target still contains `deserialize_tasks`. One inline test fixture in
-`omni_plugin/src/json.rs` also matches the raw grep and is not field wiring.
+target still contains `deserialize_tasks`. Two inline test fixtures in
+`omni_plugin/src/json.rs` (`OptionalStrictMapHolder`, `RequiredStrictMapHolder`)
+also match the raw grep and are not field wiring.
 Generator `UnorderedMap` fields use generated module `deserialize`, not
 `UniqueMap`. Add a CI grep test for the pinned revision's reviewed list and
 re-run it at the merge target.

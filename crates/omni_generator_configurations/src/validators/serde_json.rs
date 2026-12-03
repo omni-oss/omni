@@ -2,7 +2,7 @@ use std::borrow::Borrow;
 
 use maps::UnorderedMap;
 use omni_serde_validators::tera_expr::TeraExprValidator;
-use serde_validate::{Validate, declare_pipeline};
+use serde_validate::{Validate, declare_adapter};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SerdeJsonValidator;
@@ -34,10 +34,10 @@ impl<V: Borrow<serde_json::Value>> Validate<V> for SerdeJsonValidator {
     }
 }
 
-declare_pipeline!(
+declare_adapter!(
     module: validate_serde_json,
     target: serde_json::Value,
-    stages: [SerdeJsonValidator],
+    adapter: SerdeJsonValidator,
 );
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -57,10 +57,10 @@ impl<V: Borrow<UnorderedMap<String, serde_json::Value>>> Validate<V>
     }
 }
 
-declare_pipeline!(
+declare_adapter!(
     module: validate_umap_serde_json,
     target: UnorderedMap<String, serde_json::Value>,
-    stages: [UmapSerdeJsonValidator],
+    adapter: UmapSerdeJsonValidator,
 );
 
 #[cfg(test)]

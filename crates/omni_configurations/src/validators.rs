@@ -2,7 +2,7 @@ use std::borrow::Borrow;
 use std::marker::PhantomData;
 
 use lazy_regex::{Lazy, Regex, regex};
-use serde_validate::{Validate, declare_pipeline};
+use serde_validate::{Validate, declare_adapter};
 use sets::unordered_set;
 
 use crate::{
@@ -75,16 +75,16 @@ where
     }
 }
 
-declare_pipeline!(
+declare_adapter!(
     module: validate_generator_sources,
     target: Vec<SourceConfig<()>>,
-    stages: [SourcesValidator<(), GeneratorLabel>],
+    adapter: SourcesValidator<(), GeneratorLabel>,
 );
 
-declare_pipeline!(
+declare_adapter!(
     module: validate_tool_sources,
     target: Vec<SourceConfig<()>>,
-    stages: [SourcesValidator<(), ToolLabel>],
+    adapter: SourcesValidator<(), ToolLabel>,
 );
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -118,10 +118,10 @@ impl<T: Borrow<Vec<SourceConfig<ProjectionProfile>>>> Validate<T>
     }
 }
 
-declare_pipeline!(
+declare_adapter!(
     module: validate_projection_sources,
     target: Vec<SourceConfig<ProjectionProfile>>,
-    stages: [ProjectionSourcesValidator],
+    adapter: ProjectionSourcesValidator,
 );
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -153,10 +153,10 @@ impl<T: Borrow<Vec<SourceConfig<PackProfile>>>> Validate<T>
     }
 }
 
-declare_pipeline!(
+declare_adapter!(
     module: validate_pack_sources,
     target: Vec<SourceConfig<PackProfile>>,
-    stages: [PackSourcesValidator],
+    adapter: PackSourcesValidator,
 );
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -177,10 +177,10 @@ impl<T: Borrow<String>> Validate<T> for SourceNameValidator {
     }
 }
 
-declare_pipeline!(
+declare_adapter!(
     module: validate_source_name,
     target: String,
-    stages: [SourceNameValidator],
+    adapter: SourceNameValidator,
 );
 
 #[cfg(test)]
