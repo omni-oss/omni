@@ -156,7 +156,8 @@ pub struct MarkerHit {
     pub activation: String,
     pub marker: String,
     pub kind: MarkerKind,
-    /// Walker path; [`build_root_index`] canonicalizes it before it reaches a
+    /// Walker path; [`build_root_index`] path-cleans it and canonicalizes only
+    /// when it is outside the canonical root before it reaches a
     /// [`RootCandidate`].
     pub file: PathBuf,
 }
@@ -195,12 +196,12 @@ pub enum RootKind {
     EvidenceOnly,
 }
 
-/// One canonical root and its classification.
+/// One classified root and its classification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RootCandidate {
     pub root: ProjectRootId,
-    /// Root directory as produced by the walker (canonical for the default
-    /// walker; a caller-supplied walker keeps its spelling).
+    /// Path-cleaned walker directory; canonicalized only when it is outside
+    /// the canonical root.
     pub root_dir: PathBuf,
     /// Concrete explicit file from the same walker, when the root has one.
     pub explicit_file: Option<PathBuf>,
@@ -232,7 +233,7 @@ pub(crate) struct RawRootIndex {
 #[derive(Debug)]
 struct RawRootGroup {
     root: ProjectRootId,
-    canonical_dir: PathBuf,
+    dir: PathBuf,
     explicit_files: Vec<PathBuf>,
     marker_hits: Vec<MarkerHit>,
 }
@@ -268,7 +269,7 @@ fn grouped_parent<TSys: ContextSys>(
     }
 }
 
-/// Group explicit files and marker hits by canonical parent directory.
+/// Group explicit files and marker hits by path-cleaned parent directory.
 ///
 /// Explicit files are never dropped from loading. A group whose relative path
 /// cannot become a [`WorkspacePath`] is:
@@ -317,13 +318,13 @@ pub(crate) fn build_root_index<TSys: ContextSys>(
     }
 
     let mut raw = RawRootIndex::default();
-    for (canonical_dir, (mut explicit_files, mut marker_hits)) in groups {
+    for (dir, (mut explicit_files, mut marker_hits)) in groups {
         marker_hits.sort();
         explicit_files.sort();
-        match workspace_path_for(canonical_root_dir, &canonical_dir) {
+        match workspace_path_for(canonical_root_dir, &dir) {
             Ok(path) => raw.groups.push(RawRootGroup {
                 root: ProjectRootId::new(path),
-                canonical_dir,
+                dir,
                 explicit_files,
                 marker_hits,
             }),
@@ -338,7 +339,7 @@ pub(crate) fn build_root_index<TSys: ContextSys>(
                         .or_else(|| {
                             marker_hits.first().map(|hit| hit.file.clone())
                         })
-                        .unwrap_or(canonical_dir);
+                        .unwrap_or(dir);
                     return Err(
                         ContextErrorInner::ProjectRootNotRepresentable { path }
                             .into(),
@@ -346,12 +347,12 @@ pub(crate) fn build_root_index<TSys: ContextSys>(
                 }
                 if explicit_files.is_empty() {
                     tracing::warn!(
-                        ?canonical_dir,
+                        ?dir,
                         "dropping an evidence-only marker root outside workspace identity"
                     );
                 } else {
                     tracing::warn!(
-                        ?canonical_dir,
+                        ?dir,
                         "project root is not representable as a workspace path; it still loads but is not classified"
                     );
                     raw.unindexed_explicit_files.extend(explicit_files);
@@ -482,7 +483,7 @@ pub(crate) fn classify_roots<TSys: ContextSys>(
 
         roots.push(RootCandidate {
             root: group.root,
-            root_dir: group.canonical_dir,
+            root_dir: group.dir,
             explicit_file,
             markers: group.marker_hits,
             kind,
@@ -712,7 +713,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(raw.groups.len(), 1);
-        assert_eq!(raw.groups[0].canonical_dir, root.join("app"));
+        assert_eq!(raw.groups[0].dir, root.join("app"));
     }
 
     #[test]
