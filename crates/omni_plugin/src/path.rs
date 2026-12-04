@@ -620,6 +620,46 @@ impl fmt::Display for LocalTaskName {
     }
 }
 
+/// A host-effective task key in the observe view.
+///
+/// Unlike [`LocalTaskName`], this may already be qualified (for example
+/// `frontend::build`). It is host-authored, so the contract only fixes its
+/// string identity and does not interpret the qualifier.
+#[derive(
+    Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Serialize, Deserialize,
+)]
+#[serde(try_from = "String", into = "String")]
+pub struct FinalTaskKey(LocalTaskName);
+
+impl FinalTaskKey {
+    pub fn parse(value: &str) -> Result<Self, PathError> {
+        LocalTaskName::parse(value).map(Self)
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl TryFrom<String> for FinalTaskKey {
+    type Error = PathError;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value)
+    }
+}
+
+impl From<FinalTaskKey> for String {
+    fn from(value: FinalTaskKey) -> Self {
+        value.0.into()
+    }
+}
+
+impl fmt::Display for FinalTaskKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

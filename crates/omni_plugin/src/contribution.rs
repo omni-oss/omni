@@ -342,34 +342,6 @@ pub enum TaskRef {
     },
 }
 
-/// Display-only output logs on the host's effective DTOs.
-///
-/// The observe `FinalProject`/`FinalTask` view keeps accepting a uniform scalar
-/// and projects it to a split pair; plugin output uses
-/// [`OutputLogsContribution`] and accepts the split object only.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(transparent)]
-pub struct OutputLogsView(pub omni_task_output_logs::OutputLogsConfiguration);
-
-impl<'de> Deserialize<'de> for OutputLogsView {
-    fn deserialize<D: serde::Deserializer<'de>>(
-        d: D,
-    ) -> Result<Self, D::Error> {
-        let value = StrictJson::deserialize(d)?.into_value();
-        if let serde_json::Value::Object(map) = &value
-            && let Some(key) =
-                map.keys().find(|key| *key != "new" && *key != "cached")
-        {
-            return Err(serde::de::Error::custom(format!(
-                "unknown field `{key}`"
-            )));
-        }
-        let configuration =
-            serde_json::from_value(value).map_err(serde::de::Error::custom)?;
-        Ok(Self(configuration))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

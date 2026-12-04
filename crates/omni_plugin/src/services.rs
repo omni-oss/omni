@@ -3,13 +3,18 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
+use omni_config_types::TeraExprBoolean;
+use omni_retry_config::{ConfigDuration, JitterConfiguration, RetryStrategy};
+use omni_task_output_logs::LogsDisplay;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::command::Command;
 use crate::error::{ErrorKind, ProjectDiscoveryError};
 use crate::limits::{LimitId, LimitViolation, Limits};
-use crate::path::{InputPath, LocalTaskName, ProjectRootId, WorkspacePath};
+use crate::path::{
+    FinalTaskKey, InputPath, PathPattern, ProjectRootId, WorkspacePath,
+};
 use crate::query::{
     CatalogQueryRequest, CatalogQueryResponse, ClaimQueryRequest,
     ClaimQueryResponse, Cursor, PageQuery,
@@ -226,15 +231,30 @@ pub struct FinalProject {
     )]
     pub meta: Option<BTreeMap<String, Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub env: Option<crate::contribution::EnvVars>,
+    pub env: Option<FinalEnv>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache: Option<omni_configurations::CacheConfiguration>,
+    pub cache: Option<FinalCache>,
     #[serde(default)]
     pub dependencies: Vec<crate::contribution::RootRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_logs: Option<crate::contribution::OutputLogsView>,
+    pub output_logs: Option<FinalOutputLogs>,
     #[serde(deserialize_with = "crate::json::strict_map::deserialize")]
-    pub tasks: BTreeMap<LocalTaskName, FinalTask>,
+    pub tasks: BTreeMap<FinalTaskKey, FinalTask>,
+}
+
+/// The effective project/task environment in the observe view.
+///
+/// This is a concrete map, not a contribution presence shape: loaded dotenv
+/// values are never exposed and a plugin cannot use it to clear a value.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FinalEnv {
+    #[serde(
+        default,
+        deserialize_with = "crate::json::strict_map::deserialize",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub vars: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,19 +274,16 @@ pub struct FinalTask {
     pub with: Vec<FinalTaskDependency>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(
-        with = "crate::json::strict_value_opt",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub enabled: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<TeraExprBoolean>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interactive: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub persistent: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub env: Option<crate::contribution::EnvVars>,
+    pub env: Option<FinalEnv>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub cache: Option<omni_configurations::CacheConfiguration>,
+    pub cache: Option<FinalCache>,
     #[serde(
         default,
         with = "crate::json::strict_value_map_opt",
@@ -274,29 +291,102 @@ pub struct FinalTask {
     )]
     pub meta: Option<BTreeMap<String, Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub output_logs: Option<crate::contribution::OutputLogsView>,
+    pub output_logs: Option<FinalOutputLogs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry: Option<FinalRetry>,
+}
+
+/// The effective cache in the observe view.
+///
+/// It carries the host-authored `remote` value and concrete masks. Plugin
+/// output uses [`crate::contribution::CacheContribution`] instead, which never
+/// contains `remote` and may omit fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinalCache {
+    pub enabled: bool,
+    pub remote: bool,
+    pub key: FinalCacheKey,
+    pub output: FinalCacheOutput,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinalCacheKey {
+    pub defaults: bool,
+    pub files: FinalGlobs,
+    pub env: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinalCacheOutput {
+    pub files: FinalGlobs,
+    pub logs: bool,
+}
+
+/// Concrete include/exclude glob sides in the observe view.
+///
+/// Both sides are always present, possibly empty; the host glob shorthands
+/// (bare string, list, or host list operators) are not part of the contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinalGlobs {
+    pub include: Vec<PathPattern>,
+    pub exclude: Vec<PathPattern>,
+}
+
+/// Display-only output logs in the observe view, with both facets concrete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinalOutputLogs {
+    pub new: LogsDisplay,
+    pub cached: LogsDisplay,
+}
+
+/// The effective retry settings in the observe view.
+///
+/// Unlike [`crate::contribution::RetryContribution`], this is a resolved value:
+/// no field is empty based on an omitted-versus-cleared distinction, and an
+/// absent field is simply absent until host defaults apply.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FinalRetry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_retries: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub retry_interval: Option<String>,
+    pub strategy: Option<RetryStrategy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<ConfigDuration>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_delay: Option<ConfigDuration>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jitter: Option<JitterConfiguration>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<ConfigDuration>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub factor: Option<f64>,
 }
+
+// `factor` comes from JSON, where non-finite floats are not representable.
+impl Eq for FinalRetry {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FinalTaskDependency {
     Own {
-        task: LocalTaskName,
+        task: FinalTaskKey,
     },
     Upstream {
-        task: LocalTaskName,
+        task: FinalTaskKey,
     },
     ExplicitProject {
         project: String,
-        task: LocalTaskName,
+        task: FinalTaskKey,
     },
     ProjectRoot {
         project_root: WorkspacePath,
-        task: LocalTaskName,
+        task: FinalTaskKey,
     },
 }
 
@@ -311,18 +401,18 @@ impl TryFrom<omni_configurations::TaskDependencyConfiguration>
         use omni_configurations::TaskDependencyConfiguration as C;
         Ok(match value {
             C::Own { task } => Self::Own {
-                task: LocalTaskName::parse(&task).map_err(|source| {
+                task: FinalTaskKey::parse(&task).map_err(|source| {
                     crate::hook::OutputError::InvalidTaskName { source }
                 })?,
             },
             C::Upstream { task } => Self::Upstream {
-                task: LocalTaskName::parse(&task).map_err(|source| {
+                task: FinalTaskKey::parse(&task).map_err(|source| {
                     crate::hook::OutputError::InvalidTaskName { source }
                 })?,
             },
             C::ExplicitProject { project, task } => Self::ExplicitProject {
                 project,
-                task: LocalTaskName::parse(&task).map_err(|source| {
+                task: FinalTaskKey::parse(&task).map_err(|source| {
                     crate::hook::OutputError::InvalidTaskName { source }
                 })?,
             },
@@ -333,7 +423,7 @@ impl TryFrom<omni_configurations::TaskDependencyConfiguration>
                     .map_err(|source| {
                         crate::hook::OutputError::InvalidProjectRoot { source }
                     })?,
-                task: LocalTaskName::parse(&task).map_err(|source| {
+                task: FinalTaskKey::parse(&task).map_err(|source| {
                     crate::hook::OutputError::InvalidTaskName { source }
                 })?,
             },
