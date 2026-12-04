@@ -187,7 +187,7 @@ pub fn compose_project(
     explicit: Vec<LoadedLayer>,
 ) -> Result<Composed, CompositionError> {
     let activated = compose_activations(composed, root_dir)?;
-    let (overrides, override_locations) =
+    let (overrides, override_locations, _) =
         plugin_overrides(composed, root_dir, &explicit)?;
     let enabled = activated
         .enabled
@@ -232,6 +232,11 @@ pub fn compose_project(
     Ok(composed)
 }
 
+/// Override records, their locations, and the prepared contributions (the
+/// last only for focused tests of the replayed enablement surface).
+type PluginOverrides =
+    (Vec<FieldOverride>, Vec<OverrideLocation>, Vec<Contribution>);
+
 /// Compute the plugin-composition override records without using the merged
 /// plugin layer. Each activation is passed separately so the record log sees
 /// the later whole value that replaced an earlier one, with explicit masking.
@@ -239,7 +244,7 @@ fn plugin_overrides(
     composed: &ComposedContribution,
     root_dir: &OmniPath,
     explicit: &[LoadedLayer],
-) -> Result<(Vec<FieldOverride>, Vec<OverrideLocation>), CompositionError> {
+) -> Result<PluginOverrides, CompositionError> {
     let mut contributions = Vec::with_capacity(composed.contributions.len());
     let mut order = Vec::with_capacity(composed.contributions.len());
     for contribution in &composed.contributions {
@@ -327,13 +332,14 @@ fn plugin_overrides(
             enabled: lowered.enabled,
         });
     }
+    let prepared = contributions.clone();
     let composed = omni_configurations::compose_ordered_composed(
         root_dir.clone(),
         &order,
         contributions,
         explicit.to_vec(),
     )?;
-    Ok((composed.overrides, composed.override_locations))
+    Ok((composed.overrides, composed.override_locations, prepared))
 }
 
 fn contributor_id(name: &str) -> ContributorId {
@@ -669,5 +675,72 @@ impl ActivatedProject {
             base_dir,
             enabled: self.enabled,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lowering::ActivationContribution;
+
+    #[test]
+    fn plugin_overrides_keeps_a_surviving_task_enablement_declaration() {
+        let root = OmniPath::new("packages/web");
+        let mut applied_layer: ProjectLayer =
+            serde_json::from_value(serde_json::json!({"name": "web"})).unwrap();
+        let mut applied_tasks = TaskMap::value_with_profile(Default::default());
+        applied_tasks.as_map_mut().insert(
+            omni_configurations::scoped_task_key("frontend", "build"),
+            serde_json::from_value(serde_json::json!({"inherit": false}))
+                .unwrap(),
+        );
+        applied_layer.tasks = Presence::Value(applied_tasks);
+        let applied = LoadedLayer::fileless(
+            omni_configurations::LayerId::new("apply:frontend"),
+            OmniPath::new("packages/web"),
+            applied_layer,
+        );
+        let composed = ComposedContribution::new(
+            ProjectRootId::try_from("packages/web".to_string()).unwrap(),
+            vec![ActivationContribution {
+                activation: "frontend".into(),
+                canonical_name: "@omni/javascript".into(),
+                contribution: serde_json::from_value(serde_json::json!({
+                    "name": "web",
+                    "tasks": {
+                        "build": {
+                            "exec": {"kind": "shell", "shell": "a"},
+                            "cache": {"enabled": true}
+                        },
+                        "lint": {
+                            "exec": {"kind": "shell", "shell": "b"},
+                            "cache": {"enabled": false}
+                        }
+                    }
+                }))
+                .unwrap(),
+            }],
+        )
+        .with_applied(BTreeMap::from([(
+            "frontend".to_string(),
+            vec![applied],
+        )]));
+        let (_, _, contributions) =
+            plugin_overrides(&composed, &root, &[]).unwrap();
+        let enabled = &contributions[0].enabled;
+        let lint = omni_configurations::scoped_task_key("frontend", "lint");
+        let build = omni_configurations::scoped_task_key("frontend", "build");
+        assert!(
+            enabled.iter().any(|declaration| {
+                matches!(&declaration.scope, EnabledScope::Task(task) if task == &lint)
+            }),
+            "the surviving task keeps its declaration: {enabled:?}"
+        );
+        assert!(
+            !enabled.iter().any(|declaration| {
+                matches!(&declaration.scope, EnabledScope::Task(task) if task == &build)
+            }),
+            "the removed task declaration is filtered: {enabled:?}"
+        );
     }
 }
