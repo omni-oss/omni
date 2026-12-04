@@ -78,14 +78,14 @@ fn explicit_alias_binding_uses_the_effective_id() {
 }
 
 #[test]
-fn ambiguous_canonical_default_is_a_load_error() {
+fn aliased_producers_are_never_guessed_without_an_explicit_binding() {
     let a = infer_activation(
         "@t/a",
         json!({"b": {"plugin": "@t/b", "read": "all"}}),
     );
-    let b1 = activation_with_id(
+    let alias = activation_with_id(
         "@t/b",
-        Some("b1"),
+        Some("b-alias"),
         module(
             &["infer-projects"],
             &["cargo"],
@@ -96,9 +96,30 @@ fn ambiguous_canonical_default_is_a_load_error() {
         ),
         Mock::with_infer(Arc::new(accept_all_empty)).handlers(),
     );
-    let b2 = activation_with_id(
+    let error = match build_activation_graph(&[a, alias]) {
+        Ok(_) => panic!("aliased producer was guessed"),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(
+            error,
+            ActivationError::NoDefaultProducer { ref candidates, .. }
+                if candidates == &vec!["b-alias".to_owned()]
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn canonical_default_wins_over_an_alias() {
+    let a = infer_activation(
+        "@t/a",
+        json!({"b": {"plugin": "@t/b", "read": "all"}}),
+    );
+    let default = infer_activation("@t/b", json!({}));
+    let alias = activation_with_id(
         "@t/b",
-        Some("b2"),
+        Some("b-alias"),
         module(
             &["infer-projects"],
             &["cargo"],
@@ -109,10 +130,32 @@ fn ambiguous_canonical_default_is_a_load_error() {
         ),
         Mock::with_infer(Arc::new(accept_all_empty)).handlers(),
     );
-    assert!(matches!(
-        build_activation_graph(&[a, b1, b2]),
-        Err(ActivationError::AmbiguousProducer { .. })
-    ));
+    let graph = build_activation_graph(&[a, default, alias]).unwrap();
+    assert_eq!(
+        graph.get("@t/a").unwrap().binding("b").unwrap().producer,
+        "@t/b"
+    );
+}
+
+#[test]
+fn declaration_order_is_retained_separately_from_scheduling_order() {
+    let first = infer_activation("@t/a", json!({}));
+    let second = infer_activation("@t/b", json!({}));
+    let graph = build_activation_graph(&[second, first]).unwrap();
+    let declaration: Vec<&str> = graph
+        .activation_list()
+        .map(|activation| activation.effective_id.as_str())
+        .collect();
+    assert_eq!(declaration, vec!["@t/b", "@t/a"]);
+    assert_eq!(graph.position_in_activation_list("@t/b"), 0);
+    assert_eq!(graph.position_in_activation_list("@t/a"), 1);
+}
+
+#[test]
+fn disabled_entries_are_dropped_before_the_graph() {
+    let disabled = infer_activation("@t/a", json!({})).disabled();
+    let graph = build_activation_graph(&[disabled]).unwrap();
+    assert!(graph.is_empty());
 }
 
 #[test]

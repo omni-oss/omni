@@ -79,7 +79,10 @@ fn prior_view_is_direct_bound_producers_at_the_same_root() {
     let mut accepted = BTreeMap::new();
     accepted.insert(
         "@t/p1".to_owned(),
-        BTreeMap::from([(target.clone(), contribution("one", "build"))]),
+        BTreeMap::from([
+            (target.clone(), contribution("one", "build")),
+            (root("packages/other"), contribution("other-root", "build")),
+        ]),
     );
     accepted.insert(
         "@t/p2".to_owned(),
@@ -339,12 +342,20 @@ fn grant_set_and_producer_content_are_part_of_cache_identity() {
     };
     let first = InferenceCacheIdentity {
         grants: grants.clone(),
+        claim_view: "view-1".into(),
         producer_contributions: producer_contribution_identity(&[one]),
     };
     let second = InferenceCacheIdentity {
         grants,
+        claim_view: "view-1".into(),
         producer_contributions: producer_contribution_identity(&[two]),
     };
     assert_ne!(first.fingerprint(), second.fingerprint());
     assert_eq!(first.fingerprint(), first.fingerprint());
+    let third = InferenceCacheIdentity {
+        grants: first.grants.clone(),
+        claim_view: "view-2".into(),
+        producer_contributions: first.producer_contributions.clone(),
+    };
+    assert_ne!(first.fingerprint(), third.fingerprint());
 }

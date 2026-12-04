@@ -6,6 +6,7 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use omni_plugin::{
     ErrorKind, InferProjectsResponse, InferProjectsResult, InferenceOutcome,
@@ -44,18 +45,17 @@ fn infer_activation(
 }
 
 fn assignments(values: &[(&str, &str)]) -> Assignments {
-    values
-        .iter()
-        .map(|(activation, root_value)| {
-            (
-                (*activation).to_owned(),
-                vec![AssignedRoot {
-                    root: root(root_value),
-                    markers: vec![path("package.json")],
-                }],
-            )
-        })
-        .collect()
+    let mut assignments: Assignments = BTreeMap::new();
+    for (activation, root_value) in values {
+        assignments
+            .entry((*activation).to_owned())
+            .or_default()
+            .push(AssignedRoot {
+                root: root(root_value),
+                markers: vec![path("package.json")],
+            });
+    }
+    assignments
 }
 
 #[tokio::test]
@@ -88,7 +88,7 @@ async fn shuffled_filter_scheduling_is_identical() {
 
     let mut first = build_host(vec![registration.clone()]);
     let mut second = build_host(vec![registration]);
-    let forward = assignments(&[("@t/a", "a"), ("@t/a", "b")]);
+    let forward = assignments(&[("@t/a", "a"), ("@t/a", "b"), ("@t/a", "c")]);
     let mut reverse = BTreeMap::new();
     for (activation, mut roots) in forward.clone() {
         roots.reverse();
@@ -108,9 +108,14 @@ async fn shuffled_filter_scheduling_is_identical() {
 
 #[tokio::test]
 async fn inference_atomic_rollback_publishes_nothing() {
+    let producer_calls = Arc::new(AtomicUsize::new(0));
+    let producer_calls_handler = producer_calls.clone();
+    let consumer_calls = Arc::new(AtomicUsize::new(0));
+    let consumer_calls_handler = consumer_calls.clone();
     let producer = infer_activation(
         "@t/a",
-        Arc::new(|req| {
+        Arc::new(move |req| {
+            producer_calls_handler.fetch_add(1, Ordering::SeqCst);
             let results = req
                 .roots
                 .iter()
@@ -136,13 +141,18 @@ async fn inference_atomic_rollback_publishes_nothing() {
     );
     let consumer = infer_activation(
         "@t/b",
-        Arc::new(|_req| Err(error(ErrorKind::Internal, "consumer failed"))),
+        Arc::new(move |_req| {
+            consumer_calls_handler.fetch_add(1, Ordering::SeqCst);
+            Err(error(ErrorKind::Internal, "consumer failed"))
+        }),
     );
     let mut host = build_host(vec![producer, consumer]);
     let error = host
         .run_inference_stage(&assignments(&[("@t/a", "a"), ("@t/b", "a")]))
         .await
         .expect_err("consumer failure aborts the stage");
+    assert_eq!(producer_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(consumer_calls.load(Ordering::SeqCst), 1);
     assert!(matches!(
         error,
         StageError::Handler {
@@ -253,21 +263,27 @@ async fn missing_duplicate_and_unassigned_results_are_rejected() {
 }
 
 #[tokio::test]
-async fn cancellation_commits_nothing() {
-    let activation = infer_activation(
-        "@t/a",
-        Arc::new(
-            accept_all_empty
-                as fn(
-                    &omni_plugin::InferProjectsRequest,
-                ) -> Result<
-                    InferProjectsResponse,
-                    omni_plugin::ProjectDiscoveryError,
-                >,
-        ),
-    );
+async fn cancellation_commits_nothing_and_a_later_run_does_not_duplicate_notices()
+ {
+    let handler = Arc::new(|req: &omni_plugin::InferProjectsRequest| {
+        let results = req
+            .roots
+            .iter()
+            .map(|root| InferProjectsResult {
+                root: root.root.clone(),
+                outcome: InferenceOutcome::Accepted {
+                    project: Box::new(ProjectContribution::default()),
+                },
+                state: StateUpdate::Keep {},
+                claims: Vec::new(),
+                notices: vec![notice("once", "one notice")],
+            })
+            .collect();
+        Ok(InferProjectsResponse { results })
+    });
+    let registration = infer_activation("@t/a", handler);
     let mut registry = HostRegistry::new();
-    registry.extend(vec![activation]);
+    registry.extend(vec![registration.clone()]);
     let cancellation = Arc::new(ToggleCancellation::new(true));
     let mut host = Host::start(&registry, host_config(), cancellation)
         .expect("host starts");
@@ -277,18 +293,39 @@ async fn cancellation_commits_nothing() {
         Err(StageError::Cancelled)
     ));
     assert!(host.committed().state.roots.is_empty());
-    assert!(host.committed().contributions.is_empty());
+    assert!(host.committed().notices.is_empty());
+
+    let mut registry = HostRegistry::new();
+    registry.extend(vec![registration]);
+    let mut host =
+        Host::start(&registry, host_config(), Arc::new(NeverCancelled))
+            .expect("host starts");
+    host.run_inference_stage(&assignments(&[("@t/a", "a")]))
+        .await
+        .expect("later run");
+    assert_eq!(host.committed().notices.len(), 1);
 }
 
-#[test]
-fn no_enabled_plugin_does_no_work() {
+#[tokio::test]
+async fn no_enabled_plugin_does_no_work() {
     let registry = HostRegistry::new();
-    let host = Host::start(&registry, host_config(), Arc::new(NeverCancelled))
-        .expect("idle host");
+    let mut host =
+        Host::start(&registry, host_config(), Arc::new(NeverCancelled))
+            .expect("idle host");
     assert!(host.is_idle());
+    let assignments = assignments(&[("@t/a", "a")]);
+    assert_eq!(
+        host.run_filter_stage(&assignments).await.unwrap(),
+        Default::default()
+    );
+    assert_eq!(
+        host.run_inference_stage(&assignments).await.unwrap(),
+        Default::default()
+    );
     assert_eq!(host.metrics().graph_builds, 0);
     assert_eq!(host.metrics().negotiations, 0);
     assert_eq!(host.metrics().dispatches, 0);
+    assert!(host.committed().state.roots.is_empty());
 }
 
 #[tokio::test]
@@ -353,6 +390,36 @@ async fn declined_root_claims_are_published_and_package_gates_apply() {
         Err(StageError::InvalidOutput { .. })
     ));
     assert!(host.committed().claims.is_empty());
+
+    let invalid_kind = infer_activation(
+        "@t/a",
+        Arc::new(|req| {
+            let results = req
+                .roots
+                .iter()
+                .map(|root| InferProjectsResult {
+                    root: root.root.clone(),
+                    outcome: InferenceOutcome::Accepted {
+                        project: Box::new(ProjectContribution::default()),
+                    },
+                    state: StateUpdate::Keep {},
+                    claims: vec![omni_plugin::Claim::WorkspaceMembership {
+                        package_system: core_system("cargo"),
+                        workspace_root: path("."),
+                        member_root: path(root.root.as_str()),
+                    }],
+                    notices: Vec::new(),
+                })
+                .collect();
+            Ok(InferProjectsResponse { results })
+        }),
+    );
+    let mut host = build_host(vec![invalid_kind]);
+    assert!(matches!(
+        host.run_inference_stage(&assignments(&[("@t/a", "a")]))
+            .await,
+        Err(StageError::InvalidOutput { .. })
+    ));
 }
 
 #[tokio::test]

@@ -1,47 +1,36 @@
-//! Mock/integration test support.
-#![allow(clippy::result_large_err)]
 //! Budgets, split recovery, resolution-only participation and observe.
+
+#![allow(clippy::result_large_err)]
 
 mod support;
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use omni_plugin::{
     ErrorDetail, ErrorKind, LimitId, LimitScope, LimitUnit, NeverCancelled,
     ObserveResponse, ProjectDiscoveryError,
 };
 use omni_plugin_host::{
-    ActivationRegistration, AssignedRoot, Assignments, Host, HostRegistry,
-    StageError,
+    ActivationRegistration, AssignedRoot, Assignments, BudgetConfig, Host,
+    HostConfig, HostRegistry, StageError,
 };
 use serde_json::json;
 use support::*;
 
 fn registry_host(registrations: Vec<ActivationRegistration>) -> Host {
-    let mut registry = HostRegistry::new();
-    registry.extend(registrations);
-    Host::start(&registry, host_config(), Arc::new(NeverCancelled))
-        .expect("host starts")
+    host_with(registrations, host_config())
 }
 
-fn transport_overflow() -> ProjectDiscoveryError {
-    ProjectDiscoveryError {
-        kind: ErrorKind::LimitExceeded,
-        message: "aggregate transport overflow".into(),
-        root: None,
-        path: None,
-        detail: Some(ErrorDetail {
-            limit: Some(LimitId::MaxOutputBytes),
-            scope: Some(LimitScope::Transport),
-            unit: Some(LimitUnit::Bytes),
-            configured: Some(10),
-            observed: Some(11),
-            ..ErrorDetail::default()
-        }),
-        format: None,
-        version: None,
-    }
+fn host_with(
+    registrations: Vec<ActivationRegistration>,
+    config: HostConfig,
+) -> Host {
+    let mut registry = HostRegistry::new();
+    registry.extend(registrations);
+    Host::start(&registry, config, Arc::new(NeverCancelled))
+        .expect("host starts")
 }
 
 fn infer_activation(
@@ -62,64 +51,165 @@ fn infer_activation(
     )
 }
 
-#[tokio::test]
-async fn typed_transport_overflow_splits_and_charges_every_attempt() {
-    let handler = Arc::new(|req: &omni_plugin::InferProjectsRequest| {
-        if req.roots.len() > 1 {
-            Err(transport_overflow())
-        } else {
-            accept_all_empty(req)
-        }
-    });
-    let registration = infer_activation("@t/a", handler);
-    let mut host = registry_host(vec![registration]);
-    let roots = ["a", "b", "c", "d"];
-    let assignments = Assignments::from([(
+fn root_assignments(values: &[&str]) -> Assignments {
+    Assignments::from([(
         "@t/a".to_owned(),
-        roots
+        values
             .iter()
             .map(|value| AssignedRoot {
                 root: root(value),
                 markers: Vec::new(),
             })
             .collect(),
-    )]);
-    let outcome = host
-        .run_inference_stage(&assignments)
-        .await
-        .expect("split succeeds");
-    assert_eq!(outcome.accepted["@t/a"].len(), 4);
-    // Two 2-root attempts fail, then four 1-root attempts succeed.
-    assert_eq!(host.budget().lock().unwrap().attempts(), 6);
+    )])
+}
+
+fn guest_error(
+    kind: ErrorKind,
+    limit: LimitId,
+    scope: LimitScope,
+) -> ProjectDiscoveryError {
+    ProjectDiscoveryError {
+        kind,
+        message: "guest failure".into(),
+        root: None,
+        path: None,
+        detail: (kind == ErrorKind::LimitExceeded).then(|| ErrorDetail {
+            limit: Some(limit),
+            scope: Some(scope),
+            unit: Some(LimitUnit::Bytes),
+            configured: Some(10),
+            observed: Some(11),
+            ..ErrorDetail::default()
+        }),
+        format: None,
+        version: None,
+    }
 }
 
 #[tokio::test]
-async fn timeouts_and_traps_are_not_split() {
-    for kind in [ErrorKind::Timeout, ErrorKind::Internal] {
-        let handler =
-            Arc::new(move |req: &omni_plugin::InferProjectsRequest| {
-                if req.roots.len() > 1 {
-                    Err(error(kind, "terminal"))
-                } else {
-                    accept_all_empty(req)
-                }
-            });
-        let registration = infer_activation("@t/a", handler);
-        let mut host = registry_host(vec![registration]);
-        let assignments = Assignments::from([(
-            "@t/a".to_owned(),
-            ["a", "b"]
-                .iter()
-                .map(|value| AssignedRoot {
-                    root: root(value),
-                    markers: Vec::new(),
-                })
-                .collect(),
-        )]);
-        let result = host.run_inference_stage(&assignments).await;
-        assert!(matches!(result, Err(StageError::Handler { .. })));
+async fn host_transport_overflow_splits_and_charges_every_attempt() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_handler = calls.clone();
+    let registration = infer_activation(
+        "@t/a",
+        Arc::new(move |req| {
+            calls_handler.fetch_add(req.roots.len(), Ordering::SeqCst);
+            accept_all_empty(req)
+        }),
+    );
+    let mut config = host_config();
+    config.limits.set(LimitId::MaxOutputBytes, 64).unwrap();
+    let mut host = host_with(vec![registration], config);
+    let outcome = host
+        .run_inference_stage(&root_assignments(&["a", "b", "c", "d"]))
+        .await
+        .expect("split succeeds");
+    assert_eq!(outcome.accepted["@t/a"].len(), 4);
+    // Two oversized 2-root attempts are split before dispatch; the four
+    // singleton dispatches then succeed.
+    assert_eq!(host.budget().lock().unwrap().attempts(), 6);
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn oversized_singleton_and_max_depth_are_terminal() {
+    let registration = infer_activation("@t/a", Arc::new(accept_all_empty));
+    let mut singleton_config = host_config();
+    singleton_config
+        .limits
+        .set(LimitId::MaxOutputBytes, 1)
+        .unwrap();
+    let mut host = host_with(vec![registration.clone()], singleton_config);
+    assert!(matches!(
+        host.run_inference_stage(&root_assignments(&["a"])).await,
+        Err(StageError::LimitExceeded {
+            split_eligible: true,
+            ..
+        })
+    ));
+    assert_eq!(host.budget().lock().unwrap().attempts(), 1);
+    assert!(host.committed().state.roots.is_empty());
+
+    let mut depth_config = host_config();
+    depth_config
+        .limits
+        .set(LimitId::MaxOutputBytes, 64)
+        .unwrap();
+    depth_config.budgets.max_split_depth = 0;
+    let mut host = host_with(vec![registration], depth_config);
+    assert!(matches!(
+        host.run_inference_stage(&root_assignments(&["a", "b"]))
+            .await,
+        Err(StageError::LimitExceeded { .. })
+    ));
+    assert_eq!(host.budget().lock().unwrap().attempts(), 1);
+}
+
+#[tokio::test]
+async fn guest_limit_errors_and_other_scopes_are_terminal() {
+    for (kind, limit, scope) in [
+        (
+            ErrorKind::LimitExceeded,
+            LimitId::MaxOutputBytes,
+            LimitScope::Transport,
+        ),
+        (
+            ErrorKind::LimitExceeded,
+            LimitId::MaxPageBytes,
+            LimitScope::Root,
+        ),
+        (
+            ErrorKind::Timeout,
+            LimitId::MaxOutputBytes,
+            LimitScope::Transport,
+        ),
+        (
+            ErrorKind::Internal,
+            LimitId::MaxOutputBytes,
+            LimitScope::Transport,
+        ),
+    ] {
+        let registration = infer_activation(
+            "@t/a",
+            Arc::new(move |_req| Err(guest_error(kind, limit, scope))),
+        );
+        let mut host = host_with(vec![registration], host_config());
+        assert!(matches!(
+            host.run_inference_stage(&root_assignments(&["a", "b"]))
+                .await,
+            Err(StageError::Handler { .. })
+        ));
         assert_eq!(host.budget().lock().unwrap().attempts(), 1);
+        assert!(host.committed().state.roots.is_empty());
+        assert!(host.committed().claims.is_empty());
     }
+}
+
+#[tokio::test]
+async fn host_and_plugin_work_budgets_are_enforced() {
+    let registration = infer_activation("@t/a", Arc::new(accept_all_empty));
+    let mut host_config_value = host_config();
+    host_config_value.budgets = BudgetConfig::new(1, 100, 8, 8);
+    let mut host = host_with(vec![registration.clone()], host_config_value);
+    assert!(matches!(
+        host.run_inference_stage(&root_assignments(&["a", "b"]))
+            .await,
+        Err(StageError::BudgetExhausted { scope: "host", .. })
+    ));
+    assert!(host.committed().contributions.is_empty());
+
+    let mut host_config_value = host_config();
+    host_config_value.budgets = BudgetConfig::new(100, 1, 8, 8);
+    let mut host = host_with(vec![registration], host_config_value);
+    assert!(matches!(
+        host.run_inference_stage(&root_assignments(&["a", "b"]))
+            .await,
+        Err(StageError::BudgetExhausted {
+            scope: "plugin",
+            ..
+        })
+    ));
 }
 
 #[tokio::test]
@@ -149,7 +239,10 @@ async fn observe_is_read_only_over_frozen_views() {
         .handlers(),
     );
     let mut host = registry_host(vec![observe]);
-    let subjects = BTreeSet::from([root("packages/app")]);
+    let subjects = BTreeMap::from([(
+        "@t/observer".to_owned(),
+        root_set(&["packages/app"]),
+    )]);
     let outcome = host.run_observe_stage(&subjects).await.unwrap();
     assert_eq!(outcome.notice_count, 1);
     assert_eq!(outcome.inspection_count, 1);
@@ -180,17 +273,17 @@ async fn resolution_only_participation_never_infers() {
                 resolve: Some(Arc::new(
                     |req: &omni_plugin::ResolveDependenciesRequest| {
                         omni_plugin::ResolveDependenciesResponse {
-                    results: req
-                        .roots
-                        .iter()
-                        .map(|root| omni_plugin::ResolveDependenciesResult {
-                            root: root.root.clone(),
-                            dependencies: Vec::new(),
-                            state: omni_plugin::StateUpdate::Keep {},
-                            notices: Vec::new(),
-                        })
-                        .collect(),
-                }
+                        results: req
+                            .roots
+                            .iter()
+                            .map(|root| omni_plugin::ResolveDependenciesResult {
+                                root: root.root.clone(),
+                                dependencies: Vec::new(),
+                                state: omni_plugin::StateUpdate::Keep {},
+                                notices: Vec::new(),
+                            })
+                            .collect(),
+                    }
                     },
                 )),
                 ..Mock::default()
@@ -209,6 +302,7 @@ async fn resolution_only_participation_never_infers() {
         host.run_inference_stage(&assignments).await,
         Err(StageError::ResolutionOnlyInference { .. })
     ));
+    host.set_explicit_roots(root_set(&["packages/app"]));
     let outcome = host.run_resolution_stage(&assignments).await.unwrap();
     assert_eq!(outcome.notice_count, 0);
 }

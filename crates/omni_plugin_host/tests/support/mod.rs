@@ -110,6 +110,7 @@ pub fn test_limits() -> Limits {
         (omni_plugin::LimitId::MaxInspectionBytes, 4096),
         (omni_plugin::LimitId::MaxIndexEntries, 64),
         (omni_plugin::LimitId::MaxIndexDepth, 8),
+        (omni_plugin::LimitId::MaxOutputBytes, 1 << 20),
     ] {
         limits.set(limit, value).unwrap();
     }
@@ -425,6 +426,8 @@ impl ToggleCancellation {
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
         self.notify.notify_waiters();
+        // `notify_one` stores a permit for a waiter that has not polled yet.
+        self.notify.notify_one();
     }
 }
 
@@ -438,7 +441,12 @@ impl Cancellation for ToggleCancellation {
         if self.is_cancelled() {
             return;
         }
-        self.notify.notified().await;
+        let notified = self.notify.notified();
+        futures::pin_mut!(notified);
+        if self.is_cancelled() {
+            return;
+        }
+        notified.await;
     }
 }
 

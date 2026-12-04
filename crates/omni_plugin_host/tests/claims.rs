@@ -12,8 +12,8 @@ use omni_plugin::{
     ProjectRootId, PublisherView, QueryErrorKind, QueryStage, RawClaimRow,
 };
 use omni_plugin_host::{
-    ActivationRegistration, ClaimStage, build_activation_graph,
-    build_authorization, parse_claim_query,
+    ActivationRegistration, ClaimStage, add_row_subjects,
+    build_activation_graph, build_authorization, parse_claim_query,
 };
 use serde_json::json;
 use support::*;
@@ -78,7 +78,7 @@ fn fixture() -> Fixture {
     ]
     .into_iter()
     .collect();
-    let auth = build_authorization(&graph, consumer, &assigned);
+    let mut auth = build_authorization(&graph, consumer, &assigned);
     let bindings = BTreeMap::from([
         ("cargo_slot".to_owned(), "@t/p1".to_owned()),
         ("npm_slot".to_owned(), "@t/p2".to_owned()),
@@ -105,6 +105,7 @@ fn fixture() -> Fixture {
             ),
         ),
     ];
+    add_row_subjects(&mut auth, "@t/consumer", &bindings, &rows);
     let stage = ClaimStage {
         activation: "@t/consumer".into(),
         stage: QueryStage::Inference,
@@ -314,6 +315,114 @@ fn malformed_and_unknown_systems_are_invalid_query() {
             QueryErrorKind::InvalidQuery
         );
     }
+}
+
+#[test]
+fn empty_success_and_page_limits_are_distinct() {
+    let fixture = fixture();
+    let stage = &fixture.stage;
+
+    let mut empty = identity_query(ClaimScope::All {}, None, 10);
+    if let ClaimQuery::PackageIdentity { filter, .. } = &mut empty {
+        filter.name = Some("missing".into());
+    }
+    let response = stage
+        .query(omni_plugin::ClaimQueryRequest {
+            queries: vec![empty],
+        })
+        .unwrap();
+    assert!(response.results[0].items.is_empty());
+
+    let over_limit = identity_query(ClaimScope::All {}, None, 1000);
+    assert_eq!(
+        stage
+            .query(omni_plugin::ClaimQueryRequest {
+                queries: vec![over_limit],
+            })
+            .unwrap_err()
+            .kind,
+        QueryErrorKind::InvalidQuery
+    );
+
+    let too_many = omni_plugin::ClaimQueryRequest {
+        queries: (0..17)
+            .map(|_| identity_query(ClaimScope::All {}, None, 1))
+            .collect(),
+    };
+    assert_eq!(
+        stage.query(too_many).unwrap_err().kind,
+        QueryErrorKind::LimitExceeded
+    );
+
+    let mut small = stage.clone();
+    small
+        .limits
+        .set(omni_plugin::LimitId::MaxPageBytes, 1)
+        .unwrap();
+    assert_eq!(
+        small
+            .query(omni_plugin::ClaimQueryRequest {
+                queries: vec![identity_query(ClaimScope::All {}, None, 10)],
+            })
+            .unwrap_err()
+            .kind,
+        QueryErrorKind::LimitExceeded
+    );
+}
+
+#[test]
+fn slot_kinds_must_be_published_by_the_producer() {
+    let consumer = activation(
+        "@t/kinds",
+        module(
+            &["infer-projects"],
+            &["cargo"],
+            &["cargo"],
+            &["package-identity"],
+            &["workspace-membership"],
+            json!({"p": {"plugin": "@t/p5", "read": {"claims": true}}}),
+        ),
+        Mock::with_infer(Arc::new(accept_all_empty)).handlers(),
+    );
+    let p5 = producer("@t/p5", "cargo");
+    let graph = build_activation_graph(&[consumer, p5]).unwrap();
+    let consumer = graph.get("@t/kinds").unwrap();
+    let target = root("packages/app");
+    let assigned: BTreeMap<String, BTreeSet<ProjectRootId>> = [
+        ("@t/kinds".to_owned(), BTreeSet::from([target.clone()])),
+        ("@t/p5".to_owned(), BTreeSet::from([target.clone()])),
+    ]
+    .into_iter()
+    .collect();
+    let auth = build_authorization(&graph, consumer, &assigned);
+    let stage = ClaimStage {
+        activation: "@t/kinds".into(),
+        stage: QueryStage::Inference,
+        api: semver::Version::new(0, 1, 0),
+        snapshot_id: "s".into(),
+        grants_id: "g".into(),
+        bindings: BTreeMap::from([("p".to_owned(), "@t/p5".to_owned())]),
+        auth,
+        rows: Vec::new(),
+        limits: test_limits(),
+    };
+    let query = ClaimQuery::WorkspaceMembership {
+        scope: ClaimScope::All {},
+        filter: omni_plugin::WorkspaceMembershipSelector::default(),
+        page: Page {
+            limit: 1,
+            cursor: None,
+        },
+    };
+    assert_eq!(
+        stage
+            .query(omni_plugin::ClaimQueryRequest {
+                queries: vec![query],
+            })
+            .unwrap_err()
+            .kind,
+        QueryErrorKind::ClaimAccessDenied
+    );
 }
 
 #[test]
