@@ -490,3 +490,19 @@ async fn shuffled_inference_scheduling_is_identical() {
     assert!(a.declined["@t/a"].contains(&root("b")));
     assert_eq!(first.committed(), second.committed());
 }
+
+#[tokio::test]
+async fn inference_stage_runs_once_per_pass() {
+    let registration = infer_activation("@t/a", Arc::new(accept_all_empty));
+    let mut host = build_host(vec![registration]);
+    host.run_inference_stage(&assignments(&[("@t/a", "a")]))
+        .await
+        .expect("first run");
+    assert!(matches!(
+        host.run_inference_stage(&assignments(&[("@t/a", "b")]))
+            .await,
+        Err(StageError::InvalidParticipation { .. })
+    ));
+    assert!(host.committed().contributions.contains_key(&root("a")));
+    assert!(!host.committed().contributions.contains_key(&root("b")));
+}

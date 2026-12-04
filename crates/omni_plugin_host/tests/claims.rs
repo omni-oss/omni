@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use omni_plugin::{
-    Claim, ClaimQuery, ClaimScope, PackageIdentitySelector, Page,
+    Claim, ClaimQuery, ClaimScope, ErrorKind, PackageIdentitySelector, Page,
     ProjectRootId, PublisherView, QueryErrorKind, QueryStage, RawClaimRow,
 };
 use omni_plugin_host::{
@@ -106,17 +106,17 @@ fn fixture() -> Fixture {
         ),
     ];
     add_row_subjects(&mut auth, "@t/consumer", &bindings, &rows);
-    let stage = ClaimStage {
-        activation: "@t/consumer".into(),
-        stage: QueryStage::Inference,
-        api: semver::Version::new(0, 1, 0),
-        snapshot_id: "snap-1".into(),
-        grants_id: "grants-1".into(),
+    let stage = ClaimStage::new(
+        "@t/consumer".into(),
+        QueryStage::Inference,
+        semver::Version::new(0, 1, 0),
+        "snap-1".into(),
+        "grants-1".into(),
         bindings,
         auth,
         rows,
-        limits: test_limits(),
-    };
+        test_limits(),
+    );
     Fixture { stage }
 }
 
@@ -279,23 +279,20 @@ fn all_without_a_type_authorized_package_system_pair_is_denied() {
     .collect();
     let auth = build_authorization(&graph, consumer, &assigned);
     assert!(auth.authorized_views.is_empty());
-    let stage = ClaimStage {
-        activation: "@t/empty".into(),
-        stage: QueryStage::Inference,
-        api: semver::Version::new(0, 1, 0),
-        snapshot_id: "s".into(),
-        grants_id: "g".into(),
-        bindings: BTreeMap::from([(
-            "npm_producer".to_owned(),
-            "@t/p4".to_owned(),
-        )]),
+    let stage = ClaimStage::new(
+        "@t/empty".into(),
+        QueryStage::Inference,
+        semver::Version::new(0, 1, 0),
+        "s".into(),
+        "g".into(),
+        BTreeMap::from([("npm_producer".to_owned(), "@t/p4".to_owned())]),
         auth,
-        rows: vec![raw(
+        vec![raw(
             "@t/p4",
             identity_claim(core_system("npm"), "npm-pkg", "packages/app"),
         )],
-        limits: test_limits(),
-    };
+        test_limits(),
+    );
     assert_eq!(
         names(&stage, identity_query(ClaimScope::All {}, None, 10))
             .unwrap_err()
@@ -395,17 +392,17 @@ fn slot_kinds_must_be_published_by_the_producer() {
     .into_iter()
     .collect();
     let auth = build_authorization(&graph, consumer, &assigned);
-    let stage = ClaimStage {
-        activation: "@t/kinds".into(),
-        stage: QueryStage::Inference,
-        api: semver::Version::new(0, 1, 0),
-        snapshot_id: "s".into(),
-        grants_id: "g".into(),
-        bindings: BTreeMap::from([("p".to_owned(), "@t/p5".to_owned())]),
+    let stage = ClaimStage::new(
+        "@t/kinds".into(),
+        QueryStage::Inference,
+        semver::Version::new(0, 1, 0),
+        "s".into(),
+        "g".into(),
+        BTreeMap::from([("p".to_owned(), "@t/p5".to_owned())]),
         auth,
-        rows: Vec::new(),
-        limits: test_limits(),
-    };
+        Vec::new(),
+        test_limits(),
+    );
     let query = ClaimQuery::WorkspaceMembership {
         scope: ClaimScope::All {},
         filter: omni_plugin::WorkspaceMembershipSelector::default(),
@@ -491,4 +488,118 @@ fn all_renders_each_row_through_its_own_view() {
             .any(|view| matches!(view, PublisherView::SelfView {}))
     );
     assert!(views.iter().any(|view| matches!(view, PublisherView::Slot { slot } if slot == "cargo_slot")));
+}
+
+#[test]
+fn snapshot_fingerprint_is_a_fixed_size_digest() {
+    let fixture = fixture();
+    let digest = ClaimStage::snapshot_fingerprint(&fixture.stage.rows);
+    assert_eq!(digest.len(), 64);
+    assert!(digest.chars().all(|ch| ch.is_ascii_hexdigit()));
+    let other = ClaimStage::new(
+        "@t/other".into(),
+        QueryStage::Inference,
+        semver::Version::new(0, 1, 0),
+        "s".into(),
+        "g".into(),
+        BTreeMap::new(),
+        omni_plugin::ClaimQueryAuthorization::default(),
+        Vec::new(),
+        test_limits(),
+    );
+    assert_ne!(digest, ClaimStage::snapshot_fingerprint(&other.rows));
+}
+
+#[test]
+fn cursors_are_scoped_to_one_host_invocation() {
+    let fixture = fixture();
+    let response = fixture
+        .stage
+        .query(omni_plugin::ClaimQueryRequest {
+            queries: vec![identity_query(ClaimScope::All {}, None, 2)],
+        })
+        .unwrap();
+    let token = response.results[0].next.clone().expect("next page");
+    let fresh = fixture.stage.fresh_invocation();
+    let mut query = identity_query(ClaimScope::All {}, None, 2);
+    if let ClaimQuery::PackageIdentity { page, .. } = &mut query {
+        page.cursor = Some(token);
+    }
+    assert_eq!(
+        fresh
+            .query(omni_plugin::ClaimQueryRequest {
+                queries: vec![query],
+            })
+            .unwrap_err()
+            .kind,
+        QueryErrorKind::InvalidCursor
+    );
+}
+
+#[tokio::test]
+async fn fatal_query_errors_are_recorded_and_subject_detail_is_preserved() {
+    use omni_plugin::ClaimQueries;
+    let fixture = fixture();
+    let mut query = identity_query(ClaimScope::All {}, None, 2);
+    if let ClaimQuery::PackageIdentity { filter, .. } = &mut query {
+        filter.project_root = Some(path("packages/outside"));
+    }
+    let error = fixture
+        .stage
+        .claims(omni_plugin::ClaimQueryRequest {
+            queries: vec![query],
+        })
+        .await
+        .expect_err("explicit subject outside the view");
+    assert_eq!(error.kind, ErrorKind::ClaimAccessDenied);
+    assert_eq!(
+        error
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.subject.as_deref()),
+        Some("packages/outside")
+    );
+    assert!(fixture.stage.first_error().is_some());
+}
+
+#[tokio::test]
+async fn query_work_is_charged_to_the_command_ledger() {
+    use omni_plugin_host::{BudgetConfig, BudgetLedger};
+    use std::sync::{Arc, Mutex};
+    let fixture = fixture();
+    let ledger = Arc::new(Mutex::new(BudgetLedger::new(BudgetConfig::new(
+        1, 100, 8, 0,
+    ))));
+    let stage = fixture.stage.with_budget(ledger.clone());
+    let error = stage
+        .query(omni_plugin::ClaimQueryRequest {
+            queries: vec![
+                identity_query(ClaimScope::All {}, None, 2),
+                identity_query(ClaimScope::All {}, None, 2),
+            ],
+        })
+        .unwrap_err();
+    assert_eq!(error.kind, QueryErrorKind::LimitExceeded);
+    assert!(ledger.lock().unwrap().host_used() > 0);
+}
+
+#[test]
+fn invalid_page_shape_wins_over_cursor_validation() {
+    let fixture = fixture();
+    let mut query = identity_query(ClaimScope::All {}, None, 10);
+    if let ClaimQuery::PackageIdentity { page, .. } = &mut query {
+        page.limit = 0;
+        page.cursor =
+            Some(omni_plugin::Cursor::new(b"not-a-host-cursor".to_vec()));
+    }
+    assert_eq!(
+        fixture
+            .stage
+            .query(omni_plugin::ClaimQueryRequest {
+                queries: vec![query],
+            })
+            .unwrap_err()
+            .kind,
+        QueryErrorKind::InvalidQuery
+    );
 }

@@ -23,6 +23,7 @@ use omni_plugin::{
 };
 use omni_plugin_configurations::PluginHook;
 use semver::Version;
+use serde::Serialize;
 
 use crate::activation::{Activation, ActivationGraph};
 use crate::budget::{BatchConfig, BudgetConfig, BudgetLedger, bounded_batches};
@@ -127,6 +128,7 @@ pub struct Host {
     final_projects: StaticFinalProjects,
     explicit_roots: BTreeSet<ProjectRootId>,
     inference_identities: BTreeMap<(String, ProjectRootId), String>,
+    inference_ran: bool,
 }
 
 impl Host {
@@ -165,6 +167,7 @@ impl Host {
                 final_projects: StaticFinalProjects::default(),
                 explicit_roots: BTreeSet::new(),
                 inference_identities: BTreeMap::new(),
+                inference_ran: false,
             });
         };
         metrics.graph_builds += 1;
@@ -189,6 +192,7 @@ impl Host {
             final_projects: StaticFinalProjects::default(),
             explicit_roots: BTreeSet::new(),
             inference_identities: BTreeMap::new(),
+            inference_ran: false,
         })
     }
 
@@ -468,6 +472,7 @@ impl Host {
                 source: error,
             })?
         };
+        validate_output_bytes(&result, &self.config.limits)?;
         let OnWorkspaceResult {
             workspace_state,
             notices: response_notices,
@@ -558,10 +563,6 @@ impl Host {
 
             let mut requests = Vec::with_capacity(batches.len());
             for batch in batches {
-                self.charge_attempt(
-                    &activation.effective_id,
-                    batch.len() as u64,
-                )?;
                 let request_roots: Vec<CandidateRoot> = batch
                     .iter()
                     .filter_map(|root| by_root.get(root))
@@ -598,9 +599,9 @@ impl Host {
                 self.limit_map(),
                 self.config.batches.max_concurrency,
             )
-            .await;
-            for (batch, result) in results {
-                let response = result?;
+            .await?;
+            for (batch, response) in results {
+                validate_output_bytes(&response, &self.config.limits)?;
                 let reported: Vec<ProjectRootId> = response
                     .results
                     .iter()
@@ -676,6 +677,12 @@ impl Host {
         if self.is_idle() {
             return Ok(InferenceStageOutcome::default());
         }
+        if self.inference_ran {
+            return Err(StageError::InvalidParticipation {
+                message: "the inference stage runs once per pass".into(),
+            });
+        }
+        self.inference_ran = true;
         let stage = self.committed.snapshot();
         let mut pending = PendingCommit::default();
         let mut dispositions = self.dispositions.clone();
@@ -803,21 +810,21 @@ impl Host {
             let grants_id =
                 serde_json::to_string(&grant_identity(&self.graph, activation))
                     .expect("grant identity serializes");
-            let claims_stage = ClaimStage {
-                activation: activation.effective_id.clone(),
-                stage: QueryStage::Inference,
-                api: self
-                    .negotiated
+            let claims_stage = ClaimStage::new(
+                activation.effective_id.clone(),
+                QueryStage::Inference,
+                self.negotiated
                     .as_ref()
                     .map(|session| session.api.clone())
                     .unwrap_or_else(|| Version::new(0, 1, 0)),
-                snapshot_id: ClaimStage::snapshot_fingerprint(&raw_rows),
+                ClaimStage::snapshot_fingerprint(&raw_rows),
                 grants_id,
                 bindings,
                 auth,
-                rows: raw_rows,
-                limits: self.config.limits.clone(),
-            };
+                raw_rows,
+                self.config.limits.clone(),
+            )
+            .with_budget(self.budget.clone());
 
             let mut prior_by_root: BTreeMap<
                 ProjectRootId,
@@ -938,11 +945,12 @@ impl Host {
                     &activation.effective_id,
                     self.limit_map(),
                 );
+                let invocation_claims = claims_stage.fresh_invocation();
                 let response = {
                     let inputs = UnavailableInputs;
                     let context = InferenceContext {
                         inputs: &inputs,
-                        claims: &claims_stage,
+                        claims: &invocation_claims,
                         state: &state_snapshot,
                         limits: &limits,
                         cancellation: cancellation.as_ref(),
@@ -954,6 +962,12 @@ impl Host {
                     )
                     .await?
                 };
+                if let Some(error) = invocation_claims.first_error() {
+                    return Err(StageError::Query {
+                        activation: activation.effective_id.clone(),
+                        source: error,
+                    });
+                }
                 let response = match response {
                     Ok(response) => response,
                     Err(error) => {
@@ -1231,25 +1245,22 @@ impl Host {
                 &bindings,
                 &raw_rows,
             );
-            let claims_stage = ClaimStage {
-                activation: activation.effective_id.clone(),
-                stage: QueryStage::Resolution,
-                api: self
-                    .negotiated
+            let claims_stage = ClaimStage::new(
+                activation.effective_id.clone(),
+                QueryStage::Resolution,
+                self.negotiated
                     .as_ref()
                     .map(|session| session.api.clone())
                     .unwrap_or_else(|| Version::new(0, 1, 0)),
-                snapshot_id: ClaimStage::snapshot_fingerprint(&raw_rows),
-                grants_id: serde_json::to_string(&grant_identity(
-                    &self.graph,
-                    activation,
-                ))
-                .expect("grant identity serializes"),
+                ClaimStage::snapshot_fingerprint(&raw_rows),
+                serde_json::to_string(&grant_identity(&self.graph, activation))
+                    .expect("grant identity serializes"),
                 bindings,
                 auth,
-                rows: raw_rows,
-                limits: self.config.limits.clone(),
-            };
+                raw_rows,
+                self.config.limits.clone(),
+            )
+            .with_budget(self.budget.clone());
             let batches = bounded_batches(
                 roots
                     .iter()
@@ -1304,9 +1315,10 @@ impl Host {
                     &activation.effective_id,
                     self.limit_map(),
                 );
+                let invocation_claims = claims_stage.fresh_invocation();
                 let response = {
                     let context = ResolutionContext {
-                        claims: &claims_stage,
+                        claims: &invocation_claims,
                         catalog: &self.catalog,
                         state: &state_snapshot,
                         limits: &limits,
@@ -1326,11 +1338,18 @@ impl Host {
                         }
                     })?
                 };
+                if let Some(error) = invocation_claims.first_error() {
+                    return Err(StageError::Query {
+                        activation: activation.effective_id.clone(),
+                        source: error,
+                    });
+                }
                 let reported: Vec<ProjectRootId> = response
                     .results
                     .iter()
                     .map(|result| result.root.clone())
                     .collect();
+                validate_output_bytes(&response, &limits)?;
                 validate_root_coverage(&batch, &reported).map_err(
                     |source| StageError::Output {
                         activation: activation.effective_id.clone(),
@@ -1450,11 +1469,15 @@ impl Host {
                 .observe
                 .clone()
                 .expect("declared hook has a handler");
-            let state_snapshot = stage.state.snapshot(&activation.effective_id);
             let activation_subjects = assigned_roots
                 .get(&activation.effective_id)
                 .cloned()
                 .unwrap_or_default();
+            let mut state_snapshot =
+                stage.state.snapshot(&activation.effective_id);
+            state_snapshot
+                .roots
+                .retain(|root, _| activation_subjects.contains(root));
             let mut auth =
                 build_authorization(&self.graph, activation, &assigned_roots);
             auth.observation_subjects =
@@ -1475,25 +1498,22 @@ impl Host {
             );
             auth.view_subjects
                 .retain(|(_, _, _, root)| activation_subjects.contains(root));
-            let claims_stage = ClaimStage {
-                activation: activation.effective_id.clone(),
-                stage: QueryStage::Observation,
-                api: self
-                    .negotiated
+            let claims_stage = ClaimStage::new(
+                activation.effective_id.clone(),
+                QueryStage::Observation,
+                self.negotiated
                     .as_ref()
                     .map(|session| session.api.clone())
                     .unwrap_or_else(|| Version::new(0, 1, 0)),
-                snapshot_id: ClaimStage::snapshot_fingerprint(&raw_rows),
-                grants_id: serde_json::to_string(&grant_identity(
-                    &self.graph,
-                    activation,
-                ))
-                .expect("grant identity serializes"),
+                ClaimStage::snapshot_fingerprint(&raw_rows),
+                serde_json::to_string(&grant_identity(&self.graph, activation))
+                    .expect("grant identity serializes"),
                 bindings,
                 auth,
-                rows: raw_rows,
-                limits: self.config.limits.clone(),
-            };
+                raw_rows,
+                self.config.limits.clone(),
+            )
+            .with_budget(self.budget.clone());
             let request = ObserveRequest {
                 envelope: self.envelope(
                     activation,
@@ -1517,9 +1537,10 @@ impl Host {
                 inner: &self.final_projects,
                 allowed: activation_subjects.clone(),
             };
+            let invocation_claims = claims_stage.fresh_invocation();
             let response = {
                 let context = ObservationContext {
-                    claims: &claims_stage,
+                    claims: &invocation_claims,
                     catalog: &catalog,
                     final_projects: &final_projects,
                     state: &state_snapshot,
@@ -1538,6 +1559,13 @@ impl Host {
                     source: error,
                 })?
             };
+            if let Some(error) = invocation_claims.first_error() {
+                return Err(StageError::Query {
+                    activation: activation.effective_id.clone(),
+                    source: error,
+                });
+            }
+            validate_output_bytes(&response, &limits)?;
             validate_notice_count(
                 &activation.effective_id,
                 response.notices.len(),
@@ -1640,10 +1668,10 @@ async fn dispatch_filter_batches(
     activation: String,
     limit_map: BTreeMap<LimitId, u64>,
     concurrency: usize,
-) -> Vec<(
-    Vec<ProjectRootId>,
-    Result<omni_plugin::FilterCandidatesResponse, StageError>,
-)> {
+) -> Result<
+    Vec<(Vec<ProjectRootId>, omni_plugin::FilterCandidatesResponse)>,
+    StageError,
+> {
     let futures = requests.into_iter().map(|(batch, request)| {
         let handler = handler.clone();
         let state = state.clone();
@@ -1653,6 +1681,13 @@ async fn dispatch_filter_batches(
         let activation = activation.clone();
         let limit_map = limit_map.clone();
         async move {
+            let charge = ledger
+                .lock()
+                .expect("budget ledger poisoned")
+                .charge_attempt(&activation, batch.len() as u64);
+            if let Err(error) = charge {
+                return (batch, Err(error));
+            }
             let budget =
                 StageBudget::from_shared(ledger, activation.clone(), limit_map);
             let index = EmptyIndex;
@@ -1680,10 +1715,16 @@ async fn dispatch_filter_batches(
             (batch, result)
         }
     });
-    futures::stream::iter(futures)
-        .buffered(concurrency.max(1))
-        .collect()
-        .await
+    let mut stream =
+        futures::stream::iter(futures).buffered(concurrency.max(1));
+    let mut results = Vec::new();
+    while let Some((batch, result)) = stream.next().await {
+        match result {
+            Ok(response) => results.push((batch, response)),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(results)
 }
 
 async fn cancellable<F, T>(
@@ -1703,6 +1744,35 @@ where
         Either::Left((value, _)) => Ok(value),
         Either::Right(_) => Err(StageError::Cancelled),
     }
+}
+
+fn validate_output_bytes<T: Serialize>(
+    response: &T,
+    limits: &Limits,
+) -> Result<(), StageError> {
+    let max = limits.require(LimitId::MaxOutputBytes).map_err(|_| {
+        StageError::MissingLimit {
+            limit: LimitId::MaxOutputBytes,
+        }
+    })?;
+    let observed = serde_json::to_vec(response)
+        .map(|bytes| bytes.len() as u64)
+        .unwrap_or(u64::MAX);
+    if observed > max {
+        return Err(StageError::LimitExceeded {
+            detail: omni_plugin::LimitExceededDetail {
+                limit: LimitId::MaxOutputBytes,
+                scope: omni_plugin::LimitScope::Transport,
+                unit: omni_plugin::LimitUnit::Bytes,
+                configured: max,
+                observed,
+                attempt: None,
+            },
+            split_eligible: false,
+            root: None,
+        });
+    }
+    Ok(())
 }
 
 fn validate_inference_claims(

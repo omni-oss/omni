@@ -6,6 +6,7 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use omni_plugin::{
@@ -367,13 +368,18 @@ async fn resolution_only_participation_never_infers() {
     );
     module["participation"] =
         json!({"mode": "resolution-only", "roots": "all-approved"});
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_handler = seen.clone();
     let registration =
         activation(
             "@t/resolver",
             module,
             Mock {
                 resolve: Some(Arc::new(
-                    |req: &omni_plugin::ResolveDependenciesRequest| {
+                    move |req: &omni_plugin::ResolveDependenciesRequest| {
+                        seen_handler.lock().unwrap().extend(
+                            req.roots.iter().map(|root| root.root.clone()),
+                        );
                         omni_plugin::ResolveDependenciesResponse {
                         results: req
                             .roots
@@ -407,4 +413,39 @@ async fn resolution_only_participation_never_infers() {
     host.set_explicit_roots(root_set(&["packages/app"]));
     let outcome = host.run_resolution_stage(&assignments).await.unwrap();
     assert_eq!(outcome.notice_count, 0);
+    assert_eq!(seen.lock().unwrap().as_slice(), &[root("packages/app")]);
+}
+
+#[tokio::test]
+async fn every_hook_response_is_measured_against_max_output_bytes() {
+    let filter = activation(
+        "@t/filter",
+        module(
+            &["filter-candidates"],
+            &["cargo"],
+            &[],
+            &["package-identity"],
+            &[],
+            json!({}),
+        ),
+        Mock::with_filter(Arc::new(keep_all)).handlers(),
+    );
+    let mut config = host_config();
+    config.limits.set(LimitId::MaxOutputBytes, 1).unwrap();
+    let mut host = host_with(vec![filter], config);
+    let assignments = Assignments::from([(
+        "@t/filter".to_owned(),
+        vec![AssignedRoot {
+            root: root("packages/app"),
+            markers: Vec::new(),
+        }],
+    )]);
+    assert!(matches!(
+        host.run_filter_stage(&assignments).await,
+        Err(StageError::LimitExceeded {
+            split_eligible: false,
+            ..
+        })
+    ));
+    assert!(host.committed().notices.is_empty());
 }

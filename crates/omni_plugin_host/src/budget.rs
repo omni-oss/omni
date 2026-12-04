@@ -131,6 +131,13 @@ impl BudgetLedger {
         units: u64,
     ) -> Result<(), StageError> {
         let host_observed = self.host_used.saturating_add(units);
+        let plugin_used = self.plugin_used(activation);
+        let plugin_observed = plugin_used.saturating_add(units);
+        // Attempted work is spent even when it exhausts a ceiling; record it
+        // before reporting the first exceeded dimension.
+        self.host_used = host_observed;
+        self.per_plugin
+            .insert(activation.to_owned(), plugin_observed);
         if host_observed > self.config.host_units {
             return Err(StageError::BudgetExhausted {
                 scope: "host",
@@ -139,8 +146,6 @@ impl BudgetLedger {
                 observed: host_observed,
             });
         }
-        let plugin_used = self.plugin_used(activation);
-        let plugin_observed = plugin_used.saturating_add(units);
         if plugin_observed > self.config.plugin_units {
             return Err(StageError::BudgetExhausted {
                 scope: "plugin",
@@ -149,9 +154,6 @@ impl BudgetLedger {
                 observed: plugin_observed,
             });
         }
-        self.host_used = host_observed;
-        self.per_plugin
-            .insert(activation.to_owned(), plugin_observed);
         Ok(())
     }
 

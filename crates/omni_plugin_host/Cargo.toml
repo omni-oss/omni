@@ -13,6 +13,7 @@ path = "src/lib.rs"
 
 [dependencies]
 async-trait = { workspace = true }
+blake3 = { workspace = true }
 futures = { workspace = true }
 omni_plugin = { workspace = true }
 omni_plugin_configurations = { workspace = true }

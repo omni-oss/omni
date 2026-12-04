@@ -5,13 +5,14 @@
 //! `read.contributions` gates the prior-contribution view only.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use omni_plugin::{
     AuthorizedView, Claim, ClaimKind, ClaimPage, ClaimPublisher, ClaimQueries,
     ClaimQuery, ClaimQueryAuthorization, ClaimQueryContext, ClaimQueryRequest,
     ClaimQueryResponse, ClaimRow, ClaimScope, Cursor, CursorBinding,
-    CursorState, DependencyResolutionKind, ErrorDetail, ErrorKind,
+    CursorState, DependencyResolutionKind, ErrorKind,
     PackageDependencySelector, PackageIdentitySelector, PackageSystem, Page,
     PresentedCursor, ProjectDiscoveryError, ProjectRootId, PublisherView,
     QueryError, QueryErrorKind, QueryStage, RawClaimRow,
@@ -22,6 +23,8 @@ use semver::Version;
 use serde::Serialize;
 
 use crate::activation::{Activation, ActivationGraph};
+use crate::budget::BudgetLedger;
+use crate::error::StageError;
 
 /// Build the query authorization for one activation.
 pub fn build_authorization(
@@ -221,10 +224,55 @@ pub struct ClaimStage {
     pub auth: ClaimQueryAuthorization,
     pub rows: Vec<RawClaimRow>,
     pub limits: omni_plugin::Limits,
+    invocation_id: String,
+    /// Host-issued cursors for this invocation only. The token is an opaque key,
+    /// not a serialized binding, so position/query authority stays in the host.
+    cursor_state: Arc<Mutex<BTreeMap<Vec<u8>, CursorBinding>>>,
+    /// Fatal query errors a handler must not be able to ignore.
+    fatal_errors: Arc<Mutex<Vec<QueryError>>>,
+    /// Command/activation work ledger charged for scans and serialization.
+    budget: Option<Arc<Mutex<BudgetLedger>>>,
 }
 
+static NEXT_INVOCATION: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+
 impl ClaimStage {
-    /// A canonical, order-independent fingerprint of the frozen claim rows.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        activation: String,
+        stage: QueryStage,
+        api: Version,
+        snapshot_id: String,
+        grants_id: String,
+        bindings: BTreeMap<String, String>,
+        auth: ClaimQueryAuthorization,
+        rows: Vec<RawClaimRow>,
+        limits: omni_plugin::Limits,
+    ) -> Self {
+        let invocation =
+            NEXT_INVOCATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self {
+            activation,
+            stage,
+            api,
+            snapshot_id,
+            grants_id,
+            bindings,
+            auth,
+            rows,
+            limits,
+            invocation_id: format!("claim-invocation-{invocation}"),
+            cursor_state: Arc::new(Mutex::new(BTreeMap::new())),
+            fatal_errors: Arc::new(Mutex::new(Vec::new())),
+            budget: None,
+        }
+    }
+
+    /// A canonical, order-independent digest of the frozen claim rows.
+    ///
+    /// Cursors and cache identity carry this fixed-size digest, never the full
+    /// canonical JSON of every claim.
     pub fn snapshot_fingerprint(rows: &[RawClaimRow]) -> String {
         let mut canonical: Vec<String> = rows
             .iter()
@@ -238,7 +286,80 @@ impl ClaimStage {
             })
             .collect();
         canonical.sort();
-        serde_json::to_string(&canonical).expect("snapshot serializes")
+        let serialized =
+            serde_json::to_vec(&canonical).expect("snapshot serializes");
+        blake3::hash(&serialized).to_hex().to_string()
+    }
+
+    /// Fresh host continuation state for one physical invocation. Semantic
+    /// fields are shared; cursors and recorded errors start empty.
+    pub fn fresh_invocation(&self) -> Self {
+        let invocation =
+            NEXT_INVOCATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self {
+            activation: self.activation.clone(),
+            stage: self.stage,
+            api: self.api.clone(),
+            snapshot_id: self.snapshot_id.clone(),
+            grants_id: self.grants_id.clone(),
+            bindings: self.bindings.clone(),
+            auth: self.auth.clone(),
+            rows: self.rows.clone(),
+            limits: self.limits.clone(),
+            invocation_id: format!("claim-invocation-{invocation}"),
+            cursor_state: Arc::new(Mutex::new(BTreeMap::new())),
+            fatal_errors: Arc::new(Mutex::new(Vec::new())),
+            budget: self.budget.clone(),
+        }
+    }
+
+    pub fn with_budget(mut self, budget: Arc<Mutex<BudgetLedger>>) -> Self {
+        self.budget = Some(budget);
+        self
+    }
+
+    /// The first fatal query error observed by the handler, if any.
+    pub fn first_error(&self) -> Option<QueryError> {
+        self.fatal_errors
+            .lock()
+            .expect("claim errors poisoned")
+            .first()
+            .cloned()
+    }
+
+    fn charge_query_work(&self, work: u64) -> Result<(), QueryError> {
+        let Some(ledger) = &self.budget else {
+            return Ok(());
+        };
+        let mut ledger = ledger.lock().expect("budget ledger poisoned");
+        ledger.charge_work(&self.activation, work).map_err(
+            |error| match error {
+                StageError::BudgetExhausted {
+                    configured,
+                    observed,
+                    ..
+                } => QueryError::limit_exceeded(omni_plugin::LimitViolation {
+                    limit: omni_plugin::LimitId::MaxQueriesPerCall,
+                    configured,
+                    observed,
+                }),
+                StageError::MissingLimit { limit } => {
+                    QueryError::missing_limit(limit)
+                }
+                _ => QueryError::limit_exceeded(omni_plugin::LimitViolation {
+                    limit: omni_plugin::LimitId::MaxQueriesPerCall,
+                    configured: 0,
+                    observed: work,
+                }),
+            },
+        )
+    }
+
+    fn record_error(&self, error: &QueryError) {
+        self.fatal_errors
+            .lock()
+            .expect("claim errors poisoned")
+            .push(error.clone());
     }
 }
 
@@ -248,7 +369,11 @@ impl ClaimQueries for ClaimStage {
         &self,
         request: ClaimQueryRequest,
     ) -> Result<ClaimQueryResponse, ProjectDiscoveryError> {
-        self.query(request).map_err(query_error_to_discovery)
+        let result = self.query(request);
+        if let Err(error) = &result {
+            self.record_error(error);
+        }
+        result.map_err(query_error_to_discovery)
     }
 }
 
@@ -280,6 +405,16 @@ impl ClaimStage {
                 },
             ));
         }
+        let max_page = self
+            .limits
+            .require(omni_plugin::LimitId::MaxPageSize)
+            .map_err(|_| {
+            QueryError::missing_limit(omni_plugin::LimitId::MaxPageSize)
+        })?;
+        // Page shape is a query error and must win over cursor validation.
+        for query in &request.queries {
+            query_page(query).validate(max_page)?;
+        }
 
         let mut filtered = Vec::with_capacity(request.queries.len());
         let mut presented = Vec::with_capacity(request.queries.len());
@@ -288,8 +423,15 @@ impl ClaimStage {
             let page = query_page(query);
             let fingerprint = query_fingerprint(query);
             if let Some(cursor) = &page.cursor {
-                let state: CursorState = serde_json::from_slice(&cursor.token)
-                    .map_err(|_| QueryError::invalid_cursor(None))?;
+                let binding = self
+                    .cursor_state
+                    .lock()
+                    .expect("claim cursor state poisoned")
+                    .get(&cursor.token)
+                    .cloned();
+                let Some(binding) = binding else {
+                    return Err(QueryError::invalid_cursor(None));
+                };
                 let expected = CursorBinding::for_request(
                     &self.activation,
                     self.stage,
@@ -299,14 +441,25 @@ impl ClaimStage {
                     &self.grants_id,
                     &fingerprint,
                     page.limit,
-                    state.binding.position,
+                    binding.position,
                 );
-                presented.push(Some(PresentedCursor { state, expected }));
+                presented.push(Some(PresentedCursor {
+                    state: CursorState {
+                        cursor: cursor.clone(),
+                        binding,
+                    },
+                    expected,
+                }));
             } else {
                 presented.push(None);
             }
             filtered.push(rows);
         }
+
+        // Charge actual scan/serialization work, including denied requests.
+        let work = request.queries.len() as u64
+            + filtered.iter().map(|rows| rows.len() as u64).sum::<u64>();
+        self.charge_query_work(work)?;
 
         let context = ClaimQueryContext {
             auth: &self.auth,
@@ -361,12 +514,12 @@ impl ClaimStage {
                     page.limit,
                     end as u64,
                 );
-                let state = CursorState {
-                    cursor: Cursor::new(Vec::new()),
-                    binding,
-                };
-                let token = serde_json::to_vec(&state)
-                    .map_err(|_| QueryError::invalid_cursor(None))?;
+                let token = format!("{}:{}:{}", self.invocation_id, index, end)
+                    .into_bytes();
+                self.cursor_state
+                    .lock()
+                    .expect("claim cursor state poisoned")
+                    .insert(token.clone(), binding);
                 Some(Cursor::new(token))
             } else {
                 None
@@ -598,18 +751,7 @@ fn query_error_to_discovery(error: QueryError) -> ProjectDiscoveryError {
         QueryErrorKind::LimitExceeded => ErrorKind::LimitExceeded,
         QueryErrorKind::MissingLimit => ErrorKind::InvalidOutput,
     };
-    let detail = match error.kind {
-        QueryErrorKind::InvalidQuery => Some(ErrorDetail::invalid_query(None)),
-        QueryErrorKind::InvalidCursor => {
-            Some(ErrorDetail::invalid_cursor(None))
-        }
-        QueryErrorKind::ClaimAccessDenied => {
-            Some(ErrorDetail::claim_access_denied(None))
-        }
-        QueryErrorKind::LimitExceeded | QueryErrorKind::MissingLimit => {
-            error.detail
-        }
-    };
+    let detail = error.detail;
     ProjectDiscoveryError {
         kind,
         message: match kind {
