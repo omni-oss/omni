@@ -52,6 +52,16 @@ declare_adapter!(
 mod tests {
     use super::*;
 
+    /// `Path::is_absolute` needs a drive or UNC prefix on Windows; a rooted
+    /// path such as `/absolute` is not absolute there.
+    fn absolute_path() -> &'static str {
+        if cfg!(windows) {
+            r"C:\absolute"
+        } else {
+            "/absolute"
+        }
+    }
+
     #[test]
     fn target_path_validates() {
         for value in ["foo/bar", "{{ value }}"] {
@@ -60,7 +70,8 @@ mod tests {
             );
         }
         assert!(
-            TargetPathValidator::validate(&OmniPath::new("/absolute")).is_err()
+            TargetPathValidator::validate(&OmniPath::new(absolute_path()))
+                .is_err()
         );
     }
 
@@ -72,7 +83,7 @@ mod tests {
         map.insert("a".to_string(), OmniPath::new("foo"));
         assert!(UMapTargetPathValidator::validate(&map).is_ok());
 
-        map.insert("b".to_string(), OmniPath::new("/absolute"));
+        map.insert("b".to_string(), OmniPath::new(absolute_path()));
         assert!(UMapTargetPathValidator::validate(&map).is_err());
     }
 }
