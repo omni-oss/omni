@@ -21,6 +21,7 @@ pub mod activation;
 pub mod apply;
 pub mod budget;
 pub mod claims;
+pub mod composition;
 pub mod defaults;
 pub mod dispositions;
 pub mod error;
@@ -44,6 +45,11 @@ pub use budget::{BatchConfig, BudgetConfig, BudgetLedger, bounded_batches};
 pub use claims::{
     ClaimStage, add_row_subjects, build_authorization, parse_claim_query,
     parse_claim_query_request,
+};
+pub use composition::{
+    ActivatedProject, COMPOSED_CONTRIBUTOR, CompositionError,
+    compose_activations, compose_project, filter_activations,
+    resolve_root_dependencies, surviving_roots,
 };
 pub use defaults::{
     ActivationDefaults, DefaultsError, DefaultsGlobs,

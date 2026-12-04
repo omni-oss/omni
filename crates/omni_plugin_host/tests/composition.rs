@@ -1,0 +1,427 @@
+//! P04.5: activation composition under ordered precedence, project-root
+//! dependencies, and whole-value override records.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use omni_configurations::{
+    CacheEnabledSource, FieldPath, LoadedLayer, TaskDependencyConfiguration,
+};
+use omni_plugin::ProjectRootId;
+use omni_plugin_host::{
+    ActivationContribution, ComposedContribution, CompositionError,
+    compose_activations, compose_project, resolve_root_dependencies,
+};
+use omni_types::OmniPath;
+use serde_json::{Value, json};
+
+fn activation(
+    name: &str,
+    canonical: &str,
+    value: Value,
+) -> ActivationContribution {
+    ActivationContribution {
+        activation: name.into(),
+        canonical_name: canonical.into(),
+        contribution: serde_json::from_value(value).unwrap(),
+    }
+}
+
+fn composed(
+    contributions: Vec<ActivationContribution>,
+) -> ComposedContribution {
+    ComposedContribution::new(
+        ProjectRootId::try_from("packages/web".to_string()).unwrap(),
+        contributions,
+    )
+}
+
+fn explicit(json: &str) -> LoadedLayer {
+    LoadedLayer::from_file(
+        OmniPath::new("packages/web/project.omni.yaml"),
+        OmniPath::new("packages/web"),
+        serde_json::from_str(json).unwrap(),
+    )
+}
+
+fn project(
+    value: Value,
+    explicit_layers: Vec<LoadedLayer>,
+) -> omni_configurations::Composed {
+    compose_project(
+        &composed(vec![activation(
+            "frontend",
+            "@omni/javascript",
+            value.clone(),
+        )]),
+        &OmniPath::new("packages/web"),
+        explicit_layers,
+    )
+    .unwrap()
+}
+
+fn two(frontend: Value, native: Value) -> ComposedContribution {
+    composed(vec![
+        activation("frontend", "@omni/javascript", frontend),
+        activation("native", "@omni/rust", native),
+    ])
+}
+
+#[test]
+fn c12_the_later_activation_wins_project_fields_and_tasks_stay_scoped() {
+    let frontend = json!({
+        "name": "web",
+        "description": "web frontend",
+        "env": {"vars": {"MODE": "frontend"}},
+        "tasks": {"build": {"exec": {"kind": "shell", "shell": "frontend"}}}
+    });
+    let native = json!({
+        "name": "web",
+        "description": "web native",
+        "env": {"vars": {"MODE": "native"}},
+        "tasks": {"build": {"exec": {"kind": "shell", "shell": "native"}}}
+    });
+    let p = compose_project(
+        &two(frontend.clone(), native.clone()),
+        &OmniPath::new("packages/web"),
+        vec![explicit(
+            r#"{"name":"web","tasks":{"build":{"alias":"frontend::build"}}}"#,
+        )],
+    )
+    .unwrap();
+    let finalized = p.layer.finalize_composed().unwrap();
+    assert_eq!(finalized.config.description.as_deref(), Some("web native"));
+    assert_eq!(
+        serde_json::to_value(&finalized.config.env.vars).unwrap()["MODE"],
+        "native"
+    );
+    assert_eq!(
+        finalized.config.tasks.as_map()["frontend::build"].exec,
+        Some(omni_command_config::CommandConfig::Shell("frontend".into()))
+    );
+    assert_eq!(
+        finalized.config.tasks.as_map()["native::build"].exec,
+        Some(omni_command_config::CommandConfig::Shell("native".into()))
+    );
+    assert_eq!(finalized.aliases.resolve("build"), Some("frontend::build"));
+
+    let reversed = compose_project(
+        &two(native, frontend),
+        &OmniPath::new("packages/web"),
+        vec![explicit(
+            r#"{"name":"web","tasks":{"build":{"alias":"frontend::build"}}}"#,
+        )],
+    )
+    .unwrap()
+    .layer
+    .finalize_composed()
+    .unwrap();
+    assert_eq!(reversed.config.description.as_deref(), Some("web frontend"));
+    assert_eq!(
+        serde_json::to_value(&reversed.config.env.vars).unwrap()["MODE"],
+        "frontend"
+    );
+}
+
+#[test]
+fn c04_whole_project_dependency_lists_replace_and_are_masked_by_explicit_replace()
+ {
+    let frontend = json!({"name":"web","dependencies":[{"project_root":"packages/a"},{"project_root":"packages/b"}]});
+    let native = json!({"name":"web","dependencies":[{"project_root":"packages/b"},{"project_root":"packages/c"}]});
+    let activated = compose_activations(
+        &two(frontend.clone(), native.clone()),
+        &OmniPath::new("packages/web"),
+    )
+    .unwrap();
+    assert_eq!(
+        activated
+            .root_dependencies
+            .iter()
+            .map(|root| root.project_root.as_str().to_owned())
+            .collect::<Vec<_>>(),
+        ["packages/b", "packages/c"]
+    );
+
+    let composed = compose_project(
+        &two(frontend, native),
+        &OmniPath::new("packages/web"),
+        vec![explicit(
+            r#"{"name":"web","dependencies":{"replace":["common"]}}"#,
+        )],
+    )
+    .unwrap();
+    let record = composed
+        .overrides
+        .iter()
+        .find(|record| record.field == FieldPath::Dependencies)
+        .expect("project dependency record");
+    assert_eq!(record.winner.as_str(), "native");
+    assert!(record.masked_by_explicit);
+    let finalized = composed.layer.finalize_composed().unwrap();
+    assert_eq!(finalized.config.dependencies.to_vec_inner(), ["common"]);
+}
+
+#[test]
+fn c14_roots_resolve_after_composition_and_missing_roots_fail_with_provenance()
+{
+    let roots = compose_activations(
+        &two(
+            json!({"name":"web","dependencies":[{"project_root":"packages/shared"}]}),
+            json!({"name":"web","dependencies":[{"project_root":"packages/unused"}]}),
+        ),
+        &OmniPath::new("packages/web"),
+    )
+    .unwrap()
+    .root_dependencies;
+    let catalog =
+        BTreeMap::from([("packages/shared".to_string(), "common".to_string())]);
+    let error = resolve_root_dependencies(&roots, &catalog).unwrap_err();
+    assert!(matches!(
+        error,
+        CompositionError::UnresolvedRoot { ref root, ref origin }
+            if root == "packages/unused" && origin.contains("plugin")
+    ));
+    let only_shared = compose_activations(
+        &two(
+            json!({"name":"web"}),
+            json!({"name":"web","dependencies":[{"project_root":"packages/shared"}]}),
+        ),
+        &OmniPath::new("packages/web"),
+    )
+    .unwrap()
+    .root_dependencies;
+    assert_eq!(
+        resolve_root_dependencies(&only_shared, &catalog).unwrap(),
+        ["common"]
+    );
+}
+
+#[test]
+fn c15_plugin_root_references_lower_to_the_activation_scoped_task() {
+    let composed = compose_project(
+        &composed(vec![activation(
+            "frontend",
+            "@omni/javascript",
+            json!({
+                "name":"web",
+                "tasks":{
+                    "test":{
+                        "exec":{"kind":"shell","shell":"test"},
+                        "dependencies":[{"kind":"project_root","project_root":"packages/shared","task":"build::debug"}]
+                    }
+                }
+            }),
+        )]),
+        &OmniPath::new("packages/web"),
+        Vec::new(),
+    )
+    .unwrap();
+    let finalized = composed.layer.finalize_composed().unwrap();
+    let task = finalized.config.tasks.as_map()["frontend::test"].clone();
+    let lowered = task
+        .into_task(|_field, root, referenced, _origin| {
+            assert_eq!(root.path().as_str(), "packages/shared");
+            assert_eq!(referenced, "build::debug");
+            Ok::<_, ()>("common".to_string())
+        })
+        .unwrap();
+    assert_eq!(
+        lowered.dependencies,
+        vec![omni_core::TaskDependency::ExplicitProject {
+            project: "common".into(),
+            task: r"frontend::build\:\:debug".into(),
+        }]
+    );
+}
+
+#[test]
+fn override_records_name_every_whole_value_field_kind() {
+    let frontend = json!({
+        "name": "web",
+        "description": "frontend",
+        "env": {"vars": {"MODE": "frontend"}},
+        "dependencies": [{"project_root": "packages/a"}],
+        "cache": {"key": {"env": ["A"]}, "output": {"logs": false}},
+        "tasks": {"build": {
+            "exec": {"kind": "shell", "shell": "frontend"},
+            "dependencies": [{"kind": "own", "task": "prepare"}],
+            "with": [{"kind": "upstream", "task": "watch"}]
+        }}
+    });
+    let native = json!({
+        "name": "web",
+        "description": "native",
+        "env": {"vars": {"MODE": "native"}},
+        "dependencies": [{"project_root": "packages/b"}],
+        "cache": {"key": {"env": ["B"]}, "output": {"logs": true}},
+        "tasks": {"build": {
+            "exec": {"kind": "shell", "shell": "native"},
+            "dependencies": [{"kind": "own", "task": "prepare"}],
+            "with": [{"kind": "upstream", "task": "watch"}]
+        }}
+    });
+    let composed = two(frontend, native);
+    let deselected =
+        compose_project(&composed, &OmniPath::new("packages/web"), Vec::new())
+            .unwrap();
+    for field in [
+        FieldPath::Description,
+        FieldPath::Env,
+        FieldPath::Dependencies,
+        FieldPath::CacheKey,
+        FieldPath::CacheOutput,
+    ] {
+        let record = deselected
+            .overrides
+            .iter()
+            .find(|record| record.field == field)
+            .unwrap_or_else(|| panic!("missing {field:?}"));
+        assert_eq!(record.winner.as_str(), "native", "{field:?}");
+        assert_eq!(record.overridden.len(), 1, "{field:?}");
+    }
+    // Name coalesces because both activations use `web`.
+    assert!(
+        !deselected
+            .overrides
+            .iter()
+            .any(|record| record.field == FieldPath::Name)
+    );
+}
+
+#[test]
+fn activation_defaults_and_plugin_values_are_resolved_in_the_tier_order() {
+    let composed = two(
+        json!({"name":"web","tasks":{"build":{
+            "exec":{"kind":"shell","shell":"frontend"},
+            "cache":{"enabled":true}
+        }}}),
+        json!({"name":"web","tasks":{"build":{
+            "exec":{"kind":"shell","shell":"native"},
+            "cache":{"enabled":false}
+        }}}),
+    );
+    let p = compose_project(
+        &composed,
+        &OmniPath::new("packages/web"),
+        vec![explicit(
+            r#"{"name":"web","tasks":{"build":{"alias":"frontend::build"}}}"#,
+        )],
+    )
+    .unwrap()
+    .layer
+    .finalize_composed()
+    .unwrap();
+    assert_eq!(
+        p.task_cache_enabled["frontend::build"].source,
+        CacheEnabledSource::Plugin
+    );
+    assert!(p.task_cache_enabled["frontend::build"].value);
+    assert!(!p.task_cache_enabled["native::build"].value);
+}
+
+#[test]
+fn inference_allowlists_narrow_without_reordering() {
+    let contributions = vec![
+        activation("frontend", "@omni/javascript", json!({})),
+        activation("native", "@omni/rust", json!({})),
+    ];
+    let narrowed = omni_plugin_host::filter_activations(
+        contributions,
+        Some(&["native".to_string()]),
+    );
+    assert_eq!(narrowed.len(), 1);
+    assert_eq!(narrowed[0].activation, "native");
+}
+
+#[test]
+fn no_explicit_layer_still_uses_the_plugin_name() {
+    let p = project(json!({"name":"web"}), Vec::new());
+    assert_eq!(p.layer.finalize_composed().unwrap().config.name, "web");
+}
+
+#[test]
+fn composition_does_not_depend_on_the_root_directory_spelling() {
+    let contribution = json!({"name":"web","tasks":{"build":{"exec":{"kind":"shell","shell":"echo"}}}});
+    let a = compose_project(
+        &composed(vec![activation(
+            "frontend",
+            "@omni/javascript",
+            contribution.clone(),
+        )]),
+        &OmniPath::new("packages/web"),
+        Vec::new(),
+    )
+    .unwrap();
+    let b = compose_project(
+        &composed(vec![activation(
+            "frontend",
+            "@omni/javascript",
+            contribution,
+        )]),
+        &OmniPath::new(Path::new("packages/web")),
+        Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(a.layer.layer()).unwrap(),
+        serde_json::to_value(b.layer.layer()).unwrap()
+    );
+}
+
+#[test]
+fn task_dependency_variants_use_structured_scoping() {
+    let _ = TaskDependencyConfiguration::ScopedOwn {
+        plugin: "frontend".into(),
+        task: "build".into(),
+    };
+}
+
+#[test]
+fn c22_an_applied_project_cache_value_is_shared_but_a_task_patch_is_activation_local()
+ {
+    let frontend = json!({"name":"web","tasks":{"build":{
+        "exec":{"kind":"shell","shell":"frontend"}
+    }}});
+    let native = json!({"name":"web","tasks":{"build":{
+        "exec":{"kind":"shell","shell":"native"},
+        "cache":{"enabled":false}
+    }}});
+    let composed = two(frontend.clone(), native.clone());
+
+    let shared = compose_project(
+        &composed,
+        &OmniPath::new("packages/web"),
+        vec![
+            explicit(r#"{"name":"web","tasks":{"build":{"alias":"frontend::build"}}}"#),
+            explicit(r#"{"cache":{"enabled":true}}"#),
+        ],
+    )
+    .unwrap()
+    .layer
+    .finalize_composed()
+    .unwrap();
+    assert_eq!(
+        shared.task_cache_enabled["frontend::build"].source,
+        CacheEnabledSource::ProjectExplicit
+    );
+    assert_eq!(
+        shared.task_cache_enabled["native::build"].source,
+        CacheEnabledSource::ProjectExplicit
+    );
+    assert!(shared.task_cache_enabled["native::build"].value);
+
+    let local = compose_project(
+        &composed,
+        &OmniPath::new("packages/web"),
+        vec![
+            explicit(r#"{"name":"web","tasks":{"build":{"alias":"frontend::build"}}}"#),
+            explicit(r#"{"tasks":{"frontend::build":{"cache":{"enabled":true}}}}"#),
+        ],
+    )
+    .unwrap()
+    .layer
+    .finalize_composed()
+    .unwrap();
+    assert!(local.task_cache_enabled["frontend::build"].value);
+    assert!(!local.task_cache_enabled["native::build"].value);
+}
