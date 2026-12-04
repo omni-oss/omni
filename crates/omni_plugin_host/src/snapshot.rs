@@ -75,7 +75,7 @@ pub struct StageSnapshot {
 }
 
 /// The mutable committed graph. Only [`PendingCommit::apply`] changes it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct CommittedGraph {
     pub state: CommittedState,
     pub contributions:

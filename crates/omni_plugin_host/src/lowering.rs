@@ -13,7 +13,7 @@
 use omni_plugin::{ProjectContribution, ProjectRootId};
 
 /// One activation's validated contribution at one root.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ActivationContribution {
     /// Effective activation id. P04.2 qualifies task names with this value.
     pub activation: String,
@@ -28,7 +28,7 @@ pub struct ActivationContribution {
 /// §7.3 composition uses the activation list, not dependency order or a stable
 /// effective-id order. Tasks stay under their producer-local names; P04.2
 /// qualifies them after every contribution is settled.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ComposedContribution {
     pub root: ProjectRootId,
     pub contributions: Vec<ActivationContribution>,
