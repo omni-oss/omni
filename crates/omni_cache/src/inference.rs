@@ -757,11 +757,20 @@ fn now_nanos() -> u128 {
 }
 
 async fn scope_size(sys: &RealSys, scope: &Path) -> u64 {
-    // Each subtree gets its own bounded walk, so a large deps/refs tree cannot
-    // consume the budget before records are counted.
+    scope_size_with_budget(sys, scope, 50_000).await
+}
+
+/// Each subtree gets its own bounded walk, so a large deps/refs tree cannot
+/// consume the budget before records are counted. `budget` is per subtree and
+/// exists so tests can prove that isolation without 50k files.
+async fn scope_size_with_budget(
+    sys: &RealSys,
+    scope: &Path,
+    budget: usize,
+) -> u64 {
     let mut total = 0u64;
     for name in ["records", "lookup", "refs", "deps"] {
-        let mut budget = 50_000usize;
+        let mut budget = budget;
         total = total.saturating_add(
             dir_size_inner(sys, &scope.join(name), 0, &mut budget).await,
         );
@@ -1407,11 +1416,63 @@ mod robustness_tests {
             },
         );
         let scope = CacheScope::from_canonical_root(Path::new("big"));
-        publish(&store, &scope, &"3".repeat(64)).await;
-        let size = super::scope_size(&RealSys, &store.scope_dir(&scope)).await;
-        assert!(size >= 64, "record body must be counted, got {size}");
+        let hash = "3".repeat(64);
+        let body = vec![b'x'; 4096];
+        let header = header(&hash, &body);
+        store
+            .publish(PublishRequest {
+                scope: &scope,
+                lookup_hash: &hash,
+                header: &header,
+                body: &body,
+                evidence_paths: &[],
+            })
+            .await
+            .unwrap();
+        // More deps entries than the per-subtree test budget: records must
+        // still be counted because each subtree gets its own walk.
+        let deps = store.scope_dir(&scope).join("deps");
+        for index in 0..32 {
+            let dir = deps.join(format!("{index:02}"));
+            tokio::fs::create_dir_all(&dir).await.unwrap();
+            tokio::fs::write(dir.join("entry"), b"x").await.unwrap();
+        }
+        let size = super::scope_size_with_budget(
+            &RealSys,
+            &store.scope_dir(&scope),
+            8,
+        )
+        .await;
+        assert!(size >= 4096, "record body must be counted, got {size}");
         let report = store.prune(None).await.unwrap();
         assert_eq!(report.scopes_removed, 1);
+    }
+
+    #[tokio::test]
+    async fn stale_scopes_are_reclaimed_by_last_used() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::with_config(
+            tmp.path(),
+            InferenceCacheConfig {
+                stale_scope_age: Duration::from_secs(60),
+                max_scopes: 64,
+                max_global_bytes: 1 << 30,
+                ..InferenceCacheConfig::default()
+            },
+        );
+        let scope = CacheScope::from_canonical_root(Path::new("stale"));
+        publish(&store, &scope, &"5".repeat(64)).await;
+        let marker = store.scope_dir(&scope).join(".last-used");
+        let old = std::time::SystemTime::now() - Duration::from_secs(7200);
+        std::fs::File::options()
+            .write(true)
+            .open(&marker)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(old))
+            .unwrap();
+        let report = store.prune(None).await.unwrap();
+        assert_eq!(report.scopes_removed, 1);
+        assert!(!store.scope_dir(&scope).exists());
     }
 
     #[tokio::test]
