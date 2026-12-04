@@ -29,6 +29,7 @@ pub mod dispositions;
 pub mod error;
 pub mod host;
 pub mod identity;
+pub mod inference_cache;
 pub mod lowering;
 pub mod negotiation;
 pub mod registry;
@@ -71,6 +72,11 @@ pub use identity::{
     INFERENCE_CACHE_FORMAT_VERSION, INFERENCE_HOST_IMPL_VERSION,
     InferenceCacheIdentity, ProducerContributionIdentity, SlotGrantIdentity,
     grant_identity, host_build_id, producer_contribution_identity,
+};
+pub use inference_cache::{
+    CachedHook, CachedOutcome, EvidenceRecord, EvidenceValidation,
+    InferenceInputs, InferenceRecord, InputValidationError, ObservationRecord,
+    PathEvidenceRecord, UnavailableInferenceInputs,
 };
 pub use lowering::{
     ActivationContribution, ComposedContribution, ContributionLowering,
