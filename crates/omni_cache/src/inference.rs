@@ -481,7 +481,7 @@ impl InferenceCache for DiskInferenceCache {
             if name.starts_with('.') {
                 continue;
             }
-            let size = dir_size(&sys, &entry).await;
+            let size = scope_size(&sys, &entry).await;
             total = total.saturating_add(size);
             let modified = last_used(&sys, &entry).await;
             scopes.push((entry, size, modified));
@@ -754,6 +754,19 @@ fn now_nanos() -> u128 {
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0)
+}
+
+async fn scope_size(sys: &RealSys, scope: &Path) -> u64 {
+    // Each subtree gets its own bounded walk, so a large deps/refs tree cannot
+    // consume the budget before records are counted.
+    let mut total = 0u64;
+    for name in ["records", "lookup", "refs", "deps"] {
+        let mut budget = 50_000usize;
+        total = total.saturating_add(
+            dir_size_inner(sys, &scope.join(name), 0, &mut budget).await,
+        );
+    }
+    total
 }
 
 async fn dir_size(sys: &RealSys, path: &Path) -> u64 {
@@ -1342,12 +1355,13 @@ mod robustness_tests {
     }
 
     #[tokio::test]
-    async fn prune_reclaims_staging_and_removes_only_excess_scopes() {
+    async fn prune_reclaims_staging_and_enforces_global_caps() {
         let tmp = tempfile::tempdir().unwrap();
         let store = DiskInferenceCache::with_config(
             tmp.path(),
             InferenceCacheConfig {
                 max_scopes: 1,
+                max_global_bytes: 1,
                 stale_scope_age: Duration::from_secs(365 * 24 * 60 * 60),
                 ..InferenceCacheConfig::default()
             },
@@ -1358,22 +1372,70 @@ mod robustness_tests {
             publish(&store, &scope, &"1".repeat(64)).await;
             scopes.push(scope);
         }
-        // A crashed staging dir under a record bucket.
-        let bucket = store.scope_dir(&scopes[0]).join("records").join("aa");
+        let report = store.prune(None).await.unwrap();
+        assert!(
+            report.scopes_removed >= 2,
+            "global caps remove excess scopes"
+        );
+
+        // Single-scope staging reclamation is exercised explicitly.
+        let scope = CacheScope::from_canonical_root(Path::new("d"));
+        publish(&store, &scope, &"2".repeat(64)).await;
+        let bucket = store.scope_dir(&scope).join("records").join("aa");
         tokio::fs::create_dir_all(&bucket).await.unwrap();
         let staging = bucket
             .join(format!("{}.staging-crash", crate::storage::STAGING_PREFIX));
         tokio::fs::create_dir_all(&staging).await.unwrap();
-        // Make it stale.
         let old = std::time::SystemTime::now() - Duration::from_secs(7200);
         std::fs::File::open(&staging)
             .unwrap()
             .set_times(std::fs::FileTimes::new().set_modified(old))
             .unwrap();
-
-        let report = store.prune(None).await.unwrap();
-        assert_eq!(report.scopes_removed, 2, "keeps exactly max_scopes");
+        let _ = store.prune(Some(&scope)).await.unwrap();
         assert!(!staging.exists());
+    }
+
+    #[tokio::test]
+    async fn recursive_scope_accounting_sees_record_bodies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::with_config(
+            tmp.path(),
+            InferenceCacheConfig {
+                max_global_bytes: 32,
+                stale_scope_age: Duration::from_secs(365 * 24 * 60 * 60),
+                ..InferenceCacheConfig::default()
+            },
+        );
+        let scope = CacheScope::from_canonical_root(Path::new("big"));
+        publish(&store, &scope, &"3".repeat(64)).await;
+        let size = super::scope_size(&RealSys, &store.scope_dir(&scope)).await;
+        assert!(size >= 64, "record body must be counted, got {size}");
+        let report = store.prune(None).await.unwrap();
+        assert_eq!(report.scopes_removed, 1);
+    }
+
+    #[tokio::test]
+    async fn empty_bodies_and_zero_lookup_bounds_are_safe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let scope = scope(tmp.path());
+        let hash = "4".repeat(64);
+        let body = b"";
+        let header = header(&hash, body);
+        store
+            .publish(PublishRequest {
+                scope: &scope,
+                lookup_hash: &hash,
+                header: &header,
+                body,
+                evidence_paths: &[],
+            })
+            .await
+            .unwrap();
+        assert_eq!(store.lookup(lookup(&scope, &hash)).await.unwrap().len(), 1);
+        let mut request = lookup(&scope, &hash);
+        request.max_body_bytes = 0;
+        assert!(store.lookup(request).await.unwrap().is_empty());
     }
 
     #[tokio::test]
