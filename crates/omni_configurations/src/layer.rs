@@ -2110,6 +2110,7 @@ impl LoadedLayer {
                 canonical,
                 |target| tasks.as_map().contains_key(target),
             )?;
+            let task_display_keys = display_keys_for_tasks(&tasks);
             let scoped_displays = scoped_display_keys(&tasks);
             aliases = TaskAliases::new(
                 aliases
@@ -2117,13 +2118,20 @@ impl LoadedLayer {
                     .map(|(alias, canonical)| {
                         (
                             display_task_key_with(alias, &scoped_displays),
-                            display_task_key_with(canonical, &scoped_displays),
+                            task_display_keys
+                                .get(canonical)
+                                .cloned()
+                                .unwrap_or_else(|| {
+                                    display_task_key_with(
+                                        canonical,
+                                        &scoped_displays,
+                                    )
+                                }),
                         )
                     })
                     .collect(),
             );
-            let task_display_keys = scoped_display_keys(&tasks);
-            finalize_tasks_with(tasks, |name, task| {
+            finalize_tasks_with_keys(tasks, &task_display_keys, |name, task| {
                 // Seed the task cache from the project cache and fold every task
                 // declaration over it. Nullable leaves are restored from the
                 // project afterwards, so a task `null` never clears a project
@@ -2285,7 +2293,9 @@ impl LoadedLayer {
                     })
                 };
                 let display_name =
-                    display_task_key_with(name, &task_display_keys);
+                    task_display_keys.get(name).cloned().unwrap_or_else(|| {
+                        display_task_key_with(name, &scoped_displays)
+                    });
                 let enabled = match decided {
                     Some((source, declared, scope, from_applied)) => {
                         if from_applied {
@@ -2516,6 +2526,30 @@ impl TaskLayer {
     }
 }
 
+fn display_keys_for_tasks(
+    tasks: &TaskMap,
+) -> std::collections::BTreeMap<String, String> {
+    let scoped_displays = scoped_display_keys(tasks);
+    let mut used = std::collections::HashSet::new();
+    let mut keys = std::collections::BTreeMap::new();
+    for key in tasks.as_map().keys() {
+        let mut display = display_task_key_with(key, &scoped_displays);
+        while used.contains(&display) {
+            display = TaskReference::from_raw_components(
+                false,
+                None,
+                None,
+                display.clone(),
+            )
+            .map(|reference| reference.format())
+            .unwrap_or(display);
+        }
+        used.insert(display.clone());
+        keys.insert(key.clone(), display);
+    }
+    keys
+}
+
 fn scoped_display_keys(tasks: &TaskMap) -> std::collections::BTreeSet<String> {
     tasks
         .as_map()
@@ -2567,14 +2601,25 @@ fn finalize_task_cache(cache: CacheLayer) -> crate::CacheConfiguration {
 
 fn finalize_tasks_with(
     tasks: TaskMap,
+    task: impl FnMut(&str, TaskLayer) -> Option<TaskConfiguration>,
+) -> crate::TaskConfigurationMap {
+    let display_keys = display_keys_for_tasks(&tasks);
+    finalize_tasks_with_keys(tasks, &display_keys, task)
+}
+
+fn finalize_tasks_with_keys(
+    tasks: TaskMap,
+    display_keys: &std::collections::BTreeMap<String, String>,
     mut task: impl FnMut(&str, TaskLayer) -> Option<TaskConfiguration>,
 ) -> crate::TaskConfigurationMap {
-    let scoped_displays = scoped_display_keys(&tasks);
     let mut finalize = |map: maps::Map<String, TaskLayer>| {
         map.into_iter()
             .filter_map(|(k, v)| {
                 let task = task(&k, v)?;
-                Some((display_task_key_with(&k, &scoped_displays), task))
+                Some((
+                    display_keys.get(&k).cloned().unwrap_or_else(|| k.clone()),
+                    task,
+                ))
             })
             .collect()
     };
