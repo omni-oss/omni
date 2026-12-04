@@ -425,3 +425,242 @@ fn c22_an_applied_project_cache_value_is_shared_but_a_task_patch_is_activation_l
     assert!(local.task_cache_enabled["frontend::build"].value);
     assert!(!local.task_cache_enabled["native::build"].value);
 }
+
+#[test]
+fn an_inferred_task_without_an_opinion_uses_the_uncached_host_fallback() {
+    let p = compose_project(
+        &composed(vec![activation(
+            "frontend",
+            "@omni/javascript",
+            json!({"name":"web","tasks":{"build":{"exec":{"kind":"shell","shell":"echo"}}}}),
+        )]),
+        &OmniPath::new("packages/web"),
+        Vec::new(),
+    )
+    .unwrap()
+    .layer
+    .finalize_composed()
+    .unwrap();
+    assert_eq!(
+        p.task_cache_enabled["frontend::build"],
+        omni_configurations::CacheEnabled {
+            value: false,
+            source: CacheEnabledSource::HostFallback,
+        }
+    );
+}
+
+#[test]
+fn roots_compose_before_explicit_dependency_operations() {
+    let empty = compose_project(
+        &two(
+            json!({"name":"web","dependencies":[{"project_root":"packages/a"}]}),
+            json!({"name":"web"}),
+        ),
+        &OmniPath::new("packages/web"),
+        Vec::new(),
+    )
+    .unwrap()
+    .layer
+    .finalize_composed()
+    .unwrap();
+    assert_eq!(
+        empty.config.dependencies.to_vec_inner(),
+        ["@root/packages/a"]
+    );
+
+    let appended = compose_project(
+        &two(
+            json!({"name":"web","dependencies":[{"project_root":"packages/a"}]}),
+            json!({"name":"web"}),
+        ),
+        &OmniPath::new("packages/web"),
+        vec![explicit(r#"{"dependencies":{"append":["b"]}}"#)],
+    )
+    .unwrap()
+    .layer
+    .finalize_composed()
+    .unwrap();
+    assert_eq!(
+        appended.config.dependencies.to_vec_inner(),
+        ["@root/packages/a", "b"]
+    );
+
+    let replaced = compose_project(
+        &two(
+            json!({"name":"web","dependencies":[{"project_root":"packages/a"}]}),
+            json!({"name":"web"}),
+        ),
+        &OmniPath::new("packages/web"),
+        vec![explicit(r#"{"dependencies":{"replace":[]}}"#)],
+    )
+    .unwrap()
+    .layer
+    .finalize_composed()
+    .unwrap();
+    assert!(replaced.config.dependencies.to_vec_inner().is_empty());
+}
+
+#[test]
+fn a_later_empty_dependency_list_is_a_present_override() {
+    let composed = two(
+        json!({"name":"web","dependencies":[{"project_root":"packages/a"}]}),
+        json!({"name":"web","dependencies":[]}),
+    );
+    let result =
+        compose_project(&composed, &OmniPath::new("packages/web"), Vec::new())
+            .unwrap();
+    let record = result
+        .overrides
+        .iter()
+        .find(|record| record.field == FieldPath::Dependencies)
+        .expect("dependency record");
+    assert_eq!(record.winner.as_str(), "native");
+    assert!(
+        result
+            .layer
+            .finalize_composed()
+            .unwrap()
+            .config
+            .dependencies
+            .to_vec_inner()
+            .is_empty()
+    );
+}
+
+#[test]
+fn missing_root_errors_name_the_supplying_activation() {
+    let activated = compose_activations(
+        &two(
+            json!({"name":"web","dependencies":[{"project_root":"packages/unused"}]}),
+            json!({"name":"web"}),
+        ),
+        &OmniPath::new("packages/web"),
+    )
+    .unwrap();
+    let error = omni_plugin_host::resolve_root_dependencies_with_origins(
+        &activated.root_dependencies,
+        &activated.root_dependency_origins,
+        &BTreeMap::new(),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        CompositionError::UnresolvedRoot { ref origin, .. }
+            if origin == "frontend"
+    ));
+}
+
+#[test]
+fn defaults_are_composed_at_their_activation_position() {
+    let defaults = omni_plugin_host::parse_defaults(&json!({
+        "tasks": {"cache": {
+            "enabled": true,
+            "key": {"files": {"append": ["@workspace/pnpm-lock.yaml"]}}
+        }}
+    }))
+    .unwrap();
+    let mut composed = two(
+        json!({"name":"web","tasks":{"build":{"exec":{"kind":"shell","shell":"a"}}}}),
+        json!({"name":"web","tasks":{"build":{"exec":{"kind":"shell","shell":"b"}}}}),
+    );
+    composed.defaults.insert("frontend".into(), defaults);
+    let p = compose_project(
+        &composed,
+        &OmniPath::new("packages/web"),
+        vec![explicit(
+            r#"{"name":"web","tasks":{"build":{"alias":"frontend::build"}}}"#,
+        )],
+    )
+    .unwrap()
+    .layer
+    .finalize_composed()
+    .unwrap();
+    assert_eq!(
+        p.task_cache_enabled["frontend::build"].source,
+        CacheEnabledSource::ActivationDefaults
+    );
+    assert!(p.task_cache_enabled["frontend::build"].value);
+    assert_eq!(
+        p.task_cache["frontend::build"]
+            .key
+            .files
+            .clone()
+            .normalize()
+            .include[0]
+            .to_string(),
+        "@workspace/pnpm-lock.yaml"
+    );
+    assert_eq!(
+        p.task_cache_enabled["native::build"].source,
+        CacheEnabledSource::HostFallback
+    );
+    assert!(!p.task_cache_enabled["native::build"].value);
+}
+
+#[test]
+fn plugin_task_enablement_is_inherited_through_explicit_extends() {
+    let p = compose_project(
+        &composed(vec![activation(
+            "frontend",
+            "@omni/javascript",
+            json!({"name":"web","tasks":{"build":{
+                "exec":{"kind":"shell","shell":"a"},
+                "cache":{"enabled":false}
+            }}}),
+        )]),
+        &OmniPath::new("packages/web"),
+        vec![explicit(
+            r#"{"name":"web","tasks":{"release":{"extends":"frontend::build"}}}"#,
+        )],
+    )
+    .unwrap()
+    .layer
+    .finalize_composed()
+    .unwrap();
+    assert_eq!(
+        p.task_cache_enabled["release"].source,
+        CacheEnabledSource::Plugin
+    );
+    assert!(!p.task_cache_enabled["release"].value);
+}
+
+#[test]
+fn cache_enabled_provenance_names_the_real_activation() {
+    let p = compose_project(
+        &two(
+            json!({"name":"web","tasks":{"build":{
+                "exec":{"kind":"shell","shell":"a"},
+                "cache":{"enabled":false}
+            }}}),
+            json!({"name":"web","tasks":{"build":{
+                "exec":{"kind":"shell","shell":"b"},
+                "cache":{"enabled":true}
+            }}}),
+        ),
+        &OmniPath::new("packages/web"),
+        vec![explicit(
+            r#"{"name":"web","tasks":{"build":{"alias":"frontend::build"}}}"#,
+        )],
+    )
+    .unwrap()
+    .layer
+    .finalize_composed()
+    .unwrap();
+    assert_eq!(
+        p.task_cache_enabled_origin["frontend::build"]
+            .source
+            .contributor_id()
+            .unwrap()
+            .as_str(),
+        "frontend"
+    );
+    assert_eq!(
+        p.task_cache_enabled_origin["native::build"]
+            .source
+            .contributor_id()
+            .unwrap()
+            .as_str(),
+        "native"
+    );
+}

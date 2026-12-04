@@ -237,6 +237,9 @@ fn deciding(p: &FinalizedProject, task: &str) -> Option<String> {
             DeclarationSource::ActivationDefaults { id } => {
                 format!("defaults:{}", id.as_str())
             }
+            DeclarationSource::ComposedContributor { id } => {
+                format!("composed:{}", id.as_str())
+            }
         })
 }
 

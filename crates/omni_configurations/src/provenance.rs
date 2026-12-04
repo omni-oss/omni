@@ -55,6 +55,12 @@ pub enum DeclarationSource {
     ActivationDefaults {
         id: ContributorId,
     },
+    /// An activation-bound declaration carried by a host-composed
+    /// contribution. The id names the real emitting activation, not the
+    /// synthetic contributor that carries the composed layer.
+    ComposedContributor {
+        id: ContributorId,
+    },
 }
 
 impl Default for DeclarationSource {
@@ -80,7 +86,9 @@ impl DeclarationSource {
     /// The declaring contributor, if the source is one.
     pub fn contributor_id(&self) -> Option<&ContributorId> {
         match self {
-            Self::Contributor { id } => Some(id),
+            Self::Contributor { id } | Self::ComposedContributor { id } => {
+                Some(id)
+            }
             Self::File { .. }
             | Self::Fileless { .. }
             | Self::ActivationDefaults { .. } => None,
@@ -106,7 +114,8 @@ impl DeclarationSource {
             Self::File { path } => Some(path),
             Self::Fileless { .. }
             | Self::Contributor { .. }
-            | Self::ActivationDefaults { .. } => None,
+            | Self::ActivationDefaults { .. }
+            | Self::ComposedContributor { .. } => None,
         }
     }
 }

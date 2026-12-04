@@ -50,15 +50,18 @@ pub(crate) fn generate_automatic_aliases(
     project: &str,
     tasks: &mut TaskMap,
 ) -> Result<(), TaskAliasError> {
+    let scoped_displays = tasks
+        .as_map()
+        .keys()
+        .filter(|key| crate::scoped_task_key_parts(key).is_some())
+        .map(|key| crate::display_task_key(key))
+        .collect::<std::collections::BTreeSet<_>>();
     let mut occupied: HashSet<String> = HashSet::new();
-    for (name, task) in tasks.as_map() {
-        if let TaskLayer::Normal(declarations) = task
-            && declarations.has_contributor_origin()
-            && parse_plugin_key(name).is_some()
-        {
-            continue;
-        }
-        occupied.insert(crate::display_task_key(name));
+    for name in tasks.as_map().keys() {
+        occupied.insert(crate::layer::display_task_key_with(
+            name,
+            &scoped_displays,
+        ));
     }
 
     let mut candidates: maps::Map<String, Vec<String>> = maps::Map::default();

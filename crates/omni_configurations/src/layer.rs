@@ -612,6 +612,13 @@ impl TaskDeclarations {
         self.0.last().is_some_and(|d| d.task.base)
     }
 
+    /// Whether the task's own (last) declaration came from a contributor.
+    pub(crate) fn last_origin_is_contributor(&self) -> bool {
+        self.0.last().is_some_and(|declaration| {
+            declaration.origin.source.contributor_id().is_some()
+        })
+    }
+
     /// Whether any declaration of this task came from an ordered contributor.
     pub(crate) fn has_contributor_origin(&self) -> bool {
         self.0.iter().any(|declaration| {
@@ -1306,6 +1313,7 @@ pub struct ProjectLayer {
 /// It keeps `frontend\:\:build` distinct from the scoped key for
 /// `frontend::build` without changing ordinary unqualified names.
 const LITERAL_TASK_PREFIX: &str = "\0L\0";
+const SCOPED_TASK_PREFIX: &str = "\0S\0";
 
 /// The internal key for a literal unqualified task name.
 pub fn literal_task_key(task: &str) -> String {
@@ -1325,15 +1333,12 @@ pub fn literal_task_key_parts(key: &str) -> Option<&str> {
 /// internal form distinct lets a literal unqualified task name containing `::`
 /// coexist with an activation-scoped task.
 pub fn scoped_task_key(plugin: &str, task: &str) -> String {
-    format!("\0{plugin}\0{task}")
+    format!("{SCOPED_TASK_PREFIX}{plugin}\0{task}")
 }
 
 /// Split an internal scoped task key into its activation and raw local name.
 pub fn scoped_task_key_parts(key: &str) -> Option<(&str, &str)> {
-    if key.starts_with(LITERAL_TASK_PREFIX) {
-        return None;
-    }
-    let rest = key.strip_prefix('\0')?;
+    let rest = key.strip_prefix(SCOPED_TASK_PREFIX)?;
     rest.split_once('\0')
 }
 
@@ -2098,6 +2103,7 @@ impl LoadedLayer {
                     })
                     .collect(),
             );
+            let task_display_keys = scoped_display_keys(&tasks);
             finalize_tasks_with(tasks, |name, task| {
                 // Seed the task cache from the project cache and fold every task
                 // declaration over it. Nullable leaves are restored from the
@@ -2107,6 +2113,16 @@ impl LoadedLayer {
                 let mut cache = project_cache.clone().into_value();
                 let mut meta = layer.meta.as_value().cloned();
                 let mut task_enabled: Tracked<bool> = Tracked::Absent;
+                let inferred_task = matches!(
+                    &task,
+                    TaskLayer::Normal(declarations)
+                        if declarations.last_origin_is_contributor()
+                );
+                let host_fallback = if inferred_task {
+                    crate::INFERRED_TASK_CACHE_ENABLED_FALLBACK
+                } else {
+                    CONFIGURED_TASK_CACHE_ENABLED_FALLBACK
+                };
                 let task = task.finalize_with(
                     resolved_extensions,
                     |patch, origin| {
@@ -2146,7 +2162,12 @@ impl LoadedLayer {
                     .or_else(|| project_declared.declared())
                     .map(|declared| {
                         let source = if task_enabled.declared().is_some() {
-                            CacheEnabledSource::TaskExplicit
+                            if declared.origin.source.contributor_id().is_some()
+                            {
+                                CacheEnabledSource::Plugin
+                            } else {
+                                CacheEnabledSource::TaskExplicit
+                            }
                         } else {
                             CacheEnabledSource::ProjectExplicit
                         };
@@ -2171,10 +2192,18 @@ impl LoadedLayer {
                     // (explicit) value, else the applied one; the plugin tier
                     // resolves task over project before it competes.
                     let task_auth = match &task_enabled {
-                        Tracked::Value(declared) => Some(declared.clone()),
-                        Tracked::Absent | Tracked::Cleared => {
-                            side.applied_task.cloned()
+                        Tracked::Value(declared)
+                            if declared
+                                .origin
+                                .source
+                                .contributor_id()
+                                .is_none() =>
+                        {
+                            Some(declared.clone())
                         }
+                        Tracked::Value(_)
+                        | Tracked::Absent
+                        | Tracked::Cleared => side.applied_task.cloned(),
                     };
                     let project_auth = match &project_declared {
                         Tracked::Value(declared) => Some(declared.clone()),
@@ -2206,7 +2235,7 @@ impl LoadedLayer {
                                 defaults.map(|d| d.value),
                             ),
                         ],
-                        CONFIGURED_TASK_CACHE_ENABLED_FALLBACK,
+                        host_fallback,
                     );
                     let winner = match resolved.source {
                         CacheEnabledSource::TaskExplicit => {
@@ -2240,36 +2269,37 @@ impl LoadedLayer {
                         (resolved.source, declared, scope, from_applied)
                     })
                 };
+                let display_name =
+                    display_task_key_with(name, &task_display_keys);
                 let enabled = match decided {
                     Some((source, declared, scope, from_applied)) => {
                         if from_applied {
                             task_cache_enabled_applied
-                                .insert(name.to_owned(), true);
+                                .insert(display_name.clone(), true);
                         }
                         if let Some(file) = declared.origin.source.file_path() {
                             task_cache_enabled_file
-                                .insert(name.to_owned(), Arc::clone(file));
+                                .insert(display_name.clone(), Arc::clone(file));
                         }
                         if let Some(scope) = scope {
                             task_cache_enabled_scope
-                                .insert(name.to_owned(), scope);
+                                .insert(display_name.clone(), scope);
                         }
                         task_cache_enabled_origin
-                            .insert(name.to_owned(), declared.origin);
+                            .insert(display_name.clone(), declared.origin);
                         CacheEnabled {
                             value: declared.value,
                             source,
                         }
                     }
                     None => CacheEnabled {
-                        value: CONFIGURED_TASK_CACHE_ENABLED_FALLBACK,
+                        value: host_fallback,
                         source: CacheEnabledSource::HostFallback,
                     },
                 };
-                let display_name = display_task_key(name);
                 task_cache.insert(
                     display_name.clone(),
-                    cache.unwrap_or_default().finalize(),
+                    finalize_task_cache(cache.unwrap_or_default()),
                 );
                 task_meta
                     .insert(display_name.clone(), meta.unwrap_or_default());
@@ -2480,7 +2510,7 @@ fn scoped_display_keys(tasks: &TaskMap) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-fn display_task_key_with(
+pub(crate) fn display_task_key_with(
     key: &str,
     scoped_displays: &std::collections::BTreeSet<String>,
 ) -> String {
@@ -2507,6 +2537,17 @@ fn display_task_key_with(
 
 fn finalize_tasks(tasks: TaskMap) -> crate::TaskConfigurationMap {
     finalize_tasks_with(tasks, |_, layer| layer.finalize())
+}
+
+fn finalize_task_cache(cache: CacheLayer) -> crate::CacheConfiguration {
+    let mut cache = cache.finalize();
+    let mut seen = std::collections::HashSet::new();
+    cache
+        .key
+        .env
+        .as_vec_mut()
+        .retain(|name| seen.insert(name.as_ref().clone()));
+    cache
 }
 
 fn finalize_tasks_with(

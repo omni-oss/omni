@@ -369,11 +369,8 @@ fn inject_env(cache: &mut CacheLayer, env: &[String]) {
     let key = cache.key.as_value_mut().expect("cache key inserted");
     let mut names: Vec<String> = env.to_vec();
     if let Presence::Value(existing) = &key.env {
-        for name in existing.as_vec() {
-            if !names.iter().any(|current| current == name.as_ref()) {
-                names.push(name.as_ref().clone());
-            }
-        }
+        names
+            .extend(existing.as_vec().iter().map(|name| name.as_ref().clone()));
     }
     key.env = Presence::Value(ListConfig::value(
         names.into_iter().map(Replace::new).collect::<Vec<_>>(),

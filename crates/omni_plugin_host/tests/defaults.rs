@@ -154,7 +154,7 @@ fn compose(
 fn enabled(value: bool) -> EnabledDecl {
     EnabledDecl {
         scope: omni_configurations::EnabledScope::Task(
-            "frontend::build".into(),
+            omni_configurations::scoped_task_key("frontend", "build"),
         ),
         value,
         origin: std::sync::Arc::new(omni_configurations::Origin::new(
@@ -291,4 +291,26 @@ fn extends_inherits_baseline_inputs_but_not_the_enablement_fallback() {
         CacheEnabledSource::HostFallback
     );
     assert!(p.task_cache_enabled["release"].value);
+}
+
+#[test]
+fn baseline_env_does_not_deduplicate_before_positional_replay() {
+    let defaults = defaults(json!({
+        "tasks": {"cache": {"key": {"env": {"append": ["A"]}}}}
+    }));
+    let p = compose(
+        json!({"frontend::build": {
+            "exec": "echo",
+            "cache": {"key": {"env": ["A", "A"]}}
+        }}),
+        &defaults,
+        Vec::new(),
+        json!({"name": "web", "tasks": {"frontend::build": {
+            "cache": {"key": {"env": {"merge": ["B"]}}}
+        }}}),
+    );
+    assert_eq!(
+        p.task_cache["frontend::build"].key.env.to_vec_inner(),
+        ["B", "A"]
+    );
 }

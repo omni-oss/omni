@@ -54,6 +54,10 @@ pub struct ActivationContribution {
 pub struct ComposedContribution {
     pub root: omni_plugin::ProjectRootId,
     pub contributions: Vec<ActivationContribution>,
+    /// Workspace-selected activation defaults, keyed by effective activation
+    /// id. Applied at that activation's position before composition.
+    pub defaults:
+        std::collections::BTreeMap<String, crate::defaults::ActivationDefaults>,
 }
 
 impl ComposedContribution {
@@ -64,7 +68,19 @@ impl ComposedContribution {
         Self {
             root,
             contributions,
+            defaults: std::collections::BTreeMap::new(),
         }
+    }
+
+    pub fn with_defaults(
+        mut self,
+        defaults: std::collections::BTreeMap<
+            String,
+            crate::defaults::ActivationDefaults,
+        >,
+    ) -> Self {
+        self.defaults = defaults;
+        self
     }
 }
 
@@ -234,6 +250,24 @@ fn clear<T>(value: Presence<Option<T>>) -> Presence<Option<T>> {
         Presence::Value(None) => Presence::Absent,
         other => other,
     }
+}
+
+fn display_task_name(
+    activation: &str,
+    local: &str,
+) -> Result<String, LoweringError> {
+    TaskReference::from_raw_components(
+        false,
+        None,
+        Some(activation.to_owned()),
+        local.to_owned(),
+    )
+    .map(|reference| reference.format())
+    .map_err(|error| LoweringError::InvalidTaskName {
+        activation: activation.to_owned(),
+        task: local.to_owned(),
+        message: error.to_string(),
+    })
 }
 
 fn contributor_origin(activation: &str, dir: &OmniPath) -> Arc<Origin> {
@@ -515,7 +549,13 @@ fn lower_task(
             origin: contributor_origin(activation, dir),
         });
     }
-    let cache = lower_cache(&task.cache, activation)?;
+    let mut cache = lower_cache(&task.cache, activation)?;
+    if let Presence::Value(Some(contribution)) = &task.cache
+        && let Presence::Value(Some(value)) = &contribution.enabled
+        && let Presence::Value(layer) = &mut cache
+    {
+        layer.enabled = Presence::Value(Some(*value));
+    }
 
     Ok(TaskLongFormLayer {
         base: matches!(&task.base, Presence::Value(Some(true))),
@@ -565,7 +605,7 @@ fn lower_extends(
         Presence::Value(Some(items)) => {
             let qualified = items
                 .iter()
-                .map(|item| qualify_task(activation, item.as_str()))
+                .map(|item| display_task_name(activation, item.as_str()))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(Presence::Value(SingleOrMany::Many(qualified)))
         }
@@ -624,7 +664,7 @@ fn lower_task_ref(
                 ),
                 task: task.as_str().to_owned(),
                 origin: omni_configurations::TaskReferenceOrigin {
-                    task: qualify_task(activation, local)?,
+                    task: display_task_name(activation, local)?,
                     file: None,
                 },
                 plugin: Some(activation.to_owned()),

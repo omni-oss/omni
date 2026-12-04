@@ -287,12 +287,6 @@ impl Guard<'_> {
         let Some(cache) = cache.as_value() else {
             return Ok(());
         };
-        if cache.enabled.is_value() {
-            return self.forbid(
-                &format!("{scope}cache.enabled"),
-                "declare it as a typed `cache.enabled` declaration",
-            );
-        }
         if cache.remote.is_value() {
             return self.forbid(
                 &format!("{scope}cache.remote"),

@@ -282,3 +282,20 @@ fn a_literal_qualified_looking_task_alone_keeps_its_raw_name() {
     );
     assert!(!p.config.tasks.as_map().contains_key(r"frontend\:\:build"));
 }
+
+#[test]
+fn a_literal_qualified_looking_local_name_occupies_its_automatic_alias() {
+    let p = compose(
+        &["a", "x"],
+        vec![
+            contribution("a", r#"{"a::b":{"exec":"scoped"}}"#),
+            contribution("x", r#"{"x::a\\:\\:b":{"exec":"literal"}}"#),
+        ],
+        vec![explicit(r#"{"name":"web"}"#)],
+    )
+    .unwrap();
+    assert_eq!(p.aliases.resolve("a::b"), None);
+    assert_eq!(p.aliases.resolve("b"), Some("a::b"));
+    assert!(p.config.tasks.as_map().contains_key("a::b"));
+    assert!(p.config.tasks.as_map().contains_key(r"x::a\:\:b"));
+}

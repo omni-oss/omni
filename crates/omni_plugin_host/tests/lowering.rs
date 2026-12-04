@@ -156,7 +156,10 @@ fn tasks_are_qualified_and_cache_enablement_travels_beside_them() {
         task.exec.as_value().unwrap().as_ref().unwrap(),
         &omni_command_config::CommandConfig::Shell("pnpm run build".into())
     );
-    assert!(task.cache.as_value().unwrap().enabled.is_absent());
+    assert_eq!(
+        task.cache.as_value().unwrap().enabled,
+        Presence::Value(Some(false))
+    );
     let deps = task.dependencies.as_value().expect("dependencies");
     assert!(deps.is_value());
     assert!(matches!(
@@ -182,7 +185,9 @@ fn tasks_are_qualified_and_cache_enablement_travels_beside_them() {
         .expect("task enablement");
     assert_eq!(
         task_decl.scope,
-        omni_configurations::EnabledScope::Task("frontend::build".into())
+        omni_configurations::EnabledScope::Task(
+            omni_configurations::scoped_task_key("frontend", "build")
+        )
     );
     assert!(!task_decl.value);
     assert_eq!(
@@ -248,15 +253,21 @@ fn the_lowered_layer_composes_but_raw_operator_envelopes_are_rejected() {
 
 #[test]
 fn qualification_escapes_raw_delimiters() {
+    let key = qualify_task("frontend", "build").unwrap();
     assert_eq!(
-        qualify_task("frontend", "build").unwrap(),
+        omni_configurations::display_task_key(&key),
         "frontend::build"
     );
+    let key = qualify_task("frontend", "build::debug").unwrap();
     assert_eq!(
-        qualify_task("frontend", "build::debug").unwrap(),
+        omni_configurations::display_task_key(&key),
         r"frontend::build\:\:debug"
     );
-    assert_eq!(qualify_task("frontend", "a#b").unwrap(), r"frontend::a\#b");
+    let key = qualify_task("frontend", "a#b").unwrap();
+    assert_eq!(
+        omni_configurations::display_task_key(&key),
+        r"frontend::a\#b"
+    );
 }
 
 #[test]

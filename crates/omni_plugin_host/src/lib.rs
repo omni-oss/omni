@@ -49,7 +49,8 @@ pub use claims::{
 pub use composition::{
     ActivatedProject, COMPOSED_CONTRIBUTOR, CompositionError,
     compose_activations, compose_project, filter_activations,
-    resolve_root_dependencies, surviving_roots,
+    resolve_root_dependencies, resolve_root_dependencies_with_origins,
+    surviving_roots,
 };
 pub use defaults::{
     ActivationDefaults, DefaultsError, DefaultsGlobs,

@@ -20,6 +20,7 @@ use omni_plugin::{
 };
 use omni_types::OmniPath;
 
+use crate::defaults::apply_activation_defaults;
 use crate::lowering::{
     ActivationContribution, ComposedContribution, LoweredActivation,
     LoweringError, lower_activation,
@@ -37,6 +38,8 @@ pub struct ActivatedProject {
     /// Surviving project-root dependency references, before explicit names
     /// replace them and before final name resolution.
     pub root_dependencies: Vec<RootRef>,
+    /// The activation that supplied each surviving root, for diagnostics.
+    pub root_dependency_origins: BTreeMap<String, String>,
     /// Qualified task keys each activation inferred, in activation order.
     pub tasks_by_activation: BTreeMap<String, Vec<String>>,
 }
@@ -59,11 +62,30 @@ pub fn compose_activations(
     composed: &ComposedContribution,
     root_dir: &OmniPath,
 ) -> Result<ActivatedProject, CompositionError> {
-    let lowered = composed
+    let mut lowered = composed
         .contributions
         .iter()
         .map(|contribution| lower_activation(contribution, root_dir))
         .collect::<Result<Vec<_>, _>>()?;
+    for activation in &mut lowered {
+        let Some(defaults) = composed.defaults.get(&activation.activation)
+        else {
+            continue;
+        };
+        let keys = activation
+            .layer
+            .tasks
+            .as_value()
+            .map(|tasks| tasks.as_map().keys().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        let enabled = apply_activation_defaults(
+            &mut activation.layer,
+            &activation.activation,
+            &keys,
+            defaults,
+        );
+        activation.enabled.extend(enabled);
+    }
 
     let fields = compose_project_fields(&lowered);
     let lowered_fields = lower_activation(
@@ -88,11 +110,14 @@ pub fn compose_activations(
         tasks_by_activation.insert(activation.activation.clone(), keys);
     }
 
+    let (root_dependencies, root_dependency_origins) =
+        compose_root_dependencies(composed);
     Ok(ActivatedProject {
         root: composed.root.clone(),
         layer,
         enabled: compose_enabled(composed, &lowered),
-        root_dependencies: compose_root_dependencies(composed),
+        root_dependencies,
+        root_dependency_origins,
         tasks_by_activation,
     })
 }
@@ -113,18 +138,40 @@ pub fn compose_project(
         .map(|mut declaration| {
             if declaration.origin.source.contributor_id().is_some() {
                 declaration.origin = Arc::new(Origin::new(
-                    DeclarationSource::contributor(ContributorId::new(
-                        COMPOSED_CONTRIBUTOR,
-                    )),
+                    DeclarationSource::ComposedContributor {
+                        id: ContributorId::new(
+                            declaration
+                                .origin
+                                .source
+                                .contributor_id()
+                                .expect("contributor origin")
+                                .as_str(),
+                        ),
+                    },
                     declaration.origin.base_dir.clone(),
                 ));
             }
             declaration
         })
         .collect();
+    let mut layer = activated.layer;
+    if !activated.root_dependencies.is_empty() {
+        layer.dependencies = Presence::Value(ListConfig::value(
+            activated
+                .root_dependencies
+                .iter()
+                .map(|root| {
+                    Replace::new(format!(
+                        "@root/{}",
+                        root.project_root.as_str()
+                    ))
+                })
+                .collect::<Vec<_>>(),
+        ));
+    }
     let contribution = Contribution {
         id: ContributorId::new(COMPOSED_CONTRIBUTOR),
-        layer: activated.layer,
+        layer,
         base_dir: root_dir.clone(),
         enabled,
     };
@@ -152,22 +199,21 @@ fn plugin_overrides(
     for contribution in &composed.contributions {
         let lowered = lower_activation(contribution, root_dir)?;
         let mut layer = lowered.layer;
-        let roots = contribution
-            .contribution
-            .dependencies
-            .as_value()
-            .and_then(|deps| deps.as_ref())
-            .map(|deps| {
+        layer.dependencies = match &contribution.contribution.dependencies {
+            Presence::Absent => Presence::Absent,
+            Presence::Value(None) => {
+                Presence::Value(ListConfig::value(Vec::new()))
+            }
+            Presence::Value(Some(deps)) => Presence::Value(ListConfig::value(
                 deps.iter()
-                    .map(|root| format!("@root/{}", root.project_root.as_str()))
-                    .map(Replace::new)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        layer.dependencies = if roots.is_empty() {
-            Presence::Absent
-        } else {
-            Presence::Value(ListConfig::value(roots))
+                    .map(|root| {
+                        Replace::new(format!(
+                            "@root/{}",
+                            root.project_root.as_str()
+                        ))
+                    })
+                    .collect::<Vec<_>>(),
+            )),
         };
         order.push(contributor_id(&contribution.activation));
         contributions.push(Contribution {
@@ -288,18 +334,33 @@ fn compose_enabled(
     enabled
 }
 
-fn compose_root_dependencies(composed: &ComposedContribution) -> Vec<RootRef> {
+fn compose_root_dependencies(
+    composed: &ComposedContribution,
+) -> (Vec<RootRef>, BTreeMap<String, String>) {
     let mut roots = Vec::new();
+    let mut origins = BTreeMap::new();
     for activation in &composed.contributions {
         match &activation.contribution.dependencies {
             Presence::Absent => {}
-            Presence::Value(None) => roots.clear(),
+            Presence::Value(None) => {
+                roots.clear();
+                origins.clear();
+            }
             Presence::Value(Some(dependencies)) => {
                 roots = dependencies.clone();
+                origins = dependencies
+                    .iter()
+                    .map(|root| {
+                        (
+                            root.project_root.as_str().to_owned(),
+                            activation.activation.clone(),
+                        )
+                    })
+                    .collect();
             }
         }
     }
-    roots
+    (roots, origins)
 }
 
 /// Resolve surviving project-root references after composition and explicit
@@ -309,13 +370,26 @@ pub fn resolve_root_dependencies(
     roots: &[RootRef],
     catalog: &BTreeMap<String, String>,
 ) -> Result<Vec<String>, CompositionError> {
+    resolve_root_dependencies_with_origins(roots, &BTreeMap::new(), catalog)
+}
+
+/// Resolve surviving project-root references with the activation that
+/// supplied each one, for actionable missing-root diagnostics.
+pub fn resolve_root_dependencies_with_origins(
+    roots: &[RootRef],
+    origins: &BTreeMap<String, String>,
+    catalog: &BTreeMap<String, String>,
+) -> Result<Vec<String>, CompositionError> {
     let mut resolved = Vec::new();
     for root in roots {
         let key = root.project_root.as_str();
         let name = catalog.get(key).ok_or_else(|| {
             CompositionError::UnresolvedRoot {
                 root: key.to_owned(),
-                origin: "plugin contribution".to_owned(),
+                origin: origins
+                    .get(key)
+                    .cloned()
+                    .unwrap_or_else(|| "plugin contribution".to_owned()),
             }
         })?;
         if !resolved.contains(name) {

@@ -376,7 +376,6 @@ fn destructive_or_host_owned_forms_are_rejected_by_field() {
         (r#"{"env":{"vars":{"merge":{"A":"1"}}}}"#, "env.vars"),
         (r#"{"meta":{"replace":{"a":1}}}"#, "meta"),
         (r#"{"meta":{"merge":{"a":1}}}"#, "meta"),
-        (r#"{"cache":{"enabled":true}}"#, "cache.enabled"),
         (r#"{"cache":{"remote":false}}"#, "cache.remote"),
         (
             r#"{"cache":{"key":{"env":{"append":["A"]}}}}"#,
@@ -419,10 +418,6 @@ fn destructive_or_host_owned_forms_are_rejected_by_field() {
         (
             r#"{"tasks":{"t":{"exec":"x","dependencies":{"append":["u"]}}}}"#,
             "tasks.t.dependencies",
-        ),
-        (
-            r#"{"tasks":{"t":{"exec":"x","cache":{"enabled":true}}}}"#,
-            "tasks.t.cache.enabled",
         ),
         (
             r#"{"tasks":{"t":{"exec":"x","cache":{"remote":true}}}}"#,
@@ -922,7 +917,7 @@ fn a_contribution_layer_that_was_already_composed_is_still_guarded() {
     );
     layer.merge(LoadedLayer::unattributed(
         serde_json::from_str::<ProjectLayer>(
-            r#"{"tasks":{"t":{"cache":{"enabled":true}}}}"#,
+            r#"{"tasks":{"t":{"cache":{"remote":true}}}}"#,
         )
         .unwrap(),
     ));
@@ -934,7 +929,7 @@ fn a_contribution_layer_that_was_already_composed_is_still_guarded() {
     };
     assert!(matches!(
         try_compose(&["a"], vec![contribution], vec![named()]).unwrap_err(),
-        ComposeError::ForbiddenForm { field, .. } if field == "tasks.t.cache.enabled"
+        ComposeError::ForbiddenForm { field, .. } if field == "tasks.t.cache.remote"
     ));
 }
 
