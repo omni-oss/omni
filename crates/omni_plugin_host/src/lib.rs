@@ -1,0 +1,67 @@
+//! `omni_plugin_host`: the scheduler and enforcement layer for RFC 0024
+//! `project_discovery`.
+//!
+//! The crate accepts a [`HostRegistry`] supplied by the composition root. It
+//! imports no concrete builtins and no runtime engine. It owns:
+//!
+//! - the static activation graph and producer bindings;
+//! - joint negotiation and hook-set validation;
+//! - frozen stage-start snapshots, bounded batches, cancellation and atomic
+//!   stage commits;
+//! - §6.1 dispositions, dependency-ordered inference and prior contributions;
+//! - claim/query authorization, filtering and cursor paging;
+//! - command and per-plugin budgets, including split recovery.
+//!
+//! P04.2 lowering is a seam only ([`lowering`]); P07/P08 provide cache storage
+//! and pass wiring.
+
+#![allow(clippy::result_large_err)]
+
+pub mod activation;
+pub mod budget;
+pub mod claims;
+pub mod dispositions;
+pub mod error;
+pub mod host;
+pub mod identity;
+pub mod lowering;
+pub mod negotiation;
+pub mod registry;
+pub mod services;
+pub mod snapshot;
+
+pub use activation::{
+    Activation, ActivationError, ActivationGraph, ActivationRegistration,
+    ProducerBinding, build_activation_graph,
+};
+pub use budget::{BatchConfig, BudgetConfig, BudgetLedger, bounded_batches};
+pub use claims::{
+    ClaimStage, add_row_subjects, build_authorization, parse_claim_query,
+    parse_claim_query_request,
+};
+pub use dispositions::Dispositions;
+pub use error::{HostError, StageError};
+pub use host::{
+    AssignedRoot, Assignments, FilterStageOutcome, Host, HostConfig,
+    HostMetrics, InferenceStageOutcome, ObserveStageOutcome,
+    ResolutionStageOutcome, materialize_prior_contributions,
+};
+pub use identity::{
+    GrantIdentity, InferenceCacheIdentity, ProducerContributionIdentity,
+    SlotGrantIdentity, grant_identity, producer_contribution_identity,
+};
+pub use lowering::{
+    ActivationContribution, ComposedContribution, ContributionLowering,
+};
+pub use negotiation::{
+    HookSetError, NegotiationOutcome, negotiate_graph, validate_hook_sets,
+};
+pub use registry::HostRegistry;
+pub use services::{
+    EmptyIndex, NarrowedCatalog, NarrowedFinalProjects, StaticCatalog,
+    StaticFinalProjects, UnavailableInputs,
+};
+pub use snapshot::{
+    CommittedGraph, CommittedState, PendingCommit, StageSnapshot, StoredClaim,
+    StoredNotice,
+};

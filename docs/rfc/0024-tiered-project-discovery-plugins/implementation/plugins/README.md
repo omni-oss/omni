@@ -17,6 +17,11 @@ cache-eligibility fixes (B01, B04, F05) come before everything here.
 P01, P02, P03 and P05 are done, together with the P04.1 `inference` controls P05
 needs ([#223](https://github.com/omni-oss/omni/pull/223)), and [R11](../refactoring/R11-plugin-modules-and-contribution-canonicalization.md)'s
 P02.1/P03.2 rework is merged ([#233](https://github.com/omni-oss/omni/pull/233)).
+P06 (`omni_plugin_host`) is implemented in this PR: the activation graph,
+negotiation/hook-set checks, frozen stage snapshots, dispositions,
+dependency-ordered inference, claims/queries, budgets/splitting, a bounded
+filter-batch worker pool, and the P04.2 lowering seam. It is not merged yet, and
+P04.2 lowering, P07/P08 wiring and the adapters remain out of scope.
 P01's [contract](../../contract/README.md) closes the specification gaps
 with executable fixtures and adapter specs; P02 adds `omni_plugin_configurations`
 and the `plugins` workspace key; P03 adds the `omni_plugin` contract crate
@@ -79,7 +84,7 @@ Wave P2 (needs R04/R05/F03/F05/F07)
   P09 (needs F08, F02)
 
 Wave P3
-  P06 host        <- P02.1, P03.2, P05   (see the package table for the full gate set)
+  P06 host        <- P02.1, P03.2, P05   (implemented in this PR; see the package table for the full gate set)
   P07 inf. cache  <- R08, P06
   P08 pass wiring <- F06, F10, P04, P06, P07
 
