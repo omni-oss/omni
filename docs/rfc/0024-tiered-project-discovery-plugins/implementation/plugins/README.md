@@ -19,9 +19,9 @@ needs ([#223](https://github.com/omni-oss/omni/pull/223)), and [R11](../refactor
 P02.1/P03.2 rework is merged ([#233](https://github.com/omni-oss/omni/pull/233)).
 P06 (`omni_plugin_host`) is implemented in this PR: the activation graph,
 negotiation/hook-set checks, frozen stage snapshots, dispositions,
-dependency-ordered inference, claims/queries, budgets/splitting, and the P04.2
-lowering seam. It is not merged yet, and P04.2 lowering, P07/P08 wiring and the
-adapters remain out of scope.
+dependency-ordered inference, claims/queries, budgets/splitting, a bounded
+filter-batch worker pool, and the P04.2 lowering seam. It is not merged yet, and
+P04.2 lowering, P07/P08 wiring and the adapters remain out of scope.
 P01's [contract](../../contract/README.md) closes the specification gaps
 with executable fixtures and adapter specs; P02 adds `omni_plugin_configurations`
 and the `plugins` workspace key; P03 adds the `omni_plugin` contract crate
