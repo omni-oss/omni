@@ -423,15 +423,12 @@ impl ClaimStage {
             query_page(query).validate(max_page)?;
         }
 
-        // Reserve the scan over the frozen snapshot before materializing rows or
-        // validating a cursor. This charges the invalid-cursor path too.
-        let reservation = (request.queries.len() as u64)
-            .saturating_mul(self.rows.len() as u64);
-        self.charge_query_work(reservation)?;
-
         let mut filtered = Vec::with_capacity(request.queries.len());
         let mut presented = Vec::with_capacity(request.queries.len());
         for query in &request.queries {
+            // Charge the scan this query actually starts before touching the
+            // snapshot. A later query that is never reached is never charged.
+            self.charge_query_work(self.rows.len() as u64)?;
             let rows = self.rows_for(query);
             let page = query_page(query);
             let fingerprint = query_fingerprint(query);
