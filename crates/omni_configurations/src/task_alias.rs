@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use maps::{Map, OrderedMap};
 use omni_core::TaskAliases;
 use omni_types::{ReferenceSurface, TaskReference};
+use strum::{EnumDiscriminants, IntoDiscriminant as _};
 use thiserror::Error;
 
 omni_codes::prefixes!("task_alias");
@@ -217,32 +218,8 @@ pub struct TaskAliasError(pub(crate) TaskAliasErrorInner);
 
 impl TaskAliasError {
     pub fn kind(&self) -> TaskAliasErrorKind {
-        match self.0 {
-            TaskAliasErrorInner::InvalidTarget { .. } => {
-                TaskAliasErrorKind::InvalidTarget
-            }
-            TaskAliasErrorInner::MissingTarget { .. } => {
-                TaskAliasErrorKind::MissingTarget
-            }
-            TaskAliasErrorInner::Cycle { .. } => TaskAliasErrorKind::Cycle,
-            TaskAliasErrorInner::BaseTarget { .. } => {
-                TaskAliasErrorKind::BaseTarget
-            }
-            TaskAliasErrorInner::AmbiguousAutomaticAlias { .. } => {
-                TaskAliasErrorKind::AmbiguousAutomaticAlias
-            }
-        }
+        self.0.discriminant()
     }
-}
-
-/// What kind of alias failure a [`TaskAliasError`] is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskAliasErrorKind {
-    InvalidTarget,
-    MissingTarget,
-    Cycle,
-    BaseTarget,
-    AmbiguousAutomaticAlias,
 }
 
 impl<T: Into<TaskAliasErrorInner>> From<T> for TaskAliasError {
@@ -251,7 +228,8 @@ impl<T: Into<TaskAliasErrorInner>> From<T> for TaskAliasError {
     }
 }
 
-#[derive(Error, Debug, omni_diagnostic::Diagnostic)]
+#[derive(Error, Debug, EnumDiscriminants, omni_diagnostic::Diagnostic)]
+#[strum_discriminants(name(TaskAliasErrorKind), vis(pub))]
 pub(crate) enum TaskAliasErrorInner {
     /// An alias target is not a valid same-project task name.
     #[error(
