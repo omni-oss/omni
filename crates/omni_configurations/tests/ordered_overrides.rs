@@ -826,3 +826,41 @@ fn a_literal_explicit_task_does_not_mask_a_scoped_override() {
         "the literal explicit task is a different identity"
     );
 }
+
+fn contribution_with_enabled_task(
+    name: &str,
+    key: String,
+    value: bool,
+) -> Contribution {
+    let mut contribution = contribution_with_task(name, key.clone(), "[]");
+    contribution.enabled.push(EnabledDecl {
+        scope: EnabledScope::Task(key),
+        value,
+        origin: Arc::new(Origin::new(
+            DeclarationSource::contributor(id(name)),
+            OmniPath::new(name),
+        )),
+    });
+    contribution
+}
+
+#[test]
+fn scoped_and_literal_cache_enabled_declarations_are_not_grouped() {
+    let scoped = omni_configurations::scoped_task_key("frontend", "build");
+    let literal = omni_configurations::literal_task_key("frontend::build");
+    let all = overrides(
+        &["a", "b"],
+        vec![
+            contribution_with_enabled_task("a", scoped, true),
+            contribution_with_enabled_task("b", literal, false),
+        ],
+        vec![explicit(r#"{"name":"web"}"#)],
+    );
+    assert!(
+        !all.iter().any(|record| matches!(
+            record.field,
+            FieldPath::TaskCacheEnabled(_)
+        )),
+        "different task identities must not share a cache.enabled record: {all:?}"
+    );
+}
