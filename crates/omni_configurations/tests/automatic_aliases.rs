@@ -507,3 +507,87 @@ fn an_upstream_literal_in_a_literal_only_project_keeps_the_raw_identity() {
         } if task == "frontend::build"
     ));
 }
+
+fn internal_tasks_layer(tasks: &[(String, &str)]) -> LoadedLayer {
+    let mut layer: ProjectLayer =
+        serde_json::from_str(r#"{"name":"web"}"#).unwrap();
+    let mut map =
+        omni_configurations::TaskMap::value_with_profile(Default::default());
+    for (key, exec) in tasks {
+        let task: omni_configurations::TaskLayer =
+            serde_json::from_value(serde_json::json!({"exec": exec})).unwrap();
+        map.as_map_mut().insert(key.clone(), task);
+    }
+    layer.tasks = config_utils::Presence::Value(map);
+    LoadedLayer::from_file(
+        OmniPath::new("app/project.yaml"),
+        OmniPath::new(Path::new("app")),
+        layer,
+    )
+}
+
+#[test]
+fn literal_identity_survives_colliding_declaration_orders() {
+    let scoped = omni_configurations::scoped_task_key("frontend", "build");
+    let colon = omni_configurations::literal_task_key("frontend::build");
+    let backslash =
+        omni_configurations::literal_task_key("frontend\\:\\:build");
+    for literals in [
+        [("colon", colon.clone()), ("backslash", backslash.clone())],
+        [("backslash", backslash.clone()), ("colon", colon.clone())],
+    ] {
+        let mut tasks = vec![(scoped.clone(), "scoped")];
+        tasks.extend(literals.iter().map(|(name, key)| (key.clone(), *name)));
+        let p =
+            compose(&[], vec![], vec![internal_tasks_layer(&tasks)]).unwrap();
+        let key_for = |exec: &str| {
+            p.config
+                .tasks
+                .as_map()
+                .iter()
+                .find(|(_, task)| {
+                    task.exec
+                        == Some(omni_command_config::CommandConfig::Shell(
+                            exec.into(),
+                        ))
+                })
+                .map(|(key, _)| key.clone())
+                .unwrap_or_else(|| panic!("no task with exec {exec}"))
+        };
+        let colon_key = key_for("colon");
+        let backslash_key = key_for("backslash");
+        assert_ne!(colon_key, backslash_key);
+
+        let mut colon_dependency: omni_configurations::TaskConfiguration =
+            omni_configurations::TaskConfiguration {
+                dependencies: config_utils::ListConfig::value(vec![
+                    omni_configurations::TaskDependencyConfiguration::OwnLiteral {
+                        task: "frontend::build".into(),
+                    },
+                ]),
+                ..Default::default()
+            };
+        colon_dependency.resolve_literal_task_keys(&p, |_| None, &[]);
+        assert_eq!(
+            colon_dependency.dependencies.to_vec()[0].task(),
+            colon_key,
+            "literal `frontend::build` must keep its own final key"
+        );
+
+        let mut backslash_dependency: omni_configurations::TaskConfiguration =
+            omni_configurations::TaskConfiguration {
+                dependencies: config_utils::ListConfig::value(vec![
+                    omni_configurations::TaskDependencyConfiguration::OwnLiteral {
+                        task: "frontend\\:\\:build".into(),
+                    },
+                ]),
+                ..Default::default()
+            };
+        backslash_dependency.resolve_literal_task_keys(&p, |_| None, &[]);
+        assert_eq!(
+            backslash_dependency.dependencies.to_vec()[0].task(),
+            backslash_key,
+            "literal `frontend\\:\\:build` must keep its own final key"
+        );
+    }
+}

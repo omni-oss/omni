@@ -336,15 +336,28 @@ impl TaskDependencyConfiguration {
             .unwrap_or_else(|_| task.to_owned())
         }
         fn key(project: &crate::FinalizedProject, task: &str) -> String {
-            let escaped = escape(task);
-            if project.config.tasks.as_map().contains_key(&escaped)
-                || project.aliases.resolve(&escaped).is_some()
-                || project.scoped_displays.contains(task)
+            // The finalization identity map is authoritative: it already
+            // resolved collisions between a scoped task and several literal
+            // spellings, regardless of declaration order.
+            if let Some(display) =
+                project.task_identity.get(&crate::literal_task_key(task))
             {
-                escaped
-            } else {
-                task.to_owned()
+                return display.clone();
             }
+            if project.scoped_displays.contains(task) {
+                // No literal or alias owns this name. Choose an escaped key
+                // no task owns, so the reference fails as a missing literal
+                // instead of binding to the scoped task. Re-escape when a
+                // different literal owns the first candidate.
+                let mut display = escape(task);
+                while project.config.tasks.as_map().contains_key(&display)
+                    || project.aliases.resolve(&display).is_some()
+                {
+                    display = escape(&display);
+                }
+                return display;
+            }
+            task.to_owned()
         }
         *self = match self {
             Self::OwnLiteral { task } => Self::Own {
@@ -361,19 +374,17 @@ impl TaskDependencyConfiguration {
                 }
             }
             Self::UpstreamLiteral { task } => {
-                let escaped = escape(task);
                 // Resolve against the upstream projects, which are the targets
-                // of `^` references. If any of them needs the escaped literal
-                // key, use it for all of them.
-                let escaped_needed =
-                    upstream.iter().any(|target| key(target, task) == escaped);
-                Self::Upstream {
-                    task: if escaped_needed {
-                        escaped
-                    } else {
-                        task.clone()
-                    },
-                }
+                // of `^` references. Prefer a spelling that one of them needs
+                // over the raw identity that only literal-only targets use.
+                let resolved: Vec<String> =
+                    upstream.iter().map(|target| key(target, task)).collect();
+                let chosen = resolved
+                    .iter()
+                    .find(|candidate| *candidate != task)
+                    .cloned()
+                    .unwrap_or_else(|| task.clone());
+                Self::Upstream { task: chosen }
             }
             _ => return,
         };

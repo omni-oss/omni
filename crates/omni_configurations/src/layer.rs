@@ -1795,6 +1795,11 @@ pub struct FinalizedProject {
     /// same-spelling reference must use its escaped key, and a literal-only
     /// project keeps the raw spelling.
     pub scoped_displays: std::collections::BTreeSet<String>,
+    /// Internal task or alias key to its final public spelling. Literal
+    /// resolution reads this directly instead of recomputing escapes, so
+    /// colliding literal spellings keep their own identity in any declaration
+    /// order.
+    pub task_identity: std::collections::BTreeMap<String, String>,
 }
 
 /// One contributor whose `cache.enabled` value lost to a later one.
@@ -2079,6 +2084,8 @@ impl LoadedLayer {
             });
         }
         let mut scoped_displays = std::collections::BTreeSet::new();
+        let mut task_identity: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
         let tasks = if layer.base {
             resolved_tasks.map(finalize_tasks).unwrap_or_default()
         } else if let Some(mut tasks) = resolved_tasks {
@@ -2117,6 +2124,13 @@ impl LoadedLayer {
             )?;
             let task_display_keys = display_keys_for_tasks(&tasks);
             scoped_displays = scoped_display_keys(&tasks);
+            task_identity = task_display_keys.clone();
+            for (alias, _) in aliases.iter() {
+                task_identity.insert(
+                    alias.to_owned(),
+                    display_task_key_with(alias, &scoped_displays),
+                );
+            }
             aliases = TaskAliases::new(
                 aliases
                     .iter()
@@ -2362,6 +2376,7 @@ impl LoadedLayer {
             task_meta,
             aliases,
             scoped_displays,
+            task_identity,
         })
     }
 }
