@@ -22,7 +22,7 @@
 //! skip it as internal state.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
@@ -31,8 +31,9 @@ use std::{
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use system_traits::{
-    FsMetadataAsync as _, FsMetadataValue as _, FsReadDirAsync as _,
-    FsRemoveDirAllAsync as _, FsRemoveFileAsync as _, impls::RealSys,
+    FsCreateDirAllAsync as _, FsMetadataAsync as _, FsMetadataValue as _,
+    FsReadDirAsync as _, FsRemoveDirAllAsync as _, FsRemoveFileAsync as _,
+    impls::RealSys,
 };
 
 use crate::storage::{
@@ -190,6 +191,7 @@ pub trait InferenceCache: Send + Sync {
 pub struct DiskInferenceCache {
     root: PathBuf,
     config: InferenceCacheConfig,
+    publishes: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl DiskInferenceCache {
@@ -204,7 +206,25 @@ impl DiskInferenceCache {
         Self {
             root: cache_dir.into().join(INFERENCE_DIR).join(FORMAT_DIR),
             config,
+            publishes: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(
+                0,
+            )),
         }
+    }
+
+    /// Open the store and run one bounded global prune. Composition roots that
+    /// want startup cleanup should use this instead of [`Self::new`].
+    pub async fn open(cache_dir: impl Into<PathBuf>) -> Self {
+        Self::open_with_config(cache_dir, InferenceCacheConfig::default()).await
+    }
+
+    pub async fn open_with_config(
+        cache_dir: impl Into<PathBuf>,
+        config: InferenceCacheConfig,
+    ) -> Self {
+        let store = Self::with_config(cache_dir, config);
+        let _ = store.prune(None).await;
+        store
     }
 
     pub fn config(&self) -> &InferenceCacheConfig {
@@ -233,7 +253,7 @@ impl DiskInferenceCache {
 
     async fn touch_scope(&self, scope: &CacheScope) -> io::Result<()> {
         let dir = self.scope_dir(scope);
-        tokio::fs::create_dir_all(&dir).await?;
+        RealSys.fs_create_dir_all_async(&dir).await?;
         write_atomic(
             &RealSys,
             &dir.join(".last-used"),
@@ -249,7 +269,10 @@ impl InferenceCache for DiskInferenceCache {
         &self,
         request: LookupRequest<'_>,
     ) -> Result<Vec<CacheCandidate>, CacheIoError> {
-        if request.max_candidates == 0 || request.max_body_bytes == 0 {
+        if request.max_candidates == 0
+            || request.max_body_bytes == 0
+            || !is_hash(request.lookup_hash)
+        {
             return Ok(Vec::new());
         }
         let index_path = self.index_path(request.scope, request.lookup_hash);
@@ -260,10 +283,7 @@ impl InferenceCache for DiskInferenceCache {
         .await
         {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(Vec::new());
-            }
-            Err(error) => return Err(error.into()),
+            Err(_) => return Ok(Vec::new()),
         };
         let index: IndexRecord = match serde_json::from_slice(&index_bytes) {
             Ok(index) => index,
@@ -275,11 +295,13 @@ impl InferenceCache for DiskInferenceCache {
             .min(index.candidates.len());
         let mut out = Vec::new();
         let mut total = 0u64;
-        for record_id in index.candidates.into_iter().take(max_candidates) {
-            if !is_hash(&record_id) {
+        for record_id_from_index in
+            index.candidates.into_iter().take(max_candidates)
+        {
+            if !is_hash(&record_id_from_index) {
                 continue;
             }
-            let dir = self.record_dir(request.scope, &record_id);
+            let dir = self.record_dir(request.scope, &record_id_from_index);
             let header_bytes = match read_bounded(
                 &dir.join("header.json"),
                 self.config.max_header_bytes,
@@ -314,11 +336,15 @@ impl InferenceCache for DiskInferenceCache {
                 };
             if body.len() as u64 != header.body_len
                 || digest_hex(&body) != header.body_hash
+                || record_id(&header_bytes, &body) != record_id_from_index
             {
                 continue;
             }
             total = total.saturating_add(body.len() as u64);
             out.push(CacheCandidate { header, body });
+        }
+        if !out.is_empty() {
+            let _ = self.touch_scope(request.scope).await;
         }
         Ok(out)
     }
@@ -327,6 +353,11 @@ impl InferenceCache for DiskInferenceCache {
         &self,
         request: PublishRequest<'_>,
     ) -> Result<(), CacheIoError> {
+        if !is_hash(request.lookup_hash) {
+            return Err(CacheIoError::InvalidRequest(
+                "lookup hash must be a full 64-character hex digest".into(),
+            ));
+        }
         let body_len = request.body.len() as u64;
         if body_len > self.config.max_record_bytes {
             return Err(CacheIoError::InvalidRequest(format!(
@@ -361,7 +392,7 @@ impl InferenceCache for DiskInferenceCache {
         let final_dir = self.record_dir(request.scope, &record_id);
         let staging = staging_dir_for(&final_dir);
         let sys = RealSys;
-        tokio::fs::create_dir_all(&staging).await?;
+        sys.fs_create_dir_all_async(&staging).await?;
 
         let result = async {
             write_atomic(&sys, &staging.join("header.json"), &header_bytes)
@@ -409,6 +440,13 @@ impl InferenceCache for DiskInferenceCache {
             let _ = write_atomic(&sys, &postings.join(&record_id), &[]).await;
         }
         let _ = self.touch_scope(request.scope).await;
+        let publishes = self
+            .publishes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .saturating_add(1);
+        if publishes % 64 == 0 {
+            let _ = self.prune_scope_unlocked(request.scope).await;
+        }
         Ok(())
     }
 
@@ -451,12 +489,13 @@ impl InferenceCache for DiskInferenceCache {
 
         let now = SystemTime::now();
         scopes.sort_by_key(|(_, _, modified)| *modified);
+        let mut remaining = scopes.len();
         for (path, size, modified) in &scopes {
             let stale = now
                 .duration_since(*modified)
                 .map(|age| age >= self.config.stale_scope_age)
                 .unwrap_or(false);
-            let over_count = scopes.len() > self.config.max_scopes;
+            let over_count = remaining > self.config.max_scopes;
             let over_bytes = total > self.config.max_global_bytes;
             if (stale || over_count || over_bytes)
                 && sys.fs_remove_dir_all_async(path).await.is_ok()
@@ -465,6 +504,7 @@ impl InferenceCache for DiskInferenceCache {
                 report.bytes_removed =
                     report.bytes_removed.saturating_add(*size);
                 total = total.saturating_sub(*size);
+                remaining = remaining.saturating_sub(1);
             }
         }
 
@@ -594,19 +634,32 @@ impl DiskInferenceCache {
             }
         }
         self.rebuild_indexes(scope).await;
-        reclaim_stale_staging_dirs(
-            &sys,
-            &self.scope_dir(scope).join("records"),
-            Duration::from_secs(60 * 60),
-        )
-        .await;
+        self.reclaim_staging(scope).await;
         Ok(report)
+    }
+
+    async fn reclaim_staging(&self, scope: &CacheScope) {
+        let sys = RealSys;
+        let records = self.scope_dir(scope).join("records");
+        let Ok(buckets) = sys.fs_read_dir_async(&records).await else {
+            return;
+        };
+        for bucket in buckets {
+            reclaim_stale_staging_dirs(
+                &sys,
+                &bucket,
+                Duration::from_secs(60 * 60),
+            )
+            .await;
+        }
     }
 
     async fn remove_record_refs(&self, scope: &CacheScope, id: &str) {
         let sys = RealSys;
         let _ = sys
-            .fs_remove_file_async(self.scope_dir(scope).join("refs").join(id))
+            .fs_remove_dir_all_async(
+                self.scope_dir(scope).join("refs").join(id),
+            )
             .await;
         let deps = self.scope_dir(scope).join("deps");
         let Ok(buckets) = sys.fs_read_dir_async(&deps).await else {
@@ -623,11 +676,17 @@ impl DiskInferenceCache {
         let Ok(buckets) = sys.fs_read_dir_async(&lookup).await else {
             return;
         };
+        let mut budget = self.config.max_prune_entries;
         for bucket in buckets {
+            if budget == 0 {
+                break;
+            }
+            budget = budget.saturating_sub(1);
             let Ok(entries) = sys.fs_read_dir_async(&bucket).await else {
                 continue;
             };
-            for entry in entries {
+            for entry in entries.into_iter().take(budget) {
+                budget = budget.saturating_sub(1);
                 let path = entry.join("index.json");
                 let Ok(bytes) =
                     read_bounded(&path, self.config.max_index_bytes).await
@@ -698,24 +757,36 @@ fn now_nanos() -> u128 {
 }
 
 async fn dir_size(sys: &RealSys, path: &Path) -> u64 {
-    let mut total = 0u64;
+    // Accounting must see record bodies/indexes several levels down, but it
+    // must never become an unbounded walk of an attacker-controlled tree.
+    let mut budget = 50_000usize;
+    dir_size_inner(sys, path, 0, &mut budget).await
+}
+
+async fn dir_size_inner(
+    sys: &RealSys,
+    path: &Path,
+    depth: u8,
+    budget: &mut usize,
+) -> u64 {
+    if depth > 8 || *budget == 0 {
+        return 0;
+    }
     let Ok(mut entries) = sys.fs_read_dir_async(path).await else {
-        return total;
+        return 0;
     };
+    let mut total = 0u64;
     for entry in entries.drain(..) {
+        if *budget == 0 {
+            break;
+        }
+        *budget -= 1;
         if let Ok(meta) = sys.fs_symlink_metadata_async(&entry).await {
             if meta.file_type().is_dir() {
-                // One bounded level is enough for a record directory; this is
-                // accounting, not a recursive walk.
-                if let Ok(mut inner) = sys.fs_read_dir_async(&entry).await {
-                    for child in inner.drain(..) {
-                        if let Ok(meta) =
-                            sys.fs_symlink_metadata_async(&child).await
-                        {
-                            total = total.saturating_add(meta.len());
-                        }
-                    }
-                }
+                total = total.saturating_add(
+                    Box::pin(dir_size_inner(sys, &entry, depth + 1, budget))
+                        .await,
+                );
             } else {
                 total = total.saturating_add(meta.len());
             }
@@ -738,9 +809,7 @@ async fn last_used(sys: &RealSys, path: &Path) -> SystemTime {
 /// A small in-memory implementation for host tests and fakes.
 #[derive(Debug, Default)]
 pub struct MemoryInferenceCache {
-    entries: std::sync::Mutex<
-        std::collections::BTreeMap<String, Vec<CacheCandidate>>,
-    >,
+    entries: std::sync::Mutex<BTreeMap<(String, String), Vec<CacheCandidate>>>,
     published: std::sync::Mutex<BTreeSet<String>>,
 }
 
@@ -754,15 +823,24 @@ impl InferenceCache for MemoryInferenceCache {
             .entries
             .lock()
             .expect("memory cache poisoned")
-            .get(request.lookup_hash)
+            .get(&(
+                request.scope.as_str().to_owned(),
+                request.lookup_hash.to_owned(),
+            ))
             .cloned()
             .unwrap_or_default()
             .into_iter()
             .filter(|candidate| {
                 candidate.header.format == request.format
                     && candidate.header.host_impl == request.host_impl
+                    && candidate.header.lookup_hash == request.lookup_hash
+                    && candidate.header.body_len <= request.max_body_bytes
             })
-            .take(request.max_candidates.min(4))
+            .scan(0u64, |total, candidate| {
+                *total = total.saturating_add(candidate.body.len() as u64);
+                (*total <= request.max_total_bytes).then_some(candidate)
+            })
+            .take(request.max_candidates)
             .collect())
     }
 
@@ -772,15 +850,19 @@ impl InferenceCache for MemoryInferenceCache {
     ) -> Result<(), CacheIoError> {
         if request.header.body_len != request.body.len() as u64
             || request.header.body_hash != digest_hex(request.body)
+            || request.header.lookup_hash != request.lookup_hash
         {
             return Err(CacheIoError::InvalidRequest(
-                "header does not match the body".into(),
+                "header does not match the body/request".into(),
             ));
         }
         self.entries
             .lock()
             .expect("memory cache poisoned")
-            .entry(request.lookup_hash.to_owned())
+            .entry((
+                request.scope.as_str().to_owned(),
+                request.lookup_hash.to_owned(),
+            ))
             .or_default()
             .insert(
                 0,
@@ -800,8 +882,9 @@ impl InferenceCache for MemoryInferenceCache {
         &self,
         _scope: Option<&CacheScope>,
     ) -> Result<PruneReport, CacheIoError> {
-        let removed = self.entries.lock().expect("memory cache poisoned").len();
-        self.entries.lock().expect("memory cache poisoned").clear();
+        let mut entries = self.entries.lock().expect("memory cache poisoned");
+        let removed = entries.values().map(Vec::len).sum();
+        entries.clear();
         Ok(PruneReport {
             records_removed: removed,
             scopes_removed: 0,
@@ -850,6 +933,10 @@ mod tests {
         CacheScope::from_canonical_root(root)
     }
 
+    fn h(c: char) -> String {
+        c.to_string().repeat(64)
+    }
+
     fn lookup<'a>(scope: &'a CacheScope, hash: &'a str) -> LookupRequest<'a> {
         LookupRequest {
             scope,
@@ -868,11 +955,11 @@ mod tests {
         let store = DiskInferenceCache::new(tmp.path());
         let scope = scope(tmp.path());
         let body = br#"{"ok":true}"#;
-        let header = header(1, "host-1", "lookup-1", body);
+        let header = header(1, "host-1", &h('1'), body);
         store
             .publish(PublishRequest {
                 scope: &scope,
-                lookup_hash: "lookup-1",
+                lookup_hash: &h('1'),
                 header: &header,
                 body,
                 evidence_paths: &["package.json".into()],
@@ -880,13 +967,13 @@ mod tests {
             .await
             .unwrap();
 
-        let found = store.lookup(lookup(&scope, "lookup-1")).await.unwrap();
+        let found = store.lookup(lookup(&scope, &h('1'))).await.unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].body, body);
         assert_eq!(found[0].header, header);
         assert!(
             store
-                .lookup(lookup(&scope, "other"))
+                .lookup(lookup(&scope, &h('3')))
                 .await
                 .unwrap()
                 .is_empty()
@@ -899,11 +986,11 @@ mod tests {
         let store = DiskInferenceCache::new(tmp.path());
         let scope = scope(tmp.path());
         let body = b"body";
-        let header = header(1, "host-1", "lookup", body);
+        let header = header(1, "host-1", &h('2'), body);
         store
             .publish(PublishRequest {
                 scope: &scope,
-                lookup_hash: "lookup",
+                lookup_hash: &h('2'),
                 header: &header,
                 body,
                 evidence_paths: &[],
@@ -911,7 +998,8 @@ mod tests {
             .await
             .unwrap();
 
-        let mut request = lookup(&scope, "lookup");
+        let hash = h('2');
+        let mut request = lookup(&scope, &hash);
         request.host_impl = "host-2";
         assert!(store.lookup(request).await.unwrap().is_empty());
 
@@ -925,7 +1013,7 @@ mod tests {
             .unwrap();
         assert!(
             store
-                .lookup(lookup(&scope, "lookup"))
+                .lookup(lookup(&scope, &h('2')))
                 .await
                 .unwrap()
                 .is_empty()
@@ -944,11 +1032,11 @@ mod tests {
         );
         let scope = scope(tmp.path());
         let body = b"too large";
-        let header = header(1, "host-1", "lookup", body);
+        let header = header(1, "host-1", &h('2'), body);
         let error = store
             .publish(PublishRequest {
                 scope: &scope,
-                lookup_hash: "lookup",
+                lookup_hash: &h('2'),
                 header: &header,
                 body,
                 evidence_paths: &[],
@@ -965,19 +1053,19 @@ mod tests {
         let a = CacheScope::from_canonical_root(Path::new("/a"));
         let b = CacheScope::from_canonical_root(Path::new("/b"));
         let body = b"a";
-        let header = header(1, "host-1", "lookup", body);
+        let header = header(1, "host-1", &h('2'), body);
         store
             .publish(PublishRequest {
                 scope: &a,
-                lookup_hash: "lookup",
+                lookup_hash: &h('2'),
                 header: &header,
                 body,
                 evidence_paths: &[],
             })
             .await
             .unwrap();
-        assert!(store.lookup(lookup(&b, "lookup")).await.unwrap().is_empty());
-        assert_eq!(store.lookup(lookup(&a, "lookup")).await.unwrap().len(), 1);
+        assert!(store.lookup(lookup(&b, &h('2'))).await.unwrap().is_empty());
+        assert_eq!(store.lookup(lookup(&a, &h('2'))).await.unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -992,7 +1080,8 @@ mod tests {
             },
         );
         let scope = scope(tmp.path());
-        for (hash, body) in [("a", b"one".as_slice()), ("b", b"two".as_slice())]
+        for (hash, body) in
+            [(&h('4'), b"one".as_slice()), (&h('5'), b"two".as_slice())]
         {
             let header = header(1, "host-1", hash, body);
             store
@@ -1008,8 +1097,8 @@ mod tests {
         }
         let report = store.prune(Some(&scope)).await.unwrap();
         assert!(report.records_removed >= 1);
-        let mut found = store.lookup(lookup(&scope, "a")).await.unwrap();
-        found.extend(store.lookup(lookup(&scope, "b")).await.unwrap());
+        let mut found = store.lookup(lookup(&scope, &h('4'))).await.unwrap();
+        found.extend(store.lookup(lookup(&scope, &h('5'))).await.unwrap());
         assert_eq!(found.len(), 1);
     }
 
@@ -1018,11 +1107,11 @@ mod tests {
         let store = MemoryInferenceCache::default();
         let scope = CacheScope::from_canonical_root(Path::new("/w"));
         let body = b"body";
-        let header = header(1, "host-1", "lookup", body);
+        let header = header(1, "host-1", &h('2'), body);
         store
             .publish(PublishRequest {
                 scope: &scope,
-                lookup_hash: "lookup",
+                lookup_hash: &h('2'),
                 header: &header,
                 body,
                 evidence_paths: &[],
@@ -1030,9 +1119,268 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            store.lookup(lookup(&scope, "lookup")).await.unwrap().len(),
+            store.lookup(lookup(&scope, &h('2'))).await.unwrap().len(),
             1
         );
-        assert_eq!(store.published_keys(), vec!["lookup".to_owned()]);
+        assert_eq!(store.published_keys(), vec![h('2')]);
+    }
+}
+
+#[cfg(test)]
+mod robustness_tests {
+    use super::*;
+
+    fn scope(root: &Path) -> CacheScope {
+        CacheScope::from_canonical_root(root)
+    }
+
+    fn header(lookup: &str, body: &[u8]) -> CacheHeader {
+        CacheHeader {
+            format: 1,
+            host_impl: "host".into(),
+            hook: "infer-projects".into(),
+            lookup_hash: lookup.into(),
+            identity_hash: lookup.into(),
+            body_len: body.len() as u64,
+            body_hash: digest_hex(body),
+        }
+    }
+
+    fn lookup<'a>(scope: &'a CacheScope, hash: &'a str) -> LookupRequest<'a> {
+        LookupRequest {
+            scope,
+            format: 1,
+            host_impl: "host",
+            lookup_hash: hash,
+            max_candidates: 4,
+            max_body_bytes: 1 << 20,
+            max_total_bytes: 4 << 20,
+        }
+    }
+
+    async fn publish(
+        store: &DiskInferenceCache,
+        scope: &CacheScope,
+        hash: &str,
+    ) {
+        let body = hash.as_bytes();
+        let header = header(hash, body);
+        store
+            .publish(PublishRequest {
+                scope,
+                lookup_hash: hash,
+                header: &header,
+                body,
+                evidence_paths: &[],
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn missing_and_corrupt_indexes_are_misses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let scope = scope(tmp.path());
+        assert!(
+            store
+                .lookup(lookup(&scope, &"a".repeat(64)))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        let path = store.index_path(&scope, &"b".repeat(64));
+        tokio::fs::create_dir_all(path.parent().unwrap())
+            .await
+            .unwrap();
+        tokio::fs::write(&path, b"not json").await.unwrap();
+        assert!(
+            store
+                .lookup(lookup(&scope, &"b".repeat(64)))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        tokio::fs::write(&path, vec![b'x'; 10_000]).await.unwrap();
+        assert!(
+            store
+                .lookup(lookup(&scope, &"b".repeat(64)))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn partial_record_without_sentinel_and_wrong_record_id_are_misses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let scope = scope(tmp.path());
+        let hash = "c".repeat(64);
+        let index_path = store.index_path(&scope, &hash);
+        tokio::fs::create_dir_all(index_path.parent().unwrap())
+            .await
+            .unwrap();
+        let id = "d".repeat(64);
+        tokio::fs::write(
+            &index_path,
+            serde_json::to_vec(&IndexRecord {
+                candidates: vec![id.clone()],
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        // Partial record directory: header exists, body/sentinel does not.
+        let dir = store.record_dir(&scope, &id);
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        tokio::fs::write(
+            dir.join("header.json"),
+            serde_json::to_vec(&header(&hash, b"x")).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            store
+                .lookup(lookup(&scope, &hash))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // A valid record relocated under a different id fails the content check.
+        publish(&store, &scope, &hash).await;
+        let found = store.lookup(lookup(&scope, &hash)).await.unwrap();
+        assert_eq!(found.len(), 1);
+        let real_id = record_id(
+            &serde_json::to_vec(&header(&hash, hash.as_bytes())).unwrap(),
+            hash.as_bytes(),
+        );
+        let moved = store.record_dir(&scope, &"e".repeat(64));
+        tokio::fs::create_dir_all(&moved).await.unwrap();
+        for file in ["header.json", "record.json"] {
+            tokio::fs::copy(
+                store.record_dir(&scope, &real_id).join(file),
+                moved.join(file),
+            )
+            .await
+            .unwrap();
+        }
+        tokio::fs::write(
+            &index_path,
+            serde_json::to_vec(&IndexRecord {
+                candidates: vec!["e".repeat(64)],
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            store
+                .lookup(lookup(&scope, &hash))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_lookup_hashes_are_rejected_without_outside_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let scope = scope(tmp.path());
+        assert!(
+            store
+                .lookup(lookup(&scope, "../escape"))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let body = b"x";
+        let error = store
+            .publish(PublishRequest {
+                scope: &scope,
+                lookup_hash: "../escape",
+                header: &header("../escape", body),
+                body,
+                evidence_paths: &[],
+            })
+            .await
+            .expect_err("invalid hash");
+        assert!(matches!(error, CacheIoError::InvalidRequest(_)));
+    }
+
+    #[tokio::test]
+    async fn concurrent_publish_and_prune_never_lose_a_complete_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let scope = scope(tmp.path());
+        let hash = "f".repeat(64);
+        let mut tasks = Vec::new();
+        for _ in 0..8 {
+            let store = store.clone();
+            let scope = scope.clone();
+            let hash = hash.clone();
+            tasks.push(tokio::spawn(async move {
+                publish(&store, &scope, &hash).await;
+            }));
+        }
+        let prune_store = store.clone();
+        let prune_scope = scope.clone();
+        tasks.push(tokio::spawn(async move {
+            let _ = prune_store.prune(Some(&prune_scope)).await;
+        }));
+        for task in tasks {
+            task.await.unwrap();
+        }
+        // A prune may have removed it, but if anything is returned it is whole.
+        for candidate in store.lookup(lookup(&scope, &hash)).await.unwrap() {
+            assert_eq!(candidate.body, hash.as_bytes());
+        }
+    }
+
+    #[tokio::test]
+    async fn prune_reclaims_staging_and_removes_only_excess_scopes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::with_config(
+            tmp.path(),
+            InferenceCacheConfig {
+                max_scopes: 1,
+                stale_scope_age: Duration::from_secs(365 * 24 * 60 * 60),
+                ..InferenceCacheConfig::default()
+            },
+        );
+        let mut scopes = Vec::new();
+        for name in ["a", "b", "c"] {
+            let scope = CacheScope::from_canonical_root(Path::new(name));
+            publish(&store, &scope, &"1".repeat(64)).await;
+            scopes.push(scope);
+        }
+        // A crashed staging dir under a record bucket.
+        let bucket = store.scope_dir(&scopes[0]).join("records").join("aa");
+        tokio::fs::create_dir_all(&bucket).await.unwrap();
+        let staging = bucket
+            .join(format!("{}.staging-crash", crate::storage::STAGING_PREFIX));
+        tokio::fs::create_dir_all(&staging).await.unwrap();
+        // Make it stale.
+        let old = std::time::SystemTime::now() - Duration::from_secs(7200);
+        std::fs::File::open(&staging)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(old))
+            .unwrap();
+
+        let report = store.prune(None).await.unwrap();
+        assert_eq!(report.scopes_removed, 2, "keeps exactly max_scopes");
+        assert!(!staging.exists());
+    }
+
+    #[tokio::test]
+    async fn inference_dir_is_internal_to_the_task_cache() {
+        assert!(crate::storage::is_internal_entry(INFERENCE_DIR));
+        assert!(crate::storage::is_internal_entry(&format!(
+            "{INFERENCE_DIR}/v1"
+        )));
     }
 }
