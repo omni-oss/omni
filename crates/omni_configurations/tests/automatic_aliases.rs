@@ -589,5 +589,31 @@ fn literal_identity_survives_colliding_declaration_orders() {
             backslash_key,
             "literal `frontend\\:\\:build` must keep its own final key"
         );
+
+        let mut both: omni_configurations::TaskConfiguration =
+            omni_configurations::TaskConfiguration {
+                dependencies: config_utils::ListConfig::value(vec![
+                    omni_configurations::TaskDependencyConfiguration::OwnLiteral {
+                        task: "frontend::build".into(),
+                    },
+                ]),
+                with: config_utils::ListConfig::value(vec![
+                    omni_configurations::TaskDependencyConfiguration::OwnLiteral {
+                        task: "frontend\\:\\:build".into(),
+                    },
+                ]),
+                ..Default::default()
+            };
+        both.resolve_literal_task_keys(&p, |_| None, &[]);
+        assert_eq!(
+            both.dependencies.to_vec()[0].task(),
+            colon_key,
+            "dependency resolution uses the identity map"
+        );
+        assert_eq!(
+            both.with.to_vec()[0].task(),
+            backslash_key,
+            "with resolution uses the identity map"
+        );
     }
 }
