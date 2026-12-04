@@ -195,6 +195,9 @@ fn final_project_rejects_unknown_and_legacy_fields() {
     reject_project(r#"{"name": "x", "tasks": {}, "base": true}"#);
     reject_project(r#"{"name": "x", "tasks": {}, "extends": []}"#);
     reject_project(r#"{"name": "x", "tasks": {}, "output_logs": "failed"}"#);
+    reject_project(
+        r#"{"name": "x", "tasks": {}, "output_logs": {"new": {"all": null}, "cached": "never"}}"#,
+    );
     reject_project(r#"{"name": "x", "tasks": {}, "env": {"vars": null}}"#);
 }
 
@@ -213,6 +216,8 @@ fn final_task_rejects_unknown_and_legacy_fields() {
         reject_task(&format!("{{{field}}}"));
     }
     reject_task(r#"{"retry": {"max_retries": 2, "retry_interval": "1s"}}"#);
+    reject_task(r#"{"retry": {"strategy": {"fixed": null}}}"#);
+    reject_task(r#"{"retry": {"jitter": {"none": null}}}"#);
 }
 
 #[test]

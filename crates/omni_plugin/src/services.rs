@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use omni_config_types::TeraExprBoolean;
 use omni_retry_config::{ConfigDuration, JitterConfiguration, RetryStrategy};
 use omni_task_output_logs::LogsDisplay;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -62,6 +63,32 @@ macro_rules! object_only_deserialize {
             }
         }
     };
+}
+
+fn string_only<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let value = String::deserialize(deserializer)?;
+    serde_json::from_value(Value::String(value))
+        .map_err(serde::de::Error::custom)
+}
+
+fn optional_string_only<'de, D, T>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let value = Option::<String>::deserialize(deserializer)?;
+    match value {
+        Some(value) => serde_json::from_value(Value::String(value))
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+        None => Ok(None),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -510,7 +537,9 @@ pub struct FinalOutputLogs {
 #[derive(Deserialize)]
 #[serde(remote = "FinalOutputLogs", deny_unknown_fields)]
 struct FinalOutputLogsObject {
+    #[serde(deserialize_with = "string_only")]
     new: LogsDisplay,
+    #[serde(deserialize_with = "string_only")]
     cached: LogsDisplay,
 }
 
@@ -552,13 +581,13 @@ pub struct FinalRetry {
 struct FinalRetryObject {
     #[serde(default)]
     max_retries: Option<u8>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_string_only")]
     strategy: Option<RetryStrategy>,
     #[serde(default)]
     base: Option<ConfigDuration>,
     #[serde(default)]
     max_delay: Option<ConfigDuration>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_string_only")]
     jitter: Option<JitterConfiguration>,
     #[serde(default)]
     step: Option<ConfigDuration>,
