@@ -166,6 +166,10 @@ pub enum LoweringError {
     },
     #[error("activation `{activation}` contributed invalid output: {message}")]
     InvalidContribution { activation: String, message: String },
+    #[error(
+        "plugin output `{field}` contains a null value, which the host value model cannot represent"
+    )]
+    NullValue { field: &'static str },
 }
 
 /// Lower one activation's canonical contribution to a host layer.
@@ -194,7 +198,7 @@ pub fn lower_activation(
     }
     layer.description = clear(project.description.clone());
     layer.env = lower_project_env(&project.env);
-    layer.meta = lower_meta(&project.meta);
+    layer.meta = lower_meta(&project.meta, "project.meta")?;
     layer.output_logs = lower_project_output_logs(&project.output_logs);
     let mut enabled = Vec::new();
     layer.cache = lower_cache(&project.cache, activation)?;
@@ -349,36 +353,46 @@ fn lower_task_env(
 
 fn lower_meta(
     meta: &Presence<Option<std::collections::BTreeMap<String, Value>>>,
-) -> Presence<MetaConfiguration> {
-    match meta {
+    field: &'static str,
+) -> Result<Presence<MetaConfiguration>, LoweringError> {
+    Ok(match meta {
         Presence::Value(Some(meta)) => {
             Presence::Value(MetaConfiguration::new(DictConfig::value(
                 meta.iter()
-                    .map(|(k, v)| (k.clone(), dyn_value(v.clone())))
-                    .collect(),
+                    .map(|(k, v)| {
+                        dyn_value(v.clone(), field)
+                            .map(|value| (k.clone(), value))
+                    })
+                    .collect::<Result<_, _>>()?,
             )))
         }
-        Presence::Value(None) => Presence::Value(MetaConfiguration::default()),
+        Presence::Value(None) => Presence::Absent,
         Presence::Absent => Presence::Absent,
-    }
+    })
 }
 
 fn lower_args(
     args: &Presence<Option<std::collections::BTreeMap<String, Value>>>,
-) -> Presence<DictConfig<DynValue>> {
-    match args {
+) -> Result<Presence<DictConfig<DynValue>>, LoweringError> {
+    Ok(match args {
         Presence::Value(Some(args)) => Presence::Value(DictConfig::value(
             args.iter()
-                .map(|(k, v)| (k.clone(), dyn_value(v.clone())))
-                .collect(),
+                .map(|(k, v)| {
+                    dyn_value(v.clone(), "task.args")
+                        .map(|value| (k.clone(), value))
+                })
+                .collect::<Result<_, _>>()?,
         )),
         Presence::Value(None) => Presence::Absent,
         Presence::Absent => Presence::Absent,
-    }
+    })
 }
 
-fn dyn_value(value: Value) -> DynValue {
-    match value {
+fn dyn_value(
+    value: Value,
+    field: &'static str,
+) -> Result<DynValue, LoweringError> {
+    Ok(match value {
         Value::Bool(value) => DynValue::Boolean(value),
         Value::Number(number) => match number.as_i64() {
             Some(value) => DynValue::Integer(value),
@@ -386,13 +400,18 @@ fn dyn_value(value: Value) -> DynValue {
         },
         Value::String(value) => DynValue::String(value),
         Value::Array(items) => DynValue::List(ListConfig::value(
-            items.into_iter().map(dyn_value).collect(),
+            items
+                .into_iter()
+                .map(|item| dyn_value(item, field))
+                .collect::<Result<_, _>>()?,
         )),
         Value::Object(map) => DynValue::Dict(DictConfig::value(
-            map.into_iter().map(|(k, v)| (k, dyn_value(v))).collect(),
+            map.into_iter()
+                .map(|(k, v)| dyn_value(v, field).map(|value| (k, value)))
+                .collect::<Result<_, _>>()?,
         )),
-        Value::Null => DynValue::String(String::new()),
-    }
+        Value::Null => return Err(LoweringError::NullValue { field }),
+    })
 }
 
 fn lower_project_output_logs(
@@ -589,7 +608,7 @@ fn lower_task(
             }
             Presence::Value(None) | Presence::Absent => Presence::Absent,
         },
-        args: lower_args(&task.args),
+        args: lower_args(&task.args)?,
         dependencies: lower_task_refs(&task.dependencies, activation, local)?,
         with: lower_task_refs(&task.with, activation, local)?,
         description: clear(task.description.clone()),
@@ -608,7 +627,7 @@ fn lower_task(
         extends: lower_extends(&task.extends, activation)?,
         env: lower_task_env(&task.env),
         cache,
-        meta: lower_meta(&task.meta),
+        meta: lower_meta(&task.meta, "task.meta")?,
         output_logs: lower_task_output_logs(&task.output_logs),
         retry: lower_retry(&task.retry),
         ..Default::default()

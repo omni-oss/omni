@@ -84,6 +84,28 @@ pub fn compose_ordered(
     contributions: Vec<Contribution>,
     explicit: Vec<LoadedLayer>,
 ) -> Result<Composed, ComposeError> {
+    compose_ordered_impl(root, order, contributions, explicit, true)
+}
+
+/// Compose a host-built contributor whose layers were already validated at
+/// their own input boundary. Authored applied operations stay in the layer and
+/// must not be re-checked as raw plugin output.
+pub fn compose_ordered_composed(
+    root: OmniPath,
+    order: &[ContributorId],
+    contributions: Vec<Contribution>,
+    explicit: Vec<LoadedLayer>,
+) -> Result<Composed, ComposeError> {
+    compose_ordered_impl(root, order, contributions, explicit, false)
+}
+
+fn compose_ordered_impl(
+    root: OmniPath,
+    order: &[ContributorId],
+    contributions: Vec<Contribution>,
+    explicit: Vec<LoadedLayer>,
+    validate_contributors: bool,
+) -> Result<Composed, ComposeError> {
     let mut position: HashMap<&ContributorId, usize> = HashMap::new();
     for (index, id) in order.iter().enumerate() {
         if position.insert(id, index).is_some() {
@@ -123,7 +145,9 @@ pub fn compose_ordered(
         declared_tasks.extend(declared_task_names(layer));
     }
     for contribution in &contributions {
-        guard(contribution)?;
+        if validate_contributors {
+            guard(contribution)?;
+        }
         for decl in &contribution.enabled {
             if let DeclarationSource::Contributor { id } = &decl.origin.source
                 && id != &contribution.id

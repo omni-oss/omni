@@ -13,7 +13,7 @@ use config_utils::{ListConfig, Presence, Replace, merge::Merge};
 use omni_configurations::{
     CacheLayer, ComposeError, Composed, Contribution, ContributorId,
     DeclarationSource, EnabledDecl, EnabledScope, FieldOverride, LoadedLayer,
-    Origin, OverrideLocation, ProjectLayer, TaskMap, compose_ordered,
+    Origin, OverrideLocation, ProjectLayer, TaskLayer, TaskMap,
 };
 use omni_plugin::{ProjectRootId, RootRef};
 use omni_types::OmniPath;
@@ -108,6 +108,31 @@ pub fn compose_activations(
             }
         }
         activation.layer = loaded.layer().clone();
+        let declared: std::collections::HashSet<String> = activation
+            .layer
+            .tasks
+            .as_value()
+            .map(|tasks| {
+                tasks
+                    .as_map()
+                    .iter()
+                    .filter(|(_, task)| {
+                        matches!(
+                            task,
+                            TaskLayer::Normal(declarations)
+                                if declarations.has_contributor_origin()
+                        )
+                    })
+                    .map(|(name, _)| name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        activation
+            .enabled
+            .retain(|declaration| match &declaration.scope {
+                EnabledScope::Project => true,
+                EnabledScope::Task(task) => declared.contains(task),
+            });
     }
 
     let mut layer = compose_project_layer(&lowered);
@@ -126,7 +151,8 @@ pub fn compose_activations(
 
     let (mut root_dependencies, mut root_dependency_origins) =
         compose_root_dependencies(composed);
-    let authored_dependencies = compose_authored_dependencies(&lowered);
+    let authored_dependencies =
+        compose_authored_dependencies(composed, &lowered);
     if let Some(dependencies) = &authored_dependencies {
         let surviving: std::collections::HashSet<String> = dependencies
             .as_vec()
@@ -195,7 +221,7 @@ pub fn compose_project(
         base_dir: root_dir.clone(),
         enabled,
     };
-    let mut composed = compose_ordered(
+    let mut composed = omni_configurations::compose_ordered_composed(
         root_dir.clone(),
         &[contributor_id(COMPOSED_CONTRIBUTOR)],
         vec![contribution],
@@ -219,12 +245,10 @@ fn plugin_overrides(
     for contribution in &composed.contributions {
         let lowered = lower_activation(contribution, root_dir)?;
         let mut layer = lowered.layer;
-        layer.dependencies = match &contribution.contribution.dependencies {
-            Presence::Absent => Presence::Absent,
-            Presence::Value(None) => {
-                Presence::Value(ListConfig::value(Vec::new()))
-            }
-            Presence::Value(Some(deps)) => Presence::Value(ListConfig::value(
+        let mut dependencies = match &contribution.contribution.dependencies {
+            Presence::Absent => None,
+            Presence::Value(None) => Some(ListConfig::value(Vec::new())),
+            Presence::Value(Some(deps)) => Some(ListConfig::value(
                 deps.iter()
                     .map(|root| {
                         Replace::new(format!(
@@ -235,6 +259,34 @@ fn plugin_overrides(
                     .collect::<Vec<_>>(),
             )),
         };
+        if let Some(applied) = composed.applied.get(&contribution.activation) {
+            let mut loaded = LoadedLayer::fileless(
+                omni_configurations::LayerId::new(format!(
+                    "record:{}",
+                    contribution.activation
+                )),
+                root_dir.clone(),
+                layer,
+            );
+            for applied_layer in applied {
+                loaded.merge(applied_layer.clone());
+                if let Presence::Value(operation) =
+                    &applied_layer.layer().dependencies
+                {
+                    match &mut dependencies {
+                        Some(base) => base.merge(operation.clone()),
+                        None => dependencies = Some(operation.clone()),
+                    }
+                }
+            }
+            layer = loaded.layer().clone();
+        }
+        layer.dependencies = match dependencies {
+            Some(dependencies) => {
+                Presence::Value(ListConfig::value(dependencies.into_vec()))
+            }
+            None => Presence::Absent,
+        };
         order.push(contributor_id(&contribution.activation));
         contributions.push(Contribution {
             id: contributor_id(&contribution.activation),
@@ -243,7 +295,7 @@ fn plugin_overrides(
             enabled: lowered.enabled,
         });
     }
-    let composed = compose_ordered(
+    let composed = omni_configurations::compose_ordered_composed(
         root_dir.clone(),
         &order,
         contributions,
@@ -329,6 +381,7 @@ fn compose_enabled(
     lowered: &[LoweredActivation],
 ) -> Vec<EnabledDecl> {
     let mut enabled: Vec<EnabledDecl> = Vec::new();
+    let mut applied_project: Option<EnabledDecl> = None;
     for (activation, lowered) in composed.contributions.iter().zip(lowered) {
         match &activation.contribution.cache {
             Presence::Value(None) => enabled.clear(),
@@ -344,36 +397,47 @@ fn compose_enabled(
         enabled.extend(lowered.enabled.clone());
         if let Some(applied) = composed.applied.get(&activation.activation) {
             for layer in applied {
-                if let Presence::Value(cache) = &layer.layer().cache
-                    && let Presence::Value(Some(value)) = &cache.enabled
-                {
-                    let source = layer
-                        .file()
-                        .path()
-                        .ok()
-                        .map(|path| DeclarationSource::file(path.into()))
-                        .unwrap_or_else(|| DeclarationSource::Fileless {
-                            id: omni_configurations::LayerId::new(format!(
-                                "apply:{}",
-                                activation.activation
+                let Presence::Value(cache) = &layer.layer().cache else {
+                    continue;
+                };
+                match &cache.enabled {
+                    Presence::Absent => {}
+                    Presence::Value(None) => {
+                        applied_project = None;
+                    }
+                    Presence::Value(Some(value)) => {
+                        let source = layer
+                            .file()
+                            .path()
+                            .ok()
+                            .map(|path| DeclarationSource::file(path.into()))
+                            .unwrap_or_else(|| DeclarationSource::Fileless {
+                                id: omni_configurations::LayerId::new(format!(
+                                    "apply:{}",
+                                    activation.activation
+                                )),
+                            });
+                        applied_project = Some(EnabledDecl {
+                            scope: EnabledScope::Project,
+                            value: *value,
+                            origin: Arc::new(Origin::new(
+                                source,
+                                layer.dir().clone(),
                             )),
                         });
-                    enabled.push(EnabledDecl {
-                        scope: EnabledScope::Project,
-                        value: *value,
-                        origin: Arc::new(Origin::new(
-                            source,
-                            layer.dir().clone(),
-                        )),
-                    });
+                    }
                 }
             }
         }
+    }
+    if let Some(declaration) = applied_project {
+        enabled.push(declaration);
     }
     enabled
 }
 
 fn compose_authored_dependencies(
+    composed: &ComposedContribution,
     lowered: &[LoweredActivation],
 ) -> Option<ListConfig<Replace<String>>> {
     let mut composed_dependencies: Option<ListConfig<Replace<String>>> = None;
@@ -393,10 +457,15 @@ fn compose_authored_dependencies(
                     .collect::<Vec<_>>(),
             )),
         };
-        if let Presence::Value(applied) = &activation.layer.dependencies {
-            match &mut value {
-                Some(base) => base.merge(applied.clone()),
-                None => value = Some(applied.clone()),
+        if let Some(applied) = composed.applied.get(&activation.activation) {
+            for layer in applied {
+                if let Presence::Value(operation) = &layer.layer().dependencies
+                {
+                    match &mut value {
+                        Some(base) => base.merge(operation.clone()),
+                        None => value = Some(operation.clone()),
+                    }
+                }
             }
         }
         if let Some(dependencies) = &mut value {
@@ -542,9 +611,13 @@ pub fn surviving_roots(activated: &ActivatedProject) -> &[RootRef] {
 // contribution from an activated project.
 impl ActivatedProject {
     pub fn into_contribution(self, base_dir: OmniPath) -> Contribution {
+        let mut layer = self.layer;
+        if let Some(dependencies) = self.authored_dependencies {
+            layer.dependencies = Presence::Value(dependencies);
+        }
         Contribution {
             id: ContributorId::new(COMPOSED_CONTRIBUTOR),
-            layer: self.layer,
+            layer,
             base_dir,
             enabled: self.enabled,
         }

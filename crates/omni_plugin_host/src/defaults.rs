@@ -183,9 +183,9 @@ fn parse_files(value: &Value) -> Result<DefaultsGlobs, DefaultsError> {
     for (key, value) in object {
         match key.as_str() {
             "include" | "exclude" => {
-                let side = parse_side(value).map_err(|_| {
+                let side = parse_side(value).map_err(|error| {
                     DefaultsError::new(format!(
-                        "`defaults.tasks.cache.key.files.{key}` must use the `append` envelope; a bare pattern or plain list is not accepted"
+                        "`defaults.tasks.cache.key.files.{key}`: {error}"
                     ))
                 })?;
                 if key == "include" {

@@ -99,20 +99,20 @@ fn lower_tasks(
         .tasks
         .iter()
         .map(|(task_name, task)| {
-            let lowered = task.clone().into_task(
-                |field, root, target, origin| {
-                    roots.resolve(root, target).map_err(|reason| {
-                        ProjectDataExtractorErrorInner::InvalidTaskRootReference {
-                            field,
-                            location: task_label(&config.name, task_name),
-                            contributor: origin.to_string().into_boxed_str(),
-                            root: root.to_string(),
-                            task: target.to_owned(),
-                            reason,
-                        }
-                    })
-                },
-            )?;
+            let mut task = task.clone();
+            task.resolve_literal_task_keys(&config.tasks);
+            let lowered = task.into_task(|field, root, target, origin| {
+                roots.resolve(root, target).map_err(|reason| {
+                    ProjectDataExtractorErrorInner::InvalidTaskRootReference {
+                        field,
+                        location: task_label(&config.name, task_name),
+                        contributor: origin.to_string().into_boxed_str(),
+                        root: root.to_string(),
+                        task: target.to_owned(),
+                        reason,
+                    }
+                })
+            })?;
             Ok((task_name.clone(), lowered))
         })
         .collect()

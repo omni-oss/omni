@@ -10,7 +10,7 @@ use omni_configurations::{
     compose_ordered,
 };
 use omni_plugin_host::{
-    ActivationContribution, lower_activation, qualify_task,
+    ActivationContribution, LoweringError, lower_activation, qualify_task,
 };
 use omni_types::OmniPath;
 use serde_json::Value;
@@ -345,4 +345,20 @@ fn canonical_clears_lower_to_absence_before_the_guard_sees_them() {
         )
         .is_ok()
     );
+}
+
+#[test]
+fn nested_null_args_and_meta_are_rejected_not_stringified() {
+    for json in [
+        serde_json::json!({"tasks":{"build":{"args":{"x":null}}}}),
+        serde_json::json!({"meta":{"x":null}}),
+    ] {
+        let contribution = activation(json);
+        let error =
+            lower_activation(&contribution, &OmniPath::new("p")).unwrap_err();
+        assert!(
+            matches!(error, LoweringError::NullValue { .. }),
+            "{error:?}"
+        );
+    }
 }

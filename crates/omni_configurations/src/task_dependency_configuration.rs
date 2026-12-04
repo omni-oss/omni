@@ -53,6 +53,16 @@ pub enum TaskDependencyConfiguration {
         plugin: String,
         task: String,
     },
+    /// A literal same-project reference whose raw name contains `::`. The
+    /// final project identity map decides whether it uses the raw or escaped
+    /// public key.
+    OwnLiteral {
+        task: String,
+    },
+    /// A literal upstream reference whose raw name contains `::`.
+    UpstreamLiteral {
+        task: String,
+    },
 }
 
 /// The declaration that contributed an internal reference. Set it before
@@ -93,6 +103,9 @@ impl TaskDependencyConfiguration {
         let plugin = reference.plugin().map(str::to_string);
         Ok(match (reference.upstream(), reference.project(), plugin) {
             (true, _, Some(plugin)) => Self::ScopedUpstream { plugin, task },
+            (true, _, None) if task.contains("::") => {
+                Self::UpstreamLiteral { task }
+            }
             (true, _, None) => Self::Upstream { task },
             (false, Some(project), Some(plugin)) => {
                 Self::ScopedExplicitProject {
@@ -106,6 +119,9 @@ impl TaskDependencyConfiguration {
                 task,
             },
             (false, None, Some(plugin)) => Self::ScopedOwn { plugin, task },
+            (false, None, None) if task.contains("::") => {
+                Self::OwnLiteral { task }
+            }
             (false, None, None) => Self::Own { task },
         })
     }
@@ -120,6 +136,8 @@ impl TaskDependencyConfiguration {
             Self::ScopedOwn { plugin, task } => {
                 (false, None, Some(plugin), task)
             }
+            Self::OwnLiteral { task } => (false, None, None, task),
+            Self::UpstreamLiteral { task } => (true, None, None, task),
             Self::ScopedUpstream { plugin, task } => {
                 (true, None, Some(plugin), task)
             }
@@ -149,6 +167,9 @@ impl TaskDependencyConfiguration {
     fn task_key(&self) -> String {
         let (plugin, task) = match self {
             Self::Own { task } | Self::ExplicitProject { task, .. } => {
+                (None, task)
+            }
+            Self::OwnLiteral { task } | Self::UpstreamLiteral { task } => {
                 (None, task)
             }
             Self::Upstream { task } => (None, task),
@@ -225,6 +246,8 @@ impl TaskDependencyConfiguration {
             | TaskDependencyConfiguration::ScopedExplicitProject {
                 task, ..
             }
+            | TaskDependencyConfiguration::OwnLiteral { task }
+            | TaskDependencyConfiguration::UpstreamLiteral { task }
             | TaskDependencyConfiguration::Upstream { task } => task,
         }
     }
@@ -235,6 +258,8 @@ impl TaskDependencyConfiguration {
             | TaskDependencyConfiguration::ProjectRoot { .. }
             | TaskDependencyConfiguration::ScopedOwn { .. }
             | TaskDependencyConfiguration::ScopedUpstream { .. }
+            | TaskDependencyConfiguration::OwnLiteral { .. }
+            | TaskDependencyConfiguration::UpstreamLiteral { .. }
             | TaskDependencyConfiguration::Upstream { .. } => None,
             TaskDependencyConfiguration::ExplicitProject {
                 project, ..
@@ -258,9 +283,56 @@ impl TaskDependencyConfiguration {
                 plugin.as_deref()
             }
             TaskDependencyConfiguration::Own { .. }
+            | TaskDependencyConfiguration::OwnLiteral { .. }
+            | TaskDependencyConfiguration::UpstreamLiteral { .. }
             | TaskDependencyConfiguration::ExplicitProject { .. }
             | TaskDependencyConfiguration::Upstream { .. } => None,
         }
+    }
+
+    /// Resolve a literal same-project reference through the finalized task
+    /// identity map. The raw identity stays for literal-only projects; when a
+    /// scoped task occupies the same public spelling, the literal task's
+    /// escaped key is selected.
+    pub fn resolve_literal_task_key(
+        &mut self,
+        tasks: &crate::TaskConfigurationMap,
+    ) {
+        let fallback = self.clone();
+        let resolve = |task: &str, upstream: bool| {
+            let escaped = TaskReference::from_raw_components(
+                false,
+                None,
+                None,
+                task.to_owned(),
+            )
+            .map(|reference| reference.format())
+            .unwrap_or_else(|_| task.to_owned());
+            if tasks.as_map().contains_key(&escaped) {
+                if upstream {
+                    Self::Upstream { task: escaped }
+                } else {
+                    Self::Own { task: escaped }
+                }
+            } else if tasks.as_map().contains_key(task) {
+                if upstream {
+                    Self::Upstream {
+                        task: task.to_owned(),
+                    }
+                } else {
+                    Self::Own {
+                        task: task.to_owned(),
+                    }
+                }
+            } else {
+                fallback.clone()
+            }
+        };
+        *self = match self {
+            Self::OwnLiteral { task } => resolve(task, false),
+            Self::UpstreamLiteral { task } => resolve(task, true),
+            _ => return,
+        };
     }
 
     pub(crate) fn lower<E>(
@@ -273,23 +345,24 @@ impl TaskDependencyConfiguration {
     ) -> Result<TaskDependency, E> {
         let key = self.task_key();
         Ok(match self {
-            Self::Own { .. } | Self::ScopedOwn { .. } => {
-                TaskDependency::Own { task: key }
-            }
+            Self::Own { .. }
+            | Self::OwnLiteral { .. }
+            | Self::ScopedOwn { .. } => TaskDependency::Own { task: key },
             Self::ExplicitProject { project, .. }
             | Self::ScopedExplicitProject { project, .. } => {
                 TaskDependency::ExplicitProject { project, task: key }
             }
-            Self::Upstream { .. } | Self::ScopedUpstream { .. } => {
+            Self::Upstream { .. }
+            | Self::UpstreamLiteral { .. }
+            | Self::ScopedUpstream { .. } => {
                 TaskDependency::Upstream { task: key }
             }
             Self::ProjectRoot {
                 project_root,
-                task,
                 origin,
                 ..
             } => {
-                let project = resolve_root(&project_root, &task, &origin)?;
+                let project = resolve_root(&project_root, &key, &origin)?;
                 TaskDependency::ExplicitProject { project, task: key }
             }
         })
@@ -668,7 +741,7 @@ mod tests {
         // The escaped form is the literal task name.
         assert_eq!(
             parse(r#""native\\:\\:build""#).unwrap(),
-            TaskDependencyConfiguration::Own {
+            TaskDependencyConfiguration::OwnLiteral {
                 task: "native::build".into()
             }
         );

@@ -252,6 +252,21 @@ pub struct TaskEnvConfiguration {
 }
 
 impl TaskConfiguration {
+    /// Resolve literal `::` references through the finalized task map.
+    pub fn resolve_literal_task_keys(
+        &mut self,
+        tasks: &crate::TaskConfigurationMap,
+    ) {
+        for reference in self
+            .dependencies
+            .as_vec_mut()
+            .iter_mut()
+            .chain(self.with.as_vec_mut())
+        {
+            reference.resolve_literal_task_key(tasks);
+        }
+    }
+
     /// Lower this configuration into an executable [`Task`].
     /// The caller resolves root references against the finalized runnable
     /// projects, given the field (`dependencies` or `with`) and contributor.

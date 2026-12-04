@@ -101,6 +101,10 @@ fn the_strict_surface_rejects_everything_else() {
             json!({"tasks": {"cache": {"key": {"files": {"include": "@project/src/**"}}}}}),
             "append",
         ),
+        (
+            json!({"tasks": {"cache": {"key": {"files": {"include": {"append": ["src/**"]}}}}}}),
+            "rooted",
+        ),
         (json!({"tasks": {"build": {}}}), "unsupported"),
     ] {
         let error = parse_defaults(&value).unwrap_err();
@@ -301,7 +305,7 @@ fn baseline_env_does_not_deduplicate_before_positional_replay() {
     let p = compose(
         json!({"frontend::build": {
             "exec": "echo",
-            "cache": {"key": {"env": ["A", "A"]}}
+            "cache": {"key": {"env": ["A", "C"]}}
         }}),
         &defaults,
         Vec::new(),
@@ -311,6 +315,6 @@ fn baseline_env_does_not_deduplicate_before_positional_replay() {
     );
     assert_eq!(
         p.task_cache["frontend::build"].key.env.to_vec_inner(),
-        ["B", "A"]
+        ["B", "A", "C"]
     );
 }

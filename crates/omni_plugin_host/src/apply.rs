@@ -75,6 +75,8 @@ pub struct ApplyReport {
     /// Raw layers in application order. Replay them where the activation
     /// contribution ends and before ordinary explicit project layers.
     pub layers: Vec<LoadedLayer>,
+    /// The same layers grouped by the activation that selected them.
+    pub by_activation: BTreeMap<String, Vec<LoadedLayer>>,
     pub skipped: Vec<SkippedApply>,
 }
 
@@ -138,6 +140,11 @@ pub async fn apply_files<TSys: FsReadAsync + Send + Sync>(
                     &inferred,
                     &mut report.skipped,
                 )?;
+                report
+                    .by_activation
+                    .entry(activation.clone())
+                    .or_default()
+                    .push(layer.clone());
                 report.layers.push(layer);
             }
         }
@@ -308,6 +315,18 @@ fn filter_task_refs(
     skipped: &mut Vec<SkippedApply>,
 ) {
     for declaration in task.declarations_mut() {
+        if let Presence::Value(extends) = &mut declaration.extends {
+            match extends {
+                SingleOrMany::Single(spelling) => {
+                    *spelling = scope_extends(activation, spelling);
+                }
+                SingleOrMany::Many(spellings) => {
+                    for spelling in spellings {
+                        *spelling = scope_extends(activation, spelling);
+                    }
+                }
+            }
+        }
         for field in [&mut declaration.dependencies, &mut declaration.with] {
             let Presence::Value(list) = field else {
                 continue;
@@ -366,13 +385,33 @@ fn filter_task_refs(
                 skipped.push(SkippedApply {
                     activation: activation.to_owned(),
                     file: Some(file.clone()),
-                    task: task_key.to_owned(),
+                    task: omni_configurations::display_task_key(task_key),
                     reference: Some(reference),
                     reason: ApplySkipReason::DependencyTargetNotInferred,
                 });
             }
         }
     }
+}
+
+fn scope_extends(activation: &str, spelling: &str) -> String {
+    let Ok(reference) = TaskReference::parse(spelling) else {
+        return spelling.to_owned();
+    };
+    if reference.plugin().is_some()
+        || reference.project().is_some()
+        || reference.upstream()
+    {
+        return spelling.to_owned();
+    }
+    TaskReference::from_raw_components(
+        false,
+        None,
+        Some(activation.to_owned()),
+        reference.task().to_owned(),
+    )
+    .map(|reference| reference.format())
+    .unwrap_or_else(|_| spelling.to_owned())
 }
 
 fn omni_plugin_host_qualify(activation: &str, local: &str) -> String {

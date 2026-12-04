@@ -613,7 +613,7 @@ impl TaskDeclarations {
     }
 
     /// Whether any declaration of this task came from an ordered contributor.
-    pub(crate) fn has_contributor_origin(&self) -> bool {
+    pub fn has_contributor_origin(&self) -> bool {
         self.0.iter().any(|declaration| {
             declaration.origin.source.contributor_id().is_some()
         })

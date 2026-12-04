@@ -660,6 +660,16 @@ impl TryFrom<omni_configurations::TaskDependencyConfiguration>
                     crate::hook::OutputError::InvalidTaskName { source }
                 })?,
             },
+            C::OwnLiteral { task } => Self::Own {
+                task: FinalTaskKey::parse(&task).map_err(|source| {
+                    crate::hook::OutputError::InvalidTaskName { source }
+                })?,
+            },
+            C::UpstreamLiteral { task } => Self::Upstream {
+                task: FinalTaskKey::parse(&task).map_err(|source| {
+                    crate::hook::OutputError::InvalidTaskName { source }
+                })?,
+            },
             C::ScopedOwn { plugin, task } => Self::Own {
                 task: FinalTaskKey::parse(&omni_configurations::task_key_for(
                     Some(&plugin),

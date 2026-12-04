@@ -221,7 +221,7 @@ fn c15_plugin_root_references_lower_to_the_activation_scoped_task() {
     let lowered = task
         .into_task(|_field, root, referenced, _origin| {
             assert_eq!(root.path().as_str(), "packages/shared");
-            assert_eq!(referenced, "build::debug");
+            assert_eq!(referenced, r"frontend::build\:\:debug");
             Ok::<_, ()>("common".to_string())
         })
         .unwrap();

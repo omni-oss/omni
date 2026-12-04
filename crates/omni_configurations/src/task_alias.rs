@@ -95,8 +95,16 @@ pub(crate) fn generate_automatic_aliases(
         match candidates.len() {
             0 => {}
             1 => {
+                let alias_key = TaskReference::from_raw_components(
+                    false,
+                    None,
+                    None,
+                    alias.clone(),
+                )
+                .map(|reference| crate::layer::canonical_task_key(&reference))
+                .unwrap_or_else(|_| alias.clone());
                 automatic.insert(
-                    alias,
+                    alias_key,
                     TaskLayer::Alias(TaskAliasLayer {
                         alias: candidates.remove(0),
                     }),
