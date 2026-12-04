@@ -187,7 +187,7 @@ pub fn compose_project(
     explicit: Vec<LoadedLayer>,
 ) -> Result<Composed, CompositionError> {
     let activated = compose_activations(composed, root_dir)?;
-    let (overrides, override_locations, _) =
+    let (overrides, override_locations) =
         plugin_overrides(composed, root_dir, &explicit)?;
     let enabled = activated
         .enabled
@@ -232,10 +232,94 @@ pub fn compose_project(
     Ok(composed)
 }
 
-/// Override records, their locations, and the prepared contributions (the
-/// last only for focused tests of the replayed enablement surface).
-type PluginOverrides =
-    (Vec<FieldOverride>, Vec<OverrideLocation>, Vec<Contribution>);
+/// Prepare one activation's contribution for the override record pass:
+/// lower it, attribute its task origins, replay the applied layers, and drop
+/// enablement declarations for tasks that did not survive the replay.
+fn prepare_override_contribution(
+    contribution: &ActivationContribution,
+    root_dir: &OmniPath,
+    applied: &[LoadedLayer],
+) -> Result<Contribution, CompositionError> {
+    let mut lowered = lower_activation(contribution, root_dir)?;
+    let mut loaded = LoadedLayer::fileless(
+        omni_configurations::LayerId::new(format!(
+            "record:{}",
+            contribution.activation
+        )),
+        root_dir.clone(),
+        lowered.layer,
+    );
+    loaded.attribute_task_origins(
+        DeclarationSource::ComposedContributor {
+            id: contributor_id(&contribution.activation),
+        },
+        root_dir.clone(),
+    );
+    let mut dependencies = match &contribution.contribution.dependencies {
+        Presence::Absent => None,
+        Presence::Value(None) => Some(ListConfig::value(Vec::new())),
+        Presence::Value(Some(deps)) => Some(ListConfig::value(
+            deps.iter()
+                .map(|root| {
+                    Replace::new(format!(
+                        "@root/{}",
+                        root.project_root.as_str()
+                    ))
+                })
+                .collect::<Vec<_>>(),
+        )),
+    };
+    for applied_layer in applied {
+        loaded.merge(applied_layer.clone());
+        if let Presence::Value(operation) = &applied_layer.layer().dependencies
+        {
+            match &mut dependencies {
+                Some(base) => base.merge(operation.clone()),
+                None => dependencies = Some(operation.clone()),
+            }
+        }
+    }
+    let mut layer = loaded.layer().clone();
+    layer.dependencies = match dependencies {
+        Some(dependencies) => {
+            Presence::Value(ListConfig::value(dependencies.into_vec()))
+        }
+        None => Presence::Absent,
+    };
+    // Match the main composition path: an applied layer may remove a task the
+    // plugin emitted, so drop declarations that no longer name a surviving
+    // contributor task before ordered composition validates them.
+    let declared: std::collections::HashSet<String> = layer
+        .tasks
+        .as_value()
+        .map(|tasks| {
+            tasks
+                .as_map()
+                .iter()
+                .filter(|(_, task)| {
+                    matches!(
+                        task,
+                        TaskLayer::Normal(declarations)
+                            if declarations.has_contributor_origin()
+                    )
+                })
+                .map(|(name, _)| name.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    lowered
+        .enabled
+        .retain(|declaration| match &declaration.scope {
+            EnabledScope::Project => true,
+            EnabledScope::Task(task) => declared.contains(task),
+        });
+    Ok(Contribution {
+        id: contributor_id(&contribution.activation),
+        layer,
+        base_dir: root_dir.clone(),
+        enabled: lowered.enabled,
+    })
+}
 
 /// Compute the plugin-composition override records without using the merged
 /// plugin layer. Each activation is passed separately so the record log sees
@@ -244,102 +328,27 @@ fn plugin_overrides(
     composed: &ComposedContribution,
     root_dir: &OmniPath,
     explicit: &[LoadedLayer],
-) -> Result<PluginOverrides, CompositionError> {
+) -> Result<(Vec<FieldOverride>, Vec<OverrideLocation>), CompositionError> {
     let mut contributions = Vec::with_capacity(composed.contributions.len());
     let mut order = Vec::with_capacity(composed.contributions.len());
     for contribution in &composed.contributions {
-        let mut lowered = lower_activation(contribution, root_dir)?;
-        let mut loaded = LoadedLayer::fileless(
-            omni_configurations::LayerId::new(format!(
-                "record:{}",
-                contribution.activation
-            )),
-            root_dir.clone(),
-            lowered.layer,
-        );
-        loaded.attribute_task_origins(
-            DeclarationSource::ComposedContributor {
-                id: contributor_id(&contribution.activation),
-            },
-            root_dir.clone(),
-        );
-        let mut dependencies = match &contribution.contribution.dependencies {
-            Presence::Absent => None,
-            Presence::Value(None) => Some(ListConfig::value(Vec::new())),
-            Presence::Value(Some(deps)) => Some(ListConfig::value(
-                deps.iter()
-                    .map(|root| {
-                        Replace::new(format!(
-                            "@root/{}",
-                            root.project_root.as_str()
-                        ))
-                    })
-                    .collect::<Vec<_>>(),
-            )),
-        };
-        if let Some(applied) = composed.applied.get(&contribution.activation) {
-            for applied_layer in applied {
-                loaded.merge(applied_layer.clone());
-                if let Presence::Value(operation) =
-                    &applied_layer.layer().dependencies
-                {
-                    match &mut dependencies {
-                        Some(base) => base.merge(operation.clone()),
-                        None => dependencies = Some(operation.clone()),
-                    }
-                }
-            }
-        }
-        let mut layer = loaded.layer().clone();
-        layer.dependencies = match dependencies {
-            Some(dependencies) => {
-                Presence::Value(ListConfig::value(dependencies.into_vec()))
-            }
-            None => Presence::Absent,
-        };
-        // Match the main composition path: an applied layer may remove a task
-        // the plugin emitted, so drop declarations that no longer name a
-        // surviving contributor task before ordered composition validates them.
-        let declared: std::collections::HashSet<String> = layer
-            .tasks
-            .as_value()
-            .map(|tasks| {
-                tasks
-                    .as_map()
-                    .iter()
-                    .filter(|(_, task)| {
-                        matches!(
-                            task,
-                            TaskLayer::Normal(declarations)
-                                if declarations.has_contributor_origin()
-                        )
-                    })
-                    .map(|(name, _)| name.clone())
-                    .collect()
-            })
+        let applied = composed
+            .applied
+            .get(&contribution.activation)
+            .map(Vec::as_slice)
             .unwrap_or_default();
-        lowered
-            .enabled
-            .retain(|declaration| match &declaration.scope {
-                EnabledScope::Project => true,
-                EnabledScope::Task(task) => declared.contains(task),
-            });
-        order.push(contributor_id(&contribution.activation));
-        contributions.push(Contribution {
-            id: contributor_id(&contribution.activation),
-            layer,
-            base_dir: root_dir.clone(),
-            enabled: lowered.enabled,
-        });
+        let prepared =
+            prepare_override_contribution(contribution, root_dir, applied)?;
+        order.push(prepared.id.clone());
+        contributions.push(prepared);
     }
-    let prepared = contributions.clone();
     let composed = omni_configurations::compose_ordered_composed(
         root_dir.clone(),
         &order,
         contributions,
         explicit.to_vec(),
     )?;
-    Ok((composed.overrides, composed.override_locations, prepared))
+    Ok((composed.overrides, composed.override_locations))
 }
 
 fn contributor_id(name: &str) -> ContributorId {
@@ -725,9 +734,13 @@ mod tests {
             "frontend".to_string(),
             vec![applied],
         )]));
-        let (_, _, contributions) =
-            plugin_overrides(&composed, &root, &[]).unwrap();
-        let enabled = &contributions[0].enabled;
+        let prepared = prepare_override_contribution(
+            &composed.contributions[0],
+            &root,
+            &composed.applied["frontend"],
+        )
+        .unwrap();
+        let enabled = &prepared.enabled;
         let lint = omni_configurations::scoped_task_key("frontend", "lint");
         let build = omni_configurations::scoped_task_key("frontend", "build");
         assert!(
