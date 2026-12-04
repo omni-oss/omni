@@ -2359,6 +2359,7 @@ fn project_config_response_with_root_references_serializes() {
             task: "run".into(),
             file: None,
         },
+        plugin: None,
     };
     let mut config: ProjectConfiguration =
         serde_json::from_str(r#"{"name":"alpha"}"#).unwrap();

@@ -36,10 +36,7 @@ pub(crate) fn decode_same_project_reference(
     reference
         .validate_for(ReferenceSurface::ExtendsOrAliasTarget)
         .map_err(|e| hint(&e))?;
-    if reference.plugin().is_some() {
-        return Err(hint(&"plugin scopes are not supported in this version"));
-    }
-    Ok(reference.task().to_owned())
+    Ok(crate::layer::canonical_task_key(&reference))
 }
 
 /// Remove every alias entry from `tasks` and return `(alias, target spelling)`

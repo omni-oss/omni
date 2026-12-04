@@ -728,6 +728,7 @@ mod tests {
             project_root: project_root.clone(),
             task: task.into(),
             origin: origin.clone(),
+            plugin: None,
         };
         app.update_layer(|layer| {
             let TaskLayer::Normal(declarations) = &mut layer

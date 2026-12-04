@@ -52,6 +52,8 @@ pub use identity::{
 };
 pub use lowering::{
     ActivationContribution, ComposedContribution, ContributionLowering,
+    LoweredActivation, LoweringError, PluginFieldOverride, lower_activation,
+    qualify_task,
 };
 pub use negotiation::{
     HookSetError, NegotiationOutcome, negotiate_graph, validate_hook_sets,

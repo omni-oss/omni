@@ -4,5 +4,19 @@ extends:
   - "@workspace/omni/presets/rust-lib.omni.yaml"
 
 dependencies:
+  - config_utils
+  - maps
+  - merge
+  - omni_command_config
+  - omni_config_types
+  - omni_configurations
+  - omni_core
+  - omni_glob_config
+  - omni_path_utils
   - omni_plugin
   - omni_plugin_configurations
+  - omni_retry_config
+  - omni_task_output_logs
+  - omni_types
+  - path-clean
+  - system_traits

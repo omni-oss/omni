@@ -653,6 +653,29 @@ impl TryFrom<omni_configurations::TaskDependencyConfiguration>
                     crate::hook::OutputError::InvalidTaskName { source }
                 })?,
             },
+            C::ScopedOwn { plugin, task } => Self::Own {
+                task: FinalTaskKey::parse(&format!("{plugin}::{task}"))
+                    .map_err(|source| {
+                        crate::hook::OutputError::InvalidTaskName { source }
+                    })?,
+            },
+            C::ScopedUpstream { plugin, task } => Self::Upstream {
+                task: FinalTaskKey::parse(&format!("{plugin}::{task}"))
+                    .map_err(|source| {
+                        crate::hook::OutputError::InvalidTaskName { source }
+                    })?,
+            },
+            C::ScopedExplicitProject {
+                project,
+                plugin,
+                task,
+            } => Self::ExplicitProject {
+                project,
+                task: FinalTaskKey::parse(&format!("{plugin}::{task}"))
+                    .map_err(|source| {
+                        crate::hook::OutputError::InvalidTaskName { source }
+                    })?,
+            },
         })
     }
 }
@@ -684,6 +707,7 @@ impl FinalTaskDependency {
                 task: task.as_str().to_owned(),
                 origin: origin
                     .ok_or(crate::hook::OutputError::MissingReferenceOrigin)?,
+                plugin: None,
             },
         })
     }

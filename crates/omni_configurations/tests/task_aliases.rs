@@ -246,7 +246,6 @@ fn escaped_names_in_keys_and_targets_decode_to_raw_names() {
 fn unsupported_reserved_syntax_is_reported_with_the_original_spelling() {
     for (key, needle) in [
         ("a#b", "a\\#b"),
-        ("native::build", "native\\:\\:build"),
         ("^up", "\\^up"),
         ("a\\q", "unsupported escape"),
     ] {
@@ -254,14 +253,6 @@ fn unsupported_reserved_syntax_is_reported_with_the_original_spelling() {
         assert!(err.contains(&format!("`{key}`")), "{err}");
         assert!(err.contains(needle), "{err}");
     }
-    let err = match compose(vec![project(json!({
-        "t": { "exec": "x" },
-        "a": { "alias": "native::t" }
-    }))]) {
-        Err(FinalizeError::TaskAlias(e)) => e.to_string(),
-        _ => panic!("expected an alias error"),
-    };
-    assert!(err.contains("native::t") && err.contains("\\:\\:"), "{err}");
     assert_eq!(
         alias_error(vec![project(json!({
             "t": { "exec": "x" }, "a": { "alias": "other#t" }

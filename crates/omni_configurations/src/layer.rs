@@ -31,7 +31,7 @@ use omni_retry_config::RetryLayer;
 use omni_task_output_logs::{
     LogsDisplay, OutputLogsConfiguration, OutputLogsSplit,
 };
-use omni_types::{OmniPath, Root};
+use omni_types::{OmniPath, Root, TaskReference};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use system_traits::FsReadAsync;
@@ -826,6 +826,16 @@ pub struct TaskAliasLayer {
 }
 
 impl TaskLayer {
+    /// Build a normal task declaration from an already lowered layer. The
+    /// declaration is unattributed until a [`LoadedLayer`] composition gives
+    /// it an origin.
+    pub fn normal(task: TaskLongFormLayer) -> Self {
+        Self::Normal(TaskDeclarations::one(
+            Box::new(task),
+            Arc::new(Origin::unattributed()),
+        ))
+    }
+
     /// Every normal declaration of this task, in composition order.
     pub(crate) fn long_forms(&self) -> Vec<&TaskLongFormLayer> {
         match self {
@@ -1279,9 +1289,22 @@ pub struct ProjectLayer {
     pub tasks: Presence<TaskMap>,
 }
 
+/// The canonical task-map key a same-project reference spells.
+///
+/// Unqualified names keep their raw spelling, except a literal `::`, which is
+/// escaped so it cannot collide with a scoped activation key. A scoped name is
+/// the canonical escaped `plugin::task` string.
+pub(crate) fn canonical_task_key(reference: &TaskReference) -> String {
+    if reference.plugin().is_some() || reference.task().contains("::") {
+        reference.format()
+    } else {
+        reference.task().to_owned()
+    }
+}
+
 /// The raw task name a declaration key spells.
 pub(crate) fn decode_declaration_key(key: &str) -> Result<String, String> {
-    use omni_types::{ReferenceError, ReferenceSurface, TaskReference};
+    use omni_types::{ReferenceSurface, TaskReference};
     // Empty and NUL names are rejected with their own diagnostic when the
     // workspace loads, which names the project.
     if key.is_empty() || key.contains('\0') {
@@ -1306,17 +1329,7 @@ pub(crate) fn decode_declaration_key(key: &str) -> Result<String, String> {
                 literal()
             )
         })?;
-    if reference.plugin().is_some() {
-        let e = ReferenceError::NotAllowed {
-            surface: ReferenceSurface::DeclarationKey,
-            reason: "be plugin-scoped yet; plugin scopes are not supported in this version",
-        };
-        return Err(format!(
-            "invalid task name `{key}`: {e}; write `{}` for a task literally named `{key}`",
-            literal()
-        ));
-    }
-    Ok(reference.task().to_owned())
+    Ok(canonical_task_key(&reference))
 }
 
 /// The authored `tasks` shape: task objects and alias objects by name, with

@@ -409,6 +409,7 @@ mod tests {
                         task: "run".into(),
                         file: None,
                     },
+                    plugin: None,
                 },
             ]),
             ..Default::default()
@@ -434,6 +435,7 @@ mod tests {
                 task: "run".into(),
                 file: None,
             },
+            plugin: None,
         };
         let config = TaskConfiguration {
             dependencies: ListConfig::append(vec![reference("build")]),

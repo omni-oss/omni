@@ -17,12 +17,22 @@ use crate::{
 /// The tracked fields. Closed: other fields compose by replay without records.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FieldPath {
+    Name,
     Description,
-    EnvVar(String),
+    /// The whole project environment contribution.
+    Env,
     Meta(Vec<String>),
+    /// The project's whole project-dependency list.
+    Dependencies,
     ProjectCacheEnabled,
     TaskCacheEnabled(String),
+    /// A task's whole `dependencies` list.
+    TaskDependencies(String),
+    /// A task's whole `with` list.
+    TaskWith(String),
+    CacheKey,
     CacheKeyDefaults,
+    CacheOutput,
     OutputLogs,
 }
 
@@ -116,32 +126,61 @@ fn output_logs_split(logs: &crate::OutputLogsLayer) -> OutputLogsSplit {
     }
 }
 
+fn json_leaf(value: &impl serde::Serialize) -> Leaf {
+    Leaf::Str(serde_json::to_string(value).unwrap_or_default())
+}
+
 fn leaves(layer: &ProjectLayer) -> Vec<(FieldPath, Leaf)> {
     let mut out = Vec::new();
+    if let Presence::Value(name) = &layer.name {
+        out.push((FieldPath::Name, Leaf::Str(name.clone())));
+    }
     if let Presence::Value(Some(description)) = &layer.description {
         out.push((FieldPath::Description, Leaf::Str(description.clone())));
     }
     if let Presence::Value(env) = &layer.env
         && let Presence::Value(vars) = &env.vars
     {
-        for (key, value) in vars.as_map() {
-            out.push((
-                FieldPath::EnvVar(key.clone()),
-                Leaf::Str(value.as_ref().clone()),
-            ));
-        }
+        out.push((FieldPath::Env, json_leaf(vars)));
     }
     if let Presence::Value(meta) = &layer.meta {
         meta_leaves(&mut out, &mut Vec::new(), &meta.0);
     }
-    if let Presence::Value(cache) = &layer.cache
-        && let Presence::Value(key) = &cache.key
-        && let Presence::Value(Some(defaults)) = &key.defaults
-    {
-        out.push((FieldPath::CacheKeyDefaults, Leaf::Bool(*defaults)));
+    if let Presence::Value(dependencies) = &layer.dependencies {
+        out.push((FieldPath::Dependencies, json_leaf(dependencies)));
+    }
+    if let Presence::Value(cache) = &layer.cache {
+        if let Presence::Value(key) = &cache.key {
+            out.push((FieldPath::CacheKey, json_leaf(key)));
+            if let Presence::Value(Some(defaults)) = &key.defaults {
+                out.push((FieldPath::CacheKeyDefaults, Leaf::Bool(*defaults)));
+            }
+        }
+        if let Presence::Value(output) = &cache.output {
+            out.push((FieldPath::CacheOutput, json_leaf(output)));
+        }
     }
     if let Presence::Value(Some(logs)) = &layer.output_logs {
         out.push((FieldPath::OutputLogs, Leaf::Logs(output_logs_split(logs))));
+    }
+    if let Some(tasks) = layer.tasks.as_value() {
+        for (name, task) in tasks.as_map() {
+            for declaration in task.long_forms() {
+                if let Presence::Value(dependencies) = &declaration.dependencies
+                {
+                    out.push((
+                        FieldPath::TaskDependencies(name.clone()),
+                        json_leaf(dependencies),
+                    ));
+                }
+                if let Presence::Value(with) = &declaration.with {
+                    out.push((
+                        FieldPath::TaskWith(name.clone()),
+                        json_leaf(with),
+                    ));
+                }
+            }
+        }
     }
     out
 }
@@ -150,9 +189,9 @@ fn leaves(layer: &ProjectLayer) -> Vec<(FieldPath, Leaf)> {
 /// contributor order.
 #[derive(Default)]
 struct Masks {
+    name: bool,
     description: bool,
-    env_replaced: bool,
-    env_keys: BTreeSet<String>,
+    env: bool,
     meta_replaced: bool,
     /// Paths an explicit layer sets to a non-dictionary value.
     meta_set: BTreeSet<Vec<String>>,
@@ -162,9 +201,14 @@ struct Masks {
     /// Paths an explicit layer sets to an additive list. It merges into a list
     /// and replaces any other value.
     meta_list_at: BTreeSet<Vec<String>>,
+    dependencies: bool,
     tasks_aliased: BTreeSet<String>,
     tasks_reset: BTreeSet<String>,
+    task_dependencies: BTreeSet<String>,
+    task_with: BTreeSet<String>,
+    cache_key: bool,
     key_defaults: bool,
+    cache_output: bool,
     logs_new: bool,
     logs_cached: bool,
     tasks_replaced: bool,
@@ -210,14 +254,15 @@ impl Masks {
         let mut tasks_enabled = BTreeSet::new();
         for loaded in explicit {
             let layer = loaded.layer();
+            masks.name |= layer.name.is_value();
             masks.description |= layer.description.is_value();
             if let Presence::Value(env) = &layer.env
                 && let Presence::Value(vars) = &env.vars
             {
-                if vars.is_replace() {
-                    masks.env_replaced = true;
-                }
-                masks.env_keys.extend(vars.as_map().keys().cloned());
+                masks.env |= vars.is_value() || vars.is_replace();
+            }
+            if layer.dependencies.is_value() {
+                masks.dependencies = true;
             }
             if let Presence::Value(meta) = &layer.meta {
                 if meta.0.is_replace() {
@@ -226,6 +271,8 @@ impl Masks {
                 meta_masks(&mut masks, &mut Vec::new(), &meta.0);
             }
             if let Presence::Value(cache) = &layer.cache {
+                masks.cache_key |= cache.key.is_value();
+                masks.cache_output |= cache.output.is_value();
                 if let Presence::Value(key) = &cache.key {
                     masks.key_defaults |= key.defaults.is_value();
                 }
@@ -260,6 +307,12 @@ impl Masks {
                         masks.tasks_reset.insert(name.clone());
                     }
                     for declaration in task.long_forms() {
+                        if declaration.dependencies.is_value() {
+                            masks.task_dependencies.insert(name.clone());
+                        }
+                        if declaration.with.is_value() {
+                            masks.task_with.insert(name.clone());
+                        }
                         if let Presence::Value(cache) = &declaration.cache {
                             match &cache.enabled {
                                 Presence::Absent => {}
@@ -295,10 +348,9 @@ impl Masks {
         logs: (bool, bool),
     ) -> bool {
         match field {
+            FieldPath::Name => self.name,
             FieldPath::Description => self.description,
-            FieldPath::EnvVar(key) => {
-                self.env_replaced || self.env_keys.contains(key)
-            }
+            FieldPath::Env => self.env,
             FieldPath::Meta(path) => {
                 self.meta_replaced
                     || self
@@ -312,7 +364,22 @@ impl Masks {
                         .any(|n| self.meta_list_at.contains(&path[..n]))
                     || (!winner_is_list && self.meta_list_at.contains(path))
             }
+            FieldPath::Dependencies => self.dependencies,
+            FieldPath::CacheKey => self.cache_key,
             FieldPath::CacheKeyDefaults => self.key_defaults,
+            FieldPath::CacheOutput => self.cache_output,
+            FieldPath::TaskDependencies(task) => {
+                self.tasks_replaced
+                    || self.tasks_aliased.contains(task)
+                    || self.tasks_reset.contains(task)
+                    || self.task_dependencies.contains(task)
+            }
+            FieldPath::TaskWith(task) => {
+                self.tasks_replaced
+                    || self.tasks_aliased.contains(task)
+                    || self.tasks_reset.contains(task)
+                    || self.task_with.contains(task)
+            }
             FieldPath::OutputLogs => {
                 let (new, cached) = logs;
                 (new || cached)

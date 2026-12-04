@@ -94,9 +94,9 @@ fn c12_the_later_contributor_is_the_winner_and_the_earlier_is_overridden() {
     assert_eq!(description.overridden, ids(&["frontend"]));
     assert!(!description.masked_by_explicit);
     assert_eq!(description.root, OmniPath::new("root"));
-    let mode = find(&all, &FieldPath::EnvVar("MODE".into())).unwrap();
-    assert_eq!(mode.winner, id("native"));
-    assert!(find(&all, &FieldPath::EnvVar("A".into())).is_none());
+    let env = find(&all, &FieldPath::Env).unwrap();
+    assert_eq!(env.winner, id("native"));
+    assert_eq!(env.overridden, ids(&["frontend"]));
 }
 
 #[test]
@@ -125,8 +125,8 @@ fn an_explicit_value_masks_the_override_but_still_lists_it() {
     let description = find(&all, &FieldPath::Description).unwrap();
     assert!(description.masked_by_explicit);
     assert_eq!(description.overridden, ids(&["frontend"]));
-    let mode = find(&all, &FieldPath::EnvVar("MODE".into())).unwrap();
-    assert!(!mode.masked_by_explicit);
+    let env = find(&all, &FieldPath::Env).unwrap();
+    assert!(!env.masked_by_explicit);
 }
 
 #[test]
@@ -146,8 +146,8 @@ fn an_explicit_dictionary_replace_masks_every_key() {
         project(),
         vec![explicit(r#"{"name":"web","env":{"vars":{"replace":{}}}}"#)],
     );
-    let mode = find(&all, &FieldPath::EnvVar("MODE".into())).unwrap();
-    assert!(mode.masked_by_explicit);
+    let env = find(&all, &FieldPath::Env).unwrap();
+    assert!(env.masked_by_explicit);
 }
 
 #[test]
@@ -279,7 +279,11 @@ fn cache_key_defaults_are_tracked() {
         ],
         vec![],
     );
-    assert_eq!(all[0].field, FieldPath::CacheKeyDefaults);
+    assert!(
+        all.iter()
+            .any(|record| record.field == FieldPath::CacheKeyDefaults)
+    );
+    assert!(all.iter().any(|record| record.field == FieldPath::CacheKey));
 }
 
 fn tasked() -> LoadedLayer {

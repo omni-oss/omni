@@ -218,10 +218,11 @@ impl Guard<'_> {
     ) -> Result<(), ComposeError> {
         match list {
             Presence::Absent => Ok(()),
-            Presence::Value(list) if list.is_append() => Ok(()),
-            Presence::Value(_) => {
-                self.forbid(field, "lists must use the `append` form")
-            }
+            Presence::Value(list) if list.is_value() => Ok(()),
+            Presence::Value(_) => self.forbid(
+                field,
+                "lists must use the resolved plain (whole-value) form",
+            ),
         }
     }
 
@@ -231,10 +232,12 @@ impl Guard<'_> {
         dict: &Presence<DictConfig<T>>,
     ) -> Result<(), ComposeError> {
         match dict {
-            Presence::Value(dict) if dict.is_replace() => {
-                self.forbid(field, "`replace` would erase other contributors")
-            }
-            _ => Ok(()),
+            Presence::Absent => Ok(()),
+            Presence::Value(dict) if dict.is_value() => Ok(()),
+            Presence::Value(_) => self.forbid(
+                field,
+                "dictionaries must use the resolved plain (whole-value) form",
+            ),
         }
     }
 
@@ -244,8 +247,11 @@ impl Guard<'_> {
         side: &MergeSingleOrMany<T>,
     ) -> Result<(), ComposeError> {
         match side {
-            MergeSingleOrMany::List(list) if list.is_append() => Ok(()),
-            _ => self.forbid(field, "patterns must use the `append` form"),
+            MergeSingleOrMany::List(list) if list.is_value() => Ok(()),
+            _ => self.forbid(
+                field,
+                "patterns must use the resolved plain (whole-value) form",
+            ),
         }
     }
 
@@ -256,12 +262,6 @@ impl Guard<'_> {
     ) -> Result<(), ComposeError> {
         match glob {
             Presence::Absent => Ok(()),
-            Presence::Value(MergeGlobLayer::Single(_)) => {
-                self.forbid(field, "a bare pattern must use the `append` form")
-            }
-            Presence::Value(MergeGlobLayer::Many(side)) => {
-                self.side(field, side)
-            }
             Presence::Value(MergeGlobLayer::IncludeAndExclude {
                 include,
                 exclude,
@@ -270,6 +270,12 @@ impl Guard<'_> {
                 .into_iter()
                 .chain(exclude.as_value())
                 .try_for_each(|side| self.side(field, side)),
+            Presence::Value(
+                MergeGlobLayer::Single(_) | MergeGlobLayer::Many(_),
+            ) => self.forbid(
+                field,
+                "patterns must use the resolved include/exclude form",
+            ),
         }
     }
 
@@ -375,9 +381,11 @@ impl Guard<'_> {
         field: &str,
         dict: &DictConfig<T>,
     ) -> Result<(), ComposeError> {
-        if dict.is_replace() {
-            return self
-                .forbid(field, "`replace` would erase other contributors");
+        if !dict.is_value() {
+            return self.forbid(
+                field,
+                "dictionaries must use the resolved plain (whole-value) form",
+            );
         }
         Ok(())
     }

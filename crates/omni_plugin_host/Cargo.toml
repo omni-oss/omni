@@ -14,16 +14,31 @@ path = "src/lib.rs"
 [dependencies]
 async-trait = { workspace = true }
 blake3 = { workspace = true }
+config_utils = { workspace = true }
 futures = { workspace = true }
+maps = { workspace = true }
+merge = { workspace = true }
+omni_command_config = { workspace = true }
+omni_config_types = { workspace = true }
+omni_configurations = { workspace = true }
+omni_core = { workspace = true }
+omni_glob_config = { workspace = true }
+omni_path_utils = { workspace = true }
 omni_plugin = { workspace = true }
 omni_plugin_configurations = { workspace = true }
+omni_retry_config = { workspace = true }
+omni_task_output_logs = { workspace = true }
+omni_types = { workspace = true }
+path-clean = { workspace = true }
 petgraph = { workspace = true }
 semver = { workspace = true, features = ["serde"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+system_traits = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+tempfile = { workspace = true }
 tokio = { workspace = true }
 
 [lints]
