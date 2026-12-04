@@ -234,11 +234,11 @@ fn escaped_names_in_keys_and_targets_decode_to_raw_names() {
     }))])
     .unwrap();
     let tasks = p.config.tasks.as_map();
-    assert!(tasks.contains_key("build#all"));
+    assert!(tasks.contains_key(r"build\#all"));
     assert!(tasks.contains_key("lint:fix"));
-    assert!(tasks.contains_key("^up"));
-    assert!(tasks.contains_key("w\\x"));
-    assert_eq!(p.aliases.resolve("star"), Some("build#all"));
+    assert!(tasks.contains_key(r"\^up"));
+    assert!(tasks.contains_key(r"w\\x"));
+    assert_eq!(p.aliases.resolve("star"), Some(r"build\#all"));
     assert_eq!(p.aliases.resolve("fix"), Some("lint:fix"));
 }
 

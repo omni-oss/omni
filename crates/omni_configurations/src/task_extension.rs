@@ -396,7 +396,7 @@ mod tests {
         // An explicit upstream self-dependency on the extended task survives.
         assert!(derived.dependencies.to_vec().iter().any(|d| matches!(
             d,
-            crate::TaskDependencyConfiguration::Upstream { task } if task == "a"
+            crate::TaskDependencyConfiguration::Upstream { task, .. } if task == "a"
         )));
     }
 }

@@ -28,7 +28,9 @@ output routing. They are now fully independent.
   notices now escapes `\`, `#`, a project name starting with `^`, and adjacent
   colons, with a backslash. Names without those characters render exactly as
   before. The `project_name` and `task_name` fields are unchanged and always
-  identify the task.
+  identify the task. Escaping is canonical: a literal task named
+  `frontend::build` is always rendered `frontend\:\:build`, even when no scoped
+  task exists; `frontend::build` always denotes the scoped form.
 
     | Project | Task    | Label       |
     | ------- | ------- | ----------- |

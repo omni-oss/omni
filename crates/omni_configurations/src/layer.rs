@@ -1335,10 +1335,19 @@ pub fn scoped_task_key_parts(key: &str) -> Option<(&str, &str)> {
     rest.split_once('\0')
 }
 
+/// Escape a raw task name into its canonical public spelling. Escaping is
+/// injective and always applied to literal names, so a literal spelling can
+/// never collide with a scoped `plugin::task` spelling.
+pub(crate) fn escape_task_name(task: &str) -> String {
+    TaskReference::from_raw_components(false, None, None, task.to_owned())
+        .map(|reference| reference.format())
+        .unwrap_or_else(|_| task.to_owned())
+}
+
 /// The canonical public spelling of a task-map key.
 pub fn display_task_key(key: &str) -> String {
     if let Some(task) = literal_task_key_parts(key) {
-        return task.to_owned();
+        return escape_task_name(task);
     }
     match scoped_task_key_parts(key) {
         Some((plugin, task)) => TaskReference::from_raw_components(
@@ -1355,12 +1364,13 @@ pub fn display_task_key(key: &str) -> String {
 
 /// The canonical task-map key a same-project reference spells.
 ///
-/// Unqualified names keep their raw spelling. A scoped name uses the internal
-/// NUL-separated key so it never collides with a literal name.
+/// Unqualified names whose spelling needs escapes use the internal literal key;
+/// ordinary unqualified names keep their raw spelling. A scoped name uses the
+/// internal NUL-separated key so it never collides with a literal name.
 pub(crate) fn canonical_task_key(reference: &TaskReference) -> String {
     match reference.plugin() {
         Some(plugin) => scoped_task_key(plugin, reference.task()),
-        None if reference.task().contains("::") => {
+        None if escape_task_name(reference.task()) != reference.task() => {
             literal_task_key(reference.task())
         }
         None => reference.task().to_owned(),
@@ -1791,15 +1801,6 @@ pub struct FinalizedProject {
     /// `base` projects: their aliases are only validated once composed into a
     /// concrete project. Aliases are not tasks and never appear in `config`.
     pub aliases: TaskAliases,
-    /// Public spellings reserved by activation-scoped tasks. A literal
-    /// same-spelling reference must use its escaped key, and a literal-only
-    /// project keeps the raw spelling.
-    pub scoped_displays: std::collections::BTreeSet<String>,
-    /// Internal task or alias key to its final public spelling. Literal
-    /// resolution reads this directly instead of recomputing escapes, so
-    /// colliding literal spellings keep their own identity in any declaration
-    /// order.
-    pub task_identity: std::collections::BTreeMap<String, String>,
 }
 
 /// One contributor whose `cache.enabled` value lost to a later one.
@@ -2083,9 +2084,6 @@ impl LoadedLayer {
                 task: orphan.to_owned(),
             });
         }
-        let mut scoped_displays = std::collections::BTreeSet::new();
-        let mut task_identity: std::collections::BTreeMap<String, String> =
-            std::collections::BTreeMap::new();
         let tasks = if layer.base {
             resolved_tasks.map(finalize_tasks).unwrap_or_default()
         } else if let Some(mut tasks) = resolved_tasks {
@@ -2123,39 +2121,16 @@ impl LoadedLayer {
                 |target| tasks.as_map().contains_key(target),
             )?;
             let task_display_keys = display_keys_for_tasks(&tasks);
-            scoped_displays = scoped_display_keys(&tasks);
-            let mut used_keys: std::collections::HashSet<String> =
-                task_display_keys.values().cloned().collect();
-            let alias_display_keys = display_keys_for_aliases(
-                &aliases,
-                &scoped_displays,
-                &mut used_keys,
-            );
-            task_identity = task_display_keys.clone();
-            task_identity.extend(alias_display_keys.clone());
             aliases = TaskAliases::new(
                 aliases
                     .iter()
                     .map(|(alias, canonical)| {
                         (
-                            alias_display_keys
-                                .get(alias)
-                                .cloned()
-                                .unwrap_or_else(|| {
-                                    display_task_key_with(
-                                        alias,
-                                        &scoped_displays,
-                                    )
-                                }),
+                            display_task_key(alias),
                             task_display_keys
                                 .get(canonical)
                                 .cloned()
-                                .unwrap_or_else(|| {
-                                    display_task_key_with(
-                                        canonical,
-                                        &scoped_displays,
-                                    )
-                                }),
+                                .unwrap_or_else(|| display_task_key(canonical)),
                         )
                     })
                     .collect(),
@@ -2341,10 +2316,10 @@ impl LoadedLayer {
                         (resolved.source, declared, scope, from_applied)
                     })
                 };
-                let display_name =
-                    task_display_keys.get(name).cloned().unwrap_or_else(|| {
-                        display_task_key_with(name, &scoped_displays)
-                    });
+                let display_name = task_display_keys
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| display_task_key(name));
                 let enabled = match decided {
                     Some((source, declared, scope, from_applied)) => {
                         if from_applied {
@@ -2402,8 +2377,6 @@ impl LoadedLayer {
             task_cache_enabled_applied,
             task_meta,
             aliases,
-            scoped_displays,
-            task_identity,
         })
     }
 }
@@ -2583,91 +2556,11 @@ impl TaskLayer {
 fn display_keys_for_tasks(
     tasks: &TaskMap,
 ) -> std::collections::BTreeMap<String, String> {
-    let scoped_displays = scoped_display_keys(tasks);
-    let mut used = std::collections::HashSet::new();
-    let mut keys = std::collections::BTreeMap::new();
-    for key in tasks.as_map().keys() {
-        keys.insert(
-            key.clone(),
-            allocate_display(key, &scoped_displays, &mut used),
-        );
-    }
-    keys
-}
-
-/// Allocate one unique public key, re-escaping while another identity already
-/// owns the candidate. The first candidate preserves the raw or canonical
-/// spelling, so only real collisions change it.
-fn allocate_display(
-    key: &str,
-    scoped_displays: &std::collections::BTreeSet<String>,
-    used: &mut std::collections::HashSet<String>,
-) -> String {
-    let mut display = display_task_key_with(key, scoped_displays);
-    while used.contains(&display) {
-        display = TaskReference::from_raw_components(
-            false,
-            None,
-            None,
-            display.clone(),
-        )
-        .map(|reference| reference.format())
-        .unwrap_or(display);
-    }
-    used.insert(display.clone());
-    display
-}
-
-/// Allocate alias keys in the same namespace as task keys, after every task
-/// key is reserved. A literal alias keeps its raw spelling unless a task or a
-/// scoped display already owns it.
-fn display_keys_for_aliases(
-    aliases: &TaskAliases,
-    scoped_displays: &std::collections::BTreeSet<String>,
-    used: &mut std::collections::HashSet<String>,
-) -> std::collections::BTreeMap<String, String> {
-    let mut keys = std::collections::BTreeMap::new();
-    for (alias, _) in aliases.iter() {
-        keys.insert(
-            alias.to_owned(),
-            allocate_display(alias, scoped_displays, used),
-        );
-    }
-    keys
-}
-
-fn scoped_display_keys(tasks: &TaskMap) -> std::collections::BTreeSet<String> {
     tasks
         .as_map()
         .keys()
-        .filter(|key| scoped_task_key_parts(key).is_some())
-        .map(|key| display_task_key(key))
+        .map(|key| (key.clone(), display_task_key(key)))
         .collect()
-}
-
-pub(crate) fn display_task_key_with(
-    key: &str,
-    scoped_displays: &std::collections::BTreeSet<String>,
-) -> String {
-    if let Some(raw) = literal_task_key_parts(key) {
-        let raw = raw.to_owned();
-        if scoped_displays.contains(&raw) {
-            return TaskReference::from_raw_components(false, None, None, raw)
-                .map(|reference| reference.format())
-                .unwrap_or_else(|_| key.to_owned());
-        }
-        return raw;
-    }
-    let Some((_, _)) = scoped_task_key_parts(key) else {
-        let raw = key.to_owned();
-        if scoped_displays.contains(&raw) {
-            return TaskReference::from_raw_components(false, None, None, raw)
-                .map(|reference| reference.format())
-                .unwrap_or_else(|_| key.to_owned());
-        }
-        return raw;
-    };
-    display_task_key(key)
 }
 
 fn finalize_tasks(tasks: TaskMap) -> crate::TaskConfigurationMap {

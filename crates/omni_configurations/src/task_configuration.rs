@@ -9,7 +9,7 @@ use omni_task_output_logs::OutputLogsConfiguration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{CacheConfiguration, FinalizedProject, MetaConfiguration};
+use crate::{CacheConfiguration, MetaConfiguration};
 
 use super::{TaskDependencyConfiguration, TaskReferenceOrigin};
 
@@ -252,23 +252,6 @@ pub struct TaskEnvConfiguration {
 }
 
 impl TaskConfiguration {
-    /// Resolve literal `::` references through each target project's finalized
-    /// identity map.
-    pub fn resolve_literal_task_keys<'a>(
-        &mut self,
-        own: &'a FinalizedProject,
-        explicit: impl Fn(&str) -> Option<&'a FinalizedProject>,
-    ) {
-        for reference in self
-            .dependencies
-            .as_vec_mut()
-            .iter_mut()
-            .chain(self.with.as_vec_mut())
-        {
-            reference.resolve_literal_task_key(own, &explicit);
-        }
-    }
-
     pub fn into_task<E>(
         self,
         mut resolve_root: impl FnMut(

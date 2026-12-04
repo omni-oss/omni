@@ -175,9 +175,9 @@ fn names_with_a_hash_are_keyed_structurally() {
         r#"{"name":"a#b","tasks":{"c":{"exec":"x","cache":{"enabled":true}},"b\\#c":{"exec":"x","cache":{"enabled":false}}}}"#,
     )]);
     assert!(p.task_cache_enabled["c"].value);
-    assert!(!p.task_cache_enabled["b#c"].value);
+    assert!(!p.task_cache_enabled[r"b\#c"].value);
     assert_eq!(deciding_file(&p, "c").as_deref(), Some("a.yaml"));
-    assert_eq!(deciding_file(&p, "b#c").as_deref(), Some("a.yaml"));
+    assert_eq!(deciding_file(&p, r"b\#c").as_deref(), Some("a.yaml"));
 }
 
 #[test]

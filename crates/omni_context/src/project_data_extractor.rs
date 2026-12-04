@@ -45,11 +45,10 @@ fn config_file_inputs(
     Ok(files)
 }
 
-struct RunnableProjectRoots<'a> {
+struct RunnableProjectRoots<'a>(
     // None marks an ambiguous root; no insertion order can choose its project.
-    by_root: UnorderedMap<ProjectRootId, Option<&'a FinalizedProject>>,
-    by_name: UnorderedMap<String, &'a FinalizedProject>,
-}
+    UnorderedMap<ProjectRootId, Option<&'a FinalizedProject>>,
+);
 
 impl<'a> RunnableProjectRoots<'a> {
     fn new(
@@ -57,9 +56,7 @@ impl<'a> RunnableProjectRoots<'a> {
         projects: impl Iterator<Item = &'a FinalizedProject>,
     ) -> Self {
         let mut roots = UnorderedMap::default();
-        let mut by_name = UnorderedMap::default();
         for project in projects {
-            by_name.insert(project.config.name.clone(), project);
             let dir = project.dir.path().expect("path should be resolved");
             // Unrepresentable native paths cannot be named by a ProjectRootId.
             // They remain available through ordinary project-name references.
@@ -72,10 +69,7 @@ impl<'a> RunnableProjectRoots<'a> {
                 .and_modify(|entry| *entry = None)
                 .or_insert(Some(project));
         }
-        Self {
-            by_root: roots,
-            by_name,
-        }
+        Self(roots)
     }
 
     fn resolve(
@@ -83,7 +77,7 @@ impl<'a> RunnableProjectRoots<'a> {
         root: &ProjectRootId,
         task: &str,
     ) -> Result<String, &'static str> {
-        match self.by_root.get(root) {
+        match self.0.get(root) {
             None => Err("no runnable project has this root"),
             Some(None) => Err("multiple runnable projects have this root"),
             Some(Some(project))
@@ -94,10 +88,6 @@ impl<'a> RunnableProjectRoots<'a> {
             }
             Some(Some(project)) => Ok(project.config.name.clone()),
         }
-    }
-
-    fn project(&self, name: &str) -> Option<&'a FinalizedProject> {
-        self.by_name.get(name).copied()
     }
 }
 
@@ -110,12 +100,9 @@ fn lower_tasks(
         .tasks
         .iter()
         .map(|(task_name, task)| {
-            let mut task = task.clone();
-            task.resolve_literal_task_keys(finalized, |name| {
-                roots.project(name)
-            });
-            let lowered = task.into_task(|field, root, target, origin| {
-                roots.resolve(root, target).map_err(|reason| {
+            let lowered =
+                task.clone().into_task(|field, root, target, origin| {
+                    roots.resolve(root, target).map_err(|reason| {
                     ProjectDataExtractorErrorInner::InvalidTaskRootReference {
                         field,
                         location: task_label(&config.name, task_name),
@@ -125,7 +112,7 @@ fn lower_tasks(
                         reason,
                     }
                 })
-            })?;
+                })?;
             Ok((task_name.clone(), lowered))
         })
         .collect()
@@ -468,14 +455,6 @@ impl<'a, TSys: EnvCacheSys> ProjectDataExtractor<'a, TSys> {
                 task_meta_configs.insert(project_name, name, task_meta);
             }
 
-            let literal_tasks = finalized
-                .task_identity
-                .iter()
-                .filter(|(key, _)| {
-                    omni_configurations::literal_task_key_parts(key).is_some()
-                })
-                .map(|(_, display)| display.clone())
-                .collect();
             projects.push(
                 Project::new(
                     project_config.name.clone(),
@@ -483,8 +462,7 @@ impl<'a, TSys: EnvCacheSys> ProjectDataExtractor<'a, TSys> {
                     project_config.dependencies.to_vec_inner(),
                     tasks,
                 )
-                .with_aliases(finalized.aliases.clone())
-                .with_literal_tasks(literal_tasks),
+                .with_aliases(finalized.aliases.clone()),
             );
         }
 
@@ -1415,9 +1393,9 @@ mod tests {
             data.task_env_var_overrides.get(p, t).unwrap()["WHO"].clone()
         };
         assert_eq!(env("a#b", "c"), "ab-c");
-        assert_eq!(env("a", "b#c"), "a-bc");
+        assert_eq!(env("a", r"b\#c"), "a-bc");
         assert!(data.cache_infos.get("a#b", "c").unwrap().cache_enabled);
-        assert!(!data.cache_infos.get("a", "b#c").unwrap().cache_enabled);
+        assert!(!data.cache_infos.get("a", r"b\#c").unwrap().cache_enabled);
         assert!(data.cache_infos.get("a", "c").is_none());
         assert_eq!(data.cache_infos.len(), 2);
         assert_eq!(data.task_meta_configs.len(), 2);
@@ -1429,7 +1407,7 @@ mod tests {
                 .into_json()
         };
         assert_eq!(who("a#b", "c"), serde_json::json!("ab-c"));
-        assert_eq!(who("a", "b#c"), serde_json::json!("a-bc"));
+        assert_eq!(who("a", r"b\#c"), serde_json::json!("a-bc"));
     }
 
     /// RFC 0024 F03.4 slice 2: aliases travel with the project, never become

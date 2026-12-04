@@ -223,7 +223,7 @@ fn escaped_local_names_get_the_same_alias_key_as_authored_declarations() {
     )
     .unwrap();
     assert_eq!(
-        p.aliases.resolve("check#fast"),
+        p.aliases.resolve(r"check\#fast"),
         Some(r"frontend::check\#fast")
     );
 
@@ -238,8 +238,8 @@ fn escaped_local_names_get_the_same_alias_key_as_authored_declarations() {
         )],
     )
     .unwrap();
-    assert_eq!(occupied.aliases.resolve("check#fast"), None);
-    assert!(occupied.config.tasks.as_map().contains_key("check#fast"));
+    assert_eq!(occupied.aliases.resolve(r"check\#fast"), None);
+    assert!(occupied.config.tasks.as_map().contains_key(r"check\#fast"));
 }
 
 #[test]
@@ -267,7 +267,7 @@ fn a_literal_qualified_looking_task_coexists_with_the_scoped_task() {
 }
 
 #[test]
-fn a_literal_qualified_looking_task_alone_keeps_its_raw_name() {
+fn a_literal_qualified_looking_task_is_always_escaped() {
     let p = compose(
         &[],
         vec![],
@@ -277,10 +277,10 @@ fn a_literal_qualified_looking_task_alone_keeps_its_raw_name() {
     )
     .unwrap();
     assert!(
-        p.config.tasks.as_map().contains_key("frontend::build"),
-        "no scoped task exists, so the literal name keeps its old identity"
+        p.config.tasks.as_map().contains_key(r"frontend\:\:build"),
+        "the literal public key is always escaped"
     );
-    assert!(!p.config.tasks.as_map().contains_key(r"frontend\:\:build"));
+    assert!(!p.config.tasks.as_map().contains_key("frontend::build"));
 }
 
 #[test]
@@ -313,8 +313,8 @@ fn an_authored_literal_alias_key_is_publicly_spelled() {
         )],
     )
     .unwrap();
-    assert_eq!(p.aliases.resolve("frontend::build"), Some("real"));
-    assert_eq!(p.aliases.resolve(r"frontend\:\:build"), None);
+    assert_eq!(p.aliases.resolve(r"frontend\:\:build"), Some("real"));
+    assert_eq!(p.aliases.resolve("frontend::build"), None);
 
     let p = compose(
         &["frontend"],
@@ -334,8 +334,44 @@ fn an_authored_literal_alias_key_is_publicly_spelled() {
     assert_eq!(p.aliases.resolve("frontend::build"), None);
 }
 
+fn lowered_dependencies(
+    task: omni_configurations::TaskConfiguration,
+) -> Vec<omni_core::TaskDependency> {
+    task.into_task(|_, _, _, _| -> Result<String, ()> {
+        unreachable!("literal references need no root resolution")
+    })
+    .unwrap()
+    .dependencies
+}
+
+fn dependency_task(reference: &omni_core::TaskDependency) -> &str {
+    match reference {
+        omni_core::TaskDependency::Own { task }
+        | omni_core::TaskDependency::ExplicitProject { task, .. }
+        | omni_core::TaskDependency::Upstream { task } => task,
+    }
+}
+
 #[test]
-fn a_literal_reference_resolves_through_the_alias_index() {
+fn literal_references_lower_to_escaped_keys() {
+    for json in [
+        r#"{"dependencies":[{"task":"frontend::build"}]}"#,
+        r#"{"dependencies":[{"project":"lib","task":"frontend::build"}]}"#,
+        r#"{"dependencies":["^frontend\\:\\:build"]}"#,
+    ] {
+        let task: omni_configurations::TaskConfiguration =
+            serde_json::from_str(json).unwrap();
+        let dependencies = lowered_dependencies(task);
+        assert_eq!(
+            dependency_task(&dependencies[0]),
+            r"frontend\:\:build",
+            "{json}"
+        );
+    }
+}
+
+#[test]
+fn a_literal_reference_uses_the_canonical_alias_key() {
     let p = compose(
         &["frontend"],
         vec![contribution(
@@ -350,126 +386,15 @@ fn a_literal_reference_resolves_through_the_alias_index() {
         )],
     )
     .unwrap();
-    let mut task: omni_configurations::TaskConfiguration =
-        serde_json::from_str(r#"{"dependencies":["frontend\\:\\:build"]}"#)
-            .unwrap();
-    task.resolve_literal_task_keys(&p, |_| None);
-    let deps = task.dependencies.to_vec();
-    assert!(matches!(
-        &deps[0],
-        omni_configurations::TaskDependencyConfiguration::Own { task }
-            if task == r"frontend\:\:build"
-    ));
-}
-
-#[test]
-fn a_literal_reference_prefers_the_escaped_literal_task() {
-    let p = compose(
-        &["frontend"],
-        vec![contribution(
-            "frontend",
-            r#"{"frontend::build":{"exec":"scoped"}}"#,
-        )],
-        vec![explicit(
-            r#"{"name":"web","tasks":{"frontend\\:\\:build":{"exec":"literal"}}}"#,
-        )],
-    )
-    .unwrap();
-    let mut task: omni_configurations::TaskConfiguration =
-        serde_json::from_str(r#"{"dependencies":["frontend\\:\\:build"]}"#)
-            .unwrap();
-    task.resolve_literal_task_keys(&p, |_| None);
-    assert_eq!(task.dependencies.to_vec()[0].task(), r"frontend\:\:build");
-    assert!(matches!(
-        &task.dependencies.to_vec()[0],
-        omni_configurations::TaskDependencyConfiguration::Own { .. }
-    ));
-}
-
-#[test]
-fn a_literal_reference_alone_keeps_the_raw_identity() {
-    let p = compose(
-        &[],
-        vec![],
-        vec![explicit(
-            r#"{"name":"web","tasks":{"frontend\\:\\:build":{"exec":"literal"}}}"#,
-        )],
-    )
-    .unwrap();
-    let mut task: omni_configurations::TaskConfiguration =
-        serde_json::from_str(r#"{"dependencies":["frontend\\:\\:build"]}"#)
-            .unwrap();
-    task.resolve_literal_task_keys(&p, |_| None);
-    assert_eq!(task.dependencies.to_vec()[0].task(), "frontend::build");
-}
-
-#[test]
-fn a_missing_literal_does_not_bind_to_the_scoped_task() {
-    let p = compose(
-        &["frontend"],
-        vec![contribution(
-            "frontend",
-            r#"{"frontend::build":{"exec":"scoped"}}"#,
-        )],
-        vec![explicit(r#"{"name":"web"}"#)],
-    )
-    .unwrap();
-    let mut task: omni_configurations::TaskConfiguration =
-        serde_json::from_str(r#"{"dependencies":["frontend\\:\\:build"]}"#)
-            .unwrap();
-    task.resolve_literal_task_keys(&p, |_| None);
-    assert_eq!(
-        task.dependencies.to_vec()[0].task(),
-        r"frontend\:\:build",
-        "the escaped key is absent from the map, so the reference fails as a missing literal"
-    );
-}
-
-#[test]
-fn an_explicit_project_literal_resolves_against_the_target_project() {
-    let target = compose(
-        &["frontend"],
-        vec![contribution(
-            "frontend",
-            r#"{"frontend::build":{"exec":"scoped"}}"#,
-        )],
-        vec![explicit(
-            r#"{"name":"lib","tasks":{"frontend\\:\\:build":{"exec":"literal"}}}"#,
-        )],
-    )
-    .unwrap();
-    assert_eq!(target.config.name, "lib");
-    let p = compose(&[], vec![], vec![explicit(r#"{"name":"web"}"#)]).unwrap();
+    let alias_key = r"frontend\:\:build";
+    assert_eq!(p.aliases.resolve(alias_key), Some("real"));
     let mut task: omni_configurations::TaskConfiguration =
         serde_json::from_str(
-            r#"{"dependencies":[{"project":"lib","task":"frontend::build"}]}"#,
+            r#"{"dependencies":[{"task":"frontend::build"}]}"#,
         )
         .unwrap();
-    task.resolve_literal_task_keys(&p, |name| {
-        (name == "lib").then_some(&target)
-    });
-    assert!(matches!(
-        &task.dependencies.to_vec()[0],
-        omni_configurations::TaskDependencyConfiguration::ExplicitProject {
-            project,
-            task,
-        } if project == "lib" && task == r"frontend\:\:build"
-    ));
-}
-
-#[test]
-fn an_upstream_literal_keeps_the_raw_identity_for_the_graph() {
-    let p = compose(&[], vec![], vec![explicit(r#"{"name":"web"}"#)]).unwrap();
-    let mut task: omni_configurations::TaskConfiguration =
-        serde_json::from_str(r#"{"dependencies":["^frontend\\:\\:build"]}"#)
-            .unwrap();
-    task.resolve_literal_task_keys(&p, |_| None);
-    assert!(matches!(
-        &task.dependencies.to_vec()[0],
-        omni_configurations::TaskDependencyConfiguration::UpstreamLiteral {
-            task,
-        } if task == "frontend::build"
-    ));
+    let dependencies = lowered_dependencies(std::mem::take(&mut task));
+    assert_eq!(dependency_task(&dependencies[0]), alias_key);
 }
 
 fn internal_tasks_layer(tasks: &[(String, &str)]) -> LoadedLayer {
@@ -491,7 +416,7 @@ fn internal_tasks_layer(tasks: &[(String, &str)]) -> LoadedLayer {
 }
 
 #[test]
-fn literal_identity_survives_colliding_declaration_orders() {
+fn literal_public_keys_are_independent_of_declaration_order() {
     let scoped = omni_configurations::scoped_task_key("frontend", "build");
     let colon = omni_configurations::literal_task_key("frontend::build");
     let backslash =
@@ -518,47 +443,14 @@ fn literal_identity_survives_colliding_declaration_orders() {
                 .map(|(key, _)| key.clone())
                 .unwrap_or_else(|| panic!("no task with exec {exec}"))
         };
-        let colon_key = key_for("colon");
-        let backslash_key = key_for("backslash");
-        assert_ne!(colon_key, backslash_key);
-
-        for (dependency, dependency_key, with, with_key) in [
-            (
-                "frontend::build",
-                &colon_key,
-                "frontend\\:\\:build",
-                &backslash_key,
-            ),
-            (
-                "frontend\\:\\:build",
-                &backslash_key,
-                "frontend::build",
-                &colon_key,
-            ),
-        ] {
-            let mut authored: omni_configurations::TaskConfiguration =
-                serde_json::from_value(serde_json::json!({
-                    "dependencies": [{"task": dependency}],
-                    "with": [{"task": with}],
-                }))
-                .unwrap();
-            authored.resolve_literal_task_keys(&p, |_| None);
-            assert_eq!(
-                authored.dependencies.to_vec()[0].task(),
-                *dependency_key,
-                "dependency resolution through authored `{dependency}`"
-            );
-            assert_eq!(
-                authored.with.to_vec()[0].task(),
-                *with_key,
-                "with resolution through authored `{with}`"
-            );
-        }
+        assert_eq!(key_for("scoped"), "frontend::build");
+        assert_eq!(key_for("colon"), r"frontend\:\:build");
+        assert_eq!(key_for("backslash"), r"frontend\\:\\:build");
     }
 }
 
 #[test]
-fn tasks_and_aliases_allocate_one_shared_public_namespace() {
+fn tasks_and_aliases_use_their_own_escaped_public_keys() {
     let p = compose(
         &["frontend"],
         vec![contribution(
@@ -579,51 +471,27 @@ fn tasks_and_aliases_allocate_one_shared_public_namespace() {
         ],
     )
     .unwrap();
-    let raw_task_key = r"frontend\:\:build".to_string();
-    let alias_key = omni_types::TaskReference::from_raw_components(
-        false,
-        None,
-        None,
-        raw_task_key.clone(),
-    )
-    .unwrap()
-    .format();
-    assert_ne!(alias_key, raw_task_key);
-    assert!(p.config.tasks.as_map().contains_key(&raw_task_key));
-    assert_eq!(p.aliases.resolve(&alias_key), Some("real"));
-    assert_eq!(p.aliases.resolve(&raw_task_key), None);
+    let alias_key = r"frontend\:\:build";
+    let task_key = r"frontend\\:\\:build";
+    assert!(p.config.tasks.as_map().contains_key(task_key));
+    assert_eq!(p.aliases.resolve(alias_key), Some("real"));
+    assert_eq!(p.aliases.resolve(task_key), None);
 
-    let mut alias_reference: omni_configurations::TaskConfiguration =
-        omni_configurations::TaskConfiguration {
-            dependencies: config_utils::ListConfig::value(vec![
-                omni_configurations::TaskDependencyConfiguration::OwnLiteral {
-                    task: "frontend::build".into(),
-                },
-            ]),
-            ..Default::default()
-        };
-    alias_reference.resolve_literal_task_keys(&p, |_| None);
-    assert_eq!(
-        alias_reference.dependencies.to_vec()[0].task(),
-        alias_key,
-        "the alias reference uses the allocated alias key"
-    );
+    let alias_reference: omni_configurations::TaskConfiguration =
+        serde_json::from_str(
+            r#"{"dependencies":[{"task":"frontend::build"}]}"#,
+        )
+        .unwrap();
+    let alias_dependencies = lowered_dependencies(alias_reference);
+    assert_eq!(dependency_task(&alias_dependencies[0]), alias_key);
 
-    let mut task_reference: omni_configurations::TaskConfiguration =
-        omni_configurations::TaskConfiguration {
-            dependencies: config_utils::ListConfig::value(vec![
-                omni_configurations::TaskDependencyConfiguration::OwnLiteral {
-                    task: raw_task_key.clone(),
-                },
-            ]),
-            ..Default::default()
-        };
-    task_reference.resolve_literal_task_keys(&p, |_| None);
-    assert_eq!(
-        task_reference.dependencies.to_vec()[0].task(),
-        raw_task_key,
-        "the task reference keeps the raw task key"
-    );
+    let task_reference: omni_configurations::TaskConfiguration =
+        serde_json::from_str(
+            r#"{"dependencies":[{"task":"frontend\\:\\:build"}]}"#,
+        )
+        .unwrap();
+    let task_dependencies = lowered_dependencies(task_reference);
+    assert_eq!(dependency_task(&task_dependencies[0]), task_key);
 }
 
 #[test]

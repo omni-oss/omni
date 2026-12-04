@@ -447,50 +447,6 @@ fn resolve_in<'a>(
     })
 }
 
-/// Escape a literal task name the way finalization publishes a colliding
-/// literal's key.
-fn escaped_literal(task: &str) -> String {
-    omni_types::TaskReference::from_raw_components(
-        false,
-        None,
-        None,
-        task.to_owned(),
-    )
-    .map(|reference| reference.format())
-    .unwrap_or_else(|_| task.to_owned())
-}
-
-/// Resolve an upstream reference in one project. A literal reference prefers
-/// the escaped spelling and falls back to the raw spelling only when this
-/// project owns it as a literal. A non-literal reference prefers the raw
-/// spelling and falls back to an escaped literal spelling, which covers a
-/// literal written with backslash escapes that the parser classified as a
-/// plain upstream name.
-fn resolve_upstream_in<'a>(
-    project: &'a Project,
-    task: &str,
-    literal: bool,
-) -> Option<ResolvedReference<'a>> {
-    let escaped = escaped_literal(task);
-    if literal {
-        if let Some(resolved) = resolve_in(project, &escaped) {
-            return Some(resolved);
-        }
-        if escaped == task || project.literal_tasks.contains(task) {
-            return resolve_in(project, task);
-        }
-        None
-    } else {
-        if let Some(resolved) = resolve_in(project, task) {
-            return Some(resolved);
-        }
-        if escaped != task && project.literal_tasks.contains(&escaped) {
-            return resolve_in(project, &escaped);
-        }
-        None
-    }
-}
-
 /// Collect the first match of `task` in each branch of `project`'s upstream
 /// projects; a project with no such public name adds nothing and the walk
 /// continues into its own predecessors.
@@ -504,7 +460,6 @@ fn collect_upstream<'a>(
     project_graph: &'a ProjectGraph,
     project: &'a Project,
     task: &str,
-    literal: bool,
     found: &mut Vec<ResolvedReference<'a>>,
     visited: &mut Option<HashSet<&'a str>>,
 ) -> Result<(), TaskExecutionGraphError> {
@@ -516,21 +471,13 @@ fn collect_upstream<'a>(
         {
             continue;
         }
-        let resolved = resolve_upstream_in(p, task, literal);
-        match resolved {
+        match resolve_in(p, task) {
             Some(resolved) => found.push(resolved),
             None => {
                 visited
                     .get_or_insert_with(HashSet::new)
                     .insert(p.name.as_str());
-                collect_upstream(
-                    project_graph,
-                    p,
-                    task,
-                    literal,
-                    found,
-                    visited,
-                )?
+                collect_upstream(project_graph, p, task, found, visited)?
             }
         }
     }
@@ -587,20 +534,6 @@ fn add_references(
                     project_graph,
                     project,
                     task,
-                    false,
-                    &mut found,
-                    &mut None,
-                )?;
-                any_alias |= found.iter().any(|r| r.alias);
-                Step::Upstream(found)
-            }
-            crate::TaskDependency::UpstreamLiteral { task } => {
-                let mut found = vec![];
-                collect_upstream(
-                    project_graph,
-                    project,
-                    task,
-                    true,
                     &mut found,
                     &mut None,
                 )?;
@@ -738,19 +671,6 @@ pub fn resolve_reference_keys(
                     project_graph,
                     project,
                     task,
-                    false,
-                    &mut found,
-                    &mut None,
-                )?;
-                found.into_iter().for_each(&mut push);
-            }
-            crate::TaskDependency::UpstreamLiteral { task } => {
-                let mut found = vec![];
-                collect_upstream(
-                    project_graph,
-                    project,
-                    task,
-                    true,
                     &mut found,
                     &mut None,
                 )?;
@@ -1530,7 +1450,6 @@ mod tests {
             dependencies: Default::default(),
             tasks: Default::default(),
             aliases: Default::default(),
-            literal_tasks: Default::default(),
         }
     }
 
@@ -3300,7 +3219,7 @@ mod alias_tests {
             let mut expected = vec![];
             brute_force(&pg, app, &mut expected);
             let mut found = vec![];
-            collect_upstream(&pg, app, "compile", false, &mut found, &mut None)
+            collect_upstream(&pg, app, "compile", &mut found, &mut None)
                 .unwrap();
             let got: Vec<&str> = found.iter().map(|r| r.project).collect();
             assert_eq!(
@@ -3323,8 +3242,7 @@ mod alias_tests {
                 .unwrap();
         let app = pg.get_project_by_name("app").unwrap();
         let mut found = vec![];
-        collect_upstream(&pg, app, "compile", false, &mut found, &mut None)
-            .unwrap();
+        collect_upstream(&pg, app, "compile", &mut found, &mut None).unwrap();
         // Each project is reached through at most two parents before it is
         // recorded as visited, so the walk stays linear in the layer count.
         assert!(found.len() <= 4, "{}", found.len());
@@ -4371,135 +4289,5 @@ mod with_sibling_prerequisites_tests {
             .unwrap();
         let direct = direct.iter().map(|k| k.to_string()).collect::<Vec<_>>();
         assert_eq!(direct, vec!["core#build".to_string()]);
-    }
-}
-
-#[cfg(test)]
-mod literal_upstream_tests {
-    use std::path::PathBuf;
-
-    use maps::OrderedMap;
-    use petgraph::Direction;
-    use petgraph::visit::EdgeRef;
-
-    use super::*;
-    use crate::{TaskDependency, TasksBuilder};
-
-    fn leaf(names: &[&str]) -> OrderedMap<String, crate::Task> {
-        names
-            .iter()
-            .fold(TasksBuilder::new(), |b, n| b.task(*n, "x", |b| b))
-            .build()
-    }
-
-    fn literal_project(
-        name: &str,
-        tasks: &[&str],
-        literals: &[&str],
-        dependencies: &[&str],
-    ) -> Project {
-        Project::new(
-            name,
-            PathBuf::new(),
-            dependencies.iter().map(|d| d.to_string()).collect(),
-            leaf(tasks),
-        )
-        .with_literal_tasks(literals.iter().map(|l| l.to_string()).collect())
-    }
-
-    fn graph(with_refs: bool) -> TaskExecutionGraph {
-        let mut app_tasks = TasksBuilder::new().task("t", "x", |b| b).build();
-        let reference = TaskDependency::UpstreamLiteral {
-            task: "frontend::build".into(),
-        };
-        let task = app_tasks.get_mut("t").unwrap();
-        if with_refs {
-            task.siblings.push(reference);
-        } else {
-            task.dependencies.push(reference);
-        }
-        ProjectGraph::from_projects(vec![
-            literal_project(
-                "one",
-                &["frontend::build"],
-                &["frontend::build"],
-                &[],
-            ),
-            literal_project(
-                "two",
-                &["frontend::build", r"frontend\:\:build"],
-                &[r"frontend\:\:build"],
-                &[],
-            ),
-            Project::new(
-                "app",
-                PathBuf::new(),
-                vec!["one".into(), "two".into()],
-                app_tasks,
-            ),
-        ])
-        .unwrap()
-        .get_task_execution_graph()
-        .unwrap()
-    }
-
-    fn found(
-        edges: impl Iterator<Item = (String, String)>,
-    ) -> Vec<(String, String)> {
-        let mut found = edges.collect::<Vec<_>>();
-        found.sort();
-        found
-    }
-
-    fn dependency_targets(g: &TaskExecutionGraph) -> Vec<(String, String)> {
-        found(
-            g.get_direct_dependencies_ref_by_name("app", "t")
-                .unwrap()
-                .into_iter()
-                .map(|(_, node)| {
-                    (
-                        node.key().project().to_string(),
-                        node.key().task().to_string(),
-                    )
-                }),
-        )
-    }
-
-    fn sibling_targets(g: &TaskExecutionGraph) -> Vec<(String, String)> {
-        let index = g.get_task_index_by_name("app", "t").unwrap();
-        found(
-            g.di_graph
-                .edges_directed(index, Direction::Incoming)
-                .filter(|edge| *edge.weight() == EdgeType::Sibling)
-                .map(|edge| {
-                    let node = &g.di_graph[edge.source()];
-                    (
-                        node.key().project().to_string(),
-                        node.key().task().to_string(),
-                    )
-                }),
-        )
-    }
-
-    #[test]
-    fn a_literal_upstream_resolves_per_project_for_dependencies() {
-        assert_eq!(
-            dependency_targets(&graph(false)),
-            [
-                ("one".to_string(), "frontend::build".to_string()),
-                ("two".to_string(), r"frontend\:\:build".to_string()),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_literal_upstream_resolves_per_project_for_with() {
-        assert_eq!(
-            sibling_targets(&graph(true)),
-            [
-                ("one".to_string(), "frontend::build".to_string()),
-                ("two".to_string(), r"frontend\:\:build".to_string()),
-            ]
-        );
     }
 }
