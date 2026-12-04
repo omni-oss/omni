@@ -13,8 +13,9 @@ use omni_cache::inference::{
     CacheScope, InferenceCache, MemoryInferenceCache, PublishRequest,
 };
 use omni_plugin::{
-    InferProjectsResponse, InferProjectsResult, InferenceOutcome,
-    NeverCancelled, ProjectContribution, ProjectRootId,
+    InferProjectsResponse, InferProjectsResult, InferenceOutcome, InputPath,
+    NeverCancelled, ProjectContribution, ProjectDiscoveryHandlers,
+    ProjectRootId,
 };
 use omni_plugin_host::{
     ActivationRegistration, AssignedRoot, Assignments, CachedHook,
@@ -270,5 +271,229 @@ async fn changed_evidence_makes_the_root_run_live() {
         calls.load(Ordering::SeqCst),
         1,
         "changed evidence is a miss"
+    );
+}
+
+fn artifact_activation(
+    name: &str,
+    module: serde_json::Value,
+    handlers: ProjectDiscoveryHandlers,
+) -> ActivationRegistration {
+    activation(name, module, handlers).with_artifact_identity(
+        omni_plugin_host::ArtifactIdentity::from_captured(
+            b"manifest",
+            [("entry.js".to_owned(), b"module".to_vec())],
+            "entry.js",
+        ),
+    )
+}
+
+#[tokio::test]
+async fn filter_hits_restore_disposition_and_extra_inputs() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let call_count = calls.clone();
+    let filter: Arc<FilterFn> = Arc::new(move |req| {
+        call_count.fetch_add(req.roots.len(), Ordering::SeqCst);
+        omni_plugin::FilterCandidatesResponse {
+            results: req
+                .roots
+                .iter()
+                .map(|root| omni_plugin::FilterCandidatesResult {
+                    root: root.root.clone(),
+                    disposition: omni_plugin::CandidateDisposition::Declined,
+                    extra_inputs: vec![
+                        InputPath::parse("@project/package.json").unwrap(),
+                    ],
+                    state: omni_plugin::StateUpdate::Keep {},
+                    notices: Vec::new(),
+                })
+                .collect(),
+        }
+    });
+    let registration = artifact_activation(
+        "@t/filter",
+        module(&["filter-candidates"], &[], &[], &[], &[], json!({})),
+        Mock::with_filter(filter).handlers(),
+    );
+    let mut registry = HostRegistry::new();
+    registry.register(registration);
+    let cache = Arc::new(MemoryInferenceCache::default());
+    let inputs = FakeInputs::valid();
+    let scope = CacheScope::from_canonical_root(std::path::Path::new("/w"));
+    let mut cold =
+        Host::start(&registry, host_config(), Arc::new(NeverCancelled))
+            .expect("starts")
+            .with_inference(runtime(
+                cache.clone(),
+                inputs.clone(),
+                scope.clone(),
+            ));
+    let mut assignments: Assignments = BTreeMap::new();
+    assignments.insert(
+        "@t/filter".into(),
+        vec![AssignedRoot {
+            root: root_id("a"),
+            markers: vec![path("package.json")],
+        }],
+    );
+    let first = cold.run_filter_stage(&assignments).await.expect("cold");
+    assert!(first.declined["@t/filter"].contains(&root_id("a")));
+    assert_eq!(
+        cold.filter_extra_inputs("@t/filter", &root_id("a")),
+        &[InputPath::parse("@project/package.json").unwrap()]
+    );
+    publish_record(cache.as_ref(), &scope, &cold.provisional_records()[0])
+        .await;
+
+    calls.store(0, Ordering::SeqCst);
+    let mut warm =
+        Host::start(&registry, host_config(), Arc::new(NeverCancelled))
+            .expect("starts")
+            .with_inference(runtime(cache, inputs, scope));
+    let second = warm.run_filter_stage(&assignments).await.expect("warm");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(second.declined["@t/filter"].contains(&root_id("a")));
+    assert_eq!(
+        warm.filter_extra_inputs("@t/filter", &root_id("a")),
+        &[InputPath::parse("@project/package.json").unwrap()]
+    );
+}
+
+#[tokio::test]
+async fn resolution_hits_restore_edges() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let call_count = calls.clone();
+    let resolve: Arc<ResolveFn> = Arc::new(move |req| {
+        call_count.fetch_add(req.roots.len(), Ordering::SeqCst);
+        omni_plugin::ResolveDependenciesResponse {
+            results: req
+                .roots
+                .iter()
+                .map(|root| omni_plugin::ResolveDependenciesResult {
+                    root: root.root.clone(),
+                    dependencies: vec![omni_plugin::RootRef {
+                        project_root: path("b"),
+                    }],
+                    state: omni_plugin::StateUpdate::Keep {},
+                    notices: Vec::new(),
+                })
+                .collect(),
+        }
+    });
+    let mut resolve_module =
+        module(&["resolve-dependencies"], &[], &[], &[], &[], json!({}));
+    resolve_module["participation"] = json!({
+        "mode": "resolution-only",
+        "roots": "all-approved"
+    });
+    let registration = artifact_activation(
+        "@t/resolve",
+        resolve_module,
+        Mock {
+            resolve: Some(resolve),
+            ..Mock::default()
+        }
+        .handlers(),
+    );
+    let mut registry = HostRegistry::new();
+    registry.register(registration);
+    let cache = Arc::new(MemoryInferenceCache::default());
+    let inputs = FakeInputs::valid();
+    let scope = CacheScope::from_canonical_root(std::path::Path::new("/w"));
+    let mut assignments: Assignments = BTreeMap::new();
+    assignments.insert(
+        "@t/resolve".into(),
+        vec![AssignedRoot {
+            root: root_id("a"),
+            markers: Vec::new(),
+        }],
+    );
+    let mut cold =
+        Host::start(&registry, host_config(), Arc::new(NeverCancelled))
+            .expect("starts")
+            .with_inference(runtime(
+                cache.clone(),
+                inputs.clone(),
+                scope.clone(),
+            ));
+    cold.set_explicit_roots([root_id("a")].into_iter().collect());
+    let first = cold.run_resolution_stage(&assignments).await.expect("cold");
+    assert!(first.resolved[&root_id("a")].contains(&root_id("b")));
+    publish_record(cache.as_ref(), &scope, &cold.provisional_records()[0])
+        .await;
+
+    calls.store(0, Ordering::SeqCst);
+    let mut warm =
+        Host::start(&registry, host_config(), Arc::new(NeverCancelled))
+            .expect("starts")
+            .with_inference(runtime(cache, inputs, scope));
+    warm.set_explicit_roots([root_id("a")].into_iter().collect());
+    let second = warm.run_resolution_stage(&assignments).await.expect("warm");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(second.resolved[&root_id("a")].contains(&root_id("b")));
+}
+
+#[tokio::test]
+async fn on_workspace_hits_restore_workspace_state() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let call_count = calls.clone();
+    let workspace: Arc<WorkspaceFn> = Arc::new(move |_req| {
+        call_count.fetch_add(1, Ordering::SeqCst);
+        omni_plugin::OnWorkspaceResult {
+            workspace_state: omni_plugin::StateUpdate::Replace(
+                omni_plugin::StateValue {
+                    version: 1,
+                    bytes: vec![7],
+                },
+            ),
+            notices: Vec::new(),
+        }
+    });
+    let registration = artifact_activation(
+        "@t/workspace",
+        module(&["on-workspace"], &[], &[], &[], &[], json!({})),
+        Mock {
+            workspace: Some(workspace),
+            ..Mock::default()
+        }
+        .handlers(),
+    );
+    let mut registry = HostRegistry::new();
+    registry.register(registration);
+    let cache = Arc::new(MemoryInferenceCache::default());
+    let inputs = FakeInputs::valid();
+    let scope = CacheScope::from_canonical_root(std::path::Path::new("/w"));
+    let mut cold =
+        Host::start(&registry, host_config(), Arc::new(NeverCancelled))
+            .expect("starts")
+            .with_inference(runtime(
+                cache.clone(),
+                inputs.clone(),
+                scope.clone(),
+            ));
+    cold.run_on_workspace_stage().await.expect("cold");
+    assert_eq!(
+        cold.committed().state.workspace,
+        Some(omni_plugin::StateValue {
+            version: 1,
+            bytes: vec![7]
+        })
+    );
+    publish_record(cache.as_ref(), &scope, &cold.provisional_records()[0])
+        .await;
+
+    calls.store(0, Ordering::SeqCst);
+    let mut warm =
+        Host::start(&registry, host_config(), Arc::new(NeverCancelled))
+            .expect("starts")
+            .with_inference(runtime(cache, inputs, scope));
+    warm.run_on_workspace_stage().await.expect("warm");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        warm.committed().state.workspace,
+        Some(omni_plugin::StateValue {
+            version: 1,
+            bytes: vec![7]
+        })
     );
 }

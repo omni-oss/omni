@@ -12,14 +12,15 @@ use std::sync::{Arc, Mutex};
 use futures::StreamExt;
 use futures::future::Either;
 use omni_plugin::{
-    Cancellation, CandidateContext, CandidateRoot, Claim,
+    Cancellation, CandidateContext, CandidateDisposition, CandidateRoot, Claim,
     ClaimQueryAuthorization, Envelope, InferProjectsRequest,
     InferProjectsResult, InferenceContext, InferenceOutcome, InferenceRoot,
-    InputScope, LimitId, Limits, ModuleId, ObservationContext, ObserveRequest,
-    OnWorkspaceRequest, OnWorkspaceResult, OutputError, ProjectContribution,
-    ProjectRootId, QueryStage, ResolutionContext, ResolveDependenciesRequest,
-    WorkspaceContext, WorkspacePath, validate_claim_owner_set,
-    validate_claim_package_system, validate_root_coverage,
+    InputPath, InputScope, LimitId, Limits, ModuleId, ObservationContext,
+    ObserveRequest, OnWorkspaceRequest, OnWorkspaceResult, OutputError,
+    ProjectContribution, ProjectRootId, QueryStage, ResolutionContext,
+    ResolveDependenciesRequest, WorkspaceContext, WorkspacePath,
+    validate_claim_owner_set, validate_claim_package_system,
+    validate_root_coverage,
 };
 use omni_plugin_configurations::PluginHook;
 use semver::Version;
@@ -135,6 +136,7 @@ pub struct Host {
     inference_identities: BTreeMap<(String, ProjectRootId), String>,
     inference_ran: bool,
     inference: Option<crate::inference_cache::InferenceRuntime>,
+    filter_extra_inputs: BTreeMap<(String, ProjectRootId), Vec<InputPath>>,
     provisional: Vec<crate::inference_cache::InferenceRecord>,
     provisional_bytes: u64,
     cache_warnings: Vec<crate::inference_cache::CacheWarning>,
@@ -178,6 +180,7 @@ impl Host {
                 inference_identities: BTreeMap::new(),
                 inference_ran: false,
                 inference: None,
+                filter_extra_inputs: BTreeMap::new(),
                 provisional: Vec::new(),
                 provisional_bytes: 0,
                 cache_warnings: Vec::new(),
@@ -207,6 +210,7 @@ impl Host {
             inference_identities: BTreeMap::new(),
             inference_ran: false,
             inference: None,
+            filter_extra_inputs: BTreeMap::new(),
             provisional: Vec::new(),
             provisional_bytes: 0,
             cache_warnings: Vec::new(),
@@ -258,6 +262,17 @@ impl Host {
     ) -> Self {
         self.inference = Some(runtime);
         self
+    }
+
+    pub fn filter_extra_inputs(
+        &self,
+        activation: &str,
+        root: &ProjectRootId,
+    ) -> &[InputPath] {
+        self.filter_extra_inputs
+            .get(&(activation.to_owned(), root.clone()))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     pub fn cache_warnings(&self) -> &[crate::inference_cache::CacheWarning] {
@@ -431,9 +446,7 @@ impl Host {
             .expect("participant exists")
             .clone();
         let stage = self.committed.snapshot();
-        let mut pending = PendingCommit::default();
-        let mut notices = 0usize;
-
+        let runtime = self.inference.clone();
         let discovery = activation.module.discovery.clone();
         let scopes: Vec<omni_plugin::InputScope> = match &discovery {
             Some(discovery) => {
@@ -485,6 +498,74 @@ impl Host {
                 .collect::<Result<Vec<_>, _>>()?,
             None => Vec::new(),
         };
+
+        let identity = activation.artifact_identity.as_ref().map(|artifact| {
+            crate::identity::HookIdentityInputs {
+                hook: CachedHook::OnWorkspace.as_str(),
+                activation: &activation.effective_id,
+                canonical_name: &activation.canonical_name,
+                artifact,
+                options: &activation.options,
+                protocol: self
+                    .negotiated
+                    .as_ref()
+                    .map(|session| &session.envelope)
+                    .unwrap_or(&Version::new(0, 1, 0)),
+                api: self
+                    .negotiated
+                    .as_ref()
+                    .map(|session| &session.api)
+                    .unwrap_or(&Version::new(0, 1, 0)),
+                features: self
+                    .negotiated
+                    .as_ref()
+                    .map(|session| session.features.as_slice())
+                    .unwrap_or(&[]),
+                limits: &self.config.limits,
+                budget: &self.config.budgets,
+                identity: &self.config.identity,
+                grants: &grant_identity(&self.graph, &activation),
+                authorization: "",
+                claim_view: "",
+                producer_contributions: &[],
+                input_scopes: &scopes,
+                state: &omni_plugin::StateSnapshot {
+                    workspace: stage.state.workspace.clone(),
+                    roots: BTreeMap::new(),
+                },
+                target: None,
+                markers: &markers,
+            }
+            .fingerprint()
+        });
+
+        if let (Some(runtime), Some(identity)) = (&runtime, &identity) {
+            for record in self
+                .cached_records(
+                    runtime,
+                    identity,
+                    CachedHook::OnWorkspace,
+                    &activation.effective_id,
+                    None,
+                )
+                .await
+            {
+                if record.matches_hook(CachedHook::OnWorkspace) {
+                    let result = on_workspace_result_from_record(&record);
+                    if let Ok(()) = self.apply_on_workspace_result(
+                        &activation.effective_id,
+                        &result,
+                    ) {
+                        let _ = runtime
+                            .inputs
+                            .track_validated(&record.evidence)
+                            .await;
+                        return Ok(result.notices.len());
+                    }
+                }
+            }
+        }
+
         self.charge_attempt(&activation.effective_id, 1)?;
         let envelope = self.envelope(
             &activation,
@@ -537,8 +618,34 @@ impl Host {
             &response_notices,
             &self.config.limits,
         )?;
-        notices += response_notices.len();
-        pending.workspace_state = Some(workspace_state);
+        let notices = response_notices.len();
+        let evidence = runtime.as_ref().map(|runtime| {
+            runtime.inputs.evidence_for(
+                &activation.effective_id,
+                CachedHook::OnWorkspace,
+                None,
+            )
+        });
+        let record = identity.zip(evidence).map(|(identity, evidence)| {
+            InferenceRecord {
+                format: crate::inference_cache::INFERENCE_RECORD_FORMAT_VERSION,
+                hook: CachedHook::OnWorkspace,
+                activation: activation.effective_id.clone(),
+                root: None,
+                identity,
+                outcome: CachedOutcome::OnWorkspace {},
+                state: workspace_state.clone(),
+                claims: Vec::new(),
+                notices: response_notices.clone(),
+                dependencies: Vec::new(),
+                extra_inputs: Vec::new(),
+                evidence,
+            }
+        });
+        let mut pending = PendingCommit {
+            workspace_state: Some(workspace_state),
+            ..PendingCommit::default()
+        };
         pending
             .notices
             .extend(response_notices.into_iter().map(|notice| StoredNotice {
@@ -547,7 +654,39 @@ impl Host {
                 notice,
             }));
         pending.apply(&mut self.committed);
+        if let Some(record) = record {
+            self.cache_record(record);
+        }
         Ok(notices)
+    }
+
+    fn apply_on_workspace_result(
+        &mut self,
+        activation: &str,
+        result: &OnWorkspaceResult,
+    ) -> Result<(), StageError> {
+        validate_state_update(&result.workspace_state, &self.config.limits)?;
+        validate_notice_count(
+            activation,
+            result.notices.len(),
+            &self.config.limits,
+        )?;
+        validate_notices(activation, &result.notices, &self.config.limits)?;
+        let mut pending = PendingCommit {
+            workspace_state: Some(result.workspace_state.clone()),
+            ..PendingCommit::default()
+        };
+        pending
+            .notices
+            .extend(result.notices.iter().cloned().map(|notice| {
+                StoredNotice {
+                    activation: activation.to_owned(),
+                    stage: "on-workspace".into(),
+                    notice,
+                }
+            }));
+        pending.apply(&mut self.committed);
+        Ok(())
     }
 
     // --------------------------------------------------------------- filter
@@ -560,10 +699,10 @@ impl Host {
             return Ok(FilterStageOutcome::default());
         }
         let stage = self.committed.snapshot();
-        let mut pending = PendingCommit::default();
-        let mut declined: BTreeMap<String, BTreeSet<ProjectRootId>> =
+        let mut state = FilterStageState::default();
+        let runtime = self.inference.clone();
+        let mut identities: BTreeMap<(String, ProjectRootId), String> =
             BTreeMap::new();
-        let mut notice_count = 0usize;
 
         let participants: Vec<Activation> = self
             .graph
@@ -584,8 +723,104 @@ impl Host {
                 continue;
             }
             let state_snapshot = stage.state.snapshot(&activation.effective_id);
+            let handler = activation
+                .handlers
+                .filter_candidates
+                .clone()
+                .expect("declared hook has a handler");
+            let grant_identity = grant_identity(&self.graph, activation);
+            let input_scopes = activation_input_scopes(activation).ok();
+            let mut live_roots = Vec::new();
+            for root in roots {
+                let identity =
+                    match (&activation.artifact_identity, &input_scopes) {
+                        (Some(artifact), Some(scopes)) => Some(
+                            crate::identity::HookIdentityInputs {
+                                hook: CachedHook::FilterCandidates.as_str(),
+                                activation: &activation.effective_id,
+                                canonical_name: &activation.canonical_name,
+                                artifact,
+                                options: &activation.options,
+                                protocol: self
+                                    .negotiated
+                                    .as_ref()
+                                    .map(|session| &session.envelope)
+                                    .unwrap_or(&Version::new(0, 1, 0)),
+                                api: self
+                                    .negotiated
+                                    .as_ref()
+                                    .map(|session| &session.api)
+                                    .unwrap_or(&Version::new(0, 1, 0)),
+                                features: self
+                                    .negotiated
+                                    .as_ref()
+                                    .map(|session| session.features.as_slice())
+                                    .unwrap_or(&[]),
+                                limits: &self.config.limits,
+                                budget: &self.config.budgets,
+                                identity: &self.config.identity,
+                                grants: &grant_identity,
+                                authorization: "",
+                                claim_view: "",
+                                producer_contributions: &[],
+                                input_scopes: scopes,
+                                state: &state_snapshot,
+                                target: Some(&root.root),
+                                markers: &root.markers,
+                            }
+                            .fingerprint(),
+                        ),
+                        _ => None,
+                    };
+                if let Some(identity) = &identity {
+                    identities.insert(
+                        (activation.effective_id.clone(), root.root.clone()),
+                        identity.clone(),
+                    );
+                }
+                let mut hit = false;
+                if let (Some(runtime), Some(identity)) = (&runtime, &identity) {
+                    for record in self
+                        .cached_records(
+                            runtime,
+                            identity,
+                            CachedHook::FilterCandidates,
+                            &activation.effective_id,
+                            Some(&root.root),
+                        )
+                        .await
+                    {
+                        let mut trial = state.clone();
+                        let result =
+                            filter_result_from_record(&root.root, &record);
+                        if trial
+                            .apply_result(
+                                &activation.effective_id,
+                                result,
+                                &self.config.limits,
+                            )
+                            .is_ok()
+                        {
+                            state = trial;
+                            let _ = runtime
+                                .inputs
+                                .track_validated(&record.evidence)
+                                .await;
+                            hit = true;
+                            break;
+                        }
+                    }
+                }
+                if !hit {
+                    live_roots.push(root);
+                }
+            }
+            if live_roots.is_empty() {
+                continue;
+            }
+
             let batches = bounded_batches(
-                roots
+                live_roots
                     .iter()
                     .map(|root| {
                         (
@@ -600,16 +835,10 @@ impl Host {
                     .collect(),
                 &self.config.batches,
             );
-            let by_root: BTreeMap<ProjectRootId, AssignedRoot> = roots
+            let by_root: BTreeMap<ProjectRootId, AssignedRoot> = live_roots
                 .into_iter()
                 .map(|root| (root.root.clone(), root))
                 .collect();
-            let handler = activation
-                .handlers
-                .filter_candidates
-                .clone()
-                .expect("declared hook has a handler");
-
             let mut requests = Vec::with_capacity(batches.len());
             for batch in batches {
                 let request_roots: Vec<CandidateRoot> = batch
@@ -639,6 +868,7 @@ impl Host {
             }
             let activation_id = activation.effective_id.clone();
             let limits = self.config.limits.clone();
+            let mut live_records = Vec::new();
             let mut validate =
                 |batch: Vec<ProjectRootId>,
                  response: omni_plugin::FilterCandidatesResponse|
@@ -666,36 +896,52 @@ impl Host {
                         &limits,
                     )?;
                     for result in response.results {
-                        validate_state_update(&result.state, &limits)?;
-                        validate_notices(
-                            &activation_id,
-                            &result.notices,
-                            &limits,
-                        )?;
-                        notice_count += result.notices.len();
-                        pending.record_root_state(
-                            &activation_id,
-                            result.root.clone(),
-                            result.state,
-                        )?;
-                        pending.notices.extend(result.notices.into_iter().map(
-                            |notice| StoredNotice {
+                        let root = result.root.clone();
+                        let evidence = runtime.as_ref().map(|runtime| {
+                            runtime.inputs.evidence_for(
+                                &activation_id,
+                                CachedHook::FilterCandidates,
+                                Some(&root),
+                            )
+                        });
+                        let record = identities
+                            .get(&(activation_id.clone(), root.clone()))
+                            .zip(evidence)
+                            .map(|(identity, evidence)| InferenceRecord {
+                                format:
+                                    crate::inference_cache::INFERENCE_RECORD_FORMAT_VERSION,
+                                hook: CachedHook::FilterCandidates,
                                 activation: activation_id.clone(),
-                                stage: "filter-candidates".into(),
-                                notice,
-                            },
-                        ));
-                        if result.disposition
-                            == omni_plugin::CandidateDisposition::Declined
-                        {
-                            declined
-                                .entry(activation_id.clone())
-                                .or_default()
-                                .insert(result.root);
+                                root: Some(root.clone()),
+                                identity: identity.clone(),
+                                outcome: CachedOutcome::FilterCandidates {
+                                    disposition: result.disposition,
+                                },
+                                state: result.state.clone(),
+                                claims: Vec::new(),
+                                notices: result.notices.clone(),
+                                dependencies: Vec::new(),
+                                extra_inputs: result.extra_inputs.clone(),
+                                evidence,
+                            });
+                        state.apply_result(&activation_id, result, &limits)?;
+                        if let Some(record) = record {
+                            live_records.push(record);
                         }
                     }
                     Ok(())
                 };
+            if let Some(runtime) = &runtime {
+                for (batch, _) in &requests {
+                    for root in batch {
+                        runtime.inputs.begin_invocation(
+                            &activation.effective_id,
+                            CachedHook::FilterCandidates,
+                            Some(root),
+                        );
+                    }
+                }
+            }
             dispatch_filter_batches(
                 handler,
                 requests,
@@ -709,18 +955,22 @@ impl Host {
                 &mut validate,
             )
             .await?;
+            for record in live_records {
+                self.cache_record(record);
+            }
         }
 
-        pending.apply(&mut self.committed);
-        for (activation, roots) in &declined {
+        for (activation, roots) in &state.declined {
             for root in roots {
                 self.dispositions
                     .mark_filter_declined(activation, root.clone());
             }
         }
+        state.pending.apply(&mut self.committed);
+        self.filter_extra_inputs.extend(state.extra_inputs);
         Ok(FilterStageOutcome {
-            declined,
-            notice_count,
+            declined: state.declined,
+            notice_count: state.notice_count,
         })
     }
 
@@ -1271,6 +1521,65 @@ impl Host {
         })
     }
 
+    async fn cached_records(
+        &mut self,
+        runtime: &crate::inference_cache::InferenceRuntime,
+        identity: &str,
+        hook: CachedHook,
+        activation: &str,
+        root: Option<&ProjectRootId>,
+    ) -> Vec<InferenceRecord> {
+        runtime.inputs.begin_invocation(activation, hook, root);
+        let candidates = match runtime
+            .cache
+            .lookup(omni_cache::inference::LookupRequest {
+                scope: &runtime.scope,
+                format: crate::identity::INFERENCE_CACHE_FORMAT_VERSION,
+                host_impl: &crate::identity::host_build_id(),
+                lookup_hash: identity,
+                max_candidates: runtime.max_candidates,
+                max_body_bytes: runtime.max_body_bytes,
+                max_total_bytes: runtime.max_total_bytes,
+            })
+            .await
+        {
+            Ok(candidates) => candidates,
+            Err(error) => {
+                self.cache_warn(
+                    "plugin_host.inference_cache_lookup_failed",
+                    format!("inference cache lookup failed: {error}"),
+                );
+                return Vec::new();
+            }
+        };
+        let mut records = Vec::new();
+        for candidate in candidates {
+            let Ok(record) = InferenceRecord::decode(&candidate.body) else {
+                self.cache_warn(
+                    "plugin_host.inference_cache_record_corrupt",
+                    "an inference cache record could not be decoded",
+                );
+                continue;
+            };
+            if record.format
+                != crate::inference_cache::INFERENCE_RECORD_FORMAT_VERSION
+                || record.hook != hook
+                || !record.matches_hook(hook)
+                || record.activation != activation
+                || record.root.as_ref() != root
+                || record.identity != identity
+            {
+                continue;
+            }
+            match runtime.inputs.validate_evidence(&record.evidence).await {
+                Ok(EvidenceValidation::Unchanged) => records.push(record),
+                Ok(EvidenceValidation::Changed { .. }) => {}
+                Err(_) => {}
+            }
+        }
+        records
+    }
+
     fn cache_record(&mut self, record: InferenceRecord) {
         let Some(runtime) = &self.inference else {
             return;
@@ -1298,8 +1607,10 @@ impl Host {
             return Ok(ResolutionStageOutcome::default());
         }
         let stage = self.committed.snapshot();
-        let mut pending = PendingCommit::default();
-        let mut notice_count = 0usize;
+        let mut state = ResolutionStageState::default();
+        let runtime = self.inference.clone();
+        let mut identities: BTreeMap<(String, ProjectRootId), String> =
+            BTreeMap::new();
         let assigned_roots = assignment_roots(assignments);
 
         let participants: Vec<Activation> =
@@ -1381,8 +1692,99 @@ impl Host {
                 self.config.limits.clone(),
             )
             .with_budget(self.budget.clone());
+            let authorization = claims_stage.authorization_digest();
+            let grant_identity = grant_identity(&self.graph, activation);
+            let input_scopes = activation_input_scopes(activation).ok();
+            let mut live_roots = Vec::new();
+            for root in roots {
+                let identity =
+                    match (&activation.artifact_identity, &input_scopes) {
+                        (Some(artifact), Some(scopes)) => Some(
+                            crate::identity::HookIdentityInputs {
+                                hook: CachedHook::ResolveDependencies.as_str(),
+                                activation: &activation.effective_id,
+                                canonical_name: &activation.canonical_name,
+                                artifact,
+                                options: &activation.options,
+                                protocol: self
+                                    .negotiated
+                                    .as_ref()
+                                    .map(|session| &session.envelope)
+                                    .unwrap_or(&Version::new(0, 1, 0)),
+                                api: self
+                                    .negotiated
+                                    .as_ref()
+                                    .map(|session| &session.api)
+                                    .unwrap_or(&Version::new(0, 1, 0)),
+                                features: self
+                                    .negotiated
+                                    .as_ref()
+                                    .map(|session| session.features.as_slice())
+                                    .unwrap_or(&[]),
+                                limits: &self.config.limits,
+                                budget: &self.config.budgets,
+                                identity: &self.config.identity,
+                                grants: &grant_identity,
+                                authorization: &authorization,
+                                claim_view: &claims_stage.snapshot_id,
+                                producer_contributions: &[],
+                                input_scopes: scopes,
+                                state: &state_snapshot,
+                                target: Some(&root.root),
+                                markers: &[],
+                            }
+                            .fingerprint(),
+                        ),
+                        _ => None,
+                    };
+                if let Some(identity) = &identity {
+                    identities.insert(
+                        (activation.effective_id.clone(), root.root.clone()),
+                        identity.clone(),
+                    );
+                }
+                let mut hit = false;
+                if let (Some(runtime), Some(identity)) = (&runtime, &identity) {
+                    for record in self
+                        .cached_records(
+                            runtime,
+                            identity,
+                            CachedHook::ResolveDependencies,
+                            &activation.effective_id,
+                            Some(&root.root),
+                        )
+                        .await
+                    {
+                        let mut trial = state.clone();
+                        let result =
+                            resolve_result_from_record(&root.root, &record);
+                        if trial
+                            .apply_result(
+                                &activation.effective_id,
+                                result,
+                                &self.config.limits,
+                            )
+                            .is_ok()
+                        {
+                            state = trial;
+                            let _ = runtime
+                                .inputs
+                                .track_validated(&record.evidence)
+                                .await;
+                            hit = true;
+                            break;
+                        }
+                    }
+                }
+                if !hit {
+                    live_roots.push(root);
+                }
+            }
+            if live_roots.is_empty() {
+                continue;
+            }
             let batches = bounded_batches(
-                roots
+                live_roots
                     .iter()
                     .map(|root| {
                         (
@@ -1397,15 +1799,25 @@ impl Host {
                     .collect(),
                 &self.config.batches,
             );
-            let by_root: BTreeMap<ProjectRootId, AssignedRoot> = roots
+            let by_root: BTreeMap<ProjectRootId, AssignedRoot> = live_roots
                 .into_iter()
                 .map(|root| (root.root.clone(), root))
                 .collect();
+            let mut live_records = Vec::new();
             for batch in batches {
                 self.charge_attempt(
                     &activation.effective_id,
                     batch.len() as u64,
                 )?;
+                if let Some(runtime) = &runtime {
+                    for root in &batch {
+                        runtime.inputs.begin_invocation(
+                            &activation.effective_id,
+                            CachedHook::ResolveDependencies,
+                            Some(root),
+                        );
+                    }
+                }
                 let request_roots: Vec<omni_plugin::ResolutionRoot> = batch
                     .iter()
                     .filter_map(|root| by_root.get(root))
@@ -1487,50 +1899,52 @@ impl Host {
                     &limits,
                 )?;
                 for result in response.results {
-                    validate_state_update(&result.state, &limits)?;
-                    validate_notices(
+                    let root = result.root.clone();
+                    let evidence = runtime.as_ref().map(|runtime| {
+                        runtime.inputs.evidence_for(
+                            &activation.effective_id,
+                            CachedHook::ResolveDependencies,
+                            Some(&root),
+                        )
+                    });
+                    let record = identities
+                        .get(&(activation.effective_id.clone(), root.clone()))
+                        .zip(evidence)
+                        .map(|(identity, evidence)| InferenceRecord {
+                            format:
+                                crate::inference_cache::INFERENCE_RECORD_FORMAT_VERSION,
+                            hook: CachedHook::ResolveDependencies,
+                            activation: activation.effective_id.clone(),
+                            root: Some(root.clone()),
+                            identity: identity.clone(),
+                            outcome: CachedOutcome::ResolveDependencies {},
+                            state: result.state.clone(),
+                            claims: Vec::new(),
+                            notices: result.notices.clone(),
+                            dependencies: result.dependencies.clone(),
+                            extra_inputs: Vec::new(),
+                            evidence,
+                        });
+                    state.apply_result(
                         &activation.effective_id,
-                        &result.notices,
+                        result,
                         &limits,
                     )?;
-                    notice_count += result.notices.len();
-                    pending.record_root_state(
-                        &activation.effective_id,
-                        result.root.clone(),
-                        result.state,
-                    )?;
-                    pending.notices.extend(result.notices.into_iter().map(
-                        |notice| StoredNotice {
-                            activation: activation.effective_id.clone(),
-                            stage: "resolve-dependencies".into(),
-                            notice,
-                        },
-                    ));
-                    for dependency in result.dependencies {
-                        let target = ProjectRootId::try_from(
-                            dependency.project_root.as_str().to_owned(),
-                        )
-                        .map_err(|error| StageError::Output {
-                            activation: activation.effective_id.clone(),
-                            hook: "resolve-dependencies",
-                            source: OutputError::InvalidProjectRoot {
-                                source: error,
-                            },
-                        })?;
-                        pending
-                            .edges
-                            .entry(result.root.clone())
-                            .or_default()
-                            .insert(target);
+                    if let Some(record) = record {
+                        live_records.push(record);
                     }
                 }
             }
+            for record in live_records {
+                self.cache_record(record);
+            }
         }
-        let edges = pending.edges.clone();
-        pending.apply(&mut self.committed);
+
+        let edges = state.pending.edges.clone();
+        state.pending.apply(&mut self.committed);
         Ok(ResolutionStageOutcome {
             resolved: edges,
-            notice_count,
+            notice_count: state.notice_count,
         })
     }
 
@@ -1862,6 +2276,139 @@ impl InferenceStageState {
             }
         }
         Ok(())
+    }
+}
+
+#[derive(Clone, Default)]
+struct ResolutionStageState {
+    pending: PendingCommit,
+    notice_count: usize,
+}
+
+impl ResolutionStageState {
+    fn apply_result(
+        &mut self,
+        activation: &str,
+        result: omni_plugin::ResolveDependenciesResult,
+        limits: &Limits,
+    ) -> Result<(), StageError> {
+        validate_state_update(&result.state, limits)?;
+        validate_notice_count(activation, result.notices.len(), limits)?;
+        validate_notices(activation, &result.notices, limits)?;
+        self.notice_count += result.notices.len();
+        self.pending.record_root_state(
+            activation,
+            result.root.clone(),
+            result.state,
+        )?;
+        self.pending
+            .notices
+            .extend(result.notices.into_iter().map(|notice| StoredNotice {
+                activation: activation.to_owned(),
+                stage: "resolve-dependencies".into(),
+                notice,
+            }));
+        for dependency in result.dependencies {
+            let target = ProjectRootId::try_from(
+                dependency.project_root.as_str().to_owned(),
+            )
+            .map_err(|error| StageError::Output {
+                activation: activation.to_owned(),
+                hook: "resolve-dependencies",
+                source: OutputError::InvalidProjectRoot { source: error },
+            })?;
+            self.pending
+                .edges
+                .entry(result.root.clone())
+                .or_default()
+                .insert(target);
+        }
+        Ok(())
+    }
+}
+
+fn resolve_result_from_record(
+    root: &ProjectRootId,
+    record: &InferenceRecord,
+) -> omni_plugin::ResolveDependenciesResult {
+    omni_plugin::ResolveDependenciesResult {
+        root: root.clone(),
+        dependencies: record.dependencies.clone(),
+        state: record.state.clone(),
+        notices: record.notices.clone(),
+    }
+}
+
+#[derive(Clone, Default)]
+struct FilterStageState {
+    pending: PendingCommit,
+    declined: BTreeMap<String, BTreeSet<ProjectRootId>>,
+    extra_inputs: BTreeMap<(String, ProjectRootId), Vec<InputPath>>,
+    notice_count: usize,
+}
+
+impl FilterStageState {
+    fn apply_result(
+        &mut self,
+        activation: &str,
+        result: omni_plugin::FilterCandidatesResult,
+        limits: &Limits,
+    ) -> Result<(), StageError> {
+        validate_state_update(&result.state, limits)?;
+        validate_notice_count(activation, result.notices.len(), limits)?;
+        validate_notices(activation, &result.notices, limits)?;
+        self.notice_count += result.notices.len();
+        self.pending.record_root_state(
+            activation,
+            result.root.clone(),
+            result.state,
+        )?;
+        self.pending
+            .notices
+            .extend(result.notices.into_iter().map(|notice| StoredNotice {
+                activation: activation.to_owned(),
+                stage: "filter-candidates".into(),
+                notice,
+            }));
+        if !result.extra_inputs.is_empty() {
+            self.extra_inputs.insert(
+                (activation.to_owned(), result.root.clone()),
+                result.extra_inputs,
+            );
+        }
+        if result.disposition == CandidateDisposition::Declined {
+            self.declined
+                .entry(activation.to_owned())
+                .or_default()
+                .insert(result.root);
+        }
+        Ok(())
+    }
+}
+
+fn on_workspace_result_from_record(
+    record: &InferenceRecord,
+) -> OnWorkspaceResult {
+    OnWorkspaceResult {
+        workspace_state: record.state.clone(),
+        notices: record.notices.clone(),
+    }
+}
+
+fn filter_result_from_record(
+    root: &ProjectRootId,
+    record: &InferenceRecord,
+) -> omni_plugin::FilterCandidatesResult {
+    let disposition = match &record.outcome {
+        CachedOutcome::FilterCandidates { disposition } => *disposition,
+        _ => CandidateDisposition::Kept,
+    };
+    omni_plugin::FilterCandidatesResult {
+        root: root.clone(),
+        disposition,
+        extra_inputs: record.extra_inputs.clone(),
+        state: record.state.clone(),
+        notices: record.notices.clone(),
     }
 }
 
