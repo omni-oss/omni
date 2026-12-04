@@ -266,6 +266,55 @@ async fn host_and_plugin_work_budgets_are_enforced() {
 }
 
 #[tokio::test]
+async fn notice_count_is_per_response_not_per_result() {
+    let registration = infer_activation(
+        "@t/a",
+        Arc::new(|req| {
+            let results = req
+                .roots
+                .iter()
+                .map(|root| omni_plugin::InferProjectsResult {
+                    root: root.root.clone(),
+                    outcome: omni_plugin::InferenceOutcome::Accepted {
+                        project: Box::new(
+                            omni_plugin::ProjectContribution::default(),
+                        ),
+                    },
+                    state: omni_plugin::StateUpdate::Keep {},
+                    claims: Vec::new(),
+                    notices: vec![notice("one", "x")],
+                })
+                .collect();
+            Ok(omni_plugin::InferProjectsResponse { results })
+        }),
+    );
+    let mut config = host_config();
+    config
+        .limits
+        .set(LimitId::MaxNoticesPerResponse, 1)
+        .unwrap();
+    let mut host = host_with(vec![registration], config);
+    let error = host
+        .run_inference_stage(&root_assignments(&["a", "b"]))
+        .await
+        .expect_err("two results exceed one response-wide notice");
+    match error {
+        StageError::Output {
+            source:
+                omni_plugin::OutputError::NoticeCountTooLarge {
+                    observed,
+                    configured,
+                },
+            ..
+        } => {
+            assert_eq!((observed, configured), (2, 1));
+        }
+        other => panic!("wrong error: {other:?}"),
+    }
+    assert!(host.committed().notices.is_empty());
+}
+
+#[tokio::test]
 async fn observe_is_read_only_over_frozen_views() {
     let observe = activation(
         "@t/observer",

@@ -1,6 +1,6 @@
-//! Mock/integration test support.
-#![allow(clippy::result_large_err)]
 //! Stage engine: determinism, coverage, rollback and cancellation.
+
+#![allow(clippy::result_large_err)]
 
 mod support;
 

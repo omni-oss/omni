@@ -40,7 +40,7 @@ use crate::services::{
 };
 use crate::snapshot::{
     CommittedGraph, PendingCommit, StoredClaim, StoredNotice, validate_claim,
-    validate_notices, validate_state_update,
+    validate_notice_count, validate_notices, validate_state_update,
 };
 
 /// Static host configuration supplied by the composition root.
@@ -473,6 +473,11 @@ impl Host {
             notices: response_notices,
         } = result;
         validate_state_update(&workspace_state, &self.config.limits)?;
+        validate_notice_count(
+            &activation.effective_id,
+            response_notices.len(),
+            &self.config.limits,
+        )?;
         validate_notices(
             &activation.effective_id,
             &response_notices,
@@ -607,6 +612,15 @@ impl Host {
                         hook: "filter-candidates",
                         source,
                     },
+                )?;
+                validate_notice_count(
+                    &activation.effective_id,
+                    response
+                        .results
+                        .iter()
+                        .map(|result| result.notices.len())
+                        .sum(),
+                    &self.config.limits,
                 )?;
                 for result in response.results {
                     validate_state_update(&result.state, &self.config.limits)?;
@@ -998,6 +1012,15 @@ impl Host {
                     },
                 )?;
 
+                validate_notice_count(
+                    &activation.effective_id,
+                    response
+                        .results
+                        .iter()
+                        .map(|result| result.notices.len())
+                        .sum(),
+                    &limits,
+                )?;
                 for result in response.results {
                     validate_state_update(&result.state, &limits)?;
                     validate_notices(
@@ -1315,6 +1338,15 @@ impl Host {
                         source,
                     },
                 )?;
+                validate_notice_count(
+                    &activation.effective_id,
+                    response
+                        .results
+                        .iter()
+                        .map(|result| result.notices.len())
+                        .sum(),
+                    &limits,
+                )?;
                 for result in response.results {
                     validate_state_update(&result.state, &limits)?;
                     validate_notices(
@@ -1506,6 +1538,11 @@ impl Host {
                     source: error,
                 })?
             };
+            validate_notice_count(
+                &activation.effective_id,
+                response.notices.len(),
+                &limits,
+            )?;
             validate_notices(
                 &activation.effective_id,
                 &response.notices,

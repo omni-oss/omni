@@ -1,6 +1,6 @@
-//! Mock/integration test support.
-#![allow(clippy::result_large_err)]
 //! Static activation graph tests.
+
+#![allow(clippy::result_large_err)]
 
 mod support;
 

@@ -1,6 +1,6 @@
-//! Mock/integration test support.
-#![allow(clippy::result_large_err)]
 //! Claim/query authorization, filtering, paging and cursor validity.
+
+#![allow(clippy::result_large_err)]
 
 mod support;
 

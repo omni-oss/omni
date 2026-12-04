@@ -211,9 +211,10 @@ pub fn validate_state_update(
 }
 
 /// Validate one response's notices: count, per-notice bytes and paths.
-pub fn validate_notices(
+/// Validate one response's total notice count.
+pub fn validate_notice_count(
     activation: &str,
-    notices: &[Notice],
+    total: usize,
     limits: &Limits,
 ) -> Result<(), StageError> {
     let max = limits
@@ -221,16 +222,27 @@ pub fn validate_notices(
         .map_err(|_| StageError::MissingLimit {
             limit: LimitId::MaxNoticesPerResponse,
         })?;
-    if notices.len() as u64 > max {
+    if total as u64 > max {
         return Err(StageError::Output {
             activation: activation.to_owned(),
             hook: "notices",
             source: omni_plugin::OutputError::NoticeCountTooLarge {
-                observed: notices.len() as u64,
+                observed: total as u64,
                 configured: max,
             },
         });
     }
+    Ok(())
+}
+
+/// Validate each notice in one result. The response-wide count is checked once
+/// by [`validate_notice_count`], because the contract limit is per hook
+/// response, not per result.
+pub fn validate_notices(
+    activation: &str,
+    notices: &[Notice],
+    limits: &Limits,
+) -> Result<(), StageError> {
     for notice in notices {
         notice
             .validate(limits)

@@ -1,10 +1,9 @@
-//! Mock/integration test support.
-#![allow(clippy::result_large_err)]
 //! Shared in-process mock plugin helpers.
 //!
 //! No runtime engine, builtin or adapter is imported: every handler is a typed
 //! Rust closure, which is exactly the native composition-root seam.
 
+#![allow(clippy::result_large_err)]
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet};

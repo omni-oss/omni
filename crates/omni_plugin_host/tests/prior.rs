@@ -1,6 +1,6 @@
-//! Mock/integration test support.
-#![allow(clippy::result_large_err)]
 //! Dependency-ordered inference and the prior-contribution view.
+
+#![allow(clippy::result_large_err)]
 
 mod support;
 
