@@ -1,0 +1,424 @@
+//! Mock/integration test support.
+#![allow(clippy::result_large_err)]
+//! Stage engine: determinism, coverage, rollback and cancellation.
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use omni_plugin::{
+    ErrorKind, InferProjectsResponse, InferProjectsResult, InferenceOutcome,
+    NeverCancelled, ProjectContribution, StateUpdate, StateValue,
+};
+use omni_plugin_host::{
+    ActivationRegistration, AssignedRoot, Assignments, Host, HostRegistry,
+    StageError,
+};
+use serde_json::json;
+use support::*;
+
+fn build_host(registrations: Vec<ActivationRegistration>) -> Host {
+    let mut registry = HostRegistry::new();
+    registry.extend(registrations);
+    Host::start(&registry, host_config(), Arc::new(NeverCancelled))
+        .expect("host starts")
+}
+
+fn infer_activation(
+    name: &str,
+    handler: Arc<InferFn>,
+) -> ActivationRegistration {
+    activation(
+        name,
+        module(
+            &["infer-projects"],
+            &["cargo"],
+            &[],
+            &["package-identity"],
+            &[],
+            json!({}),
+        ),
+        Mock::with_infer(handler).handlers(),
+    )
+}
+
+fn assignments(values: &[(&str, &str)]) -> Assignments {
+    values
+        .iter()
+        .map(|(activation, root_value)| {
+            (
+                (*activation).to_owned(),
+                vec![AssignedRoot {
+                    root: root(root_value),
+                    markers: vec![path("package.json")],
+                }],
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn shuffled_filter_scheduling_is_identical() {
+    let filter = Arc::new(|req: &omni_plugin::FilterCandidatesRequest| {
+        let mut results: Vec<_> = req
+            .roots
+            .iter()
+            .rev()
+            .map(|root| omni_plugin::FilterCandidatesResult {
+                root: root.root.clone(),
+                disposition: if root.root.as_str() == "b" {
+                    omni_plugin::CandidateDisposition::Declined
+                } else {
+                    omni_plugin::CandidateDisposition::Kept
+                },
+                extra_inputs: Vec::new(),
+                state: StateUpdate::Keep {},
+                notices: Vec::new(),
+            })
+            .collect();
+        results.reverse();
+        omni_plugin::FilterCandidatesResponse { results }
+    });
+    let registration = activation(
+        "@t/a",
+        module(&["filter-candidates"], &[], &[], &[], &[], json!({})),
+        Mock::with_filter(filter).handlers(),
+    );
+
+    let mut first = build_host(vec![registration.clone()]);
+    let mut second = build_host(vec![registration]);
+    let forward = assignments(&[("@t/a", "a"), ("@t/a", "b")]);
+    let mut reverse = BTreeMap::new();
+    for (activation, mut roots) in forward.clone() {
+        roots.reverse();
+        reverse.insert(activation, roots);
+    }
+    let a = first
+        .run_filter_stage(&forward)
+        .await
+        .expect("filter stage");
+    let b = second
+        .run_filter_stage(&reverse)
+        .await
+        .expect("filter stage");
+    assert_eq!(a, b);
+    assert!(a.declined["@t/a"].contains(&root("b")));
+}
+
+#[tokio::test]
+async fn inference_atomic_rollback_publishes_nothing() {
+    let producer = infer_activation(
+        "@t/a",
+        Arc::new(|req| {
+            let results = req
+                .roots
+                .iter()
+                .map(|root| InferProjectsResult {
+                    root: root.root.clone(),
+                    outcome: InferenceOutcome::Accepted {
+                        project: Box::new(ProjectContribution::default()),
+                    },
+                    state: StateUpdate::Replace(StateValue {
+                        version: 1,
+                        bytes: vec![1, 2, 3],
+                    }),
+                    claims: vec![identity_claim(
+                        core_system("cargo"),
+                        "producer",
+                        root.root.as_str(),
+                    )],
+                    notices: vec![notice("producer_notice", "hello")],
+                })
+                .collect();
+            Ok(InferProjectsResponse { results })
+        }),
+    );
+    let consumer = infer_activation(
+        "@t/b",
+        Arc::new(|_req| Err(error(ErrorKind::Internal, "consumer failed"))),
+    );
+    let mut host = build_host(vec![producer, consumer]);
+    let error = host
+        .run_inference_stage(&assignments(&[("@t/a", "a"), ("@t/b", "a")]))
+        .await
+        .expect_err("consumer failure aborts the stage");
+    assert!(matches!(
+        error,
+        StageError::Handler {
+            ref activation,
+            source,
+            ..
+        } if activation == "@t/b" && source.kind == ErrorKind::Internal
+    ));
+    assert!(host.committed().state.roots.is_empty());
+    assert!(host.committed().contributions.is_empty());
+    assert!(host.committed().claims.is_empty());
+    assert!(host.committed().notices.is_empty());
+    assert!(host.dispositions().accepted.is_empty());
+}
+
+fn expect_output_error(
+    result: Result<omni_plugin_host::InferenceStageOutcome, StageError>,
+    matches: impl Fn(&omni_plugin::OutputError) -> bool,
+) {
+    match result.expect_err("stage must fail") {
+        StageError::Output { source, .. } => assert!(matches(&source)),
+        other => panic!("expected output error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn missing_duplicate_and_unassigned_results_are_rejected() {
+    let missing = infer_activation(
+        "@t/a",
+        Arc::new(|_req| {
+            Ok(InferProjectsResponse {
+                results: Vec::new(),
+            })
+        }),
+    );
+    let mut host = build_host(vec![missing]);
+    expect_output_error(
+        host.run_inference_stage(&assignments(&[("@t/a", "a")]))
+            .await,
+        |error| matches!(error, omni_plugin::OutputError::MissingResult { .. }),
+    );
+
+    let duplicate = infer_activation(
+        "@t/a",
+        Arc::new(|req| {
+            let root = req.roots[0].root.clone();
+            Ok(InferProjectsResponse {
+                results: vec![
+                    InferProjectsResult {
+                        root: root.clone(),
+                        outcome: InferenceOutcome::Declined {},
+                        state: StateUpdate::Keep {},
+                        claims: Vec::new(),
+                        notices: Vec::new(),
+                    },
+                    InferProjectsResult {
+                        root,
+                        outcome: InferenceOutcome::Declined {},
+                        state: StateUpdate::Keep {},
+                        claims: Vec::new(),
+                        notices: Vec::new(),
+                    },
+                ],
+            })
+        }),
+    );
+    let mut host = build_host(vec![duplicate]);
+    expect_output_error(
+        host.run_inference_stage(&assignments(&[("@t/a", "a")]))
+            .await,
+        |error| {
+            matches!(error, omni_plugin::OutputError::DuplicateResult { .. })
+        },
+    );
+
+    let unassigned = infer_activation(
+        "@t/a",
+        Arc::new(|req| {
+            let mut results: Vec<_> = req
+                .roots
+                .iter()
+                .map(|root| InferProjectsResult {
+                    root: root.root.clone(),
+                    outcome: InferenceOutcome::Declined {},
+                    state: StateUpdate::Keep {},
+                    claims: Vec::new(),
+                    notices: Vec::new(),
+                })
+                .collect();
+            results.push(InferProjectsResult {
+                root: root("other"),
+                outcome: InferenceOutcome::Declined {},
+                state: StateUpdate::Keep {},
+                claims: Vec::new(),
+                notices: Vec::new(),
+            });
+            Ok(InferProjectsResponse { results })
+        }),
+    );
+    let mut host = build_host(vec![unassigned]);
+    expect_output_error(
+        host.run_inference_stage(&assignments(&[("@t/a", "a")]))
+            .await,
+        |error| {
+            matches!(error, omni_plugin::OutputError::UnassignedResult { .. })
+        },
+    );
+}
+
+#[tokio::test]
+async fn cancellation_commits_nothing() {
+    let activation = infer_activation(
+        "@t/a",
+        Arc::new(
+            accept_all_empty
+                as fn(
+                    &omni_plugin::InferProjectsRequest,
+                ) -> Result<
+                    InferProjectsResponse,
+                    omni_plugin::ProjectDiscoveryError,
+                >,
+        ),
+    );
+    let mut registry = HostRegistry::new();
+    registry.extend(vec![activation]);
+    let cancellation = Arc::new(ToggleCancellation::new(true));
+    let mut host = Host::start(&registry, host_config(), cancellation)
+        .expect("host starts");
+    assert!(matches!(
+        host.run_inference_stage(&assignments(&[("@t/a", "a")]))
+            .await,
+        Err(StageError::Cancelled)
+    ));
+    assert!(host.committed().state.roots.is_empty());
+    assert!(host.committed().contributions.is_empty());
+}
+
+#[test]
+fn no_enabled_plugin_does_no_work() {
+    let registry = HostRegistry::new();
+    let host = Host::start(&registry, host_config(), Arc::new(NeverCancelled))
+        .expect("idle host");
+    assert!(host.is_idle());
+    assert_eq!(host.metrics().graph_builds, 0);
+    assert_eq!(host.metrics().negotiations, 0);
+    assert_eq!(host.metrics().dispatches, 0);
+}
+
+#[tokio::test]
+async fn declined_root_claims_are_published_and_package_gates_apply() {
+    let declined_claim = infer_activation(
+        "@t/a",
+        Arc::new(|req| {
+            let results = req
+                .roots
+                .iter()
+                .map(|root| InferProjectsResult {
+                    root: root.root.clone(),
+                    outcome: InferenceOutcome::Declined {},
+                    state: StateUpdate::Keep {},
+                    claims: vec![identity_claim(
+                        core_system("cargo"),
+                        "aggregate",
+                        root.root.as_str(),
+                    )],
+                    notices: Vec::new(),
+                })
+                .collect();
+            Ok(InferProjectsResponse { results })
+        }),
+    );
+    let mut host = build_host(vec![declined_claim]);
+    let outcome = host
+        .run_inference_stage(&assignments(&[("@t/a", "a")]))
+        .await
+        .unwrap();
+    assert!(outcome.declined["@t/a"].contains(&root("a")));
+    assert_eq!(host.committed().claims.len(), 1);
+    assert!(host.committed().contributions.is_empty());
+
+    let invalid_system = infer_activation(
+        "@t/a",
+        Arc::new(|req| {
+            let results = req
+                .roots
+                .iter()
+                .map(|root| InferProjectsResult {
+                    root: root.root.clone(),
+                    outcome: InferenceOutcome::Accepted {
+                        project: Box::new(ProjectContribution::default()),
+                    },
+                    state: StateUpdate::Keep {},
+                    claims: vec![identity_claim(
+                        core_system("npm"),
+                        "not-published",
+                        root.root.as_str(),
+                    )],
+                    notices: Vec::new(),
+                })
+                .collect();
+            Ok(InferProjectsResponse { results })
+        }),
+    );
+    let mut host = build_host(vec![invalid_system]);
+    assert!(matches!(
+        host.run_inference_stage(&assignments(&[("@t/a", "a")]))
+            .await,
+        Err(StageError::InvalidOutput { .. })
+    ));
+    assert!(host.committed().claims.is_empty());
+}
+
+#[tokio::test]
+async fn shuffled_inference_scheduling_is_identical() {
+    let handler = Arc::new(|req: &omni_plugin::InferProjectsRequest| {
+        let results = req
+            .roots
+            .iter()
+            .rev()
+            .map(|root| {
+                if root.root.as_str() == "b" {
+                    InferProjectsResult {
+                        root: root.root.clone(),
+                        outcome: InferenceOutcome::Declined {},
+                        state: StateUpdate::Keep {},
+                        claims: Vec::new(),
+                        notices: Vec::new(),
+                    }
+                } else {
+                    InferProjectsResult {
+                        root: root.root.clone(),
+                        outcome: InferenceOutcome::Accepted {
+                            project: Box::new(ProjectContribution::default()),
+                        },
+                        state: StateUpdate::Keep {},
+                        claims: Vec::new(),
+                        notices: Vec::new(),
+                    }
+                }
+            })
+            .collect();
+        Ok(InferProjectsResponse { results })
+    });
+    let registration = infer_activation("@t/a", handler);
+    let mut first = build_host(vec![registration.clone()]);
+    let mut second = build_host(vec![registration]);
+    let forward = Assignments::from([(
+        "@t/a".to_owned(),
+        vec![
+            AssignedRoot {
+                root: root("a"),
+                markers: Vec::new(),
+            },
+            AssignedRoot {
+                root: root("b"),
+                markers: Vec::new(),
+            },
+        ],
+    )]);
+    let reverse = Assignments::from([(
+        "@t/a".to_owned(),
+        vec![
+            AssignedRoot {
+                root: root("b"),
+                markers: Vec::new(),
+            },
+            AssignedRoot {
+                root: root("a"),
+                markers: Vec::new(),
+            },
+        ],
+    )]);
+    let a = first.run_inference_stage(&forward).await.unwrap();
+    let b = second.run_inference_stage(&reverse).await.unwrap();
+    assert_eq!(a, b);
+    assert!(a.accepted["@t/a"].contains(&root("a")));
+    assert!(a.declined["@t/a"].contains(&root("b")));
+    assert_eq!(first.committed(), second.committed());
+}
