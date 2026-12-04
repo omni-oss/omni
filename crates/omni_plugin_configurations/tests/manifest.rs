@@ -85,11 +85,16 @@ fn modules_are_required() {
 
 #[test]
 fn unknown_module_key_is_rejected() {
-    let mut value: serde_json::Value = serde_json::from_str(SECTION_5).unwrap();
-    value["modules"]["future_module"] = serde_json::json!({});
-    let err = serde_json::from_value::<PluginManifest>(value)
-        .expect_err("the modules struct is closed");
-    assert!(err.to_string().contains("unknown field"), "{err}");
+    // `package_systems` used to live under `modules`; it is now a module field
+    // and must not be accepted as a sibling module entry.
+    for key in ["future_module", "package_systems"] {
+        let mut value: serde_json::Value =
+            serde_json::from_str(SECTION_5).unwrap();
+        value["modules"][key] = serde_json::json!({});
+        let err = serde_json::from_value::<PluginManifest>(value)
+            .expect_err("the modules struct is closed");
+        assert!(err.to_string().contains("unknown field"), "{key}: {err}");
+    }
 }
 
 #[test]
@@ -575,6 +580,45 @@ fn an_unscoped_name_cannot_own_a_scoped_extension() {
         .expect_err("an unscoped name cannot own an @scope extension")
         .to_string();
     assert!(err.contains("@acme/tooling:python"), "{err}");
+}
+
+#[test]
+fn extension_ownership_is_case_sensitive() {
+    let mut value: serde_json::Value = serde_json::from_str(SECTION_5).unwrap();
+    value["name"] = serde_json::json!("@acme/tooling");
+    value["modules"]["project_discovery"]["package_systems"] =
+        serde_json::json!({ "publishes": ["@Acme/tooling:python"] });
+    let manifest: PluginManifest =
+        serde_json::from_value(value).expect("structurally valid");
+    let err = manifest
+        .validate()
+        .expect_err("extension ownership compares UTF-8 bytes exactly")
+        .to_string();
+    assert!(err.contains("@Acme/tooling:python"), "{err}");
+    assert!(
+        err.contains("@acme/tooling"),
+        "the diagnostic names the canonical owner: {err}"
+    );
+}
+
+#[test]
+fn an_activation_alias_or_different_name_cannot_own_an_extension() {
+    // Ownership is the manifest's canonical `name`; an activation `id` or a
+    // different canonical name never becomes the extension owner.
+    for manifest_name in ["@example/renamed", "@example/effective-alias"] {
+        let mut value: serde_json::Value =
+            serde_json::from_str(SECTION_5).unwrap();
+        value["name"] = serde_json::json!(manifest_name);
+        value["modules"]["project_discovery"]["package_systems"] =
+            serde_json::json!({ "publishes": ["@example/company:python"] });
+        let manifest: PluginManifest =
+            serde_json::from_value(value).expect("structurally valid");
+        let err = manifest
+            .validate()
+            .expect_err("only the canonical manifest name owns an extension")
+            .to_string();
+        assert!(err.contains("@example/company:python"), "{err}");
+    }
 }
 
 #[test]

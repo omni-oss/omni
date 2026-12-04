@@ -365,7 +365,7 @@ fn all_filters_rows_by_their_own_pair_and_renders_the_smallest_slot() {
 }
 
 #[test]
-fn all_filters_a_system_that_matches_nothing_but_a_pair_exists() {
+fn all_system_filtering_is_a_host_concern() {
     let limits = limits();
     let mut auth = ClaimQueryAuthorization::default();
     auth.declared_claims.insert(ClaimKind::PackageIdentity);
