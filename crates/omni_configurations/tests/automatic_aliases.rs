@@ -353,7 +353,7 @@ fn a_literal_reference_resolves_through_the_alias_index() {
     let mut task: omni_configurations::TaskConfiguration =
         serde_json::from_str(r#"{"dependencies":["frontend\\:\\:build"]}"#)
             .unwrap();
-    task.resolve_literal_task_keys(&p, |_| None, &[]);
+    task.resolve_literal_task_keys(&p, |_| None);
     let deps = task.dependencies.to_vec();
     assert!(matches!(
         &deps[0],
@@ -378,7 +378,7 @@ fn a_literal_reference_prefers_the_escaped_literal_task() {
     let mut task: omni_configurations::TaskConfiguration =
         serde_json::from_str(r#"{"dependencies":["frontend\\:\\:build"]}"#)
             .unwrap();
-    task.resolve_literal_task_keys(&p, |_| None, &[]);
+    task.resolve_literal_task_keys(&p, |_| None);
     assert_eq!(task.dependencies.to_vec()[0].task(), r"frontend\:\:build");
     assert!(matches!(
         &task.dependencies.to_vec()[0],
@@ -399,7 +399,7 @@ fn a_literal_reference_alone_keeps_the_raw_identity() {
     let mut task: omni_configurations::TaskConfiguration =
         serde_json::from_str(r#"{"dependencies":["frontend\\:\\:build"]}"#)
             .unwrap();
-    task.resolve_literal_task_keys(&p, |_| None, &[]);
+    task.resolve_literal_task_keys(&p, |_| None);
     assert_eq!(task.dependencies.to_vec()[0].task(), "frontend::build");
 }
 
@@ -417,7 +417,7 @@ fn a_missing_literal_does_not_bind_to_the_scoped_task() {
     let mut task: omni_configurations::TaskConfiguration =
         serde_json::from_str(r#"{"dependencies":["frontend\\:\\:build"]}"#)
             .unwrap();
-    task.resolve_literal_task_keys(&p, |_| None, &[]);
+    task.resolve_literal_task_keys(&p, |_| None);
     assert_eq!(
         task.dependencies.to_vec()[0].task(),
         r"frontend\:\:build",
@@ -445,11 +445,9 @@ fn an_explicit_project_literal_resolves_against_the_target_project() {
             r#"{"dependencies":[{"project":"lib","task":"frontend::build"}]}"#,
         )
         .unwrap();
-    task.resolve_literal_task_keys(
-        &p,
-        |name| (name == "lib").then_some(&target),
-        &[],
-    );
+    task.resolve_literal_task_keys(&p, |name| {
+        (name == "lib").then_some(&target)
+    });
     assert!(matches!(
         &task.dependencies.to_vec()[0],
         omni_configurations::TaskDependencyConfiguration::ExplicitProject {
@@ -460,49 +458,15 @@ fn an_explicit_project_literal_resolves_against_the_target_project() {
 }
 
 #[test]
-fn an_upstream_literal_resolves_against_the_upstream_project() {
-    let upstream = compose(
-        &["frontend"],
-        vec![contribution(
-            "frontend",
-            r#"{"frontend::build":{"exec":"scoped"}}"#,
-        )],
-        vec![explicit(
-            r#"{"name":"lib","tasks":{"frontend\\:\\:build":{"exec":"literal"}}}"#,
-        )],
-    )
-    .unwrap();
+fn an_upstream_literal_keeps_the_raw_identity_for_the_graph() {
     let p = compose(&[], vec![], vec![explicit(r#"{"name":"web"}"#)]).unwrap();
     let mut task: omni_configurations::TaskConfiguration =
         serde_json::from_str(r#"{"dependencies":["^frontend\\:\\:build"]}"#)
             .unwrap();
-    task.resolve_literal_task_keys(&p, |_| None, &[&upstream]);
+    task.resolve_literal_task_keys(&p, |_| None);
     assert!(matches!(
         &task.dependencies.to_vec()[0],
-        omni_configurations::TaskDependencyConfiguration::Upstream {
-            task,
-        } if task == r"frontend\:\:build"
-    ));
-}
-
-#[test]
-fn an_upstream_literal_in_a_literal_only_project_keeps_the_raw_identity() {
-    let upstream = compose(
-        &[],
-        vec![],
-        vec![explicit(
-            r#"{"name":"lib","tasks":{"frontend\\:\\:build":{"exec":"literal"}}}"#,
-        )],
-    )
-    .unwrap();
-    let p = compose(&[], vec![], vec![explicit(r#"{"name":"web"}"#)]).unwrap();
-    let mut task: omni_configurations::TaskConfiguration =
-        serde_json::from_str(r#"{"dependencies":["^frontend\\:\\:build"]}"#)
-            .unwrap();
-    task.resolve_literal_task_keys(&p, |_| None, &[&upstream]);
-    assert!(matches!(
-        &task.dependencies.to_vec()[0],
-        omni_configurations::TaskDependencyConfiguration::Upstream {
+        omni_configurations::TaskDependencyConfiguration::UpstreamLiteral {
             task,
         } if task == "frontend::build"
     ));
@@ -558,62 +522,37 @@ fn literal_identity_survives_colliding_declaration_orders() {
         let backslash_key = key_for("backslash");
         assert_ne!(colon_key, backslash_key);
 
-        let mut colon_dependency: omni_configurations::TaskConfiguration =
-            omni_configurations::TaskConfiguration {
-                dependencies: config_utils::ListConfig::value(vec![
-                    omni_configurations::TaskDependencyConfiguration::OwnLiteral {
-                        task: "frontend::build".into(),
-                    },
-                ]),
-                ..Default::default()
-            };
-        colon_dependency.resolve_literal_task_keys(&p, |_| None, &[]);
-        assert_eq!(
-            colon_dependency.dependencies.to_vec()[0].task(),
-            colon_key,
-            "literal `frontend::build` must keep its own final key"
-        );
-
-        let mut backslash_dependency: omni_configurations::TaskConfiguration =
-            omni_configurations::TaskConfiguration {
-                dependencies: config_utils::ListConfig::value(vec![
-                    omni_configurations::TaskDependencyConfiguration::OwnLiteral {
-                        task: "frontend\\:\\:build".into(),
-                    },
-                ]),
-                ..Default::default()
-            };
-        backslash_dependency.resolve_literal_task_keys(&p, |_| None, &[]);
-        assert_eq!(
-            backslash_dependency.dependencies.to_vec()[0].task(),
-            backslash_key,
-            "literal `frontend\\:\\:build` must keep its own final key"
-        );
-
-        let mut both: omni_configurations::TaskConfiguration =
-            omni_configurations::TaskConfiguration {
-                dependencies: config_utils::ListConfig::value(vec![
-                    omni_configurations::TaskDependencyConfiguration::OwnLiteral {
-                        task: "frontend::build".into(),
-                    },
-                ]),
-                with: config_utils::ListConfig::value(vec![
-                    omni_configurations::TaskDependencyConfiguration::OwnLiteral {
-                        task: "frontend\\:\\:build".into(),
-                    },
-                ]),
-                ..Default::default()
-            };
-        both.resolve_literal_task_keys(&p, |_| None, &[]);
-        assert_eq!(
-            both.dependencies.to_vec()[0].task(),
-            colon_key,
-            "dependency resolution uses the identity map"
-        );
-        assert_eq!(
-            both.with.to_vec()[0].task(),
-            backslash_key,
-            "with resolution uses the identity map"
-        );
+        for (dependency, dependency_key, with, with_key) in [
+            (
+                "frontend::build",
+                &colon_key,
+                "frontend\\:\\:build",
+                &backslash_key,
+            ),
+            (
+                "frontend\\:\\:build",
+                &backslash_key,
+                "frontend::build",
+                &colon_key,
+            ),
+        ] {
+            let mut authored: omni_configurations::TaskConfiguration =
+                serde_json::from_value(serde_json::json!({
+                    "dependencies": [{"task": dependency}],
+                    "with": [{"task": with}],
+                }))
+                .unwrap();
+            authored.resolve_literal_task_keys(&p, |_| None);
+            assert_eq!(
+                authored.dependencies.to_vec()[0].task(),
+                *dependency_key,
+                "dependency resolution through authored `{dependency}`"
+            );
+            assert_eq!(
+                authored.with.to_vec()[0].task(),
+                *with_key,
+                "with resolution through authored `{with}`"
+            );
+        }
     }
 }

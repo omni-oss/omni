@@ -367,6 +367,7 @@ mod tests {
             dependencies: Default::default(),
             tasks: Default::default(),
             aliases: Default::default(),
+            literal_tasks: Default::default(),
         }
     }
 

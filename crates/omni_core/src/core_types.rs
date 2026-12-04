@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use derive_new::new;
@@ -21,6 +22,12 @@ pub struct Project {
     #[new(default)]
     #[serde(skip)]
     pub aliases: TaskAliases,
+    /// Public spellings of this project's literal tasks and aliases. A literal
+    /// upstream lookup checks the escaped spelling first, then falls back to
+    /// the raw spelling only when it belongs to one of these entries.
+    #[new(default)]
+    #[serde(skip)]
+    pub literal_tasks: BTreeSet<String>,
 }
 
 impl Project {
@@ -30,10 +37,19 @@ impl Project {
         self
     }
 
+    /// Attach the public spellings owned by literal tasks and aliases.
+    pub fn with_literal_tasks(
+        mut self,
+        literal_tasks: BTreeSet<String>,
+    ) -> Self {
+        self.literal_tasks = literal_tasks;
+        self
+    }
+
     /// The canonical task name a public name (a task or an alias) refers to
     /// in this project. Exact task names win; an alias resolves through its
     /// index entry. `None` when the project has no such public name.
-    pub fn canonical_task_name<'a>(&'a self, name: &'a str) -> Option<&'a str> {
+    pub fn canonical_task_name<'a>(&'a self, name: &str) -> Option<&'a str> {
         if let Some((canonical, _)) = self.tasks.get_key_value(name) {
             return Some(canonical.as_str());
         }
@@ -255,9 +271,21 @@ impl TasksBuilder {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 pub enum TaskDependency {
-    Own { task: String },
-    ExplicitProject { project: String, task: String },
-    Upstream { task: String },
+    Own {
+        task: String,
+    },
+    ExplicitProject {
+        project: String,
+        task: String,
+    },
+    Upstream {
+        task: String,
+    },
+    /// An upstream reference written as a literal task name. The target
+    /// project decides whether it uses the raw or escaped public spelling.
+    UpstreamLiteral {
+        task: String,
+    },
 }
 
 #[cfg(test)]

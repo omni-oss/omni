@@ -323,7 +323,6 @@ impl TaskDependencyConfiguration {
         &mut self,
         own: &'a crate::FinalizedProject,
         explicit: impl Fn(&str) -> Option<&'a crate::FinalizedProject>,
-        upstream: &[&'a crate::FinalizedProject],
     ) {
         fn escape(task: &str) -> String {
             TaskReference::from_raw_components(
@@ -360,10 +359,11 @@ impl TaskDependencyConfiguration {
             task.to_owned()
         }
         *self = match self {
-            Self::OwnLiteral { task } => Self::Own {
+            Self::Own { task } | Self::OwnLiteral { task } => Self::Own {
                 task: key(own, task),
             },
-            Self::ExplicitProjectLiteral { project, task } => {
+            Self::ExplicitProject { project, task }
+            | Self::ExplicitProjectLiteral { project, task } => {
                 if let Some(target) = explicit(project) {
                     Self::ExplicitProject {
                         project: project.clone(),
@@ -373,18 +373,10 @@ impl TaskDependencyConfiguration {
                     self.clone()
                 }
             }
-            Self::UpstreamLiteral { task } => {
-                // Resolve against the upstream projects, which are the targets
-                // of `^` references. Prefer a spelling that one of them needs
-                // over the raw identity that only literal-only targets use.
-                let resolved: Vec<String> =
-                    upstream.iter().map(|target| key(target, task)).collect();
-                let chosen = resolved
-                    .iter()
-                    .find(|candidate| *candidate != task)
-                    .cloned()
-                    .unwrap_or_else(|| task.clone());
-                Self::Upstream { task: chosen }
+            Self::UpstreamLiteral { .. } => {
+                // The graph resolves a literal upstream per target project;
+                // the raw spelling is the identity it carries.
+                self.clone()
             }
             _ => return,
         };
@@ -408,10 +400,11 @@ impl TaskDependencyConfiguration {
             | Self::ScopedExplicitProject { project, .. } => {
                 TaskDependency::ExplicitProject { project, task: key }
             }
-            Self::Upstream { .. }
-            | Self::UpstreamLiteral { .. }
-            | Self::ScopedUpstream { .. } => {
+            Self::Upstream { .. } | Self::ScopedUpstream { .. } => {
                 TaskDependency::Upstream { task: key }
+            }
+            Self::UpstreamLiteral { .. } => {
+                TaskDependency::UpstreamLiteral { task: key }
             }
             Self::ProjectRoot {
                 project_root,

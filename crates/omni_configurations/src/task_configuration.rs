@@ -258,7 +258,6 @@ impl TaskConfiguration {
         &mut self,
         own: &'a FinalizedProject,
         explicit: impl Fn(&str) -> Option<&'a FinalizedProject>,
-        upstream: &[&'a FinalizedProject],
     ) {
         for reference in self
             .dependencies
@@ -266,7 +265,7 @@ impl TaskConfiguration {
             .iter_mut()
             .chain(self.with.as_vec_mut())
         {
-            reference.resolve_literal_task_key(own, &explicit, upstream);
+            reference.resolve_literal_task_key(own, &explicit);
         }
     }
 
