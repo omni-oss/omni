@@ -47,12 +47,17 @@ P08 can start after P07 (the rebased base already has P04.2/P04.5).
   `ad7d1fab` + `21141a73`; record/evidence `ac751aac` + `d9c641f2`; hit path
   `0f9d007e` + `b6f2d0ed`; filter/resolution/workspace `e30ccd57`; publication
   `cb2492aa` + `7c7ef7fc`. All six slice reviews returned PASS after fixes.
-- **P08.5:** host-side impact relation implemented in `f51d8244`; the
-  planner/affected-selection adapter is not wired yet (P10.7/P11.5 consumer).
-- **P08.1:** partial in `1625c454`: inferred-only/fileless roots run through the
-  host and compose into `Context`; explicit-layer composition, the
-  `ProjectConfigLoader` §13.4 exposure, zero-plugin hash parity and the mock
-  end-to-end beyond fileless roots are still open.
+- **P08.5:** host-side impact relation implemented in `f51d8244`, membership fix
+  `19c4412f`; independent review PASS. The planner/affected-selection adapter
+  is not wired yet (P10.7/P11.5 consumer).
+- **P08.1:** partial in `1625c454` + integration fixes `3af444f5`:
+  inferred-only/fileless roots run through the host, reach `into_loaded` and
+  survive `reload`. Explicit-layer composition, activation `defaults`/`apply`
+  composition, resolution-edge consumption, the `ProjectConfigLoader` §13.4
+  exposure and zero-plugin hash/metrics parity are still open.
+- **P08.2, P08.3, P08.4:** not implemented on this branch yet. The plan below is
+  the reviewed design; the branch must not be described as completing P08 until
+  those slices, their tests and independent reviews land.
 - **P08.2, P08.3, P08.4:** not implemented on this branch yet. The plan below is
   the reviewed design; the branch must not be described as completing P08 until
   those slices, their tests and independent reviews land.
