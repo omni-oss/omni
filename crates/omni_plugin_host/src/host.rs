@@ -588,7 +588,66 @@ impl Host {
                 };
                 requests.push((batch, request));
             }
-            let results = dispatch_filter_batches(
+            let activation_id = activation.effective_id.clone();
+            let limits = self.config.limits.clone();
+            let mut validate =
+                |batch: Vec<ProjectRootId>,
+                 response: omni_plugin::FilterCandidatesResponse|
+                 -> Result<(), StageError> {
+                    validate_output_bytes(&response, &limits)?;
+                    let reported: Vec<ProjectRootId> = response
+                        .results
+                        .iter()
+                        .map(|result| result.root.clone())
+                        .collect();
+                    validate_root_coverage(&batch, &reported).map_err(
+                        |source| StageError::Output {
+                            activation: activation_id.clone(),
+                            hook: "filter-candidates",
+                            source,
+                        },
+                    )?;
+                    validate_notice_count(
+                        &activation_id,
+                        response
+                            .results
+                            .iter()
+                            .map(|result| result.notices.len())
+                            .sum(),
+                        &limits,
+                    )?;
+                    for result in response.results {
+                        validate_state_update(&result.state, &limits)?;
+                        validate_notices(
+                            &activation_id,
+                            &result.notices,
+                            &limits,
+                        )?;
+                        notice_count += result.notices.len();
+                        pending.record_root_state(
+                            &activation_id,
+                            result.root.clone(),
+                            result.state,
+                        )?;
+                        pending.notices.extend(result.notices.into_iter().map(
+                            |notice| StoredNotice {
+                                activation: activation_id.clone(),
+                                stage: "filter-candidates".into(),
+                                notice,
+                            },
+                        ));
+                        if result.disposition
+                            == omni_plugin::CandidateDisposition::Declined
+                        {
+                            declined
+                                .entry(activation_id.clone())
+                                .or_default()
+                                .insert(result.root);
+                        }
+                    }
+                    Ok(())
+                };
+            dispatch_filter_batches(
                 handler,
                 requests,
                 state_snapshot,
@@ -598,61 +657,9 @@ impl Host {
                 activation.effective_id.clone(),
                 self.limit_map(),
                 self.config.batches.max_concurrency,
+                &mut validate,
             )
             .await?;
-            for (batch, response) in results {
-                validate_output_bytes(&response, &self.config.limits)?;
-                let reported: Vec<ProjectRootId> = response
-                    .results
-                    .iter()
-                    .map(|result| result.root.clone())
-                    .collect();
-                validate_root_coverage(&batch, &reported).map_err(
-                    |source| StageError::Output {
-                        activation: activation.effective_id.clone(),
-                        hook: "filter-candidates",
-                        source,
-                    },
-                )?;
-                validate_notice_count(
-                    &activation.effective_id,
-                    response
-                        .results
-                        .iter()
-                        .map(|result| result.notices.len())
-                        .sum(),
-                    &self.config.limits,
-                )?;
-                for result in response.results {
-                    validate_state_update(&result.state, &self.config.limits)?;
-                    validate_notices(
-                        &activation.effective_id,
-                        &result.notices,
-                        &self.config.limits,
-                    )?;
-                    notice_count += result.notices.len();
-                    pending.record_root_state(
-                        &activation.effective_id,
-                        result.root.clone(),
-                        result.state,
-                    )?;
-                    pending.notices.extend(result.notices.into_iter().map(
-                        |notice| StoredNotice {
-                            activation: activation.effective_id.clone(),
-                            stage: "filter-candidates".into(),
-                            notice,
-                        },
-                    ));
-                    if result.disposition
-                        == omni_plugin::CandidateDisposition::Declined
-                    {
-                        declined
-                            .entry(activation.effective_id.clone())
-                            .or_default()
-                            .insert(result.root);
-                    }
-                }
-            }
         }
 
         pending.apply(&mut self.committed);
@@ -1658,7 +1665,7 @@ fn map_stored_claim(claim: &StoredClaim) -> omni_plugin::RawClaimRow {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn dispatch_filter_batches(
+async fn dispatch_filter_batches<F>(
     handler: Arc<dyn omni_plugin::FilterCandidatesHandler>,
     requests: Vec<(Vec<ProjectRootId>, omni_plugin::FilterCandidatesRequest)>,
     state: omni_plugin::StateSnapshot,
@@ -1668,10 +1675,14 @@ async fn dispatch_filter_batches(
     activation: String,
     limit_map: BTreeMap<LimitId, u64>,
     concurrency: usize,
-) -> Result<
-    Vec<(Vec<ProjectRootId>, omni_plugin::FilterCandidatesResponse)>,
-    StageError,
-> {
+    validate: &mut F,
+) -> Result<(), StageError>
+where
+    F: FnMut(
+        Vec<ProjectRootId>,
+        omni_plugin::FilterCandidatesResponse,
+    ) -> Result<(), StageError>,
+{
     let futures = requests.into_iter().map(|(batch, request)| {
         let handler = handler.clone();
         let state = state.clone();
@@ -1717,14 +1728,11 @@ async fn dispatch_filter_batches(
     });
     let mut stream =
         futures::stream::iter(futures).buffered(concurrency.max(1));
-    let mut results = Vec::new();
     while let Some((batch, result)) = stream.next().await {
-        match result {
-            Ok(response) => results.push((batch, response)),
-            Err(error) => return Err(error),
-        }
+        let response = result?;
+        validate(batch, response)?;
     }
-    Ok(results)
+    Ok(())
 }
 
 async fn cancellable<F, T>(

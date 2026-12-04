@@ -228,6 +228,9 @@ pub struct ClaimStage {
     /// Host-issued cursors for this invocation only. The token is an opaque key,
     /// not a serialized binding, so position/query authority stays in the host.
     cursor_state: Arc<Mutex<BTreeMap<Vec<u8>, CursorBinding>>>,
+    /// Monotonic per-invocation cursor id, so two queries in one invocation
+    /// cannot collide even when their query index and position match.
+    cursor_seq: Arc<Mutex<u64>>,
     /// Fatal query errors a handler must not be able to ignore.
     fatal_errors: Arc<Mutex<Vec<QueryError>>>,
     /// Command/activation work ledger charged for scans and serialization.
@@ -264,6 +267,7 @@ impl ClaimStage {
             limits,
             invocation_id: format!("claim-invocation-{invocation}"),
             cursor_state: Arc::new(Mutex::new(BTreeMap::new())),
+            cursor_seq: Arc::new(Mutex::new(0)),
             fatal_errors: Arc::new(Mutex::new(Vec::new())),
             budget: None,
         }
@@ -308,6 +312,7 @@ impl ClaimStage {
             limits: self.limits.clone(),
             invocation_id: format!("claim-invocation-{invocation}"),
             cursor_state: Arc::new(Mutex::new(BTreeMap::new())),
+            cursor_seq: Arc::new(Mutex::new(0)),
             fatal_errors: Arc::new(Mutex::new(Vec::new())),
             budget: self.budget.clone(),
         }
@@ -517,8 +522,16 @@ impl ClaimStage {
                     page.limit,
                     end as u64,
                 );
-                let token = format!("{}:{}:{}", self.invocation_id, index, end)
-                    .into_bytes();
+                let sequence = {
+                    let mut sequence = self
+                        .cursor_seq
+                        .lock()
+                        .expect("claim cursor sequence poisoned");
+                    *sequence += 1;
+                    *sequence
+                };
+                let token =
+                    format!("{}:{}", self.invocation_id, sequence).into_bytes();
                 self.cursor_state
                     .lock()
                     .expect("claim cursor state poisoned")

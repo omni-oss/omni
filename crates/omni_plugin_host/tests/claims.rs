@@ -680,3 +680,40 @@ async fn invalid_cursor_still_charges_scan_work() {
     );
     assert_eq!(ledger.lock().unwrap().host_used(), 100);
 }
+
+#[test]
+fn two_queries_issue_distinct_cursors_in_one_invocation() {
+    let fixture = fixture();
+    let first = identity_query(ClaimScope::All {}, None, 1);
+    let second = identity_query(ClaimScope::All {}, Some("cargo"), 1);
+    let first_page = fixture
+        .stage
+        .query(omni_plugin::ClaimQueryRequest {
+            queries: vec![first.clone()],
+        })
+        .unwrap();
+    let second_page = fixture
+        .stage
+        .query(omni_plugin::ClaimQueryRequest {
+            queries: vec![second.clone()],
+        })
+        .unwrap();
+    let first_cursor =
+        first_page.results[0].next.clone().expect("first cursor");
+    let second_cursor =
+        second_page.results[0].next.clone().expect("second cursor");
+    assert_ne!(first_cursor, second_cursor);
+
+    for (mut query, cursor) in [(first, first_cursor), (second, second_cursor)]
+    {
+        if let ClaimQuery::PackageIdentity { page, .. } = &mut query {
+            page.cursor = Some(cursor);
+        }
+        fixture
+            .stage
+            .query(omni_plugin::ClaimQueryRequest {
+                queries: vec![query],
+            })
+            .expect("each cursor remains valid");
+    }
+}

@@ -19,6 +19,16 @@ use omni_plugin_host::{
 use serde_json::json;
 use support::*;
 
+fn build_host_with_config(
+    registrations: Vec<ActivationRegistration>,
+    config: omni_plugin_host::HostConfig,
+) -> Host {
+    let mut registry = HostRegistry::new();
+    registry.extend(registrations);
+    Host::start(&registry, config, Arc::new(NeverCancelled))
+        .expect("host starts")
+}
+
 fn build_host(registrations: Vec<ActivationRegistration>) -> Host {
     let mut registry = HostRegistry::new();
     registry.extend(registrations);
@@ -505,4 +515,57 @@ async fn inference_stage_runs_once_per_pass() {
     ));
     assert!(host.committed().contributions.contains_key(&root("a")));
     assert!(!host.committed().contributions.contains_key(&root("b")));
+}
+
+#[tokio::test]
+async fn filter_validates_batches_in_stream_order_and_aborts() {
+    let filter = Arc::new(|req: &omni_plugin::FilterCandidatesRequest| {
+        let results = req
+            .roots
+            .iter()
+            .map(|root| {
+                if root.root.as_str() == "a" {
+                    omni_plugin::FilterCandidatesResult {
+                        root: support::root("unassigned"),
+                        disposition: omni_plugin::CandidateDisposition::Kept,
+                        extra_inputs: Vec::new(),
+                        state: StateUpdate::Keep {},
+                        notices: Vec::new(),
+                    }
+                } else {
+                    omni_plugin::FilterCandidatesResult {
+                        root: root.root.clone(),
+                        disposition: omni_plugin::CandidateDisposition::Kept,
+                        extra_inputs: Vec::new(),
+                        state: StateUpdate::Keep {},
+                        notices: Vec::new(),
+                    }
+                }
+            })
+            .collect();
+        omni_plugin::FilterCandidatesResponse { results }
+    });
+    let registration = activation(
+        "@t/filter",
+        module(&["filter-candidates"], &[], &[], &[], &[], json!({})),
+        Mock::with_filter(filter).handlers(),
+    );
+    let mut config = host_config();
+    config.batches.max_roots = 1;
+    let mut host = build_host_with_config(vec![registration], config);
+    let error = host
+        .run_filter_stage(&assignments(&[
+            ("@t/filter", "a"),
+            ("@t/filter", "b"),
+        ]))
+        .await
+        .expect_err("first batch has invalid coverage");
+    assert!(matches!(
+        error,
+        StageError::Output {
+            source: omni_plugin::OutputError::UnassignedResult { .. },
+            ..
+        }
+    ));
+    assert!(host.committed().notices.is_empty());
 }
