@@ -210,7 +210,7 @@ pub fn task_key_for(plugin: Option<&str>, task: &str) -> String {
         )
         .map(|reference| reference.format())
         .unwrap_or_else(|_| task.to_owned()),
-        None => task.to_owned(),
+        None => crate::layer::escape_task_name(task),
     }
 }
 

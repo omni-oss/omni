@@ -2,7 +2,7 @@ use std::{collections::HashSet, path::PathBuf};
 
 use derive_new::new;
 use omni_core::TaskDependency;
-use omni_types::task_label;
+use omni_types::task_label_from_canonical_task;
 use strum::{EnumDiscriminants, EnumIs, IntoDiscriminant as _};
 use tracing::Level;
 
@@ -368,7 +368,7 @@ pub(crate) enum ExtractedDataValidationErrorInner {
     /// A task depends on a task that its own project does not define.
     #[error(
         "task '{}' depends on unknown task '{dependency}' in project '{project_name}'",
-        task_label(project_name, task_name)
+        task_label_from_canonical_task(project_name, task_name)
     )]
     #[diagnostic(
         code = "workspace.dangling_task_dependency",

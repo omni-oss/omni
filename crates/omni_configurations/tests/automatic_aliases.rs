@@ -371,6 +371,17 @@ fn literal_references_lower_to_escaped_keys() {
 }
 
 #[test]
+fn literal_with_references_lower_to_escaped_keys() {
+    let task: omni_configurations::TaskConfiguration =
+        serde_json::from_str(r#"{"with":[{"task":"frontend::build"}]}"#)
+            .unwrap();
+    let lowered = task
+        .into_task(|_, _, _, _| -> Result<String, ()> { unreachable!() })
+        .unwrap();
+    assert_eq!(dependency_task(&lowered.siblings[0]), r"frontend\:\:build");
+}
+
+#[test]
 fn a_literal_reference_uses_the_canonical_alias_key() {
     let p = compose(
         &["frontend"],

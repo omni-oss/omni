@@ -239,7 +239,7 @@ mod tests {
 
     #[test]
     fn completed_errored_and_skipped_results_read_back_as_reports() {
-        let n = node("a#b", "c", &[("a", "b#c")]);
+        let n = node("a#b", "c", &[("a", r"b\#c")]);
         let completed = TaskExecutionResult::new_completed(
             [7; 32],
             n.clone(),
@@ -271,7 +271,7 @@ mod tests {
             1,
         ));
         let second = round_trip(&TaskExecutionResult::new_errored(
-            node("a", "b#c", &[]),
+            node("a", r"b\#c", &[]),
             "x".into(),
             1,
         ));
@@ -300,7 +300,7 @@ mod tests {
             );
             completed.set_cache_status(status.clone());
             let mut skipped = TaskExecutionResult::new_skipped(
-                node("a", "b#c", &[]),
+                node("a", r"b\#c", &[]),
                 SkipReason::Disabled,
             );
             skipped.set_cache_status(status.clone());

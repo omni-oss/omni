@@ -17,7 +17,9 @@ use omni_glob_config::MergeGlobConfig;
 use omni_path_utils::{ProjectRootId, WorkspacePath};
 use omni_task_context::{CacheInfo, EnvLayers};
 use omni_task_output_logs::OutputLogsConfiguration;
-use omni_types::{OmniPath, OmniPathError, TaskMap, task_label};
+use omni_types::{
+    OmniPath, OmniPathError, TaskMap, task_label_from_canonical_task,
+};
 use serde::{Deserialize, Serialize};
 use strum::{EnumDiscriminants, IntoDiscriminant as _};
 use tracing::Level;
@@ -105,7 +107,10 @@ fn lower_tasks(
                     roots.resolve(root, target).map_err(|reason| {
                     ProjectDataExtractorErrorInner::InvalidTaskRootReference {
                         field,
-                        location: task_label(&config.name, task_name),
+                        location: task_label_from_canonical_task(
+                            &config.name,
+                            task_name,
+                        ),
                         contributor: origin.to_string().into_boxed_str(),
                         root: root.to_string(),
                         task: target.to_owned(),

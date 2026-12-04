@@ -627,18 +627,27 @@ impl TryFrom<omni_configurations::TaskDependencyConfiguration>
         use omni_configurations::TaskDependencyConfiguration as C;
         Ok(match value {
             C::Own { task } => Self::Own {
-                task: FinalTaskKey::parse(&task).map_err(|source| {
+                task: FinalTaskKey::parse(&omni_configurations::task_key_for(
+                    None, &task,
+                ))
+                .map_err(|source| {
                     crate::hook::OutputError::InvalidTaskName { source }
                 })?,
             },
             C::Upstream { task, .. } => Self::Upstream {
-                task: FinalTaskKey::parse(&task).map_err(|source| {
+                task: FinalTaskKey::parse(&omni_configurations::task_key_for(
+                    None, &task,
+                ))
+                .map_err(|source| {
                     crate::hook::OutputError::InvalidTaskName { source }
                 })?,
             },
             C::ExplicitProject { project, task } => Self::ExplicitProject {
                 project,
-                task: FinalTaskKey::parse(&task).map_err(|source| {
+                task: FinalTaskKey::parse(&omni_configurations::task_key_for(
+                    None, &task,
+                ))
+                .map_err(|source| {
                     crate::hook::OutputError::InvalidTaskName { source }
                 })?,
             },
@@ -876,6 +885,45 @@ pub struct ObservationContext<'a> {
 #[cfg(test)]
 mod scoped_dependency_tests {
     use super::*;
+
+    #[test]
+    fn non_scoped_literal_dependencies_use_the_canonical_escaped_key() {
+        use omni_configurations::TaskDependencyConfiguration as C;
+        let cases = [
+            (
+                C::Own {
+                    task: "frontend::build".into(),
+                },
+                FinalTaskDependency::Own {
+                    task: FinalTaskKey::parse(r"frontend\:\:build").unwrap(),
+                },
+            ),
+            (
+                C::Upstream {
+                    task: "frontend::build".into(),
+                },
+                FinalTaskDependency::Upstream {
+                    task: FinalTaskKey::parse(r"frontend\:\:build").unwrap(),
+                },
+            ),
+            (
+                C::ExplicitProject {
+                    project: "lib".into(),
+                    task: "frontend::build".into(),
+                },
+                FinalTaskDependency::ExplicitProject {
+                    project: "lib".into(),
+                    task: FinalTaskKey::parse(r"frontend\:\:build").unwrap(),
+                },
+            ),
+        ];
+        for (configuration, expected) in cases {
+            assert_eq!(
+                FinalTaskDependency::try_from(configuration).unwrap(),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn scoped_dependencies_use_the_canonical_escaped_key() {

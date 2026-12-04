@@ -51,7 +51,9 @@ impl<'a, TSys: ContextSys> ProjectHasher<'a, TSys> {
                 && qualifier != project_name
             {
                 return Err(ProjectHasherErrorInner::SelectorProjectMismatch {
-                    selector: omni_types::task_label(qualifier, task),
+                    selector: omni_types::task_label_from_canonical_task(
+                        qualifier, task,
+                    ),
                     project: project_name.to_owned(),
                 }
                 .into());

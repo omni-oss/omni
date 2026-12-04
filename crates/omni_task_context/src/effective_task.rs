@@ -36,7 +36,7 @@ pub fn build(
 ) -> EffectiveTaskConfig {
     let labels = |keys: &[TaskKey]| {
         keys.iter()
-            .map(|k| k.label().into_string())
+            .map(|k| k.canonical_label().into_string())
             .collect::<BTreeSet<_>>()
     };
 
