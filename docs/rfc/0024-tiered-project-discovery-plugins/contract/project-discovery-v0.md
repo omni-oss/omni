@@ -1218,7 +1218,7 @@ checklist item, not a validator rule.
 | ------------------------------------------- | ----- | --------------------------------------------------------------------- |
 | WIT package spelling of these shapes        | P13.1 | The external binding is an implementation artifact ([§10](../010.00-implementation-and-rollout.md#10-implementation-and-rollout), [§14.3](../014.00-versioning-compatibility-and-migrations.md#143-external-protocol-versus-rust-sdk)) |
 | Numeric values of the named limits          | P15   | Calibration is measured, not chosen in a document (see [Budgets](budgets.md)) |
-| `expr` operand binding prototype and golden tests | §6.3 | The wire spelling is fixed here (`{kind: argv|shell}`, `{literal}|{expr}`); the binding implementation is not |
+| `expr` operand binding prototype and golden tests | §6.3 | The wire spelling is fixed here (`{kind: argv\|shell}`, `{literal}\|{expr}`); the binding implementation is not |
 
 Everything else §6.4 listed as remaining — field tables, limits, error taxonomy,
 per-root disposition, resolution-only spelling, producer/view negotiation, claim
