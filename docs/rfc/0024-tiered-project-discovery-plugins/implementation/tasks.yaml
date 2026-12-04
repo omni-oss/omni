@@ -568,6 +568,15 @@ tasks:
       deps: [P02.1],
       touches: [plugin-contract],
     }
+  P03.3:
+    {
+      title: "Canonicalize FinalProject/FinalTask observe DTOs",
+      parent: P03,
+      kind: code,
+      size: M,
+      deps: [P03.2],
+      touches: [plugin-contract],
+    }
   P04.1:
     {
       title: "Project inference controls",

@@ -74,7 +74,7 @@ for a large team before any shared hotspot is touched.
 Do not edit between the markers; run `python3 schedule.py`.
 
 <!-- BEGIN GENERATED -->
-Tasks: 103 · waves: 16 · widest wave: 16 · critical path ≈ 100 working days
+Tasks: 104 · waves: 16 · widest wave: 16 · critical path ≈ 100 working days
 
 **Critical path:** B02 → R04.1 → R04.2 → R04.3 → R07.3 → P05 → P06.2 → P06.5 → P06.6 → P08.1 → P08.2 → P08.4 → P10.7 → P13.7 → P15 → P16
 
@@ -186,6 +186,7 @@ A task may start once every dependency is merged. All tasks in a wave are depend
 | F03.3 ⚠ | Root-reference lowering after composition | M | F03.2, R05 | loader |
 | F05.2 ⚠ | Explicit-contradiction error and deciding_source | M | F05.1, B04 | executor |
 | F06.3 ⚠ | Plumb digest through all collector constructors | L | F06.2, R05, B01, F05.1 | extractor, collector, cache-store, executor |
+| P03.3 | Canonicalize FinalProject/FinalTask observe DTOs | M | P03.2 | plugin-contract |
 | P05 ⚠ | Marker indexing and root classification | L | R07.3, F01, P02 | discovery, loader |
 | P06.0 | Scaffold omni_plugin_host and lowering seam | S | P02.1, P03.2 | plugin-host |
 | P09.3 | Captured-byte artifact loading | M | F10.3, F08.3, P09.2 | source |
