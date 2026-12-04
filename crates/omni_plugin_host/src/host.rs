@@ -13,13 +13,13 @@ use futures::StreamExt;
 use futures::future::Either;
 use omni_plugin::{
     Cancellation, CandidateContext, CandidateRoot, Claim,
-    ClaimQueryAuthorization, Envelope, InferProjectsRequest, InferenceContext,
-    InferenceOutcome, InferenceRoot, LimitId, Limits, ModuleId,
-    ObservationContext, ObserveRequest, OnWorkspaceRequest, OnWorkspaceResult,
-    OutputError, ProjectContribution, ProjectRootId, QueryStage,
-    ResolutionContext, ResolveDependenciesRequest, WorkspaceContext,
-    WorkspacePath, validate_claim_owner_set, validate_claim_package_system,
-    validate_root_coverage,
+    ClaimQueryAuthorization, Envelope, InferProjectsRequest,
+    InferProjectsResult, InferenceContext, InferenceOutcome, InferenceRoot,
+    InputScope, LimitId, Limits, ModuleId, ObservationContext, ObserveRequest,
+    OnWorkspaceRequest, OnWorkspaceResult, OutputError, ProjectContribution,
+    ProjectRootId, QueryStage, ResolutionContext, ResolveDependenciesRequest,
+    WorkspaceContext, WorkspacePath, validate_claim_owner_set,
+    validate_claim_package_system, validate_root_coverage,
 };
 use omni_plugin_configurations::PluginHook;
 use semver::Version;
@@ -30,8 +30,9 @@ use crate::budget::{BatchConfig, BudgetConfig, BudgetLedger, bounded_batches};
 use crate::claims::{ClaimStage, add_row_subjects, build_authorization};
 use crate::dispositions::Dispositions;
 use crate::error::{HostError, StageError};
-use crate::identity::{
-    InferenceCacheIdentity, grant_identity, producer_contribution_identity,
+use crate::identity::grant_identity;
+use crate::inference_cache::{
+    CachedHook, CachedOutcome, EvidenceValidation, InferenceRecord,
 };
 use crate::negotiation::{negotiate_graph, validate_hook_sets};
 use crate::registry::HostRegistry;
@@ -133,6 +134,10 @@ pub struct Host {
     explicit_roots: BTreeSet<ProjectRootId>,
     inference_identities: BTreeMap<(String, ProjectRootId), String>,
     inference_ran: bool,
+    inference: Option<crate::inference_cache::InferenceRuntime>,
+    provisional: Vec<crate::inference_cache::InferenceRecord>,
+    provisional_bytes: u64,
+    cache_warnings: Vec<crate::inference_cache::CacheWarning>,
 }
 
 impl Host {
@@ -172,6 +177,10 @@ impl Host {
                 explicit_roots: BTreeSet::new(),
                 inference_identities: BTreeMap::new(),
                 inference_ran: false,
+                inference: None,
+                provisional: Vec::new(),
+                provisional_bytes: 0,
+                cache_warnings: Vec::new(),
             });
         };
         metrics.graph_builds += 1;
@@ -197,6 +206,10 @@ impl Host {
             explicit_roots: BTreeSet::new(),
             inference_identities: BTreeMap::new(),
             inference_ran: false,
+            inference: None,
+            provisional: Vec::new(),
+            provisional_bytes: 0,
+            cache_warnings: Vec::new(),
         })
     }
 
@@ -236,6 +249,38 @@ impl Host {
 
     pub fn set_final_projects(&mut self, projects: StaticFinalProjects) {
         self.final_projects = projects;
+    }
+
+    /// Supply the inference cache. Without it every hook runs live.
+    pub fn with_inference(
+        mut self,
+        runtime: crate::inference_cache::InferenceRuntime,
+    ) -> Self {
+        self.inference = Some(runtime);
+        self
+    }
+
+    pub fn cache_warnings(&self) -> &[crate::inference_cache::CacheWarning] {
+        &self.cache_warnings
+    }
+
+    pub fn provisional_records(
+        &self,
+    ) -> &[crate::inference_cache::InferenceRecord] {
+        &self.provisional
+    }
+
+    fn cache_warn(&mut self, code: &'static str, message: impl Into<String>) {
+        if self.cache_warnings.len()
+            >= crate::inference_cache::MAX_CACHE_WARNINGS
+        {
+            return;
+        }
+        self.cache_warnings
+            .push(crate::inference_cache::CacheWarning {
+                code,
+                message: message.into(),
+            });
     }
 
     pub fn inference_identity(
@@ -695,23 +740,12 @@ impl Host {
         }
         self.inference_ran = true;
         let stage = self.committed.snapshot();
-        let mut pending = PendingCommit::default();
-        let mut dispositions = self.dispositions.clone();
-        let mut accepted: BTreeMap<
-            String,
-            BTreeMap<ProjectRootId, ProjectContribution>,
-        > = BTreeMap::new();
-        let mut declined_outputs: BTreeMap<String, BTreeSet<ProjectRootId>> =
-            BTreeMap::new();
-        let mut producer_claims: BTreeMap<String, Vec<StoredClaim>> =
-            BTreeMap::new();
-        let mut identity_claims: BTreeMap<
-            (String, String, String),
-            (String, Option<String>),
-        > = BTreeMap::new();
+        let mut state = InferenceStageState::new(
+            stage.claims.len(),
+            self.dispositions.clone(),
+        );
         let mut identities = BTreeMap::new();
-        let mut notice_count = 0usize;
-        let mut claim_count = 0usize;
+        let runtime = self.inference.clone();
 
         for activation_id in assignments.keys() {
             let Some(activation) = self.graph.get(activation_id) else {
@@ -741,7 +775,6 @@ impl Host {
         }
 
         let assigned_roots = assignment_roots(assignments);
-
         let participants: Vec<Activation> =
             self.graph.inference_order().into_iter().cloned().collect();
         for activation in &participants {
@@ -764,7 +797,7 @@ impl Host {
                 requested
                     .iter()
                     .filter(|root| {
-                        dispositions.inference_eligible(
+                        state.dispositions.inference_eligible(
                             &activation.effective_id,
                             &root.root,
                         )
@@ -791,7 +824,7 @@ impl Host {
                 if producer_id == &activation.effective_id {
                     break;
                 }
-                if let Some(claims) = producer_claims.get(producer_id) {
+                if let Some(claims) = state.producer_claims.get(producer_id) {
                     raw_rows.extend(claims.iter().map(map_stored_claim));
                 }
             }
@@ -836,6 +869,9 @@ impl Host {
                 self.config.limits.clone(),
             )
             .with_budget(self.budget.clone());
+            let authorization = claims_stage.authorization_digest();
+            let grant_identity = grant_identity(&self.graph, activation);
+            let input_scopes = activation_input_scopes(activation).ok();
 
             let mut prior_by_root: BTreeMap<
                 ProjectRootId,
@@ -845,37 +881,161 @@ impl Host {
                 .bindings
                 .values()
                 .any(|binding| binding.read_contributions);
+            let mut live_roots = Vec::new();
             for root in &roots {
                 let prior = if has_contributions {
                     materialize_prior_contributions(
                         &self.graph,
                         activation,
                         &root.root,
-                        &accepted,
-                        &declined_outputs,
+                        &state.accepted,
+                        &state.declined_outputs,
                         &self.config.limits,
                     )?
                 } else {
                     Vec::new()
                 };
-                let identity = InferenceCacheIdentity {
-                    grants: grant_identity(&self.graph, activation),
-                    claim_view: claims_stage.snapshot_id.clone(),
-                    producer_contributions: producer_contribution_identity(
-                        &prior,
-                    ),
-                };
-                identities.insert(
-                    (activation.effective_id.clone(), root.root.clone()),
-                    identity.fingerprint(),
-                );
                 if has_contributions {
-                    prior_by_root.insert(root.root.clone(), prior);
+                    prior_by_root.insert(root.root.clone(), prior.clone());
+                }
+                let identity = match (&activation.artifact_identity, &input_scopes)
+                {
+                    (Some(artifact), Some(scopes)) => Some(
+                        crate::identity::HookIdentityInputs {
+                            hook: CachedHook::InferProjects.as_str(),
+                            activation: &activation.effective_id,
+                            canonical_name: &activation.canonical_name,
+                            artifact,
+                            options: &activation.options,
+                            protocol: self
+                                .negotiated
+                                .as_ref()
+                                .map(|session| &session.envelope)
+                                .unwrap_or(&Version::new(0, 1, 0)),
+                            api: self
+                                .negotiated
+                                .as_ref()
+                                .map(|session| &session.api)
+                                .unwrap_or(&Version::new(0, 1, 0)),
+                            features: self
+                                .negotiated
+                                .as_ref()
+                                .map(|session| session.features.as_slice())
+                                .unwrap_or(&[]),
+                            limits: &self.config.limits,
+                            budget: &self.config.budgets,
+                            identity: &self.config.identity,
+                            grants: &grant_identity,
+                            authorization: &authorization,
+                            claim_view: &claims_stage.snapshot_id,
+                            producer_contributions:
+                                &crate::identity::producer_contribution_identity(
+                                    &prior,
+                                ),
+                            input_scopes: scopes,
+                            state: &state_snapshot,
+                            target: Some(&root.root),
+                            markers: &root.markers,
+                        }
+                        .fingerprint(),
+                    ),
+                    _ => None,
+                };
+                if let Some(identity) = &identity {
+                    identities.insert(
+                        (activation.effective_id.clone(), root.root.clone()),
+                        identity.clone(),
+                    );
+                }
+
+                let mut hit = None;
+                if let (Some(runtime), Some(identity)) = (&runtime, &identity) {
+                    runtime.inputs.begin_invocation(
+                        &activation.effective_id,
+                        CachedHook::InferProjects,
+                        Some(&root.root),
+                    );
+                    if let Ok(candidates) = runtime
+                        .cache
+                        .lookup(omni_cache::inference::LookupRequest {
+                            scope: &runtime.scope,
+                            format:
+                                crate::identity::INFERENCE_CACHE_FORMAT_VERSION,
+                            host_impl: &crate::identity::host_build_id(),
+                            lookup_hash: identity,
+                            max_candidates: runtime.max_candidates,
+                            max_body_bytes: runtime.max_body_bytes,
+                            max_total_bytes: runtime.max_total_bytes,
+                        })
+                        .await
+                    {
+                        for candidate in candidates {
+                            let Ok(record) =
+                                InferenceRecord::decode(&candidate.body)
+                            else {
+                                self.cache_warn(
+                                    "plugin_host.inference_cache_record_corrupt",
+                                    "an inference cache record could not be decoded",
+                                );
+                                continue;
+                            };
+                            if record.format
+                                != crate::inference_cache::INFERENCE_RECORD_FORMAT_VERSION
+                                || !record.matches_hook(
+                                    CachedHook::InferProjects,
+                                )
+                                || record.activation
+                                    != activation.effective_id
+                                || record.root.as_ref()
+                                    != Some(&root.root)
+                                || &record.identity != identity
+                            {
+                                continue;
+                            }
+                            match runtime
+                                .inputs
+                                .validate_evidence(&record.evidence)
+                                .await
+                            {
+                                Ok(EvidenceValidation::Unchanged) => {}
+                                Ok(EvidenceValidation::Changed { .. }) => {
+                                    continue;
+                                }
+                                Err(_) => continue,
+                            }
+                            let mut trial = state.clone();
+                            let result =
+                                infer_result_from_record(&root.root, &record);
+                            if trial
+                                .apply_result(
+                                    activation,
+                                    result,
+                                    &self.config.limits,
+                                )
+                                .is_ok()
+                            {
+                                state = trial;
+                                let _ = runtime
+                                    .inputs
+                                    .track_validated(&record.evidence)
+                                    .await;
+                                hit = Some(record);
+                                break;
+                            }
+                        }
+                    }
+                }
+                if hit.is_none() {
+                    live_roots.push(root.clone());
                 }
             }
 
+            if live_roots.is_empty() {
+                continue;
+            }
+
             let batches = bounded_batches(
-                roots
+                live_roots
                     .iter()
                     .map(|root| {
                         let prior_bytes = prior_by_root
@@ -899,7 +1059,7 @@ impl Host {
                     .collect(),
                 &self.config.batches,
             );
-            let by_root: BTreeMap<ProjectRootId, AssignedRoot> = roots
+            let by_root: BTreeMap<ProjectRootId, AssignedRoot> = live_roots
                 .into_iter()
                 .map(|root| (root.root.clone(), root))
                 .collect();
@@ -913,6 +1073,15 @@ impl Host {
                     &activation.effective_id,
                     batch.len() as u64,
                 )?;
+                if let Some(runtime) = &runtime {
+                    for root in &batch {
+                        runtime.inputs.begin_invocation(
+                            &activation.effective_id,
+                            CachedHook::InferProjects,
+                            Some(root),
+                        );
+                    }
+                }
                 let inference_roots: Vec<InferenceRoot> = batch
                     .iter()
                     .filter_map(|root| by_root.get(root))
@@ -1036,7 +1205,6 @@ impl Host {
                         source,
                     },
                 )?;
-
                 validate_notice_count(
                     &activation.effective_id,
                     response
@@ -1046,137 +1214,78 @@ impl Host {
                         .sum(),
                     &limits,
                 )?;
-                for result in response.results {
-                    validate_state_update(&result.state, &limits)?;
-                    validate_notices(
-                        &activation.effective_id,
-                        &result.notices,
-                        &limits,
-                    )?;
-                    notice_count += result.notices.len();
-                    pending.record_root_state(
-                        &activation.effective_id,
-                        result.root.clone(),
-                        result.state,
-                    )?;
-                    pending.notices.extend(result.notices.into_iter().map(
-                        |notice| StoredNotice {
+                let response_results = response.results;
+                for result in response_results {
+                    let root = result.root.clone();
+                    let evidence = runtime.as_ref().map(|runtime| {
+                        runtime.inputs.evidence_for(
+                            &activation.effective_id,
+                            CachedHook::InferProjects,
+                            Some(&root),
+                        )
+                    });
+                    let record = identity_for(&identities, activation, &root)
+                        .zip(evidence)
+                        .map(|(identity, evidence)| InferenceRecord {
+                            format:
+                                crate::inference_cache::INFERENCE_RECORD_FORMAT_VERSION,
+                            hook: CachedHook::InferProjects,
                             activation: activation.effective_id.clone(),
-                            stage: "infer-projects".into(),
-                            notice,
-                        },
-                    ));
-
-                    let published = validate_inference_claims(
-                        &activation.effective_id,
-                        activation,
-                        &result.root,
-                        &result.claims,
-                        &limits,
-                        stage.claims.len() + pending.claims.len(),
-                    )?;
-                    for claim in &published {
-                        if let Claim::PackageIdentity {
-                            package_system,
-                            name,
-                            project_root,
-                            version,
-                        } = claim
-                        {
-                            let key = (
-                                activation.effective_id.clone(),
-                                package_system.as_str().to_owned(),
-                                project_root.as_str().to_owned(),
-                            );
-                            let value = (name.clone(), version.clone());
-                            if let Some(existing) = identity_claims.get(&key) {
-                                if existing != &value {
-                                    return Err(StageError::InvalidOutput {
-                                        activation: activation
-                                            .effective_id
-                                            .clone(),
-                                        hook: "infer-projects",
-                                        message: format!(
-                                            "conflicting package identities for `{}` in `{}`",
-                                            project_root.as_str(),
-                                            package_system.as_str()
-                                        ),
-                                    });
-                                }
-                            } else {
-                                identity_claims.insert(key, value);
-                            }
-                        }
-                    }
-                    claim_count += published.len();
-                    let stored: Vec<StoredClaim> = published
-                        .into_iter()
-                        .map(|claim| StoredClaim {
-                            activation: activation.effective_id.clone(),
-                            root: result.root.clone(),
-                            claim,
-                        })
-                        .collect();
-                    pending.claims.extend(stored.clone());
-                    producer_claims
-                        .entry(activation.effective_id.clone())
-                        .or_default()
-                        .extend(stored);
-
-                    match result.outcome {
-                        InferenceOutcome::Accepted { project } => {
-                            project.validate().map_err(|error| {
-                                StageError::InvalidContribution {
-                                    activation: activation.effective_id.clone(),
-                                    message: error.to_string(),
-                                }
-                            })?;
-                            accepted
-                                .entry(activation.effective_id.clone())
-                                .or_default()
-                                .insert(result.root.clone(), *project);
-                            dispositions.mark_accepted(
-                                &activation.effective_id,
-                                result.root,
-                            );
-                        }
-                        InferenceOutcome::Declined {} => {
-                            declined_outputs
-                                .entry(activation.effective_id.clone())
-                                .or_default()
-                                .insert(result.root.clone());
-                            dispositions.mark_declined(
-                                &activation.effective_id,
-                                result.root,
-                            );
-                        }
+                            root: Some(root.clone()),
+                            identity,
+                            outcome: CachedOutcome::InferProjects {
+                                outcome: result.outcome.clone(),
+                            },
+                            state: result.state.clone(),
+                            claims: result.claims.clone(),
+                            notices: result.notices.clone(),
+                            dependencies: Vec::new(),
+                            extra_inputs: Vec::new(),
+                            evidence,
+                        });
+                    state.apply_result(activation, result, &limits)?;
+                    if let Some(record) = record {
+                        self.cache_record(record);
                     }
                 }
             }
         }
 
-        for (activation, roots) in accepted {
+        for (activation, roots) in std::mem::take(&mut state.accepted) {
             for (root, contribution) in roots {
-                pending.record_contribution(
+                state.pending.record_contribution(
                     root,
                     activation.clone(),
                     contribution,
                 );
             }
         }
-        let accepted_outcome: BTreeMap<String, BTreeSet<ProjectRootId>> =
-            dispositions.accepted.clone();
-        let declined_outcome: BTreeMap<String, BTreeSet<ProjectRootId>> =
-            dispositions.inference_declined.clone();
-        pending.apply(&mut self.committed);
-        self.dispositions = dispositions;
+        state.pending.apply(&mut self.committed);
+        self.dispositions = state.dispositions;
         self.inference_identities.extend(identities);
         Ok(InferenceStageOutcome {
-            accepted: accepted_outcome,
-            declined: declined_outcome,
-            notice_count,
-            claim_count,
+            accepted: self.dispositions.accepted.clone(),
+            declined: self.dispositions.inference_declined.clone(),
+            notice_count: state.notice_count,
+            claim_count: state.claim_count,
         })
+    }
+
+    fn cache_record(&mut self, record: InferenceRecord) {
+        let Some(runtime) = &self.inference else {
+            return;
+        };
+        let size = serde_json::to_vec(&record)
+            .map(|bytes| bytes.len() as u64)
+            .unwrap_or(u64::MAX);
+        if self.provisional.len() >= runtime.max_provisional_records
+            || self.provisional_bytes.saturating_add(size)
+                > runtime.max_provisional_bytes
+        {
+            return;
+        }
+        self.provisional_bytes = self.provisional_bytes.saturating_add(size);
+        self.provisional.push(record);
     }
 
     // ----------------------------------------------------------- resolution
@@ -1616,6 +1725,208 @@ impl Host {
             inspection_count,
         })
     }
+}
+
+#[derive(Clone)]
+struct InferenceStageState {
+    pending: PendingCommit,
+    dispositions: Dispositions,
+    accepted: BTreeMap<String, BTreeMap<ProjectRootId, ProjectContribution>>,
+    declined_outputs: BTreeMap<String, BTreeSet<ProjectRootId>>,
+    producer_claims: BTreeMap<String, Vec<StoredClaim>>,
+    identity_claims:
+        BTreeMap<(String, String, String), (String, Option<String>)>,
+    base_claims: usize,
+    notice_count: usize,
+    claim_count: usize,
+}
+
+impl InferenceStageState {
+    fn new(base_claims: usize, dispositions: Dispositions) -> Self {
+        Self {
+            pending: PendingCommit::default(),
+            dispositions,
+            accepted: BTreeMap::new(),
+            declined_outputs: BTreeMap::new(),
+            producer_claims: BTreeMap::new(),
+            identity_claims: BTreeMap::new(),
+            base_claims,
+            notice_count: 0,
+            claim_count: 0,
+        }
+    }
+
+    fn apply_result(
+        &mut self,
+        activation: &Activation,
+        result: InferProjectsResult,
+        limits: &Limits,
+    ) -> Result<(), StageError> {
+        validate_state_update(&result.state, limits)?;
+        validate_notice_count(
+            &activation.effective_id,
+            result.notices.len(),
+            limits,
+        )?;
+        validate_notices(&activation.effective_id, &result.notices, limits)?;
+        self.notice_count += result.notices.len();
+        self.pending.record_root_state(
+            &activation.effective_id,
+            result.root.clone(),
+            result.state,
+        )?;
+        self.pending
+            .notices
+            .extend(result.notices.into_iter().map(|notice| StoredNotice {
+                activation: activation.effective_id.clone(),
+                stage: "infer-projects".into(),
+                notice,
+            }));
+
+        let published = validate_inference_claims(
+            &activation.effective_id,
+            activation,
+            &result.root,
+            &result.claims,
+            limits,
+            self.base_claims + self.pending.claims.len(),
+        )?;
+        for claim in &published {
+            if let Claim::PackageIdentity {
+                package_system,
+                name,
+                project_root,
+                version,
+            } = claim
+            {
+                let key = (
+                    activation.effective_id.clone(),
+                    package_system.as_str().to_owned(),
+                    project_root.as_str().to_owned(),
+                );
+                let value = (name.clone(), version.clone());
+                if let Some(existing) = self.identity_claims.get(&key) {
+                    if existing != &value {
+                        return Err(StageError::InvalidOutput {
+                            activation: activation.effective_id.clone(),
+                            hook: "infer-projects",
+                            message: format!(
+                                "conflicting package identities for `{}` in `{}`",
+                                project_root.as_str(),
+                                package_system.as_str()
+                            ),
+                        });
+                    }
+                } else {
+                    self.identity_claims.insert(key, value);
+                }
+            }
+        }
+        self.claim_count += published.len();
+        let stored: Vec<StoredClaim> = published
+            .into_iter()
+            .map(|claim| StoredClaim {
+                activation: activation.effective_id.clone(),
+                root: result.root.clone(),
+                claim,
+            })
+            .collect();
+        self.pending.claims.extend(stored.clone());
+        self.producer_claims
+            .entry(activation.effective_id.clone())
+            .or_default()
+            .extend(stored);
+
+        match result.outcome {
+            InferenceOutcome::Accepted { project } => {
+                project.validate().map_err(|error| {
+                    StageError::InvalidContribution {
+                        activation: activation.effective_id.clone(),
+                        message: error.to_string(),
+                    }
+                })?;
+                self.accepted
+                    .entry(activation.effective_id.clone())
+                    .or_default()
+                    .insert(result.root.clone(), *project);
+                self.dispositions
+                    .mark_accepted(&activation.effective_id, result.root);
+            }
+            InferenceOutcome::Declined {} => {
+                self.declined_outputs
+                    .entry(activation.effective_id.clone())
+                    .or_default()
+                    .insert(result.root.clone());
+                self.dispositions
+                    .mark_declined(&activation.effective_id, result.root);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn infer_result_from_record(
+    root: &ProjectRootId,
+    record: &InferenceRecord,
+) -> InferProjectsResult {
+    let outcome = match &record.outcome {
+        CachedOutcome::InferProjects { outcome } => outcome.clone(),
+        _ => InferenceOutcome::Declined {},
+    };
+    InferProjectsResult {
+        root: root.clone(),
+        outcome,
+        state: record.state.clone(),
+        claims: record.claims.clone(),
+        notices: record.notices.clone(),
+    }
+}
+
+fn identity_for(
+    identities: &BTreeMap<(String, ProjectRootId), String>,
+    activation: &Activation,
+    root: &ProjectRootId,
+) -> Option<String> {
+    identities
+        .get(&(activation.effective_id.clone(), root.clone()))
+        .cloned()
+}
+
+fn activation_input_scopes(
+    activation: &Activation,
+) -> Result<Vec<InputScope>, StageError> {
+    let Some(discovery) = &activation.module.discovery else {
+        return Ok(Vec::new());
+    };
+    let include = discovery
+        .inputs
+        .include
+        .iter()
+        .map(|pattern| {
+            omni_plugin::PathPattern::parse(pattern).map_err(|error| {
+                StageError::InvalidParticipation {
+                    message: format!(
+                        "invalid inference include pattern `{pattern}`: {error}"
+                    ),
+                }
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let exclude = discovery
+        .inputs
+        .exclude
+        .iter()
+        .map(|pattern| {
+            omni_plugin::PathPattern::parse(pattern).map_err(|error| {
+                StageError::InvalidParticipation {
+                    message: format!(
+                        "invalid inference exclude pattern `{pattern}`: {error}"
+                    ),
+                }
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(vec![InputScope { include, exclude }])
 }
 
 fn hook_label(hook: PluginHook) -> &'static str {

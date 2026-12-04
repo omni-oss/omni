@@ -74,9 +74,10 @@ pub use identity::{
     grant_identity, host_build_id, producer_contribution_identity,
 };
 pub use inference_cache::{
-    CachedHook, CachedOutcome, EvidenceRecord, EvidenceValidation,
-    InferenceInputs, InferenceRecord, InputValidationError, ObservationRecord,
-    PathEvidenceRecord, UnavailableInferenceInputs,
+    CacheWarning, CachedHook, CachedOutcome, EvidenceRecord,
+    EvidenceValidation, InferenceInputs, InferenceRecord, InferenceRuntime,
+    InputValidationError, ObservationRecord, PathEvidenceRecord,
+    UnavailableInferenceInputs,
 };
 pub use lowering::{
     ActivationContribution, ComposedContribution, ContributionLowering,

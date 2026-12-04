@@ -6,9 +6,10 @@
 //! observation invalidates a record but does not create key cardinality.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use async_trait::async_trait;
-use omni_cache::inference::CacheHeader;
+use omni_cache::inference::{CacheHeader, CacheScope, InferenceCache};
 use omni_plugin::{
     CandidateDisposition, Claim, InferenceOutcome, InputPath, Notice,
     ProjectRootId, RootRef, StateUpdate,
@@ -255,6 +256,28 @@ pub trait InferenceInputs: Send + Sync {
         evidence: &EvidenceRecord,
     ) -> Result<(), InputValidationError>;
 }
+
+/// Host-owned inference cache wiring, supplied by the composition root.
+#[derive(Clone)]
+pub struct InferenceRuntime {
+    pub cache: Arc<dyn InferenceCache>,
+    pub inputs: Arc<dyn InferenceInputs>,
+    pub scope: CacheScope,
+    pub max_candidates: usize,
+    pub max_body_bytes: u64,
+    pub max_total_bytes: u64,
+    pub max_provisional_records: usize,
+    pub max_provisional_bytes: u64,
+}
+
+/// A bounded, sanitized cache warning. These never fail a pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheWarning {
+    pub code: &'static str,
+    pub message: String,
+}
+
+pub const MAX_CACHE_WARNINGS: usize = 16;
 
 /// A service that disables inference caching: claimers always miss.
 pub struct UnavailableInferenceInputs;
