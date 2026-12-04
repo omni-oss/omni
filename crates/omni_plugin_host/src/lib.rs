@@ -12,8 +12,8 @@
 //! - claim/query authorization, filtering and cursor paging;
 //! - command and per-plugin budgets, including split recovery.
 //!
-//! P04.2 lowering is a seam only ([`lowering`]); P07/P08 provide cache storage
-//! and pass wiring.
+//! P04.2-P04.5 lowering, apply, defaults and activation composition live here;
+//! P07/P08 provide cache storage and pass wiring.
 
 #![allow(clippy::result_large_err)]
 
@@ -21,6 +21,7 @@ pub mod activation;
 pub mod apply;
 pub mod budget;
 pub mod claims;
+pub mod defaults;
 pub mod dispositions;
 pub mod error;
 pub mod host;
@@ -43,6 +44,10 @@ pub use budget::{BatchConfig, BudgetConfig, BudgetLedger, bounded_batches};
 pub use claims::{
     ClaimStage, add_row_subjects, build_authorization, parse_claim_query,
     parse_claim_query_request,
+};
+pub use defaults::{
+    ActivationDefaults, DefaultsError, DefaultsGlobs,
+    apply_activation_defaults, parse_defaults,
 };
 pub use dispositions::Dispositions;
 pub use error::{HostError, StageError};
