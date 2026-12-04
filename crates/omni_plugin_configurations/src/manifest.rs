@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     entry::{default_true, is_empty_map, is_true},
+    package_system::PackageSystems,
     validation::{
         ManifestValidationError, validate_manifest_bindings,
         validate_manifest_declarations,
@@ -34,18 +35,8 @@ pub struct PluginManifest {
     /// Artifact-relative entry path inside the selected plugin directory.
     pub entry: String,
 
-    /// The protocol capabilities this plugin implements.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub capabilities: Vec<PluginCapability>,
-
-    /// Author-declared inference-dependency slots and the producer identity
-    /// each slot expects.
-    #[serde(default, skip_serializing_if = "is_empty_map")]
-    pub inference_dependencies: Map<String, InferenceDependency>,
-
-    /// Static discovery declarations readable without starting the runtime.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub discovery: Option<DiscoveryDeclaration>,
+    /// The closed set of protocol modules this plugin implements.
+    pub modules: PluginModules,
 }
 
 impl PluginManifest {
@@ -56,9 +47,9 @@ impl PluginManifest {
 
     /// Validate a consuming activation's bindings against this manifest.
     ///
-    /// A binding must name a slot this manifest declares in
-    /// `inference_dependencies`; the target uses the plugin-name grammar.
-    /// Resolving the target to an enabled activation is P09/P06's job.
+    /// A binding must name a slot the `project_discovery` module declares in
+    /// `dependencies`; the target uses the plugin-name grammar. Resolving the
+    /// target to an enabled activation is P09/P06's job.
     pub fn validate_bindings(
         &self,
         bindings: &Map<String, String>,
@@ -77,7 +68,7 @@ pub enum PluginRuntime {
     Native,
 }
 
-/// A lifecycle hook a capability implements.
+/// A lifecycle hook a module implements.
 #[derive(
     Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq, Hash,
 )]
@@ -85,7 +76,7 @@ pub enum PluginRuntime {
 pub enum PluginHook {
     OnWorkspace,
     FilterCandidates,
-    InferRoots,
+    InferProjects,
     ResolveDependencies,
     Observe,
 }
@@ -101,7 +92,7 @@ pub enum ClaimKind {
     PackageDependency,
 }
 
-/// Claim types a capability publishes and consumes.
+/// Claim types a module publishes and consumes.
 #[derive(
     Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq, Default,
 )]
@@ -153,14 +144,27 @@ pub enum ParticipationRoots {
     Marked,
 }
 
-/// One capability declaration.
+/// The closed set of module declarations a plugin may carry.
+///
+/// A plugin has at most one entry per module type. Uniqueness is structural:
+/// this is a closed struct, not a list or an open map, so an unknown module key
+/// is a load error.
+#[derive(
+    Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq, Default,
+)]
+#[serde(deny_unknown_fields)]
+pub struct PluginModules {
+    /// The `project_discovery` protocol module. The struct key is the module
+    /// identity; a module entry has no separate `name` field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_discovery: Option<ProjectDiscoveryModule>,
+}
+
+/// One `project_discovery` module declaration.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct PluginCapability {
-    /// Canonical protocol identifier, e.g. `project_discovery`.
-    pub name: String,
-
-    /// Non-empty semver range for this capability's API. Not parsed here.
+pub struct ProjectDiscoveryModule {
+    /// Non-empty semver range for this module's API. Not parsed here.
     pub api: String,
 
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
@@ -175,16 +179,99 @@ pub struct PluginCapability {
     #[serde(default, skip_serializing_if = "PluginClaims::is_empty")]
     pub claims: PluginClaims,
 
+    /// Package systems this module may publish and query. Omitted or empty
+    /// means none; core systems are not implicit.
+    #[serde(default, skip_serializing_if = "PackageSystems::is_empty")]
+    pub package_systems: PackageSystems,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub participation: Option<Participation>,
+
+    /// Static discovery declarations readable without starting the runtime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery: Option<DiscoveryDeclaration>,
+
+    /// Author-declared dependency slots and what the consumer may read from
+    /// the bound producer.
+    #[serde(default, skip_serializing_if = "is_empty_map")]
+    pub dependencies: Map<String, ModuleDependency>,
 }
 
-/// Declares a producer a consumer slot expects.
+/// Declares a producer a consumer slot expects and the read grant it requests.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct InferenceDependency {
+pub struct ModuleDependency {
     /// The producer's canonical plugin name.
     pub plugin: String,
+
+    /// What the consumer may read from the bound producer. Omitted means
+    /// claims-only; the detailed object defaults both grants to `false`.
+    #[serde(
+        default = "claims_only_read",
+        skip_serializing_if = "DependencyRead::is_claims_only"
+    )]
+    pub read: DependencyRead,
+}
+
+/// A dependency read grant: either `all` or an explicit detailed object.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum DependencyRead {
+    All(DependencyReadKind),
+    Detailed(DependencyReadDetail),
+}
+
+/// The `all` read-grant spelling.
+#[derive(
+    Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DependencyReadKind {
+    All,
+}
+
+/// An explicit, default-deny read grant.
+#[derive(
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+)]
+#[serde(deny_unknown_fields)]
+pub struct DependencyReadDetail {
+    #[serde(default)]
+    pub claims: bool,
+
+    #[serde(default)]
+    pub contributions: bool,
+}
+
+impl DependencyRead {
+    /// The resolved `(claims, contributions)` grant. `read: all` and the
+    /// equivalent detailed object resolve to the same pair, so they share one
+    /// identity.
+    pub fn grants(&self) -> (bool, bool) {
+        match self {
+            Self::All(DependencyReadKind::All) => (true, true),
+            Self::Detailed(detail) => (detail.claims, detail.contributions),
+        }
+    }
+
+    fn is_claims_only(&self) -> bool {
+        self.grants() == (true, false)
+    }
+}
+
+fn claims_only_read() -> DependencyRead {
+    DependencyRead::Detailed(DependencyReadDetail {
+        claims: true,
+        contributions: false,
+    })
 }
 
 /// Static discovery declarations.

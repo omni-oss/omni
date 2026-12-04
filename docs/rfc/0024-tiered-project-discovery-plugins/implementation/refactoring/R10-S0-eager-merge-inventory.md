@@ -59,8 +59,11 @@ No finalized `ProjectConfiguration`, `TaskConfiguration`, `CacheConfiguration`,
 
 ## Contributor-to-explicit fold
 
-`compose_ordered` guards contributors before composing. Contributors must be
-additive-only:
+`compose_ordered` guards raw contributors before composing. Raw contributors must
+be additive-only. Plugin canonical contributions (R11) are composed first, then
+lowered to a resolved layer with no `Value(None)` and canonical plain lists/dicts;
+the resolved form is accepted with whole-value semantics and is not reinterpreted
+as `append`. The `no_clears` guard below is unchanged.
 
 - `no_clears` walks every nullable layer field, including whole `output_logs`,
   its facets, whole `retry`, `retry.*`, task `exec`/`retry_exec`, and
@@ -69,7 +72,9 @@ additive-only:
   are non-nullable `Presence<T>` fields and reject `null` during
   deserialization.
 - Contributor `extends: []` and `cache.enabled`/`cache.remote`/`redact` remain
-  forbidden.
+  forbidden in the layer. Plugin `cache.enabled` is lowered to the F05
+  plugin-tier candidate, not `CacheLayer.enabled`; plugin `extends: []` is rejected
+  before lowering ([R11](R11-plugin-modules-and-contribution-canonicalization.md)).
 - Explicit layers may clear. Plain-field clears are represented as masks
   (`is_value()`), while tiered `cache.enabled` uses `declares_some()` and the
   per-task state machine so a clear does not mask applied/plugin decisions.

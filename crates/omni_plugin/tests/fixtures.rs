@@ -25,7 +25,7 @@ fn h01_h02_h03_inference_outcome() {
         let f = h(id);
         for case in f["input"]["cases"].as_array().unwrap() {
             let result = case["result"].clone();
-            let parsed: Result<InferRootsResult, _> =
+            let parsed: Result<InferProjectsResult, _> =
                 serde_json::from_value(result);
             assert!(parsed.is_ok(), "{id}: {parsed:?}");
         }
@@ -33,7 +33,7 @@ fn h01_h02_h03_inference_outcome() {
     let f = h("H03");
     for case in f["input"]["cases"].as_array().unwrap() {
         let result = case["result"].clone();
-        let parsed: Result<InferRootsResult, _> =
+        let parsed: Result<InferProjectsResult, _> =
             serde_json::from_value(result);
         assert!(parsed.is_err(), "H03 case should reject: {case}");
     }
@@ -154,7 +154,7 @@ fn h07_declared_relative() {
 
 #[test]
 fn h08_h23_closed_records() {
-    for (id, dynamic_env) in [("H08", false), ("H23", true)] {
+    for id in ["H08", "H23"] {
         let f = h(id);
         for (index, case) in
             f["input"]["cases"].as_array().unwrap().iter().enumerate()
@@ -164,25 +164,22 @@ fn h08_h23_closed_records() {
                 let field = field.as_str().unwrap();
                 let value = match field {
                     "base" => Value::Bool(true),
-                    "exec" | "command" => serde_json::json!([{"literal": "x"}]),
-                    "retry_exec" => serde_json::json!([{"literal": "x"}]),
-                    "args" | "meta" => Value::Object(Default::default()),
-                    "dependencies" | "with" => {
-                        serde_json::json!({"append": []})
+                    "exec" | "command" | "retry_exec" => {
+                        serde_json::json!({
+                            "kind": "argv",
+                            "argv": [{"literal": "x"}],
+                        })
                     }
+                    "args" | "meta" => Value::Object(Default::default()),
+                    "dependencies" | "with" => serde_json::json!([]),
                     "description" => Value::String("x".into()),
                     "enabled" | "if" => Value::Bool(false),
                     "interactive" | "persistent" => Value::Bool(false),
                     "extends" => serde_json::json!([]),
-                    "env" => {
-                        if dynamic_env {
-                            serde_json::json!({"NODE_ENV": "production"})
-                        } else {
-                            serde_json::json!({"vars": {}})
-                        }
-                    }
+                    "env" => serde_json::json!({"vars": {}}),
                     "cache" => serde_json::json!({}),
-                    "output_logs" => Value::String("failed".into()),
+                    "output_logs" => serde_json::json!({"new": "failed"}),
+                    "retry" => serde_json::json!({}),
                     "max_retries" => Value::from(1),
                     "retry_interval" => Value::String("1s".into()),
                     "redact" => serde_json::json!({}),
@@ -282,6 +279,7 @@ fn h10_h21_query_access() {
         if case["authorized_views"].as_u64().unwrap_or(0) > 0 {
             auth.authorized_views.insert(AuthorizedView {
                 claim: ClaimKind::PackageIdentity,
+                package_system: PackageSystem::Core(PackageSystemCore::Cargo),
                 view: PublisherView::SelfView {},
             });
         }
@@ -323,6 +321,7 @@ fn h11_query_shape() {
     a.declared_claims.insert(ClaimKind::PackageIdentity);
     a.authorized_views.insert(AuthorizedView {
         claim: ClaimKind::PackageIdentity,
+        package_system: PackageSystem::Core(PackageSystemCore::Cargo),
         view: PublisherView::SelfView {},
     });
     let empty = [];
@@ -448,6 +447,7 @@ fn h13_h14_claim_pipeline() {
         for slot in slots.keys() {
             authorized.authorized_views.insert(AuthorizedView {
                 claim: ClaimKind::PackageIdentity,
+                package_system: PackageSystem::Core(PackageSystemCore::Cargo),
                 view: PublisherView::Slot { slot: slot.clone() },
             });
         }
@@ -642,7 +642,11 @@ fn js05_cg04_literal_argv() {
             f["input"]["cases"].as_array().unwrap().iter().enumerate()
         {
             let argv = case["argv"].clone();
-            let parsed: Result<Command, _> = serde_json::from_value(argv);
+            // The fixture lists the operands; the canonical wire value wraps
+            // them in a tagged argv command.
+            let parsed: Result<Command, _> = serde_json::from_value(
+                serde_json::json!({"kind": "argv", "argv": argv}),
+            );
             let expected_valid =
                 f["expected"]["cases"][index]["classification"] == "valid";
             if id == "JS05" && index == 4 {
@@ -779,10 +783,12 @@ fn h11_all_cases() {
         auth.declared_claims.insert(ClaimKind::PackageDependency);
         auth.authorized_views.insert(AuthorizedView {
             claim: ClaimKind::PackageIdentity,
+            package_system: PackageSystem::Core(PackageSystemCore::Cargo),
             view: PublisherView::SelfView {},
         });
         auth.authorized_views.insert(AuthorizedView {
             claim: ClaimKind::PackageDependency,
+            package_system: PackageSystem::Core(PackageSystemCore::Cargo),
             view: PublisherView::SelfView {},
         });
         let ctx = ClaimQueryContext {
@@ -879,7 +885,7 @@ fn fixture_ownership_guard() {
             }
         }
     }
-    assert_eq!(ids.len(), 46);
+    assert_eq!(ids.len(), 47);
     let unique: std::collections::HashSet<&str> =
         ids.iter().map(String::as_str).collect();
     assert_eq!(unique.len(), ids.len(), "duplicate fixture ids: {ids:?}");
@@ -892,6 +898,7 @@ fn fixture_ownership_guard() {
     .collect();
     let owners: std::collections::HashMap<&str, &str> = [
         ("H15", "plugin-host"),
+        ("H25", "plugin-contract"),
         ("H16", "plugin-host"),
         ("H17", "plugin-host"),
         ("JS01", "javascript-adapter"),
@@ -939,6 +946,7 @@ fn h10_real_cases() {
     auth.declared_claims.insert(ClaimKind::PackageIdentity);
     auth.authorized_views.insert(AuthorizedView {
         claim: ClaimKind::PackageIdentity,
+        package_system: PackageSystem::Core(PackageSystemCore::Cargo),
         view: PublisherView::SelfView {},
     });
     let ctx = ClaimQueryContext {
@@ -951,6 +959,7 @@ fn h10_real_cases() {
     let mut undeclared = ClaimQueryAuthorization::default();
     undeclared.authorized_views.insert(AuthorizedView {
         claim: ClaimKind::PackageIdentity,
+        package_system: PackageSystem::Core(PackageSystemCore::Cargo),
         view: PublisherView::SelfView {},
     });
     let ctx_undeclared = ClaimQueryContext {
@@ -1019,6 +1028,7 @@ fn h11_real_classification() {
     auth.declared_claims.insert(ClaimKind::PackageIdentity);
     auth.authorized_views.insert(AuthorizedView {
         claim: ClaimKind::PackageIdentity,
+        package_system: PackageSystem::Core(PackageSystemCore::Cargo),
         view: PublisherView::SelfView {},
     });
     let ctx = ClaimQueryContext {

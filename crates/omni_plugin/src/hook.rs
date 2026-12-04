@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::claim::Claim;
 use crate::contribution::{ProjectContribution, RootRef};
-use crate::error::ProjectDiscoveryCapabilityError;
+use crate::error::ProjectDiscoveryError;
 use crate::limits::{LimitExceededDetail, LimitId, Limits};
 use crate::notice::Notice;
 use crate::path::{InputPath, PathPattern, ProjectRootId, WorkspacePath};
@@ -17,7 +17,7 @@ use crate::state::{StateSnapshot, StateUpdate, StateValue};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CapabilityId {
+pub struct ModuleId {
     pub name: String,
     pub api: Version,
 }
@@ -26,7 +26,7 @@ pub struct CapabilityId {
 #[serde(deny_unknown_fields)]
 pub struct Envelope {
     pub protocol: Version,
-    pub capability: CapabilityId,
+    pub module: ModuleId,
     pub hook: PluginHook,
     pub invocation_id: String,
     #[serde(with = "crate::json::strict_value_map")]
@@ -39,8 +39,8 @@ pub struct Envelope {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum HookError {
-    #[error("expected capability `project_discovery`, found `{found}`")]
-    WrongCapabilityName { found: String },
+    #[error("expected module `project_discovery`, found `{found}`")]
+    WrongModuleName { found: String },
     #[error("expected hook {expected:?}, found {found:?}")]
     WrongHook {
         expected: PluginHook,
@@ -56,9 +56,9 @@ pub enum HookError {
 
 impl Envelope {
     pub fn validate(&self) -> Result<(), HookError> {
-        if self.capability.name != "project_discovery" {
-            return Err(HookError::WrongCapabilityName {
-                found: self.capability.name.clone(),
+        if self.module.name != "project_discovery" {
+            return Err(HookError::WrongModuleName {
+                found: self.module.name.clone(),
             });
         }
         Ok(())
@@ -79,7 +79,7 @@ impl Envelope {
 #[serde(rename_all = "kebab-case")]
 pub enum HookResponse<R> {
     Ok(R),
-    Error(Box<ProjectDiscoveryCapabilityError>),
+    Error(Box<ProjectDiscoveryError>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,9 +190,9 @@ pub struct InferenceRoot {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct ClaimHandle(String);
+pub struct DependencyHandle(String);
 
-impl ClaimHandle {
+impl DependencyHandle {
     pub fn new(value: impl Into<String>) -> Self {
         Self(value.into())
     }
@@ -202,13 +202,13 @@ impl ClaimHandle {
     }
 }
 
-impl From<String> for ClaimHandle {
+impl From<String> for DependencyHandle {
     fn from(value: String) -> Self {
         Self(value)
     }
 }
 
-impl std::fmt::Display for ClaimHandle {
+impl std::fmt::Display for DependencyHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
@@ -216,29 +216,50 @@ impl std::fmt::Display for ClaimHandle {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct InferRootsRequest {
+pub struct InferProjectsRequest {
     pub envelope: Envelope,
     pub roots: Vec<InferenceRoot>,
     #[serde(
         default,
         deserialize_with = "crate::json::strict_map::deserialize"
     )]
-    pub bindings: BTreeMap<String, ClaimHandle>,
+    pub dependency_handles: BTreeMap<String, DependencyHandle>,
+    #[serde(
+        default,
+        deserialize_with = "crate::json::strict_map::deserialize"
+    )]
+    pub producer_contributions:
+        BTreeMap<ProjectRootId, Vec<ProducerContribution>>,
+}
+
+/// A read-only contribution from a bound producer for this infer-projects call.
+///
+/// `project` uses the producer's local task names; the host qualifies them only
+/// after every contribution is settled. This is inspection data, not a consume
+/// or merge instruction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProducerContribution {
+    /// Dependency slot with `read.contributions`.
+    pub slot: String,
+    /// Bound producing activation.
+    pub activation: String,
+    pub project: ProjectContribution,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct InferRootsResponse {
-    pub results: Vec<InferRootsResult>,
+pub struct InferProjectsResponse {
+    pub results: Vec<InferProjectsResult>,
 }
 
-impl InferRootsResponse {
-    pub fn decline_all(req: &InferRootsRequest) -> Self {
+impl InferProjectsResponse {
+    pub fn decline_all(req: &InferProjectsRequest) -> Self {
         Self {
             results: req
                 .roots
                 .iter()
-                .map(|root| InferRootsResult {
+                .map(|root| InferProjectsResult {
                     root: root.root.clone(),
                     outcome: InferenceOutcome::Declined {},
                     state: StateUpdate::Keep {},
@@ -252,7 +273,7 @@ impl InferRootsResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct InferRootsResult {
+pub struct InferProjectsResult {
     pub root: ProjectRootId,
     pub outcome: InferenceOutcome,
     #[serde(default)]
@@ -696,11 +717,11 @@ mod state_tests {
         let q = ProjectRootId::new(WorkspacePath::parse("q").unwrap());
         let envelope = Envelope {
             protocol: Version::new(0, 1, 0),
-            capability: CapabilityId {
+            module: ModuleId {
                 name: "project_discovery".into(),
                 api: Version::new(0, 1, 0),
             },
-            hook: PluginHook::InferRoots,
+            hook: PluginHook::InferProjects,
             invocation_id: "i".into(),
             options: BTreeMap::new(),
             negotiated_features: vec![],

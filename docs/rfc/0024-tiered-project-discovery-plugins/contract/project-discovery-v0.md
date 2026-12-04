@@ -10,7 +10,7 @@ semantics.
 
 Read this before implementing `omni_plugin` (P03), `omni_plugin_host` (P06), the
 native adapters (P10/P11) or the Wasm WIT package (P13.1). The conformance cases are
-[H01-H24](fixtures/h/), and are run by
+[H01-H25](fixtures/h/), and are run by
 [`fixtures/validate.py`](fixtures/validate.py).
 
 Encoding: this is the logical contract. The Component Model/WIT spelling is
@@ -21,6 +21,7 @@ logical values without serialization.
 
 - [Common rules](#common-rules)
 - [Envelope and response](#envelope-and-response)
+- [Module declarations](#module-declarations)
 - [Hook requests and results](#hook-requests-and-results)
 - [State, notices and tracked reads](#state-notices-and-tracked-reads)
 - [`ProjectContribution`](#projectcontribution)
@@ -48,7 +49,7 @@ Restated from [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-quer
   part of the plugin wire and are rejected as unknown fields.
 - Every value obeys its bounds at the boundary, before expansion into host
   structures. `StateValue.bytes` is opaque and is never inspected as host records.
-- A response is `{ok: <result>}` or `{error: ProjectDiscoveryCapabilityError}`. Any
+- A response is `{ok: <result>}` or `{error: ProjectDiscoveryError}`. Any
   other shape, including a result for a different hook than requested, fails
   validation. Output for roots not assigned to the invocation is rejected, never
   ignored.
@@ -63,8 +64,8 @@ Host-built; a plugin never chooses these values.
 | Field                 | Type                                                          | Required | Notes                                                                     |
 | --------------------- | ------------------------------------------------------------- | -------- | ------------------------------------------------------------------------- |
 | `protocol`            | semver string                                                 | yes      | Negotiated envelope version ([§14.2](../014.00-versioning-compatibility-and-migrations.md#142-negotiation)) |
-| `capability`          | `{name: "project_discovery", api: <semver>}`                  | yes      | `name` is fixed; `api` is negotiated                                      |
-| `hook`                | one of `on-workspace`, `filter-candidates`, `infer-roots`, `resolve-dependencies`, `observe` | yes | Validated against the declared hook set |
+| `module`              | `{name: "project_discovery", api: <semver>}`                  | yes      | `name` is fixed; `api` is negotiated                                      |
+| `hook`                | one of `on-workspace`, `filter-candidates`, `infer-projects`, `resolve-dependencies`, `observe` | yes | Validated against the declared hook set |
 | `invocation_id`       | opaque string                                                 | yes      | Tracing only                                                              |
 | `options`             | map                                                           | yes      | Activation options, schema-validated by the host; `{}` when none          |
 | `negotiated_features` | list of strings                                               | yes      | Empty when none negotiated                                                |
@@ -76,7 +77,7 @@ Response union:
 | Shape                 | Payload                                        |
 | --------------------- | ---------------------------------------------- |
 | success               | `{ok: <hook result>}`                          |
-| error                 | `{error: ProjectDiscoveryCapabilityError}`     |
+| error                 | `{error: ProjectDiscoveryError}`                |
 
 ### Envelope vocabulary
 
@@ -86,12 +87,227 @@ permission, and none has a fixed v0 enum:
 | Field                 | Who defines the values                                                                 | v0 rule |
 | --------------------- | -------------------------------------------------------------------------------------- | ------- |
 | `options`             | The plugin. A closed, host-validated map; the native built-ins' schemas are in [adapters](adapters/javascript.md) | No key is fixed by the generic contract; unknown keys are rejected by the plugin's own schema |
-| `bindings[*]` (slot)  | The plugin manifest's `inference_dependencies` ([§5.1](../005.00-activation-identity-and-delivery.md#51-declared-inference-dependencies-and-consumer-bindings)) | A slot is an author-defined map key, not an enum entry; the host never derives a slot from a claim type or a plugin name. Each binding value names an enabled effective activation id from the workspace |
-| `negotiated_features` | The negotiated capability/API contract (§14.2)                                          | v0 declares no feature strings, so the list is empty for `project_discovery` v0. An unknown *required* feature fails negotiation; an unknown optional feature is simply absent |
+| `dependency_bindings[*]` (slot) | The plugin manifest's module `dependencies` ([§5.1](../005.00-activation-identity-and-delivery.md#51-declared-dependencies-and-consumer-bindings)) | A slot is an author-defined map key, not an enum entry; the host never derives a slot from a claim type or a plugin name. Each binding value names an enabled effective activation id from the workspace |
+| `negotiated_features` | The negotiated module/API contract (§14.2)                                              | v0 declares no feature strings, so the list is empty for `project_discovery` v0. An unknown *required* feature fails negotiation; an unknown optional feature is simply absent |
 
 `options` is data, never authority: values cannot widen scopes, budgets or
-permissions. A binding is the claim-access grant, so a slot that is declared but not
-bound grants nothing.
+permissions. A dependency binding selects the producer; it is not by itself the
+read grant. The slot's resolved `read.claims` decides claim queries and
+`read.contributions` decides the prior-contribution view, so a slot that is
+declared but not bound, or bound without the relevant grant, reads nothing.
+
+## Module declarations
+
+A plugin declares at most one entry per module type in a closed `modules` struct.
+Uniqueness is structural: there is no list, no `type` tag, no open map of module
+names and no enum of module entries. The type key is snake_case and matches the
+module identifier on the wire.
+
+```yaml
+modules:
+    project_discovery:
+        api: ">=0.1.0, <0.2.0"
+        required: true
+        requires_features: [incremental-scan]
+        hooks: [on-workspace, filter-candidates, infer-projects, resolve-dependencies, observe]
+        claims:
+            publishes: [package-identity, workspace-membership, package-dependency]
+            consumes: [package-identity, workspace-membership]
+        package_systems:
+            publishes: [npm, cargo, "@acme/python"]
+            consumes: [npm, cargo, "@acme/python"]
+        discovery:
+            markers: [package.json, tsconfig.json]
+            inputs:
+                include: ["@project/src/**/*.ts"]
+                exclude: ["@project/dist/**"]
+        dependencies:
+            javascript:
+                plugin: "@omni/javascript"
+                read: all
+```
+
+Top-level manifest fields are identity, artifact and the closed `modules` map:
+`name`, `version`, `protocol`, `runtime`, `entry`, `modules`. Module settings
+(`api`, `required`, `requires_features`, `hooks`, `claims`, `package_systems`,
+`participation`, `discovery`, `dependencies`) live inside the module entry. An
+unknown module key is a load error.
+
+The activation mirrors the module key; `options`, `apply`, `defaults` and
+`dependency_bindings` live inside it:
+
+```yaml
+plugins:
+    - id: frontend
+      source: local
+      path: ./plugins/frontend
+      enabled: true
+      modules:
+          project_discovery:
+              options: {}
+              apply: [./configs/frontend.omni.yaml]
+              defaults:
+                  tasks:
+                      cache:
+                          enabled: true
+              dependency_bindings:
+                  javascript: frontend-a
+```
+
+The activation `modules` map is a closed struct too: an unknown module key is a
+load error. `defaults` is the module's activation-level cache baseline
+(`tasks.cache.enabled`, `key.files`, `key.env`); it is not a top-level activation
+field.
+
+`PluginModuleType` is a closed enum used by host support, the envelope `module`,
+registry dispatch and negotiation keys. It serializes as `project_discovery`.
+"Capability" is reserved for the security subsystem.
+
+### Dependency read grants
+
+A dependency names a producer and what the consumer may read.
+
+```yaml
+dependencies:
+    javascript:
+        plugin: "@omni/javascript"
+        read: all
+```
+
+```yaml
+dependencies:
+    javascript:
+        plugin: "@omni/javascript"
+        read:
+            claims: true
+            contributions: true
+```
+
+| Written | Claims | Contributions | Valid |
+| ------- | ------ | ------------- | ----- |
+| omitted | yes | no | yes |
+| `read: {}` | no | no | no |
+| `read: {claims: true}` | yes | no | yes |
+| `read: {contributions: true}` | no | yes | yes |
+| `read: {claims: true, contributions: true}` | yes | yes | yes |
+| `read: all` | yes | yes | yes |
+
+The detailed object defaults both fields to `false`; omitting `read` keeps
+claims-only as a field default. `read: null` is rejected; omit the field instead. An explicit all-false object is rejected; an
+ordering-only dependency is not a v0 use case. Claims
+access is the right to issue slot-scoped `ClaimQuery` views; contributions access
+is the right to receive the bound producer's read-only project contribution during
+`infer-projects`. `contributions: true` requires the consumer to implement
+`infer-projects` and the producer to produce contributions; a `resolution-only`
+module cannot request it. The resolved pair is part of the inference cache
+identity.
+
+### Package systems
+
+`PackageSystem` identifies the package identity and dependency model a claim
+belongs to. It is not a package manager, registry or manifest format: `npm` covers
+npm, Yarn, pnpm and Bun; `cargo` covers Cargo packages and workspaces.
+
+Core systems are host-interpreted and closed:
+
+| Core      | Notes                                                              |
+| --------- | ------------------------------------------------------------------ |
+| `npm`     | npm/Yarn/pnpm/Bun package and workspace semantics                  |
+| `cargo`   | Cargo package and workspace semantics                              |
+
+Third-party systems are namespaced extensions owned by their plugin:
+
+```text
+@scope/name
+@scope/name:system
+```
+
+`@scope/name` follows the plugin-name grammar. The optional `:system` suffix is
+`[a-z0-9._-]+`. The owner is the full id when there is no `:system` suffix, or
+the id up to the single `:` that introduces the suffix. Only that canonical plugin
+name may publish the extension; only `publishes` is owner-checked, while
+`consumes` may reference another plugin's extension namespace. `::`-composed
+names are not valid canonical plugin names and cannot own one. A bare unknown value such as `python` is rejected. Examples use
+`@acme/python` as an id owned by a plugin of that canonical name; a plugin named
+`@acme/frontend` would publish `@acme/frontend:python`.
+
+The Rust shape is:
+
+```rust
+pub enum PackageSystemCore {
+    Npm,
+    Cargo,
+}
+
+pub enum PackageSystem {
+    Core(PackageSystemCore),
+    Extension(ExtensionPackageSystem),
+}
+```
+
+`PackageSystemId` is the validated manifest-side string; `ExtensionPackageSystem`
+is guaranteed to hold an extension id. The wire value stays one string, and
+sorting uses its UTF-8 bytes.
+
+A module declares the systems it may publish and query:
+
+```yaml
+package_systems:
+    publishes: [npm, cargo, "@acme/python"]
+    consumes: [npm, cargo, "@acme/python"]
+```
+
+Rules:
+
+- Omitted `package_systems`, or an empty object, means no systems. `publishes`
+  and `consumes` are optional and default empty; `package_systems: null` and a null
+  `publishes`/`consumes` are rejected; core systems are not implicit; a
+  module that publishes or queries package claims must declare them.
+- An output claim whose `package_system` is not in `publishes` is
+  `invalid_output`. An extension system must be owned by the emitting plugin.
+- A view is authorized per `(claim type, package system)` pair. Self is
+  authorized for a system in the activation's `publishes`; `consumes` is not
+  required for self. A slot is authorized for a system in the consumer's
+  `consumes` and the bound producer's `publishes`. A slot whose intersection is
+  empty contributes no view. An explicit self or slot selector outside its
+  authorized view is `claim_access_denied`.
+- `scope: all` is the union of the authorized self view and each bound slot's
+  authorized view. It filters rows per view and never exposes a system outside the
+  view that owns the row. It is denied only when no authorized `(view, system)`
+  pair exists for the requested claim type; a view with zero matching rows is a
+  successful empty page.
+- A malformed id, or an unknown bare system id is `invalid_query` at the query boundary
+  and `invalid_output` at the claim boundary. At the query boundary, a valid but
+  undeclared or unauthorized system on an explicit selector is
+  `claim_access_denied`; `all` filters rather than denying for systems outside a
+  view. At the claim
+  boundary, a system outside `publishes` or an extension not owned by the
+  emitter is `invalid_output`.
+- Ownership compares the plugin's canonical manifest `name` exactly, case-sensitively
+  in UTF-8, never its effective activation id or a workspace alias. A manifest that declares an extension in
+  `publishes` outside its name is a load error; a claim under an unowned extension
+  that reaches output validation is `invalid_output`. Aliasing changes references,
+  not ownership. Multiple activations of the same canonical name share the
+  namespace and are not distinguished by this rule; a different artifact that
+  declares the same canonical name is a pre-existing identity-trust limitation.
+  This is a namespace rule, not a cryptographic publisher identity; an unscoped
+  plugin name cannot own an `@scope/...` extension.
+- The host interprets only `npm` and `cargo`: source-kind tables, name/version
+  grammars, renamed-package rules and compatibility mappings. Extension systems
+  are opaque: the host validates the closed `Claim` and `SourceDescriptor` shapes,
+  but the producing plugin owns semantic validation.
+- Extension systems use the existing `registry`, `path`, `workspace` and `git`
+  source descriptors. A new descriptor shape is a claim-union change, not a
+  package-system extension.
+- The extension id is a stable namespace, not a semver. Incompatible semantics
+  use a new id; the workspace binds a pinned producer activation, and the host
+  does not mediate extension-system semantics. A consumer cannot pin the
+  producer version in its own manifest.
+- `PackageSystem` loses `Copy`, keeps `Clone`; ordering is by `as_str()` in UTF-8
+  bytes. `package_system` values are bounded by `max_package_system_bytes`; an
+  over-limit value is `limit_exceeded` with that limit id at the `activation`
+  scope at both the claim and query boundaries. The `publishes`/`consumes` list length is bounded by the
+  `max_manifest_bytes`; v0 adds no separate count limit.
 
 ## Hook requests and results
 
@@ -103,7 +319,7 @@ cannot be dropped before validation; order is not significant.
 | ---------------------- | -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | `on-workspace`         | `scopes` (static declared input scopes), `markers`                               | `{workspace_state?: StateUpdate, notices?: [Notice]}`                                            |
 | `filter-candidates`    | `roots: [{root, markers, state?}]`, bounded authorized index-query handle        | `{results: [{root, disposition, extra_inputs?, state?: StateUpdate, notices?: [Notice]}]}`        |
-| `infer-roots`          | `roots: [{root, markers, state?}]`, `bindings: {slot -> claim handle}`           | `{results: [{root, outcome, state?: StateUpdate, claims?: [Claim], notices?: [Notice]}]}`        |
+| `infer-projects`       | `roots: [{root, markers, state?}]`, `dependency_handles: {slot -> handle}` (claim-granted slots only), `producer_contributions` (contribution-granted slots only) | `{results: [{root, outcome, state?: StateUpdate, claims?: [Claim], notices?: [Notice]}]}` |
 | `resolve-dependencies` | `roots: [{root, state?}]`, claim/catalog query handles                           | `{results: [{root, dependencies?: [RootRef], state?: StateUpdate, notices?: [Notice]}]}`         |
 | `observe`              | bounded final-project and authorized claim/catalog handles                       | `{notices?: [Notice], inspection?: [InspectionEntry]}` — no `state`, projects or edges           |
 
@@ -123,8 +339,8 @@ Field detail:
 | `on-workspace` result     | `workspace_state`| `StateUpdate?`            | no       | Seed for the workspace partition; later hooks read it only                  |
 | `filter-candidates` result| `disposition`    | `kept \| declined`        | yes      | One tagged value; no boolean-plus-fields form                                |
 | `filter-candidates` result| `extra_inputs`   | `[InputPath]`             | no       | Narrows/selects declared scopes; never widens them or creates an untracked read |
-| `infer-roots` result      | `outcome`        | `InferenceOutcome`        | yes      | Exactly one of `{accepted: {project}}` or `{declined: {}}`                   |
-| `infer-roots` result      | `claims`         | `[Claim]`                 | no       | Defaults to empty; never implies acceptance                                 |
+| `infer-projects` result   | `outcome`        | `InferenceOutcome`        | yes      | Exactly one of `{accepted: {project}}` or `{declined: {}}`                   |
+| `infer-projects` result   | `claims`         | `[Claim]`                 | no       | Defaults to empty; never implies acceptance                                 |
 | `resolve-dependencies` result | `dependencies` | `[RootRef]`              | no       | Omitted means no new edges, never removal of inferred edges                  |
 | `observe` result          | `inspection`     | `[InspectionEntry]`       | no       | Bounded scalar entries; see below                                            |
 
@@ -135,6 +351,32 @@ Field detail:
 - `{declined: {}}` — any declined payload field is a boundary error.
 - `outcome: accepted`, `outcome: false`, a sibling top-level `project`, both outcome
   keys and any untagged shape are `invalid_output`.
+
+### Prior contributions (`infer-projects`) — (P01 shape)
+
+`infer-projects` receives the read-only contributions of dependency slots that
+granted `read.contributions`:
+
+| Field                     | Type                                    | Required | Notes |
+| ------------------------- | --------------------------------------- | -------- | ----- |
+| `producer_contributions`  | `{ProjectRootId -> [ProducerContribution]}` | no    | Keyed by assigned root; empty when no slot grants contributions |
+| `ProducerContribution.slot` | string                               | yes      | Dependency slot with `read.contributions` |
+| `ProducerContribution.activation` | string                          | yes      | Bound producing activation |
+| `ProducerContribution.project` | `ProjectContribution`              | yes      | Local task names; read-only |
+
+The view is limited to direct dependencies, the same root and earlier validated
+activations. It is inspection, not consumption: the consumer must not modify,
+replace, remove or copy a task. Tasks keep the producer's local names until the
+host qualifies them after every contribution is settled. The no-copy rule is a
+plugin-author rule; the host cannot detect a copied task. Order within a root is
+resolved activation order, then slot. The view is bounded by
+`max_prior_contributions_per_root` and `max_prior_contribution_bytes`, charged to
+the invocation/transport budget, and its content is part of the consumer's
+inference cache identity. A contribution-granted producer that declined the root
+contributes an empty vector for that root; that means no contribution, not
+acceptance of an empty project. An invalid stored producer contribution fails the
+consumer's request with host `invalid_prior_contribution`, naming slot, producer
+and root.
 
 ### Bounded index-query handle (`filter-candidates`) — (P01 shape)
 
@@ -185,12 +427,15 @@ that root's configuration is not exposed and does not widen the view.
 
 #### `FinalProject`
 
-The read-only effective composed project at one accepted root. The concrete type and
-its JSON schema are the ordinary composed project configuration owned by
-`omni_configurations` — [`ProjectConfiguration`](../../../../crates/omni_configurations/src/project_configuration.rs)
-plus its effective [`TaskConfiguration`](../../../../crates/omni_configurations/src/task_configuration.rs)
-set. P03/P06 own the typed payload and P06 owns its exposure; this contract fixes the
-inventory and the closure only:
+The read-only effective composed project at one accepted root. The contract owns a
+stable DTO in `omni_plugin`; its field inventory is aligned with the effective host
+model
+([`ProjectConfiguration`](../../../../crates/omni_configurations/src/project_configuration.rs)
+and [`TaskConfiguration`](../../../../crates/omni_configurations/src/task_configuration.rs))
+without reusing the host configuration types, which still carry `extends`, profiles
+and `Merge`. Host-only fields (`redact`, host-managed aliases) are omitted. P03/P06
+own the typed payload and P06 owns its exposure; this contract fixes the inventory
+and the closure only:
 
 | Field         | Type                                   | Required | Notes                                                              |
 | ------------- | -------------------------------------- | -------- | ------------------------------------------------------------------ |
@@ -198,19 +443,38 @@ inventory and the closure only:
 | `description` | string?                                | no       | —                                                                  |
 | `meta`        | map?                                   | no       | Typed dictionary                                                    |
 | `env`         | `{vars?: {NAME: string}}`              | no       | Effective map; loaded dotenv values are never exposed               |
-| `cache`       | `CacheContribution`-shaped             | no       | Effective cache fields, including an authored `cache.remote` value  |
-| `dependencies`| `[RootRef]`                            | no       | Effective project edges                                             |
-| `output_logs` | `OutputLogsConfiguration?`             | no       | [Display-only](#outputlogsconfiguration)                            |
-| `tasks`       | `{LocalTaskName -> FinalTask}`         | yes      | Effective task set at this root (may be empty)                      |
+| `cache`       | `FinalCache?`                          | no       | Effective cache, including the host-authored `remote`                |
+| `dependencies`| `[RootRef]`                            | no       | Stable root identities; host-resolved names are not exposed         |
+| `output_logs` | `FinalOutputLogs?`                     | no       | [Display-only](#outputlogs); both facets concrete                   |
+| `tasks`       | `{FinalTaskKey -> FinalTask}`          | yes      | Effective task set at this root (may be empty)                      |
 
-`FinalTask` is the ordinary effective task configuration (`TaskConfiguration`):
+`FinalTaskKey` is the host-effective task key (for example `frontend::build`), not
+a plugin-local name. `FinalCache` is the **effective** cache, not a contribution
+presence shape: `enabled: bool`, `remote: bool`, `key.defaults: bool`,
+`key.files`/`output.files` with both `include` and `exclude` sides present
+(possibly empty), `key.env: [string]`, and `output.logs: bool`. It carries the
+host-authored `remote`; plugin output uses `CacheContribution`, which never
+contains `remote` and may omit fields.
+
+`FinalProject.output_logs`/`FinalTask.output_logs` use `FinalOutputLogs`, whose
+`new` and `cached` facets are both concrete (`all | failed | never`); a
+host-authored uniform value is projected to that pair before exposure.
+
+`FinalTask` is the effective task, not a configuration layer:
 `exec?`, `retry_exec?`, `args?`, `dependencies?`, `with?`, `description?`,
 `enabled?`, `interactive?`, `persistent?`, `env.vars?`, `cache?`, `meta?`,
-`output_logs?`, `max_retries?`, `retry_interval?`. Commands are authored
-configuration and are never rendered; host-managed aliases may be omitted. The view
-contains no process environment, loaded dotenv values, rendered commands,
-invocation arguments, credentials from host services or another plugin's private
-state, and it is read-only: observing a field cannot change it.
+`output_logs?`, `retry?`. Its `cache` is `FinalCache?`. `dependencies` and `with`
+are resolved `[FinalTaskDependency]` values: `{kind: own|upstream, task:
+FinalTaskKey}`, `{kind: project_root, project_root: WorkspacePath, task:
+FinalTaskKey}` or `{kind: explicit_project, project: ProjectName, task:
+FinalTaskKey}`. `ProjectName` is the host-resolved project name string. They
+never carry a public alias. It has no `base`,
+`extends`, `max_retries` or `retry_interval`; those are
+declaration/configuration concepts. Commands are
+canonical `Command` values and are never rendered; host-managed aliases may be
+omitted. The view contains no process environment, loaded dotenv values, rendered
+commands, invocation arguments, credentials from host services or another
+plugin's private state, and it is read-only: observing a field cannot change it.
 
 #### `InspectionEntry`
 
@@ -252,7 +516,7 @@ workspace state read-only.
 At most `max_notices_per_response`. Notices are sanitized and redacted by the host.
 Failures are errors, not notices.
 
-### Tracked reads (`infer-roots` only)
+### Tracked reads (`infer-projects` only)
 
 ```yaml
 inputs.read:
@@ -281,86 +545,156 @@ every attempted read, including misses and failed attempts.
 
 ## `ProjectContribution`
 
-A restricted subset of project configuration, decoded with the additive collection
-validator: only the `append` envelope for operation-bearing lists, and plain
-mappings or `merge` for mappings. A bare list, `prepend`, `replace` and positional
-`merge` are rejected. These restrictions concern operation-bearing configuration
-collections, not argv or fixed record lists.
+A restricted subset of project configuration. Plugin output is canonical: no host
+merge syntax (`append`, `prepend`, `replace`, positional `merge`) and no
+user-config aliases. Every whole-value field uses presence: omitted keeps the prior
+contributed value, `null` clears, a value replaces. `tasks` is the exception: it is
+collected per activation, never last-present across activations. Contributions
+compose per root in activation order; the host lowers the result once to a
+`ProjectLayer` and applies the R09/R10 merge with explicit configuration above it
+([R11](../implementation/refactoring/R11-plugin-modules-and-contribution-canonicalization.md)).
 
 | Field          | Type                                  | Required | Notes                                                              |
 | -------------- | ------------------------------------- | -------- | ------------------------------------------------------------------ |
-| `name`         | string                                | no       | Final composition must supply a name; never filled from a basename  |
-| `description`  | string                                | no       | —                                                                  |
-| `meta`         | map                                   | no       | Typed dictionary                                                    |
-| `env.vars`     | `{NAME: string}`                      | no       | Always literal; never expanded                                      |
-| `cache`        | `CacheContribution`                   | no       | See below                                                           |
-| `dependencies` | `{append: [RootRef]}`                 | no       | Project edges                                                       |
-| `output_logs`  | `failed` etc.                         | no       | Ordinary display-only output-log configuration                      |
-| `tasks`        | `{LocalTaskName -> TaskContribution}` | no       | Raw ecosystem names; host scopes them                               |
+| `name`         | `string?`                             | no       | Final composition must supply a name; never filled from a basename  |
+| `description`  | `string?`                             | no       | —                                                                  |
+| `meta`         | `map?`                                | no       | Typed dictionary                                                    |
+| `env.vars`     | `{NAME: string}?`                     | no       | Always literal; never expanded                                      |
+| `cache`        | `CacheContribution?`                  | no       | See below                                                           |
+| `dependencies` | `[RootRef]?`                          | no       | Project edges; plain list, whole value                              |
+| `output_logs`  | `OutputLogs?`                         | no       | Split display object only                                           |
+| `tasks`        | `{LocalTaskName -> TaskContribution}?`| no       | Plain map; activation-scoped; host qualifies names later            |
+
+An explicit empty `tasks` map or `null` contributes no tasks for that activation;
+neither replaces nor clears another activation's tasks. Tasks are never merged
+across plugins and never copied.
+
+`env: null` clears the whole env contribution; `env: {vars: null}` clears only
+`vars`. Across plugin contributions, a later plugin's present `env` replaces the
+earlier whole env object; an omitted/`null` vars entry targets the lower
+host/applied layer. The table's `env.vars` row describes the nested map.
 
 Excluded, and rejected at the output boundary: `file`, `dir`, project `base`,
 project-file `extends`, `inference`, `redact`, `cache.remote` (project and task),
-capability grants, ignore rules and other activation/security policy. Aliases are
-host-managed.
+module grants, ignore rules and other activation/security policy.
+Aliases are host-managed.
 
 ### `CacheContribution`
 
-Reuses ordinary `CacheConfiguration` layer fields with presence preserved:
-`enabled?`, `key.defaults?`, `key.files`, `key.env`, `output.files`, `output.logs?`.
-File fields use rooted include/exclude `MergeGlobConfig` forms with `PathPattern`
-entries and the selected additive list validators — never concrete
-`WorkspacePath` lists. This is distinct from the narrower activation `defaults`
-surface (`enabled`, `key.files`, `key.env`). Omitted subfields stay absent until
-project/task settings and the origin-aware enablement tiers resolve.
+| Field            | Type                  | Required | Notes |
+| ---------------- | --------------------- | -------- | ----- |
+| `enabled`        | `bool?`               | no       | Presence: `null` clears |
+| `key.defaults`   | `bool?`               | no       | — |
+| `key.files`      | `Globs?`              | no       | Plain include/exclude object |
+| `key.env`        | `[string]?`           | no       | Plain list |
+| `output.files`   | `Globs?`              | no       | Plain include/exclude object |
+| `output.logs`    | `bool?`               | no       | — |
+
+```yaml
+Globs:
+    include: [PathPattern]?
+    exclude: [PathPattern]?
+```
+
+No host list operators and no `remote`. `files` uses the explicit
+`include`/`exclude` object so the canonical form has one spelling. Each side is
+independently present: an omitted side keeps the lower **host** layer's side, a
+present side replaces that side; `exclude` always wins when matching. Across plugin
+contributions, a later plugin's present `cache.key`/`cache.output` object
+replaces the earlier plugin's whole key/output object; sides are not merged
+between plugins. `cache.enabled` is separate: it is the F05 plugin-tier candidate
+and is not erased by a later key/output object; a whole `cache: null` clears the
+earlier cache contribution, including that candidate, while `cache.enabled: null`
+is the narrower clear. The activation `defaults`
+`key.files`/`key.env` baseline is host-owned and unioned after plugin composition;
+plugin output cannot remove it. `cache.enabled` lowers to
+the F05 plugin-tier enablement candidate, not `CacheLayer.enabled`; `null` clears
+only the plugin-tier decision. This is distinct from the narrower activation
+`defaults` surface (`enabled`, `key.files`, `key.env`). Omitted subfields stay
+absent until project/task settings and the origin-aware enablement tiers resolve.
 
 ## `TaskContribution`
 
 | Field           | Type                                  | Required | Notes                                                       |
 | --------------- | ------------------------------------- | -------- | ----------------------------------------------------------- |
-| `base`          | bool                                  | no       | Declaration-local task template, not project base            |
-| `exec`          | `Command`                             | no       | Canonical command field; no plugin alias                     |
-| `retry_exec`    | `Command`                             | no       | —                                                            |
-| `args`          | map                                   | no       | Typed dictionary; values are JSON, never executed here        |
-| `dependencies`  | `{append: [TaskRef]}`                 | no       | —                                                            |
-| `with`          | `{append: [TaskRef]}`                 | no       | —                                                            |
-| `description`   | string                                | no       | —                                                            |
-| `enabled`       | bool \| expression                    | no       | Evaluated only for selected execution                         |
-| `interactive`   | bool                                  | no       | —                                                            |
-| `persistent`    | bool                                  | no       | —                                                            |
-| `extends`       | `[LocalTaskName]`                     | no       | Same activation, post-composition resolution                  |
-| `env.vars`      | `{NAME: string}`                      | no       | Literal                                                       |
-| `cache`         | `CacheContribution`                   | no       | Presence preserved                                            |
-| `meta`          | map                                   | no       | Typed dictionary                                               |
-| `output_logs`   | `OutputLogsConfiguration`             | no       | Display-only                                                   |
-| `max_retries`   | u8                                    | no       | —                                                              |
-| `retry_interval`| duration string                       | no       | —                                                              |
+| `base`          | `bool?`                               | no       | Declaration-local task template, not project base            |
+| `exec`          | `Command?`                            | no       | Canonical command field; no plugin alias                     |
+| `retry_exec`    | `Command?`                            | no       | —                                                            |
+| `args`          | `map?`                                | no       | Strict dictionary; values are JSON, never executed here      |
+| `dependencies`  | `[TaskRef]?`                          | no       | Plain list, whole value                                      |
+| `with`          | `[TaskRef]?`                          | no       | Plain list, whole value                                      |
+| `description`   | `string?`                             | no       | —                                                            |
+| `enabled`       | `bool \| expression`                  | no       | Typed `TeraExprBoolean`; selected execution only             |
+| `interactive`   | `bool?`                               | no       | —                                                            |
+| `persistent`    | `bool?`                               | no       | —                                                            |
+| `extends`       | `[LocalTaskName]?`                    | no       | Same activation, post-composition resolution                  |
+| `env.vars`      | `{NAME: string}?`                     | no       | Literal                                                       |
+| `cache`         | `CacheContribution?`                  | no       | Presence preserved                                            |
+| `meta`          | `map?`                                | no       | Typed dictionary                                               |
+| `output_logs`   | `OutputLogs?`                         | no       | Display-only                                                   |
+| `retry`         | `Retry?`                              | no       | Canonical nested retry object                                  |
+
+`env: null` clears the whole task env; `env: {vars: null}` clears only `vars`.
 
 `enabled` is distinct from `cache.enabled` and never runs during discovery.
 `base`/`extends` keep the ordinary declaration-local template and same-activation
 inheritance rules; templates get neither executable nodes nor automatic aliases.
-Task `redact`, aliases, host/security fields and task `cache.remote` remain excluded.
-Plugin-origin `env.vars` and other string data stay literal through composition and
-inheritance ([§6.3](../006.03-data-boundary-and-literal-values.md#literal-inferred-values-and-downstream-interpretation)).
+`extends: []` is rejected as `invalid_output`; an empty template list is not a
+meaningful clear and would trip the R10 contributor guard. There is no plugin
+`inherit` field, no alias entry and no cross-activation task merge. Task `redact`,
+aliases, host/security fields and task `cache.remote` remain excluded.
+Plugin-origin `env.vars` and other string data stay literal through
+composition and inheritance
+([§6.3](../006.03-data-boundary-and-literal-values.md#literal-inferred-values-and-downstream-interpretation)).
 
-### `OutputLogsConfiguration`
+The old `max_retries` and `retry_interval` task fields are removed:
 
-`output_logs` reuses the existing display-only type from `omni_task_output_logs`
-([source](../../../../crates/omni_task_output_logs/src/output_logs_configuration.rs),
-re-used by the `omni_configurations` layer types), not a plugin-private setting:
+```yaml
+Retry:
+    max_retries: u8?
+    strategy: fixed | linear | exponential?
+    base: duration?
+    max_delay: duration?
+    jitter: none | full | equal?
+    step: duration?
+    factor: number?
+```
 
-| Form                                                              | Meaning                                    |
-| ----------------------------------------------------------------- | ------------------------------------------ |
-| `all` \| `failed` \| `never`                                       | Applies to both new and cached output      |
-| `{new?: all\|failed\|never, cached?: all\|failed\|never}`           | Per-facet split                            |
+Every retry field is optional. Omitted fields stay absent until host defaults
+apply; a plugin does not bake defaults into its output.
+
+### `OutputLogs`
+
+Plugin output accepts only the split form. `all | failed | never` is a user-config
+convenience, not plugin wire:
+
+| Form                                                                 | Meaning                       |
+| -------------------------------------------------------------------- | ----------------------------- |
+| `{new?: all\|failed\|never\|null, cached?: all\|failed\|never\|null}` | Per-facet display behavior    |
+
+An omitted facet stays absent; an explicit `null` clears only that facet. Across
+plugin contributions, a later plugin's present `output_logs` object replaces the
+earlier whole object; facets are not merged between plugins, and an omitted/`null`
+facet targets the lower host/applied layer.
 
 `failed` is the default. It is ordinary display behavior, not a security grant, and
 task/project `output_logs` is not excluded from plugin output merely because it is
 display-only ([§6.4](../006.04-hook-and-claim-schemas.md#projectcontribution)).
+Lowering produces the host split output-log layer.
 
-### `Command` operands and lowering
+### `Command`
 
-Logically a command is a shell-style expression **or** an argv plan. In an argv
-plan each operand is exactly one of:
+A command is tagged, because a shell string and an argv plan are different values:
+
+```yaml
+Command:
+    - { kind: argv, argv: [Operand] }
+    - { kind: shell, shell: string }
+
+Operand:
+    - { literal: string }
+    - { expr: string }
+```
 
 | Operand            | Meaning                                                                 |
 | ------------------ | ----------------------------------------------------------------------- |
@@ -368,14 +702,12 @@ plan each operand is exactly one of:
 | `{expr: string}`   | An authored-style expression with the ordinary selected-execution semantics |
 
 Ecosystem-derived values (script names, package names, manifest paths) always use
-`literal`. The concrete wire/native spelling of this two-alternative operand and
-the lossless lowering into `CommandConfig` are
-[§6.3's literal-operand specification](../006.03-data-boundary-and-literal-values.md#literal-command-operands),
-which explicitly requires a prototype and golden tests before `expr` bindings are
-frozen; they are **not** decided here. The WIT spelling is
-[P13.1](#deferred-and-not-decided-here)'s artifact. P13 must encode exactly this
-two-alternative distinction, per-operand, with literal operands bypassing template
-and environment processing and surviving cache round trips and hashing.
+`literal`. Lowering maps `argv` to `CommandConfig::Operands` and `shell` to
+`CommandConfig::Shell`. The remaining §6.3 work is the `expr` binding prototype and
+golden tests, not the wire spelling. The WIT spelling is
+[P13.1](#deferred-and-not-decided-here)'s artifact; P13 must preserve the
+per-operand literal/expression distinction through template and environment
+processing, cache round trips and hashing.
 
 ### `RootRef` and `TaskRef`
 
@@ -414,19 +746,21 @@ exactly these three variants and no others:
 | `package-dependency`    | `package_system`, `source_root`, `dependency_name`, `requested`, `resolution`   | [below](#package-dependency) |
 
 The union is closed. An unknown or missing `type`, a payload field belonging to a
-different variant, or a `type` outside the negotiated capability's claim vocabulary
-is `invalid_output`. `type` is the only variant selector: there is no `schema`,
+different variant, or a `type` outside the negotiated module's claim vocabulary
+is `invalid_output`. An emitted claim type outside the module's declared
+`publishes` list is also `invalid_output`; `publishes` is the output allowlist and
+the self-view vocabulary. `type` is the only variant selector: there is no `schema`,
 `data`, `payload` or opaque `document` field, and no author-registered claim type.
 The per-system table for `requested.source`
 ([Per-system source kinds](#per-system-source-kinds)) governs a nested
-descriptor, not a claim variant. `claims: [Claim]` in an `infer-roots` result and
+descriptor, not a claim variant. `claims: [Claim]` in an `infer-projects` result and
 every `items[].claim` in a claim query use exactly this union.
 
 ### `package-identity`
 
 | Field            | Type             | Required | Bounds                                    |
 | ---------------- | ---------------- | -------- | ----------------------------------------- |
-| `package_system` | `npm \| cargo`   | yes      | Versioned enum; unknown values rejected    |
+| `package_system` | `PackageSystem`  | yes      | Core `npm`/`cargo` or a namespaced extension; bounded by `max_package_system_bytes` |
 | `name`           | string           | yes      | ≤ `max_package_name_bytes`; ecosystem name |
 | `project_root`   | `WorkspacePath`  | yes      | Described root                             |
 | `version`        | string           | no       | Only if known from tracked inputs; ≤ `max_version_bytes` |
@@ -434,7 +768,15 @@ every `items[].claim` in a claim query use exactly this union.
 Conflict: one publisher cannot publish two `package-identity` claims with the same
 `(package_system, project_root)` and a different `name` or `version`. The same
 `(package_system, name)` at different roots is valid and returned as an ambiguous
-match.
+match. `package_system` may be an extension:
+
+```yaml
+type: package-identity
+package_system: "@acme/python"
+name: "acme-web"
+project_root: packages/web
+version: "2.4.0"
+```
 
 ### `workspace-membership`
 
@@ -447,7 +789,7 @@ or write authority.
 
 | Field             | Type                            | Required | Notes                                        |
 | ----------------- | ------------------------------- | -------- | -------------------------------------------- |
-| `package_system`  | `npm \| cargo`                  | yes      | —                                            |
+| `package_system`  | `PackageSystem`                 | yes      | Core or namespaced extension                  |
 | `source_root`     | `WorkspacePath`                 | yes      | Root whose declaration is described          |
 | `dependency_name` | string                          | yes      | Declared name, including an alias            |
 | `requested`       | `{package_name?, version?, source?}` | yes | `version`, `source` or both; `{}` when neither |
@@ -482,7 +824,9 @@ privately.
 
 **(P01 shape).** The host rejects a combination the emitting system does not declare. This table is
 the adapter-level answer §6.4 requires; extend it additively when an adapter gains a
-form.
+form. It covers the core systems only. Extension systems are opaque: the host
+validates the closed `SourceDescriptor` shape but not ecosystem-specific
+combinations; the producing plugin owns that policy.
 
 | `source.kind` | `npm`                                                     | `cargo`                                                    |
 | ------------- | --------------------------------------------------------- | ---------------------------------------------------------- |
@@ -497,9 +841,9 @@ descriptors causes a fetch, install, execution or module resolution.
 ## Claim and catalog queries
 
 Queries are bounded host calls over a frozen snapshot, authorized by the consumer's
-bindings and declared claim types. A bulk call validates authorization and the whole
-request before serving pages, so a denied later query cannot leak earlier partial
-results.
+bindings, each slot's resolved `read` grant and declared claim types. A bulk call
+validates authorization and the whole request before serving pages, so a denied
+later query cannot leak earlier partial results.
 
 ```yaml
 claims.query: # bulk: up to max_queries_per_call
@@ -526,18 +870,26 @@ result:
 
 Classification of a request, in this order (§6.4):
 
-1. Unsupported type/selector vocabulary, malformed scope, a selector/kind conflict
+1. Unsupported type/selector vocabulary, a malformed id, or an unknown bare
+   `package_system`, malformed scope, a selector/kind conflict
    or an out-of-range page limit → `invalid_query`.
-2. A cursor whose bound activation, stage, API/mapping, snapshot, grant set,
-   normalized query or page limit differs → `invalid_cursor`.
-3. A supported but undeclared type, an unbound slot, `all` with no authorized view,
-   or an explicit subject outside the authorized view → `claim_access_denied`.
+2. A cursor whose bound activation, stage, API/mapping, snapshot, grant set
+   (including each slot's resolved `read` pair and the per-view/self package-system sets (and their union for `all`)), normalized query or page limit
+   differs → `invalid_cursor`.
+3. A supported but undeclared type, a package system outside the applicable view
+   on an explicit selector (self: `publishes`; slot: `consumes` ∩ producer
+   `publishes`), an unbound
+   slot, a slot whose resolved
+   `read.claims` is false, `all` with no authorized `(view, system)` pair, or an explicit subject outside
+   the authorized view → `claim_access_denied`. `all` does not fail merely because
+   a producer publishes other systems; it filters each row to its own authorized
+   self or slot view.
 4. Otherwise success; a declared authorized view with zero matching rows is a
    successful empty page.
 
-An omitted `scope` means `{kind: all}`: the union of permitted self/bound producer
-views for that type and stage. Self reads require a type the activation declared in
-`publishes`. Denial never becomes an empty result.
+An omitted `scope` means `{kind: all}`: the union of permitted self and
+claim-granted bound-producer views for that type and stage. Self reads require a
+type the activation declared in `publishes`. Denial never becomes an empty result.
 
 Ownership and ordering:
 
@@ -545,8 +897,8 @@ Ownership and ordering:
   `publisher.view` names the producer via `self` or a bound slot, not a host
   identifier.
 - Multiple slots bound to one producer do not duplicate a claim in an `all` query:
-  render via `self` if applicable, otherwise the smallest authorized slot name in
-  UTF-8 byte order. An explicitly slot-scoped query uses that slot.
+  render via `self` if applicable, otherwise the smallest slot authorized for the
+  row's claim type and package system, in UTF-8 byte order. An explicitly slot-scoped query uses that slot.
 - Exact duplicates from the same owner occur once. Conflicting package identities
   from one owner fail inference rather than selecting a winner.
 - Order by the type's typed payload tuple, then view (`self` before slots, slots in
@@ -609,7 +961,7 @@ participation or proves final runnability.
 
 ## Errors
 
-`ProjectDiscoveryCapabilityError` has `kind`, a bounded `message`, optional typed
+`ProjectDiscoveryError` has `kind`, a bounded `message`, optional typed
 `root`/`path` and kind-specific detail. The host maps it into the shared diagnostic
 envelope with activation, hook and root provenance.
 
@@ -623,6 +975,7 @@ envelope with activation, hook and root provenance.
 | `claim_access_denied`, `read_denied`, `invalid_cursor`   | host   | Authorization or paging failures                                          |
 | `input_unavailable`                                      | host   | Unreadable/non-regular input or other I/O failure; never an expected miss  |
 | `invalid_query`                                          | host   | Malformed type/scope/selectors, unsupported vocabulary or page arguments   |
+| `invalid_prior_contribution`                             | host   | A bound producer's stored contribution is invalid for this consumer's view |
 | `limit_exceeded`                                         | host   | A finite budget was exhausted (reports which limit)                        |
 | `invalid_output`                                         | host   | The response violated this schema, coverage or ownership rules             |
 | `timeout`, `cancelled`                                   | host   | Deadline or cancellation                                                   |
@@ -669,7 +1022,7 @@ split classification.
 
 ## Per-root disposition and admission timing
 
-Track participation per activation/capability/root, independently of whether another
+Track participation per activation/module/root, independently of whether another
 plugin or an explicit file produces a project at the same root.
 
 | Per-activation/root outcome                              | Effect                                                                    |
@@ -690,20 +1043,20 @@ list precisely so duplicate roots cannot be collapsed by a map before validation
 ## Resolution-only participation
 
 A plugin that only implements `resolve-dependencies` declares it explicitly;
-omitting `infer-roots` does not imply it.
+omitting `infer-projects` does not imply it.
 
 ```yaml
-capabilities:
-    - name: project_discovery
-      api: ">=0.1.0, <0.2.0"
-      hooks: [resolve-dependencies]
-      participation:
-          mode: resolution-only
-          roots: all-approved   # or marked; explicit selection, not a read grant
+modules:
+    project_discovery:
+        api: ">=0.1.0, <0.2.0"
+        hooks: [resolve-dependencies]
+        participation:
+            mode: resolution-only
+            roots: all-approved   # or marked; explicit selection, not a read grant
 ```
 
 Validated at load: `mode: resolution-only` requires `resolve-dependencies` and
-forbids `infer-roots`; `roots` is required in that mode and is a closed enum of
+forbids `infer-projects`; `roots` is required in that mode and is a closed enum of
 `all-approved` and `marked`. Absent `participation` means ordinary inference.
 Omitted hooks, static markers or queries are not an alternate participation mode.
 
@@ -750,27 +1103,27 @@ candidates = {
     for api in host.supported_discovery_apis
     for features in host.supported_feature_sets
     if envelope satisfies every activation's protocol range
-    if api satisfies every activation's capability range
+    if api satisfies every activation's module range
     if every required feature of every activation is present
     if every consumed/published claim pair has a host compatibility mapping
     if every bound producer/consumer pair agrees on (api, features)
-    if every selected capability is compatible with (envelope, api)
+    if every selected module is compatible with (envelope, api)
 }
 ```
 
 - Priority: highest envelope first; among those, highest discovery API; then
-  capability versions in manifest declaration order; final tie-break is the
+  module versions in manifest declaration order; final tie-break is the
   lexicographically smallest version tuple in stable activation-id order.
-- If the highest envelope admits no compatible capability set, fall back to the next
+- If the highest envelope admits no compatible module set, fall back to the next
   envelope that does (for example envelope 1 when only it supports a required
-  capability) rather than failing while a valid combination exists.
+  module) rather than failing while a valid combination exists.
 - A host advertises only versions it implements natively or through tested
   compatibility adapters. No silent downgrade that drops required behavior.
 - Return the negotiated versions/features in the invocation context, expose them in
   inspection, bind them to the session and include them in cache identity. Never
   renegotiate halfway through a session.
-- A required capability without a supported intersection fails with plugin identity,
-  requested range/features, host support and an upgrade hint. Optional capabilities
+- A required module without a supported intersection fails with plugin identity,
+  requested range/features, host support and an upgrade hint. Optional modules
   may be skipped with a notice.
 
 Within a negotiated version, unknown hooks and invalid payload fields stay strict
@@ -790,6 +1143,7 @@ enabled: `max_restarts_per_command` defaults to `0` (§8.1, P01.5).
 | Limit                           | Unit        | Scope                          | Source                       |
 | ------------------------------- | ----------- | ------------------------------ | ---------------------------- |
 | `max_path_bytes`                | bytes       | `WorkspacePath` value          | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
+| `max_manifest_bytes`            | bytes       | one plugin manifest            | P09 shape                    |
 | `max_task_name_bytes`           | bytes       | `LocalTaskName`                | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
 | `max_state_bytes`               | bytes       | one `StateValue`               | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
 | `max_notice_bytes`              | bytes       | one `Notice.message`           | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
@@ -798,10 +1152,13 @@ enabled: `max_restarts_per_command` defaults to `0` (§8.1, P01.5).
 | `max_claim_bytes`               | bytes       | one claim payload              | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
 | `max_claims_total`              | count       | aggregate accepted claims      | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) (aggregate claim count) |
 | `max_package_name_bytes`        | bytes       | `package-identity.name`        | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
+| `max_package_system_bytes`      | bytes       | one `package_system` value     | [Package systems](#package-systems) |
 | `max_version_bytes`             | bytes       | `package-identity.version`     | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
 | `max_queries_per_call`          | count       | one bulk query call            | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
 | `max_page_size`                 | count       | one page                       | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
 | `max_page_bytes`                | bytes       | one page's returned items      | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) (page-byte cap) |
+| `max_prior_contributions_per_root` | count    | one root's prior-contribution view | R11 shape |
+| `max_prior_contribution_bytes`  | bytes       | one prior producer contribution | R11 shape |
 | `max_index_entries`             | count       | one index page                 | P01 shape                    |
 | `max_index_depth`               | segments    | one index query                | P01 shape                    |
 | `max_observe_projects`          | count       | one observe query              | P01 shape                    |
@@ -844,13 +1201,13 @@ separate access-time obligation ([Permissions](permissions.md)).
 
 ## Conformance cases
 
-The §6.4 cases H01-H24 are conformance fixtures under [`fixtures/h/`](fixtures/h/).
+The §6.4 cases H01-H25 are conformance fixtures under [`fixtures/h/`](fixtures/h/).
 Each fixture names one `check` kind; the harness computes the mechanical ones and
 records the rest as exact classified expectations:
 
 | Mechanically executed (`executable: true`) | Documented only (`executable: false`) |
 | ------------------------------------------ | ------------------------------------ |
-| H01, H02, H03 (outcome tags); H04 (root coverage); H05, H06 (paths); H07 (declaration-relative); H08, H23 (closed records and duplicates); H09 (self-view isolation); H10, H11, H12, H18, H21 (query/cursor classification); H13, H14 (ownership, duplicates, ordering); H19, H20 (tracked reads); H22 (split classification); H24 (paging arithmetic) | H15, H16, H17 (admission/filter timing) |
+| H01, H02, H03 (outcome tags); H04 (root coverage); H05, H06 (paths); H07 (declaration-relative); H08, H23 (closed records and duplicates); H09 (self-view isolation); H10, H11, H12, H18, H21 (query/cursor classification); H13, H14 (ownership, duplicates, ordering); H19, H20 (tracked reads); H22 (split classification); H24 (paging arithmetic); H25 (package-system grammar) | H15, H16, H17 (admission/filter timing) |
 
 H15-H17 stay documented because executing them would mean implementing the host's
 admission and filter timing; their fixtures state the exact expected classification
@@ -863,9 +1220,9 @@ checklist item, not a validator rule.
 | ------------------------------------------- | ----- | --------------------------------------------------------------------- |
 | WIT package spelling of these shapes        | P13.1 | The external binding is an implementation artifact ([§10](../010.00-implementation-and-rollout.md#10-implementation-and-rollout), [§14.3](../014.00-versioning-compatibility-and-migrations.md#143-external-protocol-versus-rust-sdk)) |
 | Numeric values of the named limits          | P15   | Calibration is measured, not chosen in a document (see [Budgets](budgets.md)) |
-| Concrete `Command` operand spelling/lowering| §6.3  | Requires the mixed literal/expression prototype and golden tests      |
+| `expr` operand binding prototype and golden tests | §6.3 | The wire spelling is fixed here (`{kind: argv\|shell}`, `{literal}\|{expr}`); the binding implementation is not |
 
 Everything else §6.4 listed as remaining — field tables, limits, error taxonomy,
 per-root disposition, resolution-only spelling, producer/view negotiation, claim
 ownership/duplicates, bounded paging, per-system source kinds, the index and
-final-project payloads — is specified above.
+final-project payloads, and the canonical plugin shapes — is specified above.

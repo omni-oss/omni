@@ -18,9 +18,12 @@ primitives, kept separate from the task execution cache.
    logical records for root-oriented hooks, singleton records for workspace-wide hooks,
    bulk physical storage allowed, bounded lookup/dependency indexes.
 2. **Identity:** plugin artifact/module fingerprint, options, negotiated versions,
-   claim-compatibility mapping identity, consumed producer-claim view, grant set, and
-   tracked dependencies (including negative reads and membership). Not registration or
-   completion order.
+   claim-compatibility mapping identity, each module's `package_systems.publishes`
+   and `consumes` sets, each dependency slot's resolved `read` pair,
+   consumed producer-claim view, the semantic content of granted producer
+   contributions (including the slot and producer activation identity the view
+   exposes), and tracked dependencies (including negative reads and membership).
+   Not registration or completion order.
 3. **Validation on hit:** revalidate tracked inputs from the captured view (F10);
    identical logical limits for hits and live roots; cache I/O/decode costs bounded but
    unexecuted plugin fuel/time not charged.

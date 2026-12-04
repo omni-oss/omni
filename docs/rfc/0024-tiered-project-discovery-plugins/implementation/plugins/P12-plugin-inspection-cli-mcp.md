@@ -16,18 +16,23 @@ notice channel.
 ## Work
 
 1. Inspection data: enabled activations with effective ids, artifact identity,
-   negotiated versions/features, per-root dispositions, inference-cache hit/miss status,
-   field provenance (F07), cache eligibility (F09), skipped optional capabilities,
+   negotiated versions/features, each dependency slot's declared and effective
+   `read.claims`/`read.contributions` grants (equal in v0; a per-activation deny is future),
+   each module's declared `package_systems.publishes`/`consumes`, per-root dispositions,
+   inference-cache hit/miss status,
+   field provenance (F07), cache eligibility (F09), skipped optional modules,
    unmatched-patch reasons, bounded claim summaries.
 2. CLI/MCP commands or flags on existing inspection (e.g. project inspection,
    `config`) plus a plugin list/inspect view; schema'd JSON.
 3. Diagnostics: use `omni_diagnostic` codes for each plugin failure class with actionable
-   hints (unsupported feature, incompatible capability, binding errors, rejected pass).
+   hints (unsupported feature, incompatible module, binding errors, rejected pass).
 4. Notices deduplicated and published only after pass success; redaction applied.
 
 ## Acceptance
 
 - Snapshot tests per surface; redaction of paths/values; bounded output on large
-  workspaces.
+  workspaces. The plugin snapshot asserts each dependency slot's declared and
+  effective `read.claims`/`read.contributions` pair (equal in v0) and each module's
+  declared `package_systems.publishes`/`consumes`.
 - Notices absent for rejected passes.
 - Docs pages for plugin configuration and inspection.

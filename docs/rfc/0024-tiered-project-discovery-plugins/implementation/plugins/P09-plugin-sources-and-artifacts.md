@@ -28,6 +28,9 @@ verified descriptors, without executing code during installation.
 5. Hold F08 active-use leases while descriptors/modules may be read.
 6. **Captured bytes:** hash and load the same bounded bytes of manifest/module closure;
    never reopen mutable paths; deny later module resolution outside the snapshot.
+   `max_manifest_bytes` bounds the raw bytes of each selected `plugin.omni.*`
+   manifest file; the `refs/plugin.json` reference set and the module closure are
+   bounded separately by the source/artifact limits.
 
 ## Acceptance
 

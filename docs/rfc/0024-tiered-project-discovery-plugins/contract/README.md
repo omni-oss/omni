@@ -19,7 +19,7 @@ reviewers auditing a fixture against the RFC.
 | [`permissions.md`](permissions.md)                | Read-only discovery permission profile and containment-at-access mapping    |
 | [`adapters/javascript.md`](adapters/javascript.md) | `@omni/javascript` manifest/lockfile/ownership/script/task policy          |
 | [`adapters/cargo.md`](adapters/cargo.md)          | `@omni/rust` workspace/dependency/task policy                              |
-| [`fixtures/h/`](fixtures/h/)                      | H01-H24 conformance fixtures                                               |
+| [`fixtures/h/`](fixtures/h/)                      | H01-H25 conformance fixtures                                               |
 | [`fixtures/javascript/`](fixtures/javascript/)    | JS01-JS12 adapter fixtures                                                 |
 | [`fixtures/cargo/`](fixtures/cargo/)              | CG01-CG10 adapter fixtures                                                 |
 | [`fixtures/validate.py`](fixtures/validate.py)    | Dependency-free validator for everything above                             |
@@ -34,7 +34,7 @@ Every statement in this tree is one of four things; the words are used literally
 | **(P01 shape)**               | A concrete shape this tree supplies because §6.4 lists it as remaining schema work. It is constrained by the cited rules; it does not add a decision. |
 | `candidate; P15 calibrates`   | A numeric value stated by §8.4, not a measurement. P15 replaces it.                            |
 | `candidate; parser tests decide` | An external format/version set the RFC does not establish. The adapter ships only what its parser tests prove. |
-| Deferred table in the contract | Work owned by another package (WIT spelling, limit values, `Command` lowering). Not closed here. |
+| Deferred table in the contract | Work owned by another package (WIT spelling, limit values, `expr` binding prototype). Not closed here. |
 
 Nothing here is a passing implementation test. The fixtures are conformance inputs
 and expected classifications, exactly like §7.5's `C01`-`C26`.
@@ -65,7 +65,7 @@ Every fixture is one JSON object:
   `slot_scoped` and `local_edge_inferred` (`claim_ownership`), `reuse_valid_after`
   (`tracked_read`), `split_permitted` and `publishes_partial`
   (`split_classification`), and `read_granted` (`declared_relative_path`).
-- Ids are stable: `H01`-`H24`, `JS01`-`JS12`, `CG01`-`CG10`. Do not renumber; add a new
+- Ids are stable: `H01`-`H25`, `JS01`-`JS12`, `CG01`-`CG10`. Do not renumber; add a new
   family member and extend `FAMILIES` in the validator.
 - Windows portability: `/` separators in identities, no OS-specific absolute paths in
   new fixtures (an `os_constructor` case may name a native form because that is the
@@ -86,6 +86,7 @@ simulation.
 | `inference_outcome`       | Tag exclusivity, required `project` on `accepted`, no declined payload        | [§6.4 Hook requests and results](../006.04-hook-and-claim-schemas.md#hook-requests-and-results) |
 | `root_coverage`           | Exactly one result per assigned root: missing/duplicate/unassigned            | [§6.4](../006.04-hook-and-claim-schemas.md#hook-requests-and-results) |
 | `closed_record`           | Unknown field and duplicate-alias rejection, dynamic-key acceptance            | [§6.4 Common types](../006.04-hook-and-claim-schemas.md#common-types) |
+| `package_system`          | Core `npm`/`cargo` and namespaced extension grammar                           | [§6.4 Package systems](../006.04-hook-and-claim-schemas.md#package-systems) |
 | `claim_view_isolation`    | A `self` inference view exposes only stage-start committed data               | [§6.1 Snapshot access](../006.01-claims-and-queries.md#snapshot-access-not-whole-workspace-copies) |
 | `query_classification`    | `invalid_query` / `invalid_cursor` / `claim_access_denied` / `ok` precedence  | [§6.4 Claim and catalog queries](../006.04-hook-and-claim-schemas.md#claim-and-catalog-queries) |
 | `claim_ownership`         | Exact-duplicate coalescing, one row per owner, slot rendering, tuple ordering, conflict detection | [§6.4 Claim and catalog queries](../006.04-hook-and-claim-schemas.md#claim-and-catalog-queries) |
@@ -189,6 +190,7 @@ network access and needs no third-party packages.
   fixtures only.
 - Budget numbers stay candidates until P15; the RFC's named limits without a value
   stay unset.
-- The WIT spelling is P13.1's artifact; the `Command` operand spelling is §6.3's.
+- The WIT spelling is P13.1's artifact; the `expr` binding prototype and golden tests
+  are §6.3's. The `Command` wire spelling is fixed in the contract.
 - Adapter specs are policy, not a compatibility promise: every external version set
   is marked candidate and ships only what the adapter's parser tests prove.

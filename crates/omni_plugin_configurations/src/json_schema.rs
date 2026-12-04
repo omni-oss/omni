@@ -12,6 +12,10 @@
 //! serde type still accepts `SingleOrMany`; static validation rejects the list
 //! form. A derived schema advertises `string | array`, contradicting the
 //! documented "one literal directory" rule.
+//!
+//! The shared `modules` key and its nested activation definitions stay closed
+//! because [`base_properties`] inlines `PluginEntryBase`'s derived schema; the
+//! nested definitions are registered by the same generator pass.
 
 use schemars::{JsonSchema, Schema, generate::SchemaGenerator};
 use serde_json::{Map, Value, json};

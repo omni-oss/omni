@@ -18,7 +18,9 @@ Cargo tasks, without invoking Cargo, rustup or any toolchain.
    membership claims. Handle default-members and nested workspaces.
 2. **Identity claims:** `package-identity` (system `cargo`), membership,
    `package-dependency` with structured registry/path/workspace/git request forms and
-   combined version+path requests; no fabricated versions.
+   combined version+path requests; no fabricated versions. Declare
+   `package_systems.publishes` and `.consumes` with `cargo`; core systems are not
+   implicit.
 3. **Project edges:** confirmed workspace-local **normal and build** deps (including
    optional/target-specific, no platform/feature pruning); dev-only omitted but kept as
    workspace-resolution claims for conservative impact; dedupe targets; surviving

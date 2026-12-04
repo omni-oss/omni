@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, HashSet};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
-use crate::claim::{Claim, PackageSystem};
+use crate::claim::{Claim, ClaimKind};
 use crate::error::ErrorDetail;
 use crate::limits::{LimitId, LimitViolation, Limits};
+use crate::package_system::PackageSystem;
 use crate::path::{ProjectRootId, WorkspacePath};
 
 #[derive(
@@ -320,32 +321,24 @@ pub enum PublisherView {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One authorized `(claim kind, package system, view)` pair.
+///
+/// Authorization is per pair: a view for one package system never authorizes a
+/// row or selector for another.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AuthorizedView {
-    pub claim: crate::claim::ClaimKind,
+    pub claim: ClaimKind,
+    pub package_system: PackageSystem,
     pub view: PublisherView,
-}
-
-impl std::hash::Hash for AuthorizedView {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.claim.hash(state);
-        match &self.view {
-            PublisherView::SelfView {} => 0u8.hash(state),
-            PublisherView::Slot { slot } => {
-                1u8.hash(state);
-                slot.hash(state);
-            }
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct ClaimQueryAuthorization {
-    pub declared_claims: HashSet<crate::claim::ClaimKind>,
+    pub declared_claims: HashSet<ClaimKind>,
     pub bound_slots: HashSet<String>,
     pub authorized_views: HashSet<AuthorizedView>,
     pub view_subjects:
-        HashSet<(crate::claim::ClaimKind, PublisherView, ProjectRootId)>,
+        HashSet<(ClaimKind, PackageSystem, PublisherView, ProjectRootId)>,
     pub observation_subjects: HashSet<ProjectRootId>,
 }
 
@@ -436,6 +429,20 @@ fn query_scope(query: &ClaimQuery) -> &ClaimScope {
     }
 }
 
+fn query_package_system(query: &ClaimQuery) -> Option<&PackageSystem> {
+    match query {
+        ClaimQuery::PackageIdentity { filter, .. } => {
+            filter.package_system.as_ref()
+        }
+        ClaimQuery::WorkspaceMembership { filter, .. } => {
+            filter.package_system.as_ref()
+        }
+        ClaimQuery::PackageDependency { filter, .. } => {
+            filter.package_system.as_ref()
+        }
+    }
+}
+
 fn explicit_subjects(query: &ClaimQuery) -> Vec<ProjectRootId> {
     let mut out = Vec::new();
     let mut push = |path: &WorkspacePath| {
@@ -484,8 +491,25 @@ fn query_page(query: &ClaimQuery) -> &Page {
 fn validate_query_shape(
     query: &ClaimQuery,
     max_page_size: u64,
+    limits: &Limits,
 ) -> Result<(), QueryError> {
     query_page(query).validate(max_page_size)?;
+    if let Some(system) = query_package_system(query) {
+        let max =
+            limits
+                .require(LimitId::MaxPackageSystemBytes)
+                .map_err(|_| {
+                    QueryError::missing_limit(LimitId::MaxPackageSystemBytes)
+                })?;
+        let observed = system.as_str().len() as u64;
+        if observed > max {
+            return Err(QueryError::limit_exceeded(LimitViolation {
+                limit: LimitId::MaxPackageSystemBytes,
+                configured: max,
+                observed,
+            }));
+        }
+    }
     if let ClaimQuery::PackageDependency { filter, .. } = query
         && let Some(resolution) = &filter.resolution
         && resolution.project_root.is_some()
@@ -523,7 +547,7 @@ pub fn classify_claim_request(
         .require(LimitId::MaxPageSize)
         .map_err(|_| QueryError::missing_limit(LimitId::MaxPageSize))?;
     for query in &request.queries {
-        validate_query_shape(query, max_page)?;
+        validate_query_shape(query, max_page, ctx.limits)?;
     }
     for (index, query) in request.queries.iter().enumerate() {
         if let Some(presented) =
@@ -548,14 +572,18 @@ pub fn classify_claim_request(
     for query in &request.queries {
         let kind = claim_kind(query);
         let scope = query_scope(query);
+        let requested_system = query_package_system(query);
         for subject in explicit_subjects(query) {
-            let authorized =
-                ctx.auth.view_subjects.iter().any(|(claim, view, root)| {
+            let authorized = ctx.auth.view_subjects.iter().any(
+                |(claim, system, view, root)| {
                     *claim == kind
                         && root == &subject
+                        && requested_system
+                            .is_none_or(|requested| requested == system)
                         && (matches!(scope, ClaimScope::All {})
                             || view_matches_scope(view, scope))
-                });
+                },
+            );
             if !authorized {
                 return Err(QueryError::claim_access_denied(Some(
                     subject.to_string(),
@@ -567,24 +595,26 @@ pub fn classify_claim_request(
         }
         match query_scope(query) {
             ClaimScope::SelfView {} => {
-                if !ctx.auth.authorized_views.contains(&AuthorizedView {
-                    claim: kind,
-                    view: PublisherView::SelfView {},
-                }) {
+                if !self_view_authorized(ctx.auth, kind, requested_system) {
                     return Err(QueryError::claim_access_denied(None));
                 }
             }
             ClaimScope::Slot { slot } => {
                 if !ctx.auth.bound_slots.contains(slot)
-                    || !ctx.auth.authorized_views.contains(&AuthorizedView {
-                        claim: kind,
-                        view: PublisherView::Slot { slot: slot.clone() },
-                    })
+                    || !slot_view_authorized(
+                        ctx.auth,
+                        kind,
+                        requested_system,
+                        slot,
+                    )
                 {
                     return Err(QueryError::claim_access_denied(None));
                 }
             }
             ClaimScope::All {} => {
+                // `all` is denied only when the type has no authorized
+                // `(view, system)` pair at all. A system filter that matches
+                // no authorized pair is an empty success once any pair exists.
                 if !ctx
                     .auth
                     .authorized_views
@@ -597,6 +627,35 @@ pub fn classify_claim_request(
         }
     }
     Ok(())
+}
+
+/// Whether a self selector is authorized, optionally narrowed to one system.
+fn self_view_authorized(
+    auth: &ClaimQueryAuthorization,
+    kind: ClaimKind,
+    requested_system: Option<&PackageSystem>,
+) -> bool {
+    auth.authorized_views.iter().any(|view| {
+        view.claim == kind
+            && matches!(view.view, PublisherView::SelfView {})
+            && requested_system
+                .is_none_or(|requested| requested == &view.package_system)
+    })
+}
+
+/// Whether a slot selector is authorized, optionally narrowed to one system.
+fn slot_view_authorized(
+    auth: &ClaimQueryAuthorization,
+    kind: ClaimKind,
+    requested_system: Option<&PackageSystem>,
+    slot: &str,
+) -> bool {
+    auth.authorized_views.iter().any(|view| {
+        view.claim == kind
+            && matches!(&view.view, PublisherView::Slot { slot: bound } if bound == slot)
+            && requested_system
+                .is_none_or(|requested| requested == &view.package_system)
+    })
 }
 
 pub fn classify_claim_query(
@@ -766,20 +825,36 @@ pub fn coalesce_exact_duplicates(rows: &mut Vec<ClaimRow>) {
     });
 }
 
+/// Renders a row in an `all` view through self or the smallest authorized slot
+/// for the row's `(claim kind, package system)` pair.
 pub fn render_all_view(
-    slots: &BTreeMap<String, String>,
-    authorized_slots: &HashSet<String>,
+    bindings: &BTreeMap<String, String>,
+    authorized_views: &HashSet<AuthorizedView>,
+    claim: ClaimKind,
+    package_system: &PackageSystem,
     producer_activation: &str,
     querying_activation: &str,
 ) -> Option<PublisherView> {
-    if producer_activation == querying_activation {
+    if producer_activation == querying_activation
+        && authorized_views.contains(&AuthorizedView {
+            claim,
+            package_system: package_system.clone(),
+            view: PublisherView::SelfView {},
+        })
+    {
         return Some(PublisherView::SelfView {});
     }
-    slots
+    bindings
         .iter()
         .filter(|(slot, producer)| {
             producer.as_str() == producer_activation
-                && authorized_slots.contains(*slot)
+                && authorized_views.contains(&AuthorizedView {
+                    claim,
+                    package_system: package_system.clone(),
+                    view: PublisherView::Slot {
+                        slot: (*slot).clone(),
+                    },
+                })
         })
         .map(|(slot, _)| slot)
         .min()
@@ -831,31 +906,31 @@ pub fn claim_pipeline(
         if !auth.declared_claims.contains(&kind) {
             continue;
         }
-        let authorized_slots: HashSet<String> = auth
-            .authorized_views
-            .iter()
-            .filter(|view| view.claim == kind)
-            .filter_map(|view| match &view.view {
-                PublisherView::Slot { slot } => Some(slot.clone()),
-                PublisherView::SelfView {} => None,
-            })
-            .collect();
-        let has_self = auth.authorized_views.contains(&AuthorizedView {
-            claim: kind,
-            view: PublisherView::SelfView {},
-        });
+        let package_system = row.claim.package_system();
         let view = match scope {
-            ClaimScope::SelfView {} => (has_self
-                && row.publisher_activation == querying_activation)
-                .then_some(PublisherView::SelfView {}),
-            ClaimScope::Slot { slot } => (authorized_slots.contains(slot)
-                && bindings.get(slot) == Some(&row.publisher_activation))
+            ClaimScope::SelfView {} => (row.publisher_activation
+                == querying_activation
+                && auth.authorized_views.contains(&AuthorizedView {
+                    claim: kind,
+                    package_system: package_system.clone(),
+                    view: PublisherView::SelfView {},
+                }))
+            .then_some(PublisherView::SelfView {}),
+            ClaimScope::Slot { slot } => (bindings.get(slot)
+                == Some(&row.publisher_activation)
+                && auth.authorized_views.contains(&AuthorizedView {
+                    claim: kind,
+                    package_system: package_system.clone(),
+                    view: PublisherView::Slot { slot: slot.clone() },
+                }))
             .then_some(PublisherView::Slot { slot: slot.clone() }),
             ClaimScope::All {} => render_all_view(
                 bindings,
-                &authorized_slots,
+                &auth.authorized_views,
+                kind,
+                package_system,
                 &row.publisher_activation,
-                if has_self { querying_activation } else { "" },
+                querying_activation,
             ),
         };
         if let Some(view) = view {
@@ -970,7 +1045,9 @@ mod observe_subject_tests {
             ProjectRootId::try_from("apps/visible".to_owned()).unwrap();
         let denied = ProjectRootId::try_from("apps/denied".to_owned()).unwrap();
         let claim = |root: &str| Claim::PackageIdentity {
-            package_system: PackageSystem::Cargo,
+            package_system: PackageSystem::Core(
+                crate::package_system::PackageSystemCore::Cargo,
+            ),
             name: "pkg".into(),
             project_root: WorkspacePath::parse(root).unwrap(),
             version: None,
@@ -1002,7 +1079,9 @@ mod observe_subject_tests {
     #[test]
     fn observe_pipeline_filters_before_returning_rows() {
         let claim = |root: &str| Claim::PackageIdentity {
-            package_system: PackageSystem::Cargo,
+            package_system: PackageSystem::Core(
+                crate::package_system::PackageSystemCore::Cargo,
+            ),
             name: "pkg".into(),
             project_root: WorkspacePath::parse(root).unwrap(),
             version: None,
@@ -1017,6 +1096,9 @@ mod observe_subject_tests {
             .insert(crate::claim::ClaimKind::PackageIdentity);
         auth.authorized_views.insert(AuthorizedView {
             claim: crate::claim::ClaimKind::PackageIdentity,
+            package_system: PackageSystem::Core(
+                crate::package_system::PackageSystemCore::Cargo,
+            ),
             view: PublisherView::SelfView {},
         });
         auth.observation_subjects.insert(

@@ -486,6 +486,11 @@ test in S1/S2.
 - Contributor layers must not contain any `Presence::Value(None)`. Add a generic
   `Guard::no_clears` walk over every layer field, including nested `output_logs`, `retry` and
   task `exec`/`retry_exec`/`retry.*`, and reject as `ForbiddenForm` (additive-only invariant).
+  Plugin canonical contributions resolve their own `null` clears during plugin
+  composition and lower to a layer with no `Value(None)`, so this guard is unchanged
+  ([R11](R11-plugin-modules-and-contribution-canonicalization.md)).
+  Plugin `cache.enabled` is not a `CacheLayer.enabled` contributor value either; it
+  lowers to the F05 plugin-tier candidate.
   Task `enabled`/`interactive`/`persistent` are non-nullable `Presence<T>` fields and reject
   `null` during deserialization. Also reject contributor `extends: []`, which is a structural
   clear. Add fixtures for `tasks.t.exec: null`,

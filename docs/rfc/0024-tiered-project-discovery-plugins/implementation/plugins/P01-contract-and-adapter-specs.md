@@ -21,7 +21,7 @@ the groundwork code. Output goes in new docs/fixtures, not Rust.
    limits, error taxonomy, per-root disposition, resolution-only declaration spelling,
    producer/view negotiation, claim ownership/duplicates, bounded paging. Output: a
    normative `contract/` doc plus machine-readable examples.
-2. **Executable fixtures.** Turn H01-H24 (§6.4) into data files (inputs + expected
+2. **Executable fixtures.** Turn H01-H25 (§6.4) into data files (inputs + expected
    normalized outputs/errors) with a tiny validator harness. They are the contract
    tests for P03, P06, P10, P11 and P13. C01-C26 stay with their groundwork packages.
 3. **JavaScript adapter spec:** supported `package.json` fields, npm/Yarn/pnpm/Bun

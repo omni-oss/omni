@@ -95,7 +95,7 @@ fn multi_word_wire_names_use_kebab_case() {
     let hooks = [
         (PluginHook::OnWorkspace, "on-workspace"),
         (PluginHook::FilterCandidates, "filter-candidates"),
-        (PluginHook::InferRoots, "infer-roots"),
+        (PluginHook::InferProjects, "infer-projects"),
         (PluginHook::ResolveDependencies, "resolve-dependencies"),
     ];
     for (hook, wire) in hooks {

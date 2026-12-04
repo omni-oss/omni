@@ -29,6 +29,6 @@ fn logical_types_round_trip() {
     round_trip::<InspectionEntry>(r#"{"root":"p","key":"k","value":1}"#);
     round_trip::<StateUpdate>(r#"{"replace":{"version":1,"bytes":""}}"#);
     round_trip::<Envelope>(
-        r#"{"protocol":"0.1.0","capability":{"name":"project_discovery","api":"0.1.0"},"hook":"observe","invocation_id":"i","options":{},"negotiated_features":[],"limits":{}}"#,
+        r#"{"protocol":"0.1.0","module":{"name":"project_discovery","api":"0.1.0"},"hook":"observe","invocation_id":"i","options":{},"negotiated_features":[],"limits":{}}"#,
     );
 }

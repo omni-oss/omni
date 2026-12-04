@@ -4,50 +4,11 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::error::ErrorKind;
 use crate::limits::{LimitId, LimitProblem, Limits};
+use crate::package_system::PackageSystem;
 use crate::path::{DeclaredRelativePath, ProjectRootId, WorkspacePath};
-
-/// The closed package-system vocabulary of the claim contract.
-///
-/// This is part of `project-discovery-v0`, not adapter registration: the
-/// contract fixes `npm | cargo` and requires unknown values to be rejected.
-/// `omni_plugin` stays runtime- and adapter-neutral; it owns the wire
-/// vocabulary that claims carry, not the Cargo/npm implementations.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    Serialize,
-    Deserialize,
-    strum::AsRefStr,
-)]
-#[serde(rename_all = "kebab-case")]
-#[strum(serialize_all = "kebab-case")]
-pub enum PackageSystem {
-    Npm,
-    Cargo,
-}
-
-impl PackageSystem {
-    pub fn as_str(&self) -> &str {
-        self.as_ref()
-    }
-}
-
-impl PartialOrd for PackageSystem {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for PackageSystem {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.as_str().cmp(other.as_str())
-    }
-}
+use omni_plugin_configurations::PackageSystemId;
 
 impl From<ClaimKind> for omni_plugin_configurations::ClaimKind {
     fn from(value: ClaimKind) -> Self {
@@ -187,15 +148,57 @@ pub enum ClaimError {
     PathLimit(LimitProblem),
     #[error("missing limit `{limit}`")]
     MissingLimit { limit: LimitId },
-    #[error("conflicting package identity for {root} in {package_system:?}")]
+    #[error("conflicting package identity for {root} in {package_system}")]
     ConflictingPackageIdentity {
         root: ProjectRootId,
         package_system: PackageSystem,
     },
 }
 
+/// An output claim's package system violates the module's declaration.
+///
+/// Both failures are claim-output contract violations, so the host maps them
+/// to [`ErrorKind::InvalidOutput`]; this type does not change
+/// `ProjectDiscoveryError`'s shape.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ClaimPackageSystemError {
+    #[error(
+        "package system `{system}` is not in the module's `package_systems.publishes`"
+    )]
+    NotPublished { system: PackageSystem },
+    #[error(
+        "extension package system `{system}` is not owned by plugin `{plugin}`"
+    )]
+    NotOwned {
+        system: PackageSystem,
+        plugin: String,
+    },
+}
+
+impl ClaimPackageSystemError {
+    /// The contract error kind for a claim output violation.
+    pub fn error_kind(&self) -> ErrorKind {
+        ErrorKind::InvalidOutput
+    }
+}
+
 impl Claim {
+    /// The package system this claim belongs to.
+    pub fn package_system(&self) -> &PackageSystem {
+        match self {
+            Self::PackageIdentity { package_system, .. }
+            | Self::WorkspaceMembership { package_system, .. }
+            | Self::PackageDependency { package_system, .. } => package_system,
+        }
+    }
+
     pub fn validate(&self, limits: &Limits) -> Result<(), ClaimError> {
+        check_len(
+            "package_system",
+            self.package_system().as_str(),
+            LimitId::MaxPackageSystemBytes,
+            limits,
+        )?;
         match self {
             Self::PackageIdentity {
                 package_system: _,
@@ -232,7 +235,7 @@ impl Claim {
                     .map_err(ClaimError::PathLimit)?;
             }
             Self::PackageDependency {
-                package_system,
+                package_system: _,
                 source_root,
                 dependency_name,
                 requested,
@@ -251,7 +254,7 @@ impl Claim {
                     .validate(limits)
                     .map_err(ClaimError::PathLimit)?;
                 if let Some(source) = &requested.source {
-                    source.validate(*package_system, limits)?;
+                    source.validate(self.package_system(), limits)?;
                 }
                 if let Some(package_name) = &requested.package_name {
                     check_len(
@@ -414,7 +417,7 @@ fn check_len(
 impl SourceDescriptor {
     pub fn validate(
         &self,
-        system: PackageSystem,
+        system: &PackageSystem,
         limits: &Limits,
     ) -> Result<(), ClaimError> {
         match self {
@@ -433,9 +436,12 @@ impl SourceDescriptor {
                 if selectors > 1 {
                     return Err(ClaimError::MultipleGitSelectors);
                 }
-                if system == PackageSystem::Cargo && subdir.is_some() {
+                if system.is_core()
+                    && system.as_str() == "cargo"
+                    && subdir.is_some()
+                {
                     return Err(ClaimError::UndeclaredSourceKind {
-                        system,
+                        system: system.clone(),
                         kind: "git_subdir",
                     });
                 }
@@ -492,7 +498,7 @@ pub fn validate_claim_owner_set(
                 if *existing != value {
                     return Err(ClaimError::ConflictingPackageIdentity {
                         root: root.clone(),
-                        package_system: *package_system,
+                        package_system: package_system.clone(),
                     });
                 }
             } else {
@@ -503,9 +509,37 @@ pub fn validate_claim_owner_set(
     Ok(())
 }
 
+/// Validates an output claim's package system against the emitting module.
+///
+/// The system must be declared in `publishes`; an extension must also be owned
+/// by the plugin's canonical manifest name. Core systems have no owner. The
+/// host maps [`ClaimPackageSystemError`] to `invalid_output`.
+pub fn validate_claim_package_system(
+    claim: &Claim,
+    publishes: &[PackageSystemId],
+    canonical_name: &str,
+) -> Result<(), ClaimPackageSystemError> {
+    let system = claim.package_system();
+    if !publishes.iter().any(|id| id.as_str() == system.as_str()) {
+        return Err(ClaimPackageSystemError::NotPublished {
+            system: system.clone(),
+        });
+    }
+    if let Some(owner) = system.owner()
+        && owner != canonical_name
+    {
+        return Err(ClaimPackageSystemError::NotOwned {
+            system: system.clone(),
+            plugin: canonical_name.to_owned(),
+        });
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::package_system::PackageSystemCore;
 
     #[test]
     fn closed_claim_union() {
@@ -543,7 +577,7 @@ mod tests {
 
     fn identity(name: &str, root: &str, version: Option<&str>) -> Claim {
         Claim::PackageIdentity {
-            package_system: PackageSystem::Cargo,
+            package_system: PackageSystem::Core(PackageSystemCore::Cargo),
             name: name.into(),
             project_root: WorkspacePath::parse(root).unwrap(),
             version: version.map(ToOwned::to_owned),
@@ -598,6 +632,7 @@ mod tests {
 
         let mut limits = Limits::new();
         limits.set(LimitId::MaxPathBytes, 64).unwrap();
+        limits.set(LimitId::MaxPackageSystemBytes, 64).unwrap();
         limits.set(LimitId::MaxPackageNameBytes, 3).unwrap();
         limits.set(LimitId::MaxVersionBytes, 2).unwrap();
         assert!(matches!(
@@ -616,5 +651,85 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    fn system(value: &str) -> PackageSystem {
+        PackageSystem::from(PackageSystemId::try_from(value).unwrap())
+    }
+
+    fn identity_in(package_system: &str, name: &str, root: &str) -> Claim {
+        Claim::PackageIdentity {
+            package_system: system(package_system),
+            name: name.into(),
+            project_root: WorkspacePath::parse(root).unwrap(),
+            version: None,
+        }
+    }
+
+    #[test]
+    fn package_system_is_bounded_at_activation_scope() {
+        let mut limits = Limits::new();
+        limits.set(LimitId::MaxPathBytes, 64).unwrap();
+        limits.set(LimitId::MaxPackageSystemBytes, 8).unwrap();
+        limits.set(LimitId::MaxPackageNameBytes, 64).unwrap();
+        let err = identity_in("@acme/abcdefghij", "pkg", "p")
+            .validate(&limits)
+            .expect_err("over-limit package system");
+        assert!(
+            matches!(
+                err,
+                ClaimError::FieldTooLong {
+                    field: "package_system",
+                    limit: LimitId::MaxPackageSystemBytes,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(
+            LimitId::MaxPackageSystemBytes.scope(),
+            crate::limits::LimitScope::Activation
+        );
+        assert_eq!(
+            LimitId::MaxPackageSystemBytes.unit(),
+            crate::limits::LimitUnit::Bytes
+        );
+    }
+
+    #[test]
+    fn output_gate_requires_publish_and_extension_ownership() {
+        let publishes = vec![
+            PackageSystemId::try_from("cargo").unwrap(),
+            PackageSystemId::try_from("@acme/tooling:python").unwrap(),
+        ];
+        let owned = identity_in("@acme/tooling:python", "pkg", "p");
+        validate_claim_package_system(&owned, &publishes, "@acme/tooling")
+            .expect("declared and owned");
+        validate_claim_package_system(
+            &identity_in("cargo", "pkg", "p"),
+            &publishes,
+            "@acme/tooling",
+        )
+        .expect("declared core system");
+
+        let undeclared = identity_in("npm", "pkg", "p");
+        let err = validate_claim_package_system(
+            &undeclared,
+            &publishes,
+            "@acme/tooling",
+        )
+        .expect_err("undeclared system");
+        assert_eq!(err.error_kind(), ErrorKind::InvalidOutput);
+
+        let unowned = identity_in("@acme/tooling:python", "pkg", "p");
+        let err =
+            validate_claim_package_system(&unowned, &publishes, "@acme/other")
+                .expect_err("owner mismatch");
+        assert!(matches!(
+            &err,
+            ClaimPackageSystemError::NotOwned { plugin, .. }
+                if plugin == "@acme/other"
+        ));
+        assert_eq!(err.error_kind(), ErrorKind::InvalidOutput);
     }
 }

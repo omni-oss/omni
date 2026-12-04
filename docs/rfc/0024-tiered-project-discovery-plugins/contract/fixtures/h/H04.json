@@ -6,7 +6,7 @@
   "rfc_excerpt": "H04 | Assigned `[p, q]`, results contain `[p]`, `[p, p]` or `[p, q, other]` | `invalid_output`; no map overwrite or implicit default result",
   "rationale": "A scheduled root-oriented invocation needs exactly one result per assigned root; lists are used precisely so duplicates cannot be dropped by keying.",
   "input": {
-    "hook": "infer-roots",
+    "hook": "infer-projects",
     "cases": [
       {
         "assigned_roots": [

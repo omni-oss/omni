@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use omni_plugin::{
     AuthorizedView, Claim, ClaimKind, ClaimQueryAuthorization, ClaimScope,
-    PackageSystem, ProjectRootId, PublisherView, RawClaimRow, WorkspacePath,
-    observe_claim_pipeline, observe_subject,
+    PackageSystem, PackageSystemCore, ProjectRootId, PublisherView,
+    RawClaimRow, WorkspacePath, observe_claim_pipeline, observe_subject,
 };
 
 fn root(value: &str) -> ProjectRootId {
@@ -17,7 +17,7 @@ fn row(activation: &str, subject: &str) -> RawClaimRow {
         publisher_activation: activation.to_owned(),
         publisher_root: root("."),
         claim: Claim::PackageIdentity {
-            package_system: PackageSystem::Cargo,
+            package_system: PackageSystem::Core(PackageSystemCore::Cargo),
             name: "pkg".into(),
             project_root: WorkspacePath::parse(subject).unwrap(),
             version: None,
@@ -31,6 +31,7 @@ fn public_observe_pipeline_filters_denied_subjects() {
     auth.declared_claims.insert(ClaimKind::PackageIdentity);
     auth.authorized_views.insert(AuthorizedView {
         claim: ClaimKind::PackageIdentity,
+        package_system: PackageSystem::Core(PackageSystemCore::Cargo),
         view: PublisherView::SelfView {},
     });
     auth.observation_subjects.insert(root("apps/visible"));

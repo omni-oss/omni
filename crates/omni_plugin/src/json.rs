@@ -226,6 +226,37 @@ declare_adapter!(
 
 pub use strict_value::option as strict_value_opt;
 
+/// Deserializes a presence-wrapped optional map, rejecting duplicate keys.
+///
+/// Omission is handled by `#[serde(default)]` at the field. A present `null`
+/// becomes `Presence::Value(None)` (clear); a present object becomes
+/// `Presence::Value(Some(map))`. `StrictJson` catches duplicate keys before the
+/// map is rebuilt, including in nested values.
+pub fn presence_strict_map<'de, D, K, V>(
+    deserializer: D,
+) -> Result<config_utils::Presence<Option<BTreeMap<K, V>>>, D::Error>
+where
+    D: Deserializer<'de>,
+    K: DeserializeOwned + Ord,
+    V: DeserializeOwned,
+{
+    let Some(json) = Option::<StrictJson>::deserialize(deserializer)? else {
+        return Ok(config_utils::Presence::Value(None));
+    };
+    let Value::Object(map) = json.into_value() else {
+        return Err(serde::de::Error::custom("expected an object"));
+    };
+    let mut out = BTreeMap::new();
+    for (key, value) in map {
+        let key: K = serde_json::from_value(Value::String(key))
+            .map_err(serde::de::Error::custom)?;
+        let value: V =
+            serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+        out.insert(key, value);
+    }
+    Ok(config_utils::Presence::Value(Some(out)))
+}
+
 /// `serde(with)` adapter for a map of arbitrary JSON values.
 struct StrictJsonMapAdapter;
 

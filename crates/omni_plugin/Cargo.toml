@@ -24,8 +24,11 @@ base64 = { workspace = true }
 omni_plugin_configurations = { workspace = true }
 omni_command_config = { workspace = true }
 omni_configurations = { workspace = true }
+omni_config_types = { workspace = true }
+omni_retry_config = { workspace = true }
 omni_task_output_logs = { workspace = true }
 omni_path_utils = { workspace = true, features = ["serde"] }
+config_utils = { workspace = true }
 
 [dev-dependencies]
 toml = { workspace = true }

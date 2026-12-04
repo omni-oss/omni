@@ -137,11 +137,14 @@ requires the literal/expandable distinction through composition.
 
 ## What the guest can never request
 
-- file content in any hook other than `infer-roots`;
+- file content in any hook other than `infer-projects`;
 - content or producer inference from `filter-candidates`' index handle;
 - any manifest read during `resolve-dependencies`;
-- claim data outside declared `publishes`/`consumes` intersections and bound
-  producers (claim authority is separate from filesystem authority);
+- claim data outside declared `publishes`/`consumes` and `package_systems`
+  intersections, bound producers, and slots whose resolved `read.claims` is true (claim authority is
+  separate from filesystem authority);
+- producer project/task fragments unless the dependency explicitly sets
+  `read.contributions: true` for that producer and root;
 - observation of a root it did not accept;
 - environment, clock, randomness, network, process or raw filesystem handles;
 - a retry, budget increase or split classification.

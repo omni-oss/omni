@@ -206,13 +206,14 @@ P-series work will wire its own validation and activation boundaries.
   ancestor subtree and always beats every contributor; explicit-only chains keep
   last-wins semantics. Scalar conflicts inside one contributor or between explicit
   layers replay normally.
-- **Proposed collection rule:** compare dictionary contributions at the key
-  or nested-field boundary rather than whole dictionaries. Additive lists
-  concatenate in contributor order, not positionally compared (plugin lists use
-  only the `append` envelope; a plain list or bare pattern from a plugin or in
-  activation `defaults` is rejected at the output boundary, amended 2026-11-26 and
-  2026-11-27); preserve
-  contributions until explicit operations finish. Follow
+- **Collection rule (R11):** a later activation's present whole value replaces the
+  earlier value; dictionaries and lists are not merged key-by-key or concatenated
+  across plugin contributions. Plugin output is canonical: plain lists and plain
+  dictionaries, no `append`/`prepend`/`replace`/`merge`. The host lowers the
+  composed plugin result to a resolved layer before the ordinary host merge. A
+  raw plugin operator envelope is rejected; a canonical plain list in the resolved
+  layer composes with whole-value semantics and is not converted to `append`.
+  Activation `defaults` keeps its narrower `append` surface. Follow
   [§7.3](../../007.02-multiple-plugins-and-conflicts.md#73-multiple-plugins-and-conflicts)
   for field-specific normalization. Do not add blanket deduplication or change
   explicit-only hashing in this slice. If a normalization correction would

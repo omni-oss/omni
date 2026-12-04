@@ -15,6 +15,7 @@ pub mod json;
 pub mod limits;
 pub mod negotiation;
 pub mod notice;
+pub mod package_system;
 pub mod path;
 pub mod query;
 pub mod registry;
@@ -23,29 +24,31 @@ pub mod state;
 pub mod strict;
 
 pub use claim::{
-    Claim, ClaimError, ClaimKind, ClaimSortKey, DependencyResolution,
-    PackageSystem, RequestedDependency, SourceDescriptor,
-    validate_claim_owner_set,
+    Claim, ClaimError, ClaimKind, ClaimPackageSystemError, ClaimSortKey,
+    DependencyResolution, RequestedDependency, SourceDescriptor,
+    validate_claim_owner_set, validate_claim_package_system,
 };
-pub use command::{Command, CommandError, CommandOperand};
+pub use command::{Command, CommandError, Operand};
 pub use contribution::{
-    Append, CachePlaceholder, EnvVars, OutputLogsView,
-    PlaceholderProjectPayload, ProjectContribution, RootRef, TaskContribution,
-    TaskRef,
+    CacheContribution, CacheKeyContribution, CacheOutputContribution,
+    ContributionValidationError, EnvVars, Globs, OutputLogsContribution,
+    OutputLogsView, ProjectContribution, RetryContribution, RootRef,
+    TaskContribution, TaskRef,
 };
 pub use error::{
-    ErrorDetail, ErrorKind, ErrorValidation, ProjectDiscoveryCapabilityError,
-    ProjectDiscoveryError, TransportFailure,
+    ErrorDetail, ErrorKind, ErrorValidation, ProjectDiscoveryError,
+    TransportFailure,
 };
 pub use hook::{
-    CandidateDisposition, CandidateRoot, CapabilityId, ClaimHandle, Envelope,
+    CandidateDisposition, CandidateRoot, DependencyHandle, Envelope,
     FilterCandidatesRequest, FilterCandidatesResponse, FilterCandidatesResult,
-    HookError, HookResponse, InferRootsRequest, InferRootsResponse,
-    InferRootsResult, InferenceOutcome, InferenceRoot, InputScope,
-    InspectionEntry, InspectionValue, ObserveRequest, ObserveResponse,
-    OnWorkspaceRequest, OnWorkspaceResult, OutputError, ResolutionRoot,
-    ResolveDependenciesRequest, ResolveDependenciesResponse,
-    ResolveDependenciesResult, validate_envelope_state, validate_root_coverage,
+    HookError, HookResponse, InferProjectsRequest, InferProjectsResponse,
+    InferProjectsResult, InferenceOutcome, InferenceRoot, InputScope,
+    InspectionEntry, InspectionValue, ModuleId, ObserveRequest,
+    ObserveResponse, OnWorkspaceRequest, OnWorkspaceResult, OutputError,
+    ProducerContribution, ResolutionRoot, ResolveDependenciesRequest,
+    ResolveDependenciesResponse, ResolveDependenciesResult,
+    validate_envelope_state, validate_root_coverage,
 };
 pub use json::StrictJson;
 pub use limits::{
@@ -54,13 +57,16 @@ pub use limits::{
     MissingLimit,
 };
 pub use negotiation::{
-    ActivationRequirement, BindingRequirement, CapabilityRequirement,
-    EnvelopeSupport, FeatureSet, HostSupport, NegotiatedActivation,
-    NegotiatedCapability, NegotiatedSession, NegotiationError,
-    NegotiationRequest, SkipReason, SkippedCapability, SlotRequirement,
-    negotiate,
+    ActivationRequirement, BindingRequirement, EnvelopeSupport, FeatureSet,
+    HostSupport, ModuleRequirement, NegotiatedActivation, NegotiatedModule,
+    NegotiatedSession, NegotiationError, NegotiationRequest, SkipReason,
+    SkippedModule, SlotRequirement, negotiate,
 };
 pub use notice::{Notice, NoticeError, NoticeSeverity};
+pub use package_system::{
+    ExtensionPackageSystem, NotExtensionPackageSystem, PackageSystem,
+    PackageSystemCore,
+};
 pub use path::{
     DeclaredRelativePath, InputPath, InputRoot, LocalTaskName, PathError,
     PathErrorKind, PathPattern, ProjectRootId, WorkspacePath,
@@ -81,7 +87,7 @@ pub use query::{
     retain_observe_subjects, sort_claim_rows,
 };
 pub use registry::{
-    CapabilityRegistry, FilterCandidatesHandler, InferRootsHandler,
+    FilterCandidatesHandler, InferProjectsHandler, ModuleRegistry,
     ObserveHandler, OnWorkspaceHandler, ProjectDiscoveryHandlers,
     RegisteredProjectDiscovery, RegistryError, ResolveDependenciesHandler,
 };
