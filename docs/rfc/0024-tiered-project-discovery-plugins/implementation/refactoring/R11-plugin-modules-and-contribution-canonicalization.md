@@ -473,7 +473,9 @@ Globs:
 - `cache.enabled` lowers to the F05 plugin-tier enablement candidate, not to
   `CacheLayer.enabled`. R10 forbids contributor `CacheLayer.enabled` and resolves
   this value through the tiered state machine. `cache.enabled: null` clears only
-  the plugin-tier decision; it does not clear an applied or explicit value.
+  the plugin-tier decision; it does not clear an applied or explicit value. A
+  whole `cache: null` clears the earlier cache contribution, including that
+  candidate, so the host fallback applies until another activation supplies one.
 - `cache.key.defaults`, `key.files`, `key.env`, `output.files` and `output.logs`
   lower to the corresponding `CacheLayer` fields. `remote` stays host-only and is
   not plugin-settable.

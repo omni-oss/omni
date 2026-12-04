@@ -603,7 +603,9 @@ present side replaces that side; `exclude` always wins when matching. Across plu
 contributions, a later plugin's present `cache.key`/`cache.output` object
 replaces the earlier plugin's whole key/output object; sides are not merged
 between plugins. `cache.enabled` is separate: it is the F05 plugin-tier candidate
-and is not erased by a later key/output object. The activation `defaults`
+and is not erased by a later key/output object; a whole `cache: null` clears the
+earlier cache contribution, including that candidate, while `cache.enabled: null`
+is the narrower clear. The activation `defaults`
 `key.files`/`key.env` baseline is host-owned and unioned after plugin composition;
 plugin output cannot remove it. `cache.enabled` lowers to
 the F05 plugin-tier enablement candidate, not `CacheLayer.enabled`; `null` clears
