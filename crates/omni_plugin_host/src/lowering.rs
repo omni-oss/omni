@@ -58,6 +58,12 @@ pub struct ComposedContribution {
     /// id. Applied at that activation's position before composition.
     pub defaults:
         std::collections::BTreeMap<String, crate::defaults::ActivationDefaults>,
+    /// Workspace-selected apply layers, keyed by effective activation id.
+    /// Replayed into that activation's contribution before combining.
+    pub applied: std::collections::BTreeMap<
+        String,
+        Vec<omni_configurations::LoadedLayer>,
+    >,
 }
 
 impl ComposedContribution {
@@ -69,7 +75,19 @@ impl ComposedContribution {
             root,
             contributions,
             defaults: std::collections::BTreeMap::new(),
+            applied: std::collections::BTreeMap::new(),
         }
+    }
+
+    pub fn with_applied(
+        mut self,
+        applied: std::collections::BTreeMap<
+            String,
+            Vec<omni_configurations::LoadedLayer>,
+        >,
+    ) -> Self {
+        self.applied = applied;
+        self
     }
 
     pub fn with_defaults(

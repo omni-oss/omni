@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use config_utils::{ListConfig, Presence, Replace};
+use config_utils::{ListConfig, Presence, Replace, merge::Merge};
 use omni_configurations::{
     ComposeError, Composed, Contribution, ContributorId, DeclarationSource,
     EnabledDecl, EnabledScope, FieldOverride, LoadedLayer, Origin,
@@ -40,6 +40,9 @@ pub struct ActivatedProject {
     pub root_dependencies: Vec<RootRef>,
     /// The activation that supplied each surviving root, for diagnostics.
     pub root_dependency_origins: BTreeMap<String, String>,
+    /// Project dependencies after activation-local apply replay, before
+    /// explicit layers. Contains `@root/...` placeholders and authored names.
+    pub authored_dependencies: Option<ListConfig<Replace<String>>>,
     /// Qualified task keys each activation inferred, in activation order.
     pub tasks_by_activation: BTreeMap<String, Vec<String>>,
 }
@@ -72,23 +75,35 @@ pub fn compose_activations(
         .map(|contribution| lower_activation(contribution, root_dir))
         .collect::<Result<Vec<_>, _>>()?;
     for activation in &mut lowered {
-        let Some(defaults) = composed.defaults.get(&activation.activation)
-        else {
-            continue;
-        };
-        let keys = activation
-            .layer
-            .tasks
-            .as_value()
-            .map(|tasks| tasks.as_map().keys().cloned().collect::<Vec<_>>())
-            .unwrap_or_default();
-        let enabled = apply_activation_defaults(
-            &mut activation.layer,
-            &activation.activation,
-            &keys,
-            defaults,
-        );
-        activation.enabled.extend(enabled);
+        if let Some(defaults) = composed.defaults.get(&activation.activation) {
+            let keys = activation
+                .layer
+                .tasks
+                .as_value()
+                .map(|tasks| tasks.as_map().keys().cloned().collect::<Vec<_>>())
+                .unwrap_or_default();
+            let enabled = apply_activation_defaults(
+                &mut activation.layer,
+                &activation.activation,
+                &keys,
+                defaults,
+            );
+            activation.enabled.extend(enabled);
+        }
+        if let Some(applied) = composed.applied.get(&activation.activation) {
+            let mut loaded = LoadedLayer::fileless(
+                omni_configurations::LayerId::new(format!(
+                    "activation:{}",
+                    activation.activation
+                )),
+                root_dir.clone(),
+                activation.layer.clone(),
+            );
+            for layer in applied {
+                loaded.merge(layer.clone());
+            }
+            activation.layer = loaded.layer().clone();
+        }
     }
 
     let fields = compose_project_fields(&lowered);
@@ -122,6 +137,7 @@ pub fn compose_activations(
         enabled: compose_enabled(composed, &lowered),
         root_dependencies,
         root_dependency_origins,
+        authored_dependencies: compose_authored_dependencies(&lowered),
         tasks_by_activation,
     })
 }
@@ -159,19 +175,8 @@ pub fn compose_project(
         })
         .collect();
     let mut layer = activated.layer;
-    if !activated.root_dependencies.is_empty() {
-        layer.dependencies = Presence::Value(ListConfig::value(
-            activated
-                .root_dependencies
-                .iter()
-                .map(|root| {
-                    Replace::new(format!(
-                        "@root/{}",
-                        root.project_root.as_str()
-                    ))
-                })
-                .collect::<Vec<_>>(),
-        ));
+    if let Some(dependencies) = activated.authored_dependencies {
+        layer.dependencies = Presence::Value(dependencies);
     }
     let contribution = Contribution {
         id: ContributorId::new(COMPOSED_CONTRIBUTOR),
@@ -336,6 +341,40 @@ fn compose_enabled(
         enabled.extend(lowered.enabled.clone());
     }
     enabled
+}
+
+fn compose_authored_dependencies(
+    lowered: &[LoweredActivation],
+) -> Option<ListConfig<Replace<String>>> {
+    let mut composed_dependencies: Option<ListConfig<Replace<String>>> = None;
+    for activation in lowered {
+        let mut value = match &activation.contribution.dependencies {
+            Presence::Absent => None,
+            Presence::Value(None) => Some(ListConfig::value(Vec::new())),
+            Presence::Value(Some(roots)) => Some(ListConfig::value(
+                roots
+                    .iter()
+                    .map(|root| {
+                        Replace::new(format!(
+                            "@root/{}",
+                            root.project_root.as_str()
+                        ))
+                    })
+                    .collect::<Vec<_>>(),
+            )),
+        };
+        if let Presence::Value(applied) = &activation.layer.dependencies {
+            match &mut value {
+                Some(base) => base.merge(applied.clone()),
+                None => value = Some(applied.clone()),
+            }
+        }
+        if let Some(dependencies) = &mut value {
+            *dependencies = ListConfig::value(dependencies.clone().into_vec());
+            composed_dependencies = Some(dependencies.clone());
+        }
+    }
+    composed_dependencies
 }
 
 fn compose_root_dependencies(

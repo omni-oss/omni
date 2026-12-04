@@ -596,3 +596,73 @@ tasks:
         "the literal key must not patch the scoped frontend task"
     );
 }
+
+#[tokio::test]
+async fn an_applied_dependency_subtraction_is_activation_local_before_combination()
+ {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let project = root.join("packages/web");
+    write(
+        root,
+        "configs/frontend.omni.yaml",
+        r#"
+dependencies:
+  replace: [d]
+"#,
+    );
+    let report = apply_files(
+        &RealSys,
+        root,
+        &project,
+        &inferred(&["build"]),
+        &[selection(root, &["./configs/frontend.omni.yaml"])],
+    )
+    .await
+    .unwrap();
+
+    let root_id =
+        omni_plugin::ProjectRootId::try_from("packages/web".to_string())
+            .unwrap();
+    let composed = omni_plugin_host::ComposedContribution::new(
+        root_id,
+        vec![
+            omni_plugin_host::ActivationContribution {
+                activation: "frontend".into(),
+                canonical_name: "@omni/javascript".into(),
+                contribution: serde_json::from_value(serde_json::json!({
+                    "name":"web",
+                    "dependencies":[{"project_root":"packages/a"}],
+                    "tasks":{"build":{"exec":{"kind":"shell","shell":"a"}}}
+                }))
+                .unwrap(),
+            },
+            omni_plugin_host::ActivationContribution {
+                activation: "native".into(),
+                canonical_name: "@omni/rust".into(),
+                contribution: serde_json::from_value(serde_json::json!({
+                    "name":"web",
+                    "tasks":{"build":{"exec":{"kind":"shell","shell":"b"}}}
+                }))
+                .unwrap(),
+            },
+        ],
+    )
+    .with_applied(BTreeMap::from([("frontend".into(), report.layers)]));
+    let p = omni_plugin_host::compose_project(
+        &composed,
+        &OmniPath::new("packages/web"),
+        vec![LoadedLayer::from_file(
+            OmniPath::new("packages/web/project.omni.yaml"),
+            OmniPath::new("packages/web"),
+            serde_json::from_str::<ProjectLayer>(r#"{"name":"web"}"#).unwrap(),
+        )],
+    )
+    .unwrap()
+    .layer
+    .finalize_composed()
+    .unwrap();
+    assert_eq!(p.config.dependencies.to_vec_inner(), ["d"]);
+    assert!(p.config.tasks.as_map().contains_key("frontend::build"));
+    assert!(p.config.tasks.as_map().contains_key("native::build"));
+}
