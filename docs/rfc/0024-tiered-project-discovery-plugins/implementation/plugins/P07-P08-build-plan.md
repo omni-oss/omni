@@ -40,6 +40,23 @@ P08 can start after P07 (the rebased base already has P04.2/P04.5).
   the task cache key, since F06.3 excludes enablement); plugin-emitted `false` and
   authored `replace` masking are included.
 
+## Implementation status (this branch)
+
+- **P07:** implemented and independently reviewed slice by slice. Reviewed SHAs:
+  store/accounting `54206ca9` + fixes `39911faf`/`b63f69e8`/`a490edff`; identity
+  `ad7d1fab` + `21141a73`; record/evidence `ac751aac` + `d9c641f2`; hit path
+  `0f9d007e` + `b6f2d0ed`; filter/resolution/workspace `e30ccd57`; publication
+  `cb2492aa` + `7c7ef7fc`. All six slice reviews returned PASS after fixes.
+- **P08.5:** host-side impact relation implemented in `f51d8244`; the
+  planner/affected-selection adapter is not wired yet (P10.7/P11.5 consumer).
+- **P08.1:** partial in `1625c454`: inferred-only/fileless roots run through the
+  host and compose into `Context`; explicit-layer composition, the
+  `ProjectConfigLoader` §13.4 exposure, zero-plugin hash parity and the mock
+  end-to-end beyond fileless roots are still open.
+- **P08.2, P08.3, P08.4:** not implemented on this branch yet. The plan below is
+  the reviewed design; the branch must not be described as completing P08 until
+  those slices, their tests and independent reviews land.
+
 ## Assessment
 
 **Kind: Large. Risk: High for both packages.**
