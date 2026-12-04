@@ -1211,9 +1211,8 @@ async fn an_applied_replace_that_removes_an_enabled_plugin_task_composes() {
         "configs/apply.omni.yaml",
         r#"
 tasks:
-  replace:
-    lint:
-      description: kept
+  build:
+    inherit: false
 "#,
     );
     let report = apply_files(
@@ -1238,7 +1237,10 @@ tasks:
                         "exec":{"kind":"shell","shell":"a"},
                         "cache":{"enabled":true}
                     },
-                    "lint":{"exec":{"kind":"shell","shell":"b"}}
+                    "lint":{
+                        "exec":{"kind":"shell","shell":"b"},
+                        "cache":{"enabled":false}
+                    }
                 }
             }))
             .unwrap(),
@@ -1256,6 +1258,12 @@ tasks:
     .unwrap();
     assert!(!p.config.tasks.as_map().contains_key("frontend::build"));
     assert!(p.config.tasks.as_map().contains_key("frontend::lint"));
+    assert_eq!(
+        p.task_cache_enabled["frontend::lint"].source,
+        omni_configurations::CacheEnabledSource::Plugin,
+        "the surviving plugin task keeps its task-scoped enablement"
+    );
+    assert!(!p.task_cache_enabled["frontend::lint"].value);
 }
 
 #[tokio::test]

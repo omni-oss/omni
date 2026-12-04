@@ -244,7 +244,20 @@ fn plugin_overrides(
     let mut order = Vec::with_capacity(composed.contributions.len());
     for contribution in &composed.contributions {
         let mut lowered = lower_activation(contribution, root_dir)?;
-        let mut layer = lowered.layer;
+        let mut loaded = LoadedLayer::fileless(
+            omni_configurations::LayerId::new(format!(
+                "record:{}",
+                contribution.activation
+            )),
+            root_dir.clone(),
+            lowered.layer,
+        );
+        loaded.attribute_task_origins(
+            DeclarationSource::ComposedContributor {
+                id: contributor_id(&contribution.activation),
+            },
+            root_dir.clone(),
+        );
         let mut dependencies = match &contribution.contribution.dependencies {
             Presence::Absent => None,
             Presence::Value(None) => Some(ListConfig::value(Vec::new())),
@@ -260,14 +273,6 @@ fn plugin_overrides(
             )),
         };
         if let Some(applied) = composed.applied.get(&contribution.activation) {
-            let mut loaded = LoadedLayer::fileless(
-                omni_configurations::LayerId::new(format!(
-                    "record:{}",
-                    contribution.activation
-                )),
-                root_dir.clone(),
-                layer,
-            );
             for applied_layer in applied {
                 loaded.merge(applied_layer.clone());
                 if let Presence::Value(operation) =
@@ -279,8 +284,8 @@ fn plugin_overrides(
                     }
                 }
             }
-            layer = loaded.layer().clone();
         }
+        let mut layer = loaded.layer().clone();
         layer.dependencies = match dependencies {
             Some(dependencies) => {
                 Presence::Value(ListConfig::value(dependencies.into_vec()))
