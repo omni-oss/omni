@@ -7977,6 +7977,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "omni_plugin_host"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures 0.3.34",
+ "omni_plugin",
+ "omni_plugin_configurations",
+ "petgraph",
+ "semver 1.0.28",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio 1.54.1",
+]
+
+[[package]]
 name = "omni_process"
 version = "0.4.0"
 dependencies = [

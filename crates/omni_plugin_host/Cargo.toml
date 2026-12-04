@@ -1,0 +1,29 @@
+[package]
+name = "omni_plugin_host"
+rust-version.workspace = true
+edition.workspace = true
+version = "0.1.0"
+publish = false
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+name = "omni_plugin_host"
+path = "src/lib.rs"
+
+[dependencies]
+async-trait = { workspace = true }
+futures = { workspace = true }
+omni_plugin = { workspace = true }
+omni_plugin_configurations = { workspace = true }
+petgraph = { workspace = true }
+semver = { workspace = true, features = ["serde"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+
+[lints]
+workspace = true
