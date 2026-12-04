@@ -23,16 +23,17 @@ and the `plugins` workspace key; P03 adds the `omni_plugin` contract crate
 (items 1–4 and 5–9); P05 adds marker indexing, root classification and the
 virtual-loading seam. P02.1 applies the module/read-grant/package-system
 vocabulary; P03.2 adds the canonical contribution types and restricted
-validators in `omni_plugin`, plus the prior-contribution contract; P03.3 tracks
-the observe DTOs; P04.2 consumes the canonical contributions; the rest of P04
-remains pending. P01.5's [budget-accounting design](P01.5-budget-accounting.md)
+validators in `omni_plugin`, plus the prior-contribution contract; P03.3
+canonicalizes the observe DTOs in
+[#235](https://github.com/omni-oss/omni/pull/235) (open, not merged); P04.2
+consumes the canonical contributions; the rest of P04 remains pending. P01.5's [budget-accounting design](P01.5-budget-accounting.md)
 supplies the counter ownership, lifetimes and worked checks.
 
 | ID                                                 | Title                                                                       | Groundwork gate                        | Size |
 | -------------------------------------------------- | --------------------------------------------------------------------------- | -------------------------------------- | ---- |
 | [P01](P01-contract-and-adapter-specs.md)           | Close the specification gaps (contract, fixtures, adapters)                 | none (can start now, in parallel)      | L    |
 | [P02](P02-plugin-configuration-crate.md)           | `omni_plugin_configurations` and `plugins` workspace config                 | R01                                    | M    |
-| [P03](P03-plugin-contract-crate.md)                | `omni_plugin` runtime-neutral contract crate                                | P01, P02, R02 (P02.1/P03.2 done) | L    |
+| [P03](P03-plugin-contract-crate.md)                | `omni_plugin` runtime-neutral contract crate                                | P01, P02, R02 (P02.1/P03.2 done; P03.3 in #235) | L    |
 | [P04](P04-project-inference-controls-and-apply.md) | Project `inference` controls, `apply`, `defaults`, canonical contributions | R04, R05, F03, F05, F07, P02, P02.1, P03.2, P06.0 | XL   |
 | [P05](P05-marker-indexing-and-discovery.md)        | Marker indexing, candidate grouping, virtual-root loading                   | R07, F01, P02                          | L    |
 
@@ -70,7 +71,7 @@ Wave P0 (done)
   P01 (spec closure; feeds everything)
 
 Wave P1 (after groundwork R01/R02 and P01 drafts)
-  P02 (done) -> P03 (done: P02.1, P03.2)
+  P02 (done) -> P03 (P02.1, P03.2 done; P03.3 in #235)
   P05 (done)
 
 Wave P2 (needs R04/R05/F03/F05/F07)
