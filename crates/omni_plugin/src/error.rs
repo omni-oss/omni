@@ -1,6 +1,6 @@
 //! Typed discovery errors and transport-overflow classification.
 //!
-//! [`ProjectDiscoveryCapabilityError`] is the contract's error record, not a
+//! [`ProjectDiscoveryError`] is the contract's error record, not a
 //! host diagnostic: its field shape and [`ErrorKind`] spelling are fixed by
 //! `project-discovery-v0` and are serialized across the plugin boundary.
 //! [`ErrorValidation`] is an internal host check over that record; it uses
@@ -55,7 +55,7 @@ impl ErrorKind {
 )]
 #[error("{message}")]
 #[serde(deny_unknown_fields)]
-pub struct ProjectDiscoveryCapabilityError {
+pub struct ProjectDiscoveryError {
     pub kind: ErrorKind,
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -69,8 +69,6 @@ pub struct ProjectDiscoveryCapabilityError {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
 }
-
-pub type ProjectDiscoveryError = ProjectDiscoveryCapabilityError;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -165,7 +163,7 @@ impl ErrorDetail {
 /// Internal host validation of a wire error.
 ///
 /// This is control-flow for the host, not a user-facing diagnostic; the plugin
-/// receives a [`ProjectDiscoveryCapabilityError`] instead.
+/// receives a [`ProjectDiscoveryError`] instead.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ErrorValidation {
     #[error("guest error kind {0:?} is host-origin")]
@@ -194,7 +192,7 @@ pub enum ErrorValidation {
     LimitNotExceeded { configured: u64, observed: u64 },
 }
 
-impl ProjectDiscoveryCapabilityError {
+impl ProjectDiscoveryError {
     pub fn validate_guest(
         &self,
         assigned_roots: &[ProjectRootId],
@@ -300,7 +298,7 @@ impl TransportFailure {
     }
 }
 
-impl From<MissingLimit> for ProjectDiscoveryCapabilityError {
+impl From<MissingLimit> for ProjectDiscoveryError {
     fn from(value: MissingLimit) -> Self {
         Self {
             kind: ErrorKind::InvalidOutput,
@@ -347,8 +345,8 @@ mod tests {
         unit: LimitUnit,
         configured: u64,
         observed: u64,
-    ) -> ProjectDiscoveryCapabilityError {
-        ProjectDiscoveryCapabilityError {
+    ) -> ProjectDiscoveryError {
+        ProjectDiscoveryError {
             kind: ErrorKind::LimitExceeded,
             message: "limit".into(),
             root: None,
@@ -408,7 +406,7 @@ mod tests {
 
     #[test]
     fn guest_message_requires_a_configured_bound() {
-        let error = ProjectDiscoveryCapabilityError {
+        let error = ProjectDiscoveryError {
             kind: ErrorKind::MalformedInput,
             message: "bad".into(),
             root: None,

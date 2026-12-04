@@ -1,4 +1,5 @@
 use omni_plugin_configurations::{
+    DependencyRead, DependencyReadDetail, DependencyReadKind,
     ParticipationMode, ParticipationRoots, PluginHook, PluginManifest,
     PluginRuntime,
 };
@@ -21,24 +22,23 @@ const SECTION_5: &str = r#"{
   "protocol": ">=0.1.0, <0.2.0",
   "runtime": "wasm",
   "entry": "./dist/plugin.wasm",
-  "capabilities": [
-    {
-      "name": "project_discovery",
+  "modules": {
+    "project_discovery": {
       "api": ">=0.1.0, <0.2.0",
       "required": true,
       "requires_features": [],
-      "hooks": ["on-workspace", "filter-candidates", "infer-roots", "resolve-dependencies"],
+      "hooks": ["on-workspace", "filter-candidates", "infer-projects", "resolve-dependencies"],
       "claims": {
         "publishes": ["package-identity"],
         "consumes": []
+      },
+      "discovery": {
+        "markers": ["company.project.json"],
+        "inputs": {
+          "include": ["@project/company.project.json", "@workspace/company.workspace.json"],
+          "exclude": []
+        }
       }
-    }
-  ],
-  "discovery": {
-    "markers": ["company.project.json"],
-    "inputs": {
-      "include": ["@project/company.project.json", "@workspace/company.workspace.json"],
-      "exclude": []
     }
   }
 }"#;
@@ -48,13 +48,17 @@ fn section_5_external_manifest_parses_and_validates() {
     let manifest = parse(SECTION_5);
     assert_eq!(manifest.name, "@example/company");
     assert_eq!(manifest.runtime, PluginRuntime::Wasm);
-    assert_eq!(manifest.capabilities.len(), 1);
+    let module = manifest
+        .modules
+        .project_discovery
+        .as_ref()
+        .expect("project_discovery module");
     assert_eq!(
-        manifest.capabilities[0].hooks,
+        module.hooks,
         vec![
             PluginHook::OnWorkspace,
             PluginHook::FilterCandidates,
-            PluginHook::InferRoots,
+            PluginHook::InferProjects,
             PluginHook::ResolveDependencies,
         ]
     );
@@ -71,25 +75,170 @@ fn section_5_manifest_round_trips_semantically() {
 }
 
 #[test]
-fn inference_dependencies_parse() {
+fn modules_are_required() {
     let mut value: serde_json::Value = serde_json::from_str(SECTION_5).unwrap();
-    value["inference_dependencies"] =
+    value.as_object_mut().unwrap().remove("modules");
+    let err = serde_json::from_value::<PluginManifest>(value)
+        .expect_err("missing `modules` must fail to load");
+    assert!(err.to_string().contains("modules"), "{err}");
+}
+
+#[test]
+fn unknown_module_key_is_rejected() {
+    let mut value: serde_json::Value = serde_json::from_str(SECTION_5).unwrap();
+    value["modules"]["package_systems"] = serde_json::json!({});
+    let err = serde_json::from_value::<PluginManifest>(value)
+        .expect_err("the modules struct is closed");
+    assert!(err.to_string().contains("unknown field"), "{err}");
+}
+
+#[test]
+fn unknown_module_field_is_rejected() {
+    let mut value: serde_json::Value = serde_json::from_str(SECTION_5).unwrap();
+    value["modules"]["project_discovery"]["nope"] = serde_json::json!(true);
+    let err = serde_json::from_value::<PluginManifest>(value)
+        .expect_err("module fields are closed");
+    assert!(err.to_string().contains("unknown field"), "{err}");
+}
+
+#[test]
+fn dependencies_parse_under_the_module() {
+    let mut value: serde_json::Value = serde_json::from_str(SECTION_5).unwrap();
+    value["modules"]["project_discovery"]["dependencies"] =
         serde_json::json!({"javascript": {"plugin": "@omni/javascript"}});
     let manifest: PluginManifest =
         serde_json::from_value(value).expect("valid manifest");
     manifest
         .validate()
         .expect("dependency declaration is valid");
-    assert_eq!(
-        manifest.inference_dependencies["javascript"].plugin,
-        "@omni/javascript"
+    let dependency = &manifest
+        .modules
+        .project_discovery
+        .as_ref()
+        .unwrap()
+        .dependencies["javascript"];
+    assert_eq!(dependency.plugin, "@omni/javascript");
+    assert_eq!(dependency.read.grants(), (true, false));
+}
+
+#[test]
+fn omitted_read_grants_claims_only() {
+    let manifest = manifest_with_dependency(
+        serde_json::json!({"plugin": "@omni/javascript"}),
     );
+    let dependency = dependency(&manifest);
+    assert_eq!(dependency.read.grants(), (true, false));
+    manifest.validate().expect("omitted read is claims-only");
+}
+
+#[test]
+fn read_all_grants_both() {
+    let manifest = manifest_with_dependency(
+        serde_json::json!({"plugin": "@omni/javascript", "read": "all"}),
+    );
+    let dependency = dependency(&manifest);
+    assert_eq!(
+        dependency.read,
+        DependencyRead::All(DependencyReadKind::All)
+    );
+    assert_eq!(dependency.read.grants(), (true, true));
+    manifest.validate().expect("read: all is valid");
+}
+
+#[test]
+fn detailed_read_and_all_have_the_same_resolved_identity() {
+    let detailed = manifest_with_dependency(serde_json::json!({
+        "plugin": "@omni/javascript",
+        "read": {"claims": true, "contributions": true},
+    }));
+    let all = manifest_with_dependency(
+        serde_json::json!({"plugin": "@omni/javascript", "read": "all"}),
+    );
+    assert_eq!(
+        dependency(&detailed).read.grants(),
+        dependency(&all).read.grants()
+    );
+    detailed.validate().expect("detailed grants are valid");
+}
+
+#[test]
+fn explicit_all_false_read_is_rejected() {
+    let manifest = manifest_with_dependency(
+        serde_json::json!({"plugin": "@omni/javascript", "read": {}}),
+    );
+    let err = manifest
+        .validate()
+        .expect_err("an all-false read object is not a dependency")
+        .to_string();
+    assert!(err.contains("all-false"), "{err}");
+}
+
+#[test]
+fn read_null_is_rejected() {
+    let mut value: serde_json::Value = serde_json::from_str(SECTION_5).unwrap();
+    value["modules"]["project_discovery"]["dependencies"] = serde_json::json!({"javascript": {"plugin": "@omni/javascript", "read": null}});
+    serde_json::from_value::<PluginManifest>(value)
+        .expect_err("read: null must be rejected; omit the field");
+}
+
+#[test]
+fn contributions_read_requires_infer_projects() {
+    let mut value: serde_json::Value = serde_json::from_str(SECTION_5).unwrap();
+    value["modules"]["project_discovery"]["hooks"] =
+        serde_json::json!(["on-workspace", "resolve-dependencies"]);
+    value["modules"]["project_discovery"]["dependencies"] = serde_json::json!({
+        "javascript": {
+            "plugin": "@omni/javascript",
+            "read": {"claims": true, "contributions": true},
+        }
+    });
+    let manifest: PluginManifest =
+        serde_json::from_value(value).expect("structurally valid");
+    let err = manifest
+        .validate()
+        .expect_err("contribution reads require infer-projects")
+        .to_string();
+    assert!(err.contains("infer-projects"), "{err}");
+}
+
+#[test]
+fn claims_only_detailed_read_is_valid_without_infer_projects() {
+    let mut value: serde_json::Value = serde_json::from_str(SECTION_5).unwrap();
+    value["modules"]["project_discovery"]["hooks"] =
+        serde_json::json!(["on-workspace", "resolve-dependencies"]);
+    value["modules"]["project_discovery"]["dependencies"] = serde_json::json!({
+        "javascript": {
+            "plugin": "@omni/javascript",
+            "read": {"claims": true},
+        }
+    });
+    let manifest: PluginManifest =
+        serde_json::from_value(value).expect("structurally valid");
+    manifest.validate().expect("claims-only read is valid");
+}
+
+fn manifest_with_dependency(dependency: serde_json::Value) -> PluginManifest {
+    let mut value: serde_json::Value = serde_json::from_str(SECTION_5).unwrap();
+    value["modules"]["project_discovery"]["dependencies"] =
+        serde_json::json!({"javascript": dependency});
+    serde_json::from_value(value).expect("structurally valid manifest")
+}
+
+fn dependency(
+    manifest: &PluginManifest,
+) -> &omni_plugin_configurations::ModuleDependency {
+    &manifest
+        .modules
+        .project_discovery
+        .as_ref()
+        .expect("project_discovery module")
+        .dependencies["javascript"]
 }
 
 #[test]
 fn bindings_must_name_declared_slots_and_valid_targets() {
     let mut value: serde_json::Value = serde_json::from_str(SECTION_5).unwrap();
-    value["inference_dependencies"] =
+    value["modules"]["project_discovery"]["dependencies"] =
         serde_json::json!({"javascript": {"plugin": "@omni/javascript"}});
     let manifest: PluginManifest =
         serde_json::from_value(value).expect("valid manifest");
@@ -124,18 +273,10 @@ fn manifest_rejects_unknown_top_level_field() {
 }
 
 #[test]
-fn manifest_rejects_unknown_capability_field() {
-    let mut value: serde_json::Value = serde_json::from_str(SECTION_5).unwrap();
-    value["capabilities"][0]["nope"] = serde_json::json!(true);
-    let err = serde_json::from_value::<PluginManifest>(value)
-        .expect_err("unknown capability field");
-    assert!(err.to_string().contains("unknown field"), "{err}");
-}
-
-#[test]
 fn manifest_rejects_unknown_claims_field() {
     let mut value: serde_json::Value = serde_json::from_str(SECTION_5).unwrap();
-    value["capabilities"][0]["claims"]["nope"] = serde_json::json!(true);
+    value["modules"]["project_discovery"]["claims"]["nope"] =
+        serde_json::json!(true);
     let err = serde_json::from_value::<PluginManifest>(value)
         .expect_err("unknown claims field");
     assert!(err.to_string().contains("unknown field"), "{err}");
@@ -144,7 +285,8 @@ fn manifest_rejects_unknown_claims_field() {
 #[test]
 fn manifest_rejects_unknown_discovery_field() {
     let mut value: serde_json::Value = serde_json::from_str(SECTION_5).unwrap();
-    value["discovery"]["nope"] = serde_json::json!(true);
+    value["modules"]["project_discovery"]["discovery"]["nope"] =
+        serde_json::json!(true);
     let err = serde_json::from_value::<PluginManifest>(value)
         .expect_err("unknown discovery field");
     assert!(err.to_string().contains("unknown field"), "{err}");
@@ -153,7 +295,8 @@ fn manifest_rejects_unknown_discovery_field() {
 #[test]
 fn manifest_rejects_unknown_discovery_inputs_field() {
     let mut value: serde_json::Value = serde_json::from_str(SECTION_5).unwrap();
-    value["discovery"]["inputs"]["nope"] = serde_json::json!(true);
+    value["modules"]["project_discovery"]["discovery"]["inputs"]["nope"] =
+        serde_json::json!(true);
     let err = serde_json::from_value::<PluginManifest>(value)
         .expect_err("unknown inputs field");
     assert!(err.to_string().contains("unknown field"), "{err}");
@@ -166,12 +309,13 @@ fn with_participation(participation: serde_json::Value) -> String {
         "protocol": ">=0.1.0, <0.2.0",
         "runtime": "wasm",
         "entry": "./dist/plugin.wasm",
-        "capabilities": [{
-            "name": "project_discovery",
-            "api": ">=0.1.0, <0.2.0",
-            "hooks": ["resolve-dependencies"],
-            "participation": participation,
-        }],
+        "modules": {
+            "project_discovery": {
+                "api": ">=0.1.0, <0.2.0",
+                "hooks": ["resolve-dependencies"],
+                "participation": participation,
+            }
+        },
     }))
     .unwrap()
 }
@@ -182,8 +326,14 @@ fn resolution_only_participation_parses_and_validates() {
         "mode": "resolution-only",
         "roots": "all-approved",
     })));
-    let participation =
-        manifest.capabilities[0].participation.as_ref().unwrap();
+    let participation = manifest
+        .modules
+        .project_discovery
+        .as_ref()
+        .unwrap()
+        .participation
+        .as_ref()
+        .unwrap();
     assert_eq!(participation.mode, ParticipationMode::ResolutionOnly);
     assert_eq!(participation.roots, Some(ParticipationRoots::AllApproved));
     manifest.validate().expect("resolution-only is valid");
@@ -195,23 +345,23 @@ fn resolution_only_requires_resolve_dependencies() {
         "mode": "resolution-only",
         "roots": "marked",
     }))
-    .replace("resolve-dependencies", "infer-roots");
+    .replace("resolve-dependencies", "infer-projects");
     let err = validate_err(&json);
     assert!(err.contains("resolve-dependencies"), "{err}");
 }
 
 #[test]
-fn resolution_only_forbids_infer_roots() {
+fn resolution_only_forbids_infer_projects() {
     let json = with_participation(serde_json::json!({
         "mode": "resolution-only",
         "roots": "marked",
     }))
     .replace(
         r#""hooks":["resolve-dependencies"]"#,
-        r#""hooks":["resolve-dependencies","infer-roots"]"#,
+        r#""hooks":["resolve-dependencies","infer-projects"]"#,
     );
     let err = validate_err(&json);
-    assert!(err.contains("infer-roots"), "{err}");
+    assert!(err.contains("infer-projects"), "{err}");
 }
 
 #[test]
@@ -225,10 +375,22 @@ fn resolution_only_requires_roots() {
 #[test]
 fn absent_participation_is_ordinary_inference() {
     let value: serde_json::Value = serde_json::from_str(SECTION_5).unwrap();
-    assert!(value["capabilities"][0].get("participation").is_none());
+    assert!(
+        value["modules"]["project_discovery"]
+            .get("participation")
+            .is_none()
+    );
     let manifest: PluginManifest =
         serde_json::from_value(value).expect("valid manifest");
-    assert!(manifest.capabilities[0].participation.is_none());
+    assert!(
+        manifest
+            .modules
+            .project_discovery
+            .as_ref()
+            .unwrap()
+            .participation
+            .is_none()
+    );
     manifest
         .validate()
         .expect("ordinary inference is the default");
@@ -270,7 +432,7 @@ fn empty_protocol_and_api_are_rejected() {
     assert!(manifest.validate().is_err());
 
     let mut value: serde_json::Value = serde_json::from_str(SECTION_5).unwrap();
-    value["capabilities"][0]["api"] = serde_json::json!("");
+    value["modules"]["project_discovery"]["api"] = serde_json::json!("");
     let manifest: PluginManifest =
         serde_json::from_value(value).expect("structurally valid");
     assert!(manifest.validate().is_err());
@@ -281,7 +443,8 @@ fn discovery_markers_are_literal_filenames() {
     for marker in ["*.json", "dir/marker.json", "/abs.json", "..", ""] {
         let mut value: serde_json::Value =
             serde_json::from_str(SECTION_5).unwrap();
-        value["discovery"]["markers"] = serde_json::json!([marker]);
+        value["modules"]["project_discovery"]["discovery"]["markers"] =
+            serde_json::json!([marker]);
         let manifest: PluginManifest =
             serde_json::from_value(value).expect("structurally valid");
         let err = manifest
@@ -302,7 +465,8 @@ fn discovery_inputs_must_be_rooted() {
     ] {
         let mut value: serde_json::Value =
             serde_json::from_str(SECTION_5).unwrap();
-        value["discovery"]["inputs"]["include"] = serde_json::json!([input]);
+        value["modules"]["project_discovery"]["discovery"]["inputs"]["include"] =
+            serde_json::json!([input]);
         let manifest: PluginManifest =
             serde_json::from_value(value).expect("structurally valid");
         let err = manifest
@@ -313,14 +477,33 @@ fn discovery_inputs_must_be_rooted() {
 }
 
 #[test]
-fn inference_dependency_plugin_names_are_validated() {
+fn dependency_plugin_names_are_validated() {
+    let manifest =
+        manifest_with_dependency(serde_json::json!({"plugin": "@scope::name"}));
+    let err = manifest
+        .validate()
+        .expect_err("dependency names follow the plugin grammar");
+    assert!(err.to_string().contains("scope::name"), "{err}");
+}
+
+#[test]
+fn dependency_slots_must_not_be_empty() {
     let mut value: serde_json::Value = serde_json::from_str(SECTION_5).unwrap();
-    value["inference_dependencies"] =
-        serde_json::json!({"javascript": {"plugin": "@scope::name"}});
+    value["modules"]["project_discovery"]["dependencies"] =
+        serde_json::json!({"": {"plugin": "@omni/javascript"}});
     let manifest: PluginManifest =
         serde_json::from_value(value).expect("structurally valid");
     let err = manifest
         .validate()
-        .expect_err("inference dependency names follow the plugin grammar");
-    assert!(err.to_string().contains("inference"), "{err}");
+        .expect_err("empty dependency slots are rejected");
+    assert!(err.to_string().contains("slot"), "{err}");
+}
+
+#[test]
+fn read_detail_defaults_both_grants_to_false() {
+    let detail: DependencyReadDetail =
+        serde_json::from_str("{}").expect("empty detail object parses");
+    assert!(!detail.claims);
+    assert!(!detail.contributions);
+    assert_eq!(DependencyRead::Detailed(detail).grants(), (false, false));
 }

@@ -11,8 +11,10 @@ use omni_source_configurations::SourceConfig;
 use serde_validate::{Validate, declare_adapter};
 
 use crate::{
-    entry::PluginSourceConfiguration,
-    manifest::{ParticipationMode, PluginHook, PluginManifest},
+    entry::{PluginEntryBase, PluginSourceConfiguration},
+    manifest::{
+        ParticipationMode, PluginHook, PluginManifest, ProjectDiscoveryModule,
+    },
 };
 
 /// A source-independent manifest declaration error.
@@ -57,10 +59,6 @@ pub(crate) fn is_valid_plugin_name(value: &str) -> bool {
         }
         None => valid_segment(value),
     }
-}
-
-fn is_valid_capability_name(value: &str) -> bool {
-    valid_segment(value)
 }
 
 fn has_glob_metacharacters(value: &str) -> bool {
@@ -136,6 +134,89 @@ fn validate_rooted_input(
     }
 }
 
+/// The wire identity of the only v0 module. The closed struct key is the
+/// module identity; there is no separate `name` field.
+const PROJECT_DISCOVERY_MODULE: &str = "project_discovery";
+
+fn validate_project_discovery_module(
+    module: &ProjectDiscoveryModule,
+) -> Result<(), ManifestValidationError> {
+    if module.api.trim().is_empty() {
+        return Err(ManifestValidationError::new(format!(
+            "plugin manifest module `{PROJECT_DISCOVERY_MODULE}` must declare \
+             a non-empty `api` semver range"
+        )));
+    }
+
+    if let Some(participation) = &module.participation
+        && participation.mode == ParticipationMode::ResolutionOnly
+    {
+        if !module.hooks.contains(&PluginHook::ResolveDependencies) {
+            return Err(ManifestValidationError::new(format!(
+                "module `{PROJECT_DISCOVERY_MODULE}` declares resolution-only \
+                 participation but does not implement `resolve-dependencies`"
+            )));
+        }
+        if module.hooks.contains(&PluginHook::InferProjects) {
+            return Err(ManifestValidationError::new(format!(
+                "module `{PROJECT_DISCOVERY_MODULE}` declares resolution-only \
+                 participation and must not implement `infer-projects`"
+            )));
+        }
+        if participation.roots.is_none() {
+            return Err(ManifestValidationError::new(format!(
+                "module `{PROJECT_DISCOVERY_MODULE}` declares resolution-only \
+                 participation but is missing required `roots` \
+                 (`all-approved` or `marked`)"
+            )));
+        }
+    }
+
+    for (slot, dependency) in &module.dependencies {
+        if slot.trim().is_empty() {
+            return Err(ManifestValidationError::new(
+                "plugin manifest dependency slot must not be empty",
+            ));
+        }
+        if !is_valid_plugin_name(&dependency.plugin) {
+            return Err(ManifestValidationError::new(format!(
+                "plugin manifest dependency `{slot}` names an invalid plugin \
+                 `{}`; use the `@scope/name` convention",
+                dependency.plugin
+            )));
+        }
+        let (claims, contributions) = dependency.read.grants();
+        if !claims && !contributions {
+            return Err(ManifestValidationError::new(format!(
+                "plugin manifest dependency `{slot}` has an all-false `read` \
+                 object; grant `claims`, `contributions`, or both, or omit \
+                 `read` for claims-only"
+            )));
+        }
+        if contributions && !module.hooks.contains(&PluginHook::InferProjects) {
+            return Err(ManifestValidationError::new(format!(
+                "plugin manifest dependency `{slot}` grants `contributions` \
+                 but module `{PROJECT_DISCOVERY_MODULE}` does not implement \
+                 `infer-projects`"
+            )));
+        }
+    }
+
+    if let Some(discovery) = &module.discovery {
+        for marker in &discovery.markers {
+            validate_marker(marker)?;
+        }
+        for input in &discovery.inputs.include {
+            validate_rooted_input(input, "include")?;
+        }
+        for input in &discovery.inputs.exclude {
+            validate_rooted_input(input, "exclude")?;
+        }
+    }
+
+    Ok(())
+}
+
 /// Validates the static declarations of a manifest.
 pub(crate) fn validate_manifest_declarations(
     manifest: &PluginManifest,
@@ -159,75 +240,8 @@ pub(crate) fn validate_manifest_declarations(
     }
     validate_artifact_relative(&manifest.entry, "entry")?;
 
-    for (slot, dependency) in &manifest.inference_dependencies {
-        if slot.trim().is_empty() {
-            return Err(ManifestValidationError::new(
-                "plugin manifest inference dependency slot must not be empty",
-            ));
-        }
-        if !is_valid_plugin_name(&dependency.plugin) {
-            return Err(ManifestValidationError::new(format!(
-                "plugin manifest inference dependency `{slot}` names an \
-                 invalid plugin `{}`; use the `@scope/name` convention",
-                dependency.plugin
-            )));
-        }
-    }
-
-    for capability in &manifest.capabilities {
-        if !is_valid_capability_name(&capability.name) {
-            return Err(ManifestValidationError::new(format!(
-                "plugin manifest capability name `{}` is not a canonical \
-                 protocol identifier",
-                capability.name
-            )));
-        }
-        if capability.api.trim().is_empty() {
-            return Err(ManifestValidationError::new(format!(
-                "plugin manifest capability `{}` must declare a non-empty `api` \
-                 semver range",
-                capability.name
-            )));
-        }
-
-        let Some(participation) = &capability.participation else {
-            continue;
-        };
-        if participation.mode == ParticipationMode::ResolutionOnly {
-            if !capability.hooks.contains(&PluginHook::ResolveDependencies) {
-                return Err(ManifestValidationError::new(format!(
-                    "capability `{}` declares resolution-only participation but \
-                     does not implement `resolve-dependencies`",
-                    capability.name
-                )));
-            }
-            if capability.hooks.contains(&PluginHook::InferRoots) {
-                return Err(ManifestValidationError::new(format!(
-                    "capability `{}` declares resolution-only participation and \
-                     must not implement `infer-roots`",
-                    capability.name
-                )));
-            }
-            if participation.roots.is_none() {
-                return Err(ManifestValidationError::new(format!(
-                    "capability `{}` declares resolution-only participation but \
-                     is missing required `roots` (`all-approved` or `marked`)",
-                    capability.name
-                )));
-            }
-        }
-    }
-
-    if let Some(discovery) = &manifest.discovery {
-        for marker in &discovery.markers {
-            validate_marker(marker)?;
-        }
-        for input in &discovery.inputs.include {
-            validate_rooted_input(input, "include")?;
-        }
-        for input in &discovery.inputs.exclude {
-            validate_rooted_input(input, "exclude")?;
-        }
+    if let Some(module) = &manifest.modules.project_discovery {
+        validate_project_discovery_module(module)?;
     }
 
     Ok(())
@@ -243,11 +257,18 @@ pub fn validate_manifest_bindings(
     manifest: &PluginManifest,
     bindings: &Map<String, String>,
 ) -> Result<(), ManifestValidationError> {
+    let dependencies = manifest
+        .modules
+        .project_discovery
+        .as_ref()
+        .map(|module| &module.dependencies);
     for (slot, target) in bindings {
-        if !manifest.inference_dependencies.contains_key(slot) {
+        if !dependencies
+            .is_some_and(|dependencies| dependencies.contains_key(slot))
+        {
             return Err(ManifestValidationError::new(format!(
                 "plugin binding slot `{slot}` is not declared in the \
-                 manifest's `inference_dependencies`"
+                 manifest's `modules.{PROJECT_DISCOVERY_MODULE}.dependencies`"
             )));
         }
         if !is_valid_plugin_name(target) {
@@ -258,6 +279,20 @@ pub fn validate_manifest_bindings(
         }
     }
     Ok(())
+}
+
+/// The dependency bindings carried by every module activation.
+///
+/// Today only `project_discovery` exists; adding a module means adding a closed
+/// struct field, not iterating an open map.
+fn module_dependency_bindings(
+    base: &PluginEntryBase,
+) -> impl Iterator<Item = (&str, &str)> {
+    base.modules
+        .project_discovery
+        .iter()
+        .flat_map(|module| module.dependency_bindings.iter())
+        .map(|(slot, target)| (slot.as_str(), target.as_str()))
 }
 
 /// Validates the workspace plugin list without reading any source.
@@ -322,16 +357,16 @@ pub fn validate_plugin_entries(
             }
         }
 
-        for (slot, binding) in &entry.base().inference_bindings {
+        for (slot, binding) in module_dependency_bindings(entry.base()) {
             if slot.trim().is_empty() || binding.trim().is_empty() {
                 return Err(format!(
-                    "Plugin inference binding `{slot}` at {location} must name a \
-                     non-empty effective id"
+                    "Plugin dependency binding `{slot}` at {location} must name \
+                     a non-empty effective id"
                 ));
             }
             if !is_valid_plugin_name(binding) {
                 return Err(format!(
-                    "Plugin inference binding `{slot}` at {location} names an \
+                    "Plugin dependency binding `{slot}` at {location} names an \
                      invalid plugin `{binding}`; use the `@scope/name` \
                      convention"
                 ));
@@ -380,20 +415,20 @@ pub fn validate_plugin_entries(
             continue;
         }
         let location = format!("plugins[{index}] ({})", entry.locator());
-        for (slot, target) in &entry.base().inference_bindings {
-            if known.contains_key(target.as_str()) {
+        for (slot, target) in module_dependency_bindings(entry.base()) {
+            if known.contains_key(target) {
                 continue;
             }
             if complete {
-                if disabled.contains_key(target.as_str()) {
+                if disabled.contains_key(target) {
                     return Err(format!(
-                        "Plugin inference binding `{slot}` at {location} names \
+                        "Plugin dependency binding `{slot}` at {location} names \
                          the disabled activation `{target}`; disabled \
                          activations reserve no effective id"
                     ));
                 }
                 return Err(format!(
-                    "Plugin inference binding `{slot}` at {location} names the \
+                    "Plugin dependency binding `{slot}` at {location} names the \
                      unknown effective id `{target}`; no enabled activation has \
                      that id"
                 ));

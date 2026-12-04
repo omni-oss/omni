@@ -9,20 +9,20 @@ impl OnWorkspaceHandler for Workspace {
         &self,
         _ctx: &WorkspaceContext<'_>,
         _req: OnWorkspaceRequest,
-    ) -> Result<OnWorkspaceResult, ProjectDiscoveryCapabilityError> {
+    ) -> Result<OnWorkspaceResult, ProjectDiscoveryError> {
         Ok(OnWorkspaceResult::unchanged())
     }
 }
 
 struct Infer;
 #[async_trait]
-impl InferRootsHandler for Infer {
-    async fn infer_roots(
+impl InferProjectsHandler for Infer {
+    async fn infer_projects(
         &self,
         _ctx: &InferenceContext<'_>,
-        req: InferRootsRequest,
-    ) -> Result<InferRootsResponse, ProjectDiscoveryCapabilityError> {
-        Ok(InferRootsResponse::decline_all(&req))
+        req: InferProjectsRequest,
+    ) -> Result<InferProjectsResponse, ProjectDiscoveryError> {
+        Ok(InferProjectsResponse::decline_all(&req))
     }
 }
 
@@ -34,9 +34,9 @@ fn manifest(hooks: &str) -> PluginManifest {
           "protocol": ">=0.1.0, <0.2.0",
           "runtime": "native",
           "entry": "./x",
-          "capabilities": [
-            {{ "name": "project_discovery", "api": ">=0.1.0, <0.2.0", "hooks": {hooks} }}
-          ]
+          "modules": {{
+            "project_discovery": {{ "api": ">=0.1.0, <0.2.0", "hooks": {hooks} }}
+          }}
         }}"#
     ))
     .unwrap()
@@ -44,15 +44,15 @@ fn manifest(hooks: &str) -> PluginManifest {
 
 #[test]
 fn matching_hooks_register() {
-    let mut registry = CapabilityRegistry::new();
+    let mut registry = ModuleRegistry::new();
     let handlers = ProjectDiscoveryHandlers {
         on_workspace: Some(std::sync::Arc::new(Workspace)),
-        infer_roots: Some(std::sync::Arc::new(Infer)),
+        infer_projects: Some(std::sync::Arc::new(Infer)),
         ..Default::default()
     };
     registry
         .register_project_discovery(
-            manifest(r#"["on-workspace","infer-roots"]"#),
+            manifest(r#"["on-workspace","infer-projects"]"#),
             handlers,
         )
         .unwrap();
@@ -61,14 +61,14 @@ fn matching_hooks_register() {
 
 #[test]
 fn declared_but_not_registered_fails() {
-    let mut registry = CapabilityRegistry::new();
+    let mut registry = ModuleRegistry::new();
     let handlers = ProjectDiscoveryHandlers {
         on_workspace: Some(std::sync::Arc::new(Workspace)),
         ..Default::default()
     };
     let err = registry
         .register_project_discovery(
-            manifest(r#"["on-workspace","infer-roots"]"#),
+            manifest(r#"["on-workspace","infer-projects"]"#),
             handlers,
         )
         .unwrap_err();
@@ -77,10 +77,10 @@ fn declared_but_not_registered_fails() {
 
 #[test]
 fn registered_but_not_declared_fails() {
-    let mut registry = CapabilityRegistry::new();
+    let mut registry = ModuleRegistry::new();
     let handlers = ProjectDiscoveryHandlers {
         on_workspace: Some(std::sync::Arc::new(Workspace)),
-        infer_roots: Some(std::sync::Arc::new(Infer)),
+        infer_projects: Some(std::sync::Arc::new(Infer)),
         ..Default::default()
     };
     let err = registry
@@ -92,14 +92,14 @@ fn registered_but_not_declared_fails() {
 #[test]
 fn misspelled_hook_fails_deserialize() {
     let err = serde_json::from_str::<PluginManifest>(
-        r#"{"name":"@test/p","version":"0.1.0","protocol":">=0.1.0","runtime":"native","entry":"./x","capabilities":[{"name":"project_discovery","api":">=0.1.0","hooks":["infer_rootz"]}]}"#,
+        r#"{"name":"@test/p","version":"0.1.0","protocol":">=0.1.0","runtime":"native","entry":"./x","modules":{"project_discovery":{"api":">=0.1.0","hooks":["infer_rootz"]}}}"#,
     );
     assert!(err.is_err());
 }
 
 #[test]
 fn duplicate_registration_fails() {
-    let mut registry = CapabilityRegistry::new();
+    let mut registry = ModuleRegistry::new();
     let make = || ProjectDiscoveryHandlers {
         on_workspace: Some(std::sync::Arc::new(Workspace)),
         ..Default::default()

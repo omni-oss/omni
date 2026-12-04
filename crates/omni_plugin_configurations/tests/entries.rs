@@ -13,13 +13,23 @@ fn parse_err(json: &str) -> serde_json::Error {
 
 #[test]
 fn section_5_builtin_entry_parses() {
-    let entry =
-        parse(r#"{"source":"builtin","name":"@omni/javascript","options":{}}"#);
+    let entry = parse(
+        r#"{"source":"builtin","name":"@omni/javascript","modules":{"project_discovery":{"options":{}}}}"#,
+    );
     assert!(entry.is_builtin());
     assert!(entry.is_enabled());
     assert_eq!(entry.effective_id(), Some("@omni/javascript"));
     assert!(entry.base().id.is_none());
-    assert!(entry.base().options.is_empty());
+    assert!(
+        entry
+            .base()
+            .modules
+            .project_discovery
+            .as_ref()
+            .unwrap()
+            .options
+            .is_empty()
+    );
 }
 
 #[test]
@@ -214,13 +224,19 @@ fn section_5_1_bindings_apply_and_options_parse() {
             r#"{"id":"frontend","source":"builtin","name":"@omni/javascript"}"#,
         ),
         parse(
-            r#"{"id":"company","source":"local","path":"./plugins/company","inference_bindings":{"javascript":"frontend"},"apply":["./configs/company.omni.yaml"],"options":{"mode":"strict"}}"#,
+            r#"{"id":"company","source":"local","path":"./plugins/company","modules":{"project_discovery":{"dependency_bindings":{"javascript":"frontend"},"apply":["./configs/company.omni.yaml"],"options":{"mode":"strict"}}}}"#,
         ),
     ];
     let consumer = &entries[1];
-    assert_eq!(consumer.base().inference_bindings["javascript"], "frontend");
-    assert_eq!(consumer.base().apply, ["./configs/company.omni.yaml"]);
-    assert_eq!(consumer.base().options["mode"], serde_json::json!("strict"));
+    let module = consumer
+        .base()
+        .modules
+        .project_discovery
+        .as_ref()
+        .expect("project_discovery activation");
+    assert_eq!(module.dependency_bindings["javascript"], "frontend");
+    assert_eq!(module.apply, ["./configs/company.omni.yaml"]);
+    assert_eq!(module.options["mode"], serde_json::json!("strict"));
     validate_plugin_entries(&entries).expect("a known binding target is valid");
 }
 
@@ -229,7 +245,7 @@ fn a_binding_to_an_unknown_external_id_is_deferred() {
     // An external inferred id is unknowable before its manifest is read (P09),
     // so a non-empty binding that matches no known id is deferred, not rejected.
     let entry = parse(
-        r#"{"source":"local","path":"./p","inference_bindings":{"javascript":"inferred-later"}}"#,
+        r#"{"source":"local","path":"./p","modules":{"project_discovery":{"dependency_bindings":{"javascript":"inferred-later"}}}}"#,
     );
     validate_plugin_entries(&[entry]).expect("deferred external binding");
 }
@@ -264,7 +280,7 @@ fn binding_to_an_unknown_target_is_rejected_when_the_enabled_set_is_complete() {
         parse(r#"{"source":"builtin","name":"@omni/javascript"}"#),
         parse(r#"{"id":"company","source":"local","path":"./company"}"#),
         parse(
-            r#"{"id":"consumer","source":"local","path":"./consumer","inference_bindings":{"javascript":"nope"}}"#,
+            r#"{"id":"consumer","source":"local","path":"./consumer","modules":{"project_discovery":{"dependency_bindings":{"javascript":"nope"}}}}"#,
         ),
     ];
     let err = validate_plugin_entries(&entries)
@@ -281,7 +297,7 @@ fn binding_to_a_disabled_id_is_rejected() {
             r#"{"id":"off","enabled":false,"source":"builtin","name":"@omni/rust"}"#,
         ),
         parse(
-            r#"{"id":"consumer","source":"local","path":"./consumer","inference_bindings":{"javascript":"off"}}"#,
+            r#"{"id":"consumer","source":"local","path":"./consumer","modules":{"project_discovery":{"dependency_bindings":{"javascript":"off"}}}}"#,
         ),
     ];
     let err = validate_plugin_entries(&entries)
@@ -299,7 +315,7 @@ fn binding_to_a_disabled_id_defers_when_the_enabled_set_is_incomplete() {
         // No explicit id: its manifest may infer `off`, so the set is incomplete.
         parse(r#"{"source":"local","path":"./external"}"#),
         parse(
-            r#"{"id":"consumer","source":"local","path":"./consumer","inference_bindings":{"javascript":"off"}}"#,
+            r#"{"id":"consumer","source":"local","path":"./consumer","modules":{"project_discovery":{"dependency_bindings":{"javascript":"off"}}}}"#,
         ),
     ];
     validate_plugin_entries(&entries)
@@ -311,7 +327,7 @@ fn binding_to_a_known_enabled_id_passes() {
     let entries = vec![
         parse(r#"{"source":"builtin","name":"@omni/javascript"}"#),
         parse(
-            r#"{"id":"consumer","source":"local","path":"./consumer","inference_bindings":{"javascript":"@omni/javascript"}}"#,
+            r#"{"id":"consumer","source":"local","path":"./consumer","modules":{"project_discovery":{"dependency_bindings":{"javascript":"@omni/javascript"}}}}"#,
         ),
     ];
     validate_plugin_entries(&entries).expect("a known enabled id is valid");
@@ -320,9 +336,9 @@ fn binding_to_a_known_enabled_id_passes() {
 #[test]
 fn empty_binding_slots_and_values_are_rejected() {
     for json in [
-        r#"{"source":"local","path":"./p","inference_bindings":{"":"frontend"}}"#,
-        r#"{"source":"local","path":"./p","inference_bindings":{"javascript":""}}"#,
-        r#"{"source":"local","path":"./p","inference_bindings":{"javascript":"a::b"}}"#,
+        r#"{"source":"local","path":"./p","modules":{"project_discovery":{"dependency_bindings":{"":"frontend"}}}}"#,
+        r#"{"source":"local","path":"./p","modules":{"project_discovery":{"dependency_bindings":{"javascript":""}}}}"#,
+        r#"{"source":"local","path":"./p","modules":{"project_discovery":{"dependency_bindings":{"javascript":"a::b"}}}}"#,
     ] {
         let entry = parse(json);
         assert!(
@@ -333,8 +349,44 @@ fn empty_binding_slots_and_values_are_rejected() {
 }
 
 #[test]
+fn activation_module_key_is_closed() {
+    let err = parse_err(
+        r#"{"source":"local","path":"./p","modules":{"package_systems":{}}}"#,
+    );
+    assert!(
+        err.to_string().contains("did not match")
+            || err.to_string().contains("unknown field"),
+        "{err}"
+    );
+}
+
+#[test]
+fn activation_module_field_is_closed() {
+    let err = parse_err(
+        r#"{"source":"local","path":"./p","modules":{"project_discovery":{"nope":1}}}"#,
+    );
+    assert!(
+        err.to_string().contains("did not match")
+            || err.to_string().contains("unknown field"),
+        "{err}"
+    );
+}
+
+#[test]
+fn dependency_bindings_are_validated_per_module() {
+    let entries = vec![
+        parse(r#"{"source":"builtin","name":"@omni/javascript"}"#),
+        parse(
+            r#"{"id":"consumer","source":"local","path":"./consumer","modules":{"project_discovery":{"dependency_bindings":{"javascript":"@omni/javascript"}}}}"#,
+        ),
+    ];
+    validate_plugin_entries(&entries)
+        .expect("a valid module dependency binding passes");
+}
+
+#[test]
 fn activation_entries_round_trip_semantically() {
-    let json = r#"{"source":"builtin","name":"@omni/javascript","options":{}}"#;
+    let json = r#"{"source":"builtin","name":"@omni/javascript","modules":{"project_discovery":{"options":{},"apply":["./a"],"defaults":{"tasks":{}},"dependency_bindings":{"javascript":"frontend"}}}}"#;
     let parsed: PluginSourceConfiguration =
         serde_json::from_str(json).expect("valid");
     let serialized = serde_json::to_string(&parsed).expect("serializes");

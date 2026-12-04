@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::command::Command;
-use crate::error::{ErrorKind, ProjectDiscoveryCapabilityError};
+use crate::error::{ErrorKind, ProjectDiscoveryError};
 use crate::limits::{LimitId, LimitViolation, Limits};
 use crate::path::{InputPath, LocalTaskName, ProjectRootId, WorkspacePath};
 use crate::query::{
@@ -27,11 +27,11 @@ pub trait TrackedInputs: Send + Sync {
     async fn read(
         &self,
         request: ReadRequest,
-    ) -> Result<ReadObservation, ProjectDiscoveryCapabilityError>;
+    ) -> Result<ReadObservation, ProjectDiscoveryError>;
     async fn exists(
         &self,
         request: ExistsRequest,
-    ) -> Result<bool, ProjectDiscoveryCapabilityError>;
+    ) -> Result<bool, ProjectDiscoveryError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,7 +165,7 @@ pub trait IndexView: Send + Sync {
     async fn list(
         &self,
         request: ListRequest,
-    ) -> Result<ListObservation, ProjectDiscoveryCapabilityError>;
+    ) -> Result<ListObservation, ProjectDiscoveryError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,7 +202,7 @@ pub trait ClaimQueries: Send + Sync {
     async fn claims(
         &self,
         request: ClaimQueryRequest,
-    ) -> Result<ClaimQueryResponse, ProjectDiscoveryCapabilityError>;
+    ) -> Result<ClaimQueryResponse, ProjectDiscoveryError>;
 }
 
 #[async_trait]
@@ -210,7 +210,7 @@ pub trait CatalogQueries: Send + Sync {
     async fn catalog(
         &self,
         request: CatalogQueryRequest,
-    ) -> Result<CatalogQueryResponse, ProjectDiscoveryCapabilityError>;
+    ) -> Result<CatalogQueryResponse, ProjectDiscoveryError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -398,7 +398,7 @@ pub trait FinalProjectQueries: Send + Sync {
     async fn final_projects(
         &self,
         request: FinalProjectQueryRequest,
-    ) -> Result<FinalProjectQueryResponse, ProjectDiscoveryCapabilityError>;
+    ) -> Result<FinalProjectQueryResponse, ProjectDiscoveryError>;
 }
 
 #[async_trait]

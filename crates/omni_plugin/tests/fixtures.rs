@@ -25,7 +25,7 @@ fn h01_h02_h03_inference_outcome() {
         let f = h(id);
         for case in f["input"]["cases"].as_array().unwrap() {
             let result = case["result"].clone();
-            let parsed: Result<InferRootsResult, _> =
+            let parsed: Result<InferProjectsResult, _> =
                 serde_json::from_value(result);
             assert!(parsed.is_ok(), "{id}: {parsed:?}");
         }
@@ -33,7 +33,7 @@ fn h01_h02_h03_inference_outcome() {
     let f = h("H03");
     for case in f["input"]["cases"].as_array().unwrap() {
         let result = case["result"].clone();
-        let parsed: Result<InferRootsResult, _> =
+        let parsed: Result<InferProjectsResult, _> =
             serde_json::from_value(result);
         assert!(parsed.is_err(), "H03 case should reject: {case}");
     }

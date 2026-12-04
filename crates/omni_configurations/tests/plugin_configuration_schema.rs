@@ -211,8 +211,8 @@ fn section_5_workspace() -> WorkspaceConfiguration {
                 "exclude": ["**/fixtures/**"]
             },
             "plugins": [
-                {"source": "builtin", "name": "@omni/javascript", "options": {}},
-                {"source": "builtin", "name": "@omni/rust", "options": {}},
+                {"source": "builtin", "name": "@omni/javascript", "modules": {"project_discovery": {"options": {}}}},
+                {"source": "builtin", "name": "@omni/rust", "modules": {"project_discovery": {"options": {}}}},
                 {"source": "local", "path": "./omni/plugins/company"},
                 {"id": "frontend", "enabled": false, "source": "git",
                  "uri": "https://github.com/example/omni-frontend.git",
@@ -325,7 +325,7 @@ fn the_schema_only_adds_the_plugins_property() {
 }
 
 #[test]
-fn the_schema_only_adds_the_plugin_source_definition() {
+fn the_schema_only_adds_the_plugin_source_definitions() {
     let actual = workspace_schema();
     let baseline = baseline_schema();
 
@@ -333,8 +333,12 @@ fn the_schema_only_adds_the_plugin_source_definition() {
     let actual_defs = object_keys(&actual, "/$defs");
     assert_eq!(
         &actual_defs - &baseline_defs,
-        BTreeSet::from(["PluginSourceConfiguration".to_string()]),
-        "new $defs must be exactly the hand-written plugin source schema"
+        BTreeSet::from([
+            "PluginActivationModules".to_string(),
+            "PluginSourceConfiguration".to_string(),
+            "ProjectDiscoveryModuleActivation".to_string(),
+        ]),
+        "new $defs must be exactly the plugin activation shapes"
     );
 
     for key in &baseline_defs {
@@ -344,6 +348,30 @@ fn the_schema_only_adds_the_plugin_source_definition() {
             "existing definition `{key}` changed"
         );
     }
+}
+
+#[test]
+fn the_activation_module_shapes_are_closed() {
+    let actual = workspace_schema();
+
+    for definition in [
+        "PluginActivationModules",
+        "ProjectDiscoveryModuleActivation",
+    ] {
+        assert_eq!(
+            actual["$defs"][definition]["additionalProperties"],
+            json!(false),
+            "`{definition}` must be closed"
+        );
+    }
+
+    let modules = &actual["$defs"]["PluginActivationModules"]["properties"]["project_discovery"];
+    assert!(
+        modules
+            .to_string()
+            .contains("#/$defs/ProjectDiscoveryModuleActivation"),
+        "the module activation is a closed struct, not an open map: {modules}"
+    );
 }
 
 #[test]
@@ -378,14 +406,7 @@ fn each_plugin_source_arm_is_closed_and_inlines_the_shared_fields() {
             "every source arm is closed"
         );
         let props = arm["properties"].as_object().expect("arm properties");
-        for field in [
-            "source",
-            "id",
-            "enabled",
-            "options",
-            "apply",
-            "inference_bindings",
-        ] {
+        for field in ["source", "id", "enabled", "modules"] {
             assert!(
                 props.contains_key(field),
                 "arm {arm:?} should inline `{field}`"

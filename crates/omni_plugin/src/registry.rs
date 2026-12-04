@@ -1,17 +1,17 @@
-//! Typed capability registration.
+//! Typed module registration.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use omni_plugin_configurations::{
-    PluginCapability, PluginHook, PluginManifest,
+    PluginHook, PluginManifest, ProjectDiscoveryModule,
 };
 
-use crate::error::ProjectDiscoveryCapabilityError;
+use crate::error::ProjectDiscoveryError;
 use crate::hook::{
-    FilterCandidatesRequest, FilterCandidatesResponse, InferRootsRequest,
-    InferRootsResponse, ObserveRequest, ObserveResponse, OnWorkspaceRequest,
+    FilterCandidatesRequest, FilterCandidatesResponse, InferProjectsRequest,
+    InferProjectsResponse, ObserveRequest, ObserveResponse, OnWorkspaceRequest,
     OnWorkspaceResult, ResolveDependenciesRequest, ResolveDependenciesResponse,
 };
 use crate::services::{
@@ -25,7 +25,7 @@ pub trait OnWorkspaceHandler: Send + Sync {
         &self,
         ctx: &WorkspaceContext<'_>,
         req: OnWorkspaceRequest,
-    ) -> Result<OnWorkspaceResult, ProjectDiscoveryCapabilityError>;
+    ) -> Result<OnWorkspaceResult, ProjectDiscoveryError>;
 }
 
 #[async_trait]
@@ -34,16 +34,16 @@ pub trait FilterCandidatesHandler: Send + Sync {
         &self,
         ctx: &CandidateContext<'_>,
         req: FilterCandidatesRequest,
-    ) -> Result<FilterCandidatesResponse, ProjectDiscoveryCapabilityError>;
+    ) -> Result<FilterCandidatesResponse, ProjectDiscoveryError>;
 }
 
 #[async_trait]
-pub trait InferRootsHandler: Send + Sync {
-    async fn infer_roots(
+pub trait InferProjectsHandler: Send + Sync {
+    async fn infer_projects(
         &self,
         ctx: &InferenceContext<'_>,
-        req: InferRootsRequest,
-    ) -> Result<InferRootsResponse, ProjectDiscoveryCapabilityError>;
+        req: InferProjectsRequest,
+    ) -> Result<InferProjectsResponse, ProjectDiscoveryError>;
 }
 
 #[async_trait]
@@ -52,7 +52,7 @@ pub trait ResolveDependenciesHandler: Send + Sync {
         &self,
         ctx: &ResolutionContext<'_>,
         req: ResolveDependenciesRequest,
-    ) -> Result<ResolveDependenciesResponse, ProjectDiscoveryCapabilityError>;
+    ) -> Result<ResolveDependenciesResponse, ProjectDiscoveryError>;
 }
 
 #[async_trait]
@@ -61,14 +61,14 @@ pub trait ObserveHandler: Send + Sync {
         &self,
         ctx: &ObservationContext<'_>,
         req: ObserveRequest,
-    ) -> Result<ObserveResponse, ProjectDiscoveryCapabilityError>;
+    ) -> Result<ObserveResponse, ProjectDiscoveryError>;
 }
 
 #[derive(Clone, Default)]
 pub struct ProjectDiscoveryHandlers {
     pub on_workspace: Option<Arc<dyn OnWorkspaceHandler>>,
     pub filter_candidates: Option<Arc<dyn FilterCandidatesHandler>>,
-    pub infer_roots: Option<Arc<dyn InferRootsHandler>>,
+    pub infer_projects: Option<Arc<dyn InferProjectsHandler>>,
     pub resolve_dependencies: Option<Arc<dyn ResolveDependenciesHandler>>,
     pub observe: Option<Arc<dyn ObserveHandler>>,
 }
@@ -81,7 +81,7 @@ impl ProjectDiscoveryHandlers {
                 PluginHook::FilterCandidates,
                 self.filter_candidates.is_some(),
             ),
-            (PluginHook::InferRoots, self.infer_roots.is_some()),
+            (PluginHook::InferProjects, self.infer_projects.is_some()),
             (
                 PluginHook::ResolveDependencies,
                 self.resolve_dependencies.is_some(),
@@ -100,7 +100,7 @@ impl ProjectDiscoveryHandlers {
 
 pub struct RegisteredProjectDiscovery {
     manifest: PluginManifest,
-    capability: PluginCapability,
+    module: ProjectDiscoveryModule,
     handlers: ProjectDiscoveryHandlers,
 }
 
@@ -108,8 +108,8 @@ impl RegisteredProjectDiscovery {
     pub fn manifest(&self) -> &PluginManifest {
         &self.manifest
     }
-    pub fn capability(&self) -> &PluginCapability {
-        &self.capability
+    pub fn module(&self) -> &ProjectDiscoveryModule {
+        &self.module
     }
     pub fn handlers(&self) -> &ProjectDiscoveryHandlers {
         &self.handlers
@@ -117,7 +117,7 @@ impl RegisteredProjectDiscovery {
 }
 
 #[derive(Default)]
-pub struct CapabilityRegistry {
+pub struct ModuleRegistry {
     project_discovery: Option<RegisteredProjectDiscovery>,
 }
 
@@ -127,12 +127,8 @@ pub enum RegistryError {
     AlreadyRegistered,
     #[error("invalid plugin manifest: {0}")]
     Manifest(omni_plugin_configurations::ManifestValidationError),
-    #[error("manifest has no project_discovery capability")]
-    MissingManifestCapability,
-    #[error("manifest has more than one project_discovery capability")]
-    MultipleProjectDiscoveryCapabilities,
-    #[error("capability `{name}` is not project_discovery")]
-    NotProjectDiscovery { name: String },
+    #[error("manifest has no project_discovery module")]
+    MissingManifestModule,
     #[error("invalid API range `{value}`: {source}")]
     InvalidApiRange {
         value: String,
@@ -154,7 +150,7 @@ pub enum RegistryError {
     },
 }
 
-impl CapabilityRegistry {
+impl ModuleRegistry {
     pub fn new() -> Self {
         Self::default()
     }
@@ -174,30 +170,23 @@ impl CapabilityRegistry {
                 runtime: manifest.runtime,
             });
         }
-        let mut found = manifest
-            .capabilities
-            .iter()
-            .filter(|c| c.name == "project_discovery");
-        let Some(capability) = found.next().cloned() else {
-            return Err(RegistryError::MissingManifestCapability);
+        let Some(module) = manifest.modules.project_discovery.clone() else {
+            return Err(RegistryError::MissingManifestModule);
         };
-        if found.next().is_some() {
-            return Err(RegistryError::MultipleProjectDiscoveryCapabilities);
-        }
         if handlers.is_empty() {
             return Err(RegistryError::EmptyHandlerSet);
         }
-        semver::VersionReq::parse(&capability.api).map_err(|source| {
+        semver::VersionReq::parse(&module.api).map_err(|source| {
             RegistryError::InvalidApiRange {
-                value: capability.api.clone(),
+                value: module.api.clone(),
                 source,
             }
         })?;
         let declared: HashSet<PluginHook> =
-            capability.hooks.iter().copied().collect();
-        if declared.len() != capability.hooks.len() {
-            for hook in &capability.hooks {
-                if capability.hooks.iter().filter(|h| *h == hook).count() > 1 {
+            module.hooks.iter().copied().collect();
+        if declared.len() != module.hooks.len() {
+            for hook in &module.hooks {
+                if module.hooks.iter().filter(|h| *h == hook).count() > 1 {
                     return Err(RegistryError::DuplicateDeclaredHook(*hook));
                 }
             }
@@ -206,7 +195,7 @@ impl CapabilityRegistry {
         for hook in [
             PluginHook::OnWorkspace,
             PluginHook::FilterCandidates,
-            PluginHook::InferRoots,
+            PluginHook::InferProjects,
             PluginHook::ResolveDependencies,
             PluginHook::Observe,
         ] {
@@ -218,9 +207,9 @@ impl CapabilityRegistry {
             }
         }
         if declared.contains(&PluginHook::ResolveDependencies)
-            && !declared.contains(&PluginHook::InferRoots)
+            && !declared.contains(&PluginHook::InferProjects)
         {
-            let valid = capability.participation.as_ref().is_some_and(|p| {
+            let valid = module.participation.as_ref().is_some_and(|p| {
                 p.mode
                     == omni_plugin_configurations::ParticipationMode::ResolutionOnly
                     && p.roots.is_some()
@@ -228,17 +217,17 @@ impl CapabilityRegistry {
             if !valid {
                 return Err(RegistryError::InvalidParticipation {
                     reason:
-                        "resolve_dependencies without infer_roots requires \
+                        "resolve_dependencies without infer_projects requires \
                              resolution_only participation with roots"
                             .into(),
                 });
             }
         }
-        if let Some(participation) = &capability.participation
+        if let Some(participation) = &module.participation
             && participation.mode
                 == omni_plugin_configurations::ParticipationMode::ResolutionOnly
             && (!declared.contains(&PluginHook::ResolveDependencies)
-                || declared.contains(&PluginHook::InferRoots)
+                || declared.contains(&PluginHook::InferProjects)
                 || participation.roots.is_none())
         {
             return Err(RegistryError::InvalidParticipation {
@@ -247,7 +236,7 @@ impl CapabilityRegistry {
         }
         self.project_discovery = Some(RegisteredProjectDiscovery {
             manifest,
-            capability,
+            module,
             handlers,
         });
         Ok(())

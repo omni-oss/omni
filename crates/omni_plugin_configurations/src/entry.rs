@@ -26,6 +26,53 @@ pub(crate) fn is_empty_map<K, V>(map: &Map<K, V>) -> bool {
     map.is_empty()
 }
 
+/// The closed set of per-module activation settings.
+///
+/// An unknown module key is a load error; there is no open module registry in
+/// the contract.
+#[derive(
+    Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq, Default,
+)]
+#[serde(deny_unknown_fields)]
+pub struct PluginActivationModules {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_discovery: Option<ProjectDiscoveryModuleActivation>,
+}
+
+impl PluginActivationModules {
+    /// `skip_serializing_if` helper: no module settings means the key is
+    /// omitted.
+    pub fn is_empty(&self) -> bool {
+        self.project_discovery.is_none()
+    }
+}
+
+/// Activation settings for the `project_discovery` module.
+#[derive(
+    Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq, Default,
+)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectDiscoveryModuleActivation {
+    /// Plugin-specific options, kept as opaque JSON values by the configuration
+    /// layer. Interpretation belongs to the plugin host.
+    #[serde(default, skip_serializing_if = "is_empty_map")]
+    pub options: Map<String, Value>,
+
+    /// Workspace-selected configuration files applied to this activation's
+    /// inference, in application order. Interpretation is P04's concern.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apply: Vec<String>,
+
+    /// Module activation cache baseline. Its shape and semantics belong to
+    /// P04.4; the configuration layer keeps it opaque.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defaults: Option<Value>,
+
+    /// Named dependency slot -> effective activation id.
+    #[serde(default, skip_serializing_if = "is_empty_map")]
+    pub dependency_bindings: Map<String, String>,
+}
+
 /// Fields shared by every activation entry, whatever its source kind.
 ///
 /// `enabled` defaults to `true`: listing an entry is the explicit opt-in. The
@@ -45,19 +92,12 @@ pub struct PluginEntryBase {
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub enabled: bool,
 
-    /// Plugin-specific options, kept as opaque JSON values by the configuration
-    /// layer. Interpretation belongs to the plugin host.
-    #[serde(default, skip_serializing_if = "is_empty_map")]
-    pub options: Map<String, Value>,
-
-    /// Workspace-selected configuration files applied to this activation's
-    /// inference, in application order. Interpretation is P04's concern.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub apply: Vec<String>,
-
-    /// Named inference-dependency slot -> effective activation id.
-    #[serde(default, skip_serializing_if = "is_empty_map")]
-    pub inference_bindings: Map<String, String>,
+    /// Per-module activation settings. Omitted when no module is configured.
+    #[serde(
+        default,
+        skip_serializing_if = "PluginActivationModules::is_empty"
+    )]
+    pub modules: PluginActivationModules,
 }
 
 impl Default for PluginEntryBase {
@@ -65,9 +105,7 @@ impl Default for PluginEntryBase {
         Self {
             id: None,
             enabled: true,
-            options: Map::default(),
-            apply: Vec::new(),
-            inference_bindings: Map::default(),
+            modules: PluginActivationModules::default(),
         }
     }
 }

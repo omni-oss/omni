@@ -21,13 +21,13 @@ pub struct EnvelopeSupport {
 pub struct HostSupport {
     pub envelopes: Vec<EnvelopeSupport>,
     pub feature_sets: Vec<FeatureSet>,
-    /// Advertised capability names and versions. A required name the host does
+    /// Advertised module names and versions. A required name the host does
     /// not advertise is a negotiation failure, never an implicit support claim.
-    pub capabilities: BTreeMap<String, Vec<Version>>,
+    pub modules: BTreeMap<String, Vec<Version>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CapabilityRequirement {
+pub struct ModuleRequirement {
     pub name: String,
     pub api: VersionReq,
     pub required: bool,
@@ -41,6 +41,10 @@ pub struct CapabilityRequirement {
 pub struct SlotRequirement {
     pub slot: String,
     pub declared_plugin: String,
+    /// The resolved `(claims, contributions)` read grant. It is part of the
+    /// negotiation/cache identity, so `read: all` and the equivalent detailed
+    /// object share one value.
+    pub read: (bool, bool),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,7 +53,7 @@ pub struct ActivationRequirement {
     pub plugin_name: String,
     pub protocol: VersionReq,
     pub slots: Vec<SlotRequirement>,
-    pub capabilities: Vec<CapabilityRequirement>,
+    pub modules: Vec<ModuleRequirement>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,32 +93,36 @@ impl ActivationRequirement {
                     source,
                 }
             })?;
-        let mut capabilities = Vec::new();
-        for capability in &manifest.capabilities {
-            let api = VersionReq::parse(&capability.api).map_err(|source| {
-                NegotiationError::InvalidApiRange {
-                    activation: activation_id.clone(),
-                    capability: capability.name.clone(),
-                    value: capability.api.clone(),
-                    source,
-                }
-            })?;
-            capabilities.push(CapabilityRequirement {
-                name: capability.name.clone(),
-                api,
-                required: capability.required,
-                requires_features: capability.requires_features.clone(),
-                hooks: capability.hooks.clone(),
-                claims: capability.claims.clone(),
-                participation: capability.participation.clone(),
-            });
-        }
-        let slots = manifest
-            .inference_dependencies
-            .iter()
+        let module = manifest.modules.project_discovery.as_ref();
+        let modules = module
+            .into_iter()
+            .map(|module| {
+                let api = VersionReq::parse(&module.api).map_err(|source| {
+                    NegotiationError::InvalidApiRange {
+                        activation: activation_id.clone(),
+                        module: "project_discovery".into(),
+                        value: module.api.clone(),
+                        source,
+                    }
+                })?;
+                Ok(ModuleRequirement {
+                    name: "project_discovery".into(),
+                    api,
+                    required: module.required,
+                    requires_features: module.requires_features.clone(),
+                    hooks: module.hooks.clone(),
+                    claims: module.claims.clone(),
+                    participation: module.participation.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let slots = module
+            .into_iter()
+            .flat_map(|module| module.dependencies.iter())
             .map(|(slot, dependency)| SlotRequirement {
                 slot: slot.clone(),
                 declared_plugin: dependency.plugin.clone(),
+                read: dependency.read.grants(),
             })
             .collect();
         Ok(Self {
@@ -122,7 +130,7 @@ impl ActivationRequirement {
             plugin_name: manifest.name.clone(),
             protocol,
             slots,
-            capabilities,
+            modules,
         })
     }
 }
@@ -135,7 +143,7 @@ pub struct NegotiationRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NegotiatedCapability {
+pub struct NegotiatedModule {
     pub name: String,
     pub api: Version,
 }
@@ -143,11 +151,11 @@ pub struct NegotiatedCapability {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NegotiatedActivation {
     pub activation_id: String,
-    pub capabilities: Vec<NegotiatedCapability>,
+    pub modules: Vec<NegotiatedModule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SkippedCapability {
+pub struct SkippedModule {
     pub activation_id: String,
     pub name: String,
     pub requested: VersionReq,
@@ -157,7 +165,7 @@ pub struct SkippedCapability {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkipReason {
     NoSupportedApi,
-    UnsupportedCapabilityName,
+    UnsupportedModuleName,
     UnsupportedRequiredFeature,
 }
 
@@ -167,7 +175,7 @@ pub struct NegotiatedSession {
     pub api: Version,
     pub features: Vec<String>,
     pub activations: Vec<NegotiatedActivation>,
-    pub skipped_optional: Vec<SkippedCapability>,
+    pub skipped_optional: Vec<SkippedModule>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -175,12 +183,9 @@ pub enum NegotiationError {
     #[error("activation `{id}` is declared more than once")]
     DuplicateActivation { id: String },
     #[error(
-        "activation `{activation}` declares capability `{capability}` more than once"
+        "activation `{activation}` declares module `{module}` more than once"
     )]
-    DuplicateCapabilityName {
-        activation: String,
-        capability: String,
-    },
+    DuplicateModuleName { activation: String, module: String },
     #[error("unknown activation `{activation}`")]
     UnknownActivation { activation: String },
     #[error("activation `{consumer}` has no slot `{slot}`")]
@@ -200,42 +205,42 @@ pub enum NegotiationError {
         source: semver::Error,
     },
     #[error(
-        "invalid API range `{value}` for `{capability}` in activation `{activation}`: {source}"
+        "invalid API range `{value}` for `{module}` in activation `{activation}`: {source}"
     )]
     InvalidApiRange {
         activation: String,
-        capability: String,
+        module: String,
         value: String,
         source: semver::Error,
     },
     #[error("no compatible envelope: {hint}")]
     NoCompatibleEnvelope { hint: String },
     #[error(
-        "activation `{activation}` requires `{capability}` {requested}, but the host supports {host_apis:?}"
+        "activation `{activation}` requires `{module}` {requested}, but the host supports {host_apis:?}"
     )]
-    RequiredCapabilityUnsupported {
+    RequiredModuleUnsupported {
         activation: String,
-        capability: String,
+        module: String,
         requested: String,
         host_apis: Vec<Version>,
         hint: String,
     },
     #[error(
-        "activation `{activation}` requires feature `{feature}` for `{capability}`, but the host offers {host_features:?}"
+        "activation `{activation}` requires feature `{feature}` for `{module}`, but the host offers {host_features:?}"
     )]
     RequiredFeatureUnsupported {
         activation: String,
-        capability: String,
+        module: String,
         feature: String,
         host_features: Vec<String>,
         hint: String,
     },
     #[error(
-        "activation `{activation}` requires features {requested:?} for `{capability}`, but no host feature set contains all of them: {host_feature_sets:?}"
+        "activation `{activation}` requires features {requested:?} for `{module}`, but no host feature set contains all of them: {host_feature_sets:?}"
     )]
     RequiredFeatureCombinationUnsupported {
         activation: String,
-        capability: String,
+        module: String,
         requested: Vec<String>,
         host_feature_sets: Vec<Vec<String>>,
         hint: String,
@@ -257,7 +262,7 @@ pub enum NegotiationError {
         producer: String,
     },
     #[error(
-        "bound producer `{producer}` for `{consumer}` slot `{slot}` has no project_discovery capability"
+        "bound producer `{producer}` for `{consumer}` slot `{slot}` has no project_discovery module"
     )]
     BindingProducerHasNoDiscovery {
         consumer: String,
@@ -284,11 +289,11 @@ pub fn negotiate(
             });
         }
         let mut names = HashSet::new();
-        for capability in &activation.capabilities {
-            if !names.insert(capability.name.clone()) {
-                return Err(NegotiationError::DuplicateCapabilityName {
+        for module in &activation.modules {
+            if !names.insert(module.name.clone()) {
+                return Err(NegotiationError::DuplicateModuleName {
                     activation: activation.activation_id.clone(),
-                    capability: capability.name.clone(),
+                    module: module.name.clone(),
                 });
             }
         }
@@ -378,25 +383,23 @@ fn try_candidate(
 ) -> Result<NegotiatedSession, NegotiationError> {
     let mut required_features = BTreeSet::new();
     for activation in &request.activations {
-        for capability in &activation.capabilities {
+        for module in &activation.modules {
             let advertised = request
                 .host
-                .capabilities
-                .get(&capability.name)
+                .modules
+                .get(&module.name)
                 .is_some_and(|versions| versions.contains(api));
-            if capability.required
-                && (!capability.api.matches(api) || !advertised)
-            {
-                return Err(NegotiationError::RequiredCapabilityUnsupported {
+            if module.required && (!module.api.matches(api) || !advertised) {
+                return Err(NegotiationError::RequiredModuleUnsupported {
                     activation: activation.activation_id.clone(),
-                    capability: capability.name.clone(),
-                    requested: capability.api.to_string(),
+                    module: module.name.clone(),
+                    requested: module.api.to_string(),
                     host_apis: vec![api.clone()],
                     hint: "select a supported API range".into(),
                 });
             }
-            if capability.required {
-                for feature in &capability.requires_features {
+            if module.required {
+                for feature in &module.requires_features {
                     required_features.insert(feature.clone());
                 }
             }
@@ -426,12 +429,12 @@ fn try_candidate(
             .iter()
             .find(|feature| !host_features.contains(*feature))
             .cloned();
-        let (activation, capability) = if let Some(feature) = &missing {
+        let (activation, module) = if let Some(feature) = &missing {
             request
                 .activations
                 .iter()
                 .find_map(|a| {
-                    a.capabilities
+                    a.modules
                         .iter()
                         .find(|c| {
                             c.required && c.requires_features.contains(feature)
@@ -444,7 +447,7 @@ fn try_candidate(
                 .activations
                 .iter()
                 .find_map(|a| {
-                    a.capabilities
+                    a.modules
                         .iter()
                         .find(|c| c.required && !c.requires_features.is_empty())
                         .map(|c| (a.activation_id.clone(), c.name.clone()))
@@ -454,7 +457,7 @@ fn try_candidate(
         return Err(match missing {
             Some(feature) => NegotiationError::RequiredFeatureUnsupported {
                 activation,
-                capability,
+                module,
                 feature,
                 host_features: host_features.into_iter().collect(),
                 hint: "enable the required feature".into(),
@@ -462,7 +465,7 @@ fn try_candidate(
             None => {
                 NegotiationError::RequiredFeatureCombinationUnsupported {
                     activation,
-                    capability,
+                    module,
                     requested: required_features.iter().cloned().collect(),
                     host_feature_sets: feature_sets
                         .iter()
@@ -488,64 +491,64 @@ fn try_candidate(
         let mut skipped = Vec::new();
         for activation in &request.activations {
             let mut selected = Vec::new();
-            for capability in &activation.capabilities {
+            for module in &activation.modules {
                 let advertised = request
                     .host
-                    .capabilities
-                    .get(&capability.name)
+                    .modules
+                    .get(&module.name)
                     .is_some_and(|versions| versions.contains(api));
-                if !capability.api.matches(api) || !advertised {
-                    if capability.required {
+                if !module.api.matches(api) || !advertised {
+                    if module.required {
                         return Err(
-                            NegotiationError::RequiredCapabilityUnsupported {
+                            NegotiationError::RequiredModuleUnsupported {
                                 activation: activation.activation_id.clone(),
-                                capability: capability.name.clone(),
-                                requested: capability.api.to_string(),
+                                module: module.name.clone(),
+                                requested: module.api.to_string(),
                                 host_apis: vec![api.clone()],
                                 hint: "select a supported API range".into(),
                             },
                         );
                     }
-                    skipped.push(SkippedCapability {
+                    skipped.push(SkippedModule {
                         activation_id: activation.activation_id.clone(),
-                        name: capability.name.clone(),
-                        requested: capability.api.clone(),
+                        name: module.name.clone(),
+                        requested: module.api.clone(),
                         reason: SkipReason::NoSupportedApi,
                     });
                     continue;
                 }
-                let missing = capability
+                let missing = module
                     .requires_features
                     .iter()
                     .find(|f| !provided.contains(f));
                 if let Some(feature) = missing {
-                    if capability.required {
+                    if module.required {
                         return Err(
                             NegotiationError::RequiredFeatureUnsupported {
                                 activation: activation.activation_id.clone(),
-                                capability: capability.name.clone(),
+                                module: module.name.clone(),
                                 feature: feature.clone(),
                                 host_features: feature_set.0.clone(),
                                 hint: "enable the required feature".into(),
                             },
                         );
                     }
-                    skipped.push(SkippedCapability {
+                    skipped.push(SkippedModule {
                         activation_id: activation.activation_id.clone(),
-                        name: capability.name.clone(),
-                        requested: capability.api.clone(),
+                        name: module.name.clone(),
+                        requested: module.api.clone(),
                         reason: SkipReason::UnsupportedRequiredFeature,
                     });
                     continue;
                 }
-                selected.push(NegotiatedCapability {
-                    name: capability.name.clone(),
+                selected.push(NegotiatedModule {
+                    name: module.name.clone(),
                     api: api.clone(),
                 });
             }
             activations.push(NegotiatedActivation {
                 activation_id: activation.activation_id.clone(),
-                capabilities: selected,
+                modules: selected,
             });
         }
         let mut invalid_binding = None;
@@ -564,9 +567,10 @@ fn try_candidate(
             }
             let producer_selected = activations.iter().any(|activation| {
                 activation.activation_id == binding.producer_activation
-                    && activation.capabilities.iter().any(|capability| {
-                        capability.name == "project_discovery"
-                    })
+                    && activation
+                        .modules
+                        .iter()
+                        .any(|module| module.name == "project_discovery")
             });
             if !producer_selected {
                 invalid_binding =

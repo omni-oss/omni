@@ -34,17 +34,17 @@ pub use contribution::{
     TaskRef,
 };
 pub use error::{
-    ErrorDetail, ErrorKind, ErrorValidation, ProjectDiscoveryCapabilityError,
-    ProjectDiscoveryError, TransportFailure,
+    ErrorDetail, ErrorKind, ErrorValidation, ProjectDiscoveryError,
+    TransportFailure,
 };
 pub use hook::{
-    CandidateDisposition, CandidateRoot, CapabilityId, ClaimHandle, Envelope,
+    CandidateDisposition, CandidateRoot, ClaimHandle, Envelope,
     FilterCandidatesRequest, FilterCandidatesResponse, FilterCandidatesResult,
-    HookError, HookResponse, InferRootsRequest, InferRootsResponse,
-    InferRootsResult, InferenceOutcome, InferenceRoot, InputScope,
-    InspectionEntry, InspectionValue, ObserveRequest, ObserveResponse,
-    OnWorkspaceRequest, OnWorkspaceResult, OutputError, ResolutionRoot,
-    ResolveDependenciesRequest, ResolveDependenciesResponse,
+    HookError, HookResponse, InferProjectsRequest, InferProjectsResponse,
+    InferProjectsResult, InferenceOutcome, InferenceRoot, InputScope,
+    InspectionEntry, InspectionValue, ModuleId, ObserveRequest,
+    ObserveResponse, OnWorkspaceRequest, OnWorkspaceResult, OutputError,
+    ResolutionRoot, ResolveDependenciesRequest, ResolveDependenciesResponse,
     ResolveDependenciesResult, validate_envelope_state, validate_root_coverage,
 };
 pub use json::StrictJson;
@@ -54,11 +54,10 @@ pub use limits::{
     MissingLimit,
 };
 pub use negotiation::{
-    ActivationRequirement, BindingRequirement, CapabilityRequirement,
-    EnvelopeSupport, FeatureSet, HostSupport, NegotiatedActivation,
-    NegotiatedCapability, NegotiatedSession, NegotiationError,
-    NegotiationRequest, SkipReason, SkippedCapability, SlotRequirement,
-    negotiate,
+    ActivationRequirement, BindingRequirement, EnvelopeSupport, FeatureSet,
+    HostSupport, ModuleRequirement, NegotiatedActivation, NegotiatedModule,
+    NegotiatedSession, NegotiationError, NegotiationRequest, SkipReason,
+    SkippedModule, SlotRequirement, negotiate,
 };
 pub use notice::{Notice, NoticeError, NoticeSeverity};
 pub use path::{
@@ -81,7 +80,7 @@ pub use query::{
     retain_observe_subjects, sort_claim_rows,
 };
 pub use registry::{
-    CapabilityRegistry, FilterCandidatesHandler, InferRootsHandler,
+    FilterCandidatesHandler, InferProjectsHandler, ModuleRegistry,
     ObserveHandler, OnWorkspaceHandler, ProjectDiscoveryHandlers,
     RegisteredProjectDiscovery, RegistryError, ResolveDependenciesHandler,
 };

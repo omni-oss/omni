@@ -1,14 +1,14 @@
 use omni_plugin::*;
-use omni_plugin_configurations::PluginClaims;
+use omni_plugin_configurations::{PluginClaims, PluginManifest};
 use semver::{Version, VersionReq};
 
-fn capability(
+fn module(
     name: &str,
     api: &str,
     required: bool,
     features: &[&str],
-) -> CapabilityRequirement {
-    CapabilityRequirement {
+) -> ModuleRequirement {
+    ModuleRequirement {
         name: name.into(),
         api: VersionReq::parse(api).unwrap(),
         required,
@@ -22,14 +22,14 @@ fn capability(
 fn activation(
     id: &str,
     protocol: &str,
-    capabilities: Vec<CapabilityRequirement>,
+    modules: Vec<ModuleRequirement>,
 ) -> ActivationRequirement {
     ActivationRequirement {
         activation_id: id.into(),
         plugin_name: format!("@test/{id}"),
         protocol: VersionReq::parse(protocol).unwrap(),
         slots: vec![],
-        capabilities,
+        modules,
     }
 }
 
@@ -49,7 +49,7 @@ fn host(envelopes: &[(&str, &[&str])], features: &[&[&str]]) -> HostSupport {
             .iter()
             .map(|set| FeatureSet(set.iter().map(|s| s.to_string()).collect()))
             .collect(),
-        capabilities: [(
+        modules: [(
             "project_discovery".to_string(),
             vec![
                 Version::new(0, 1, 0),
@@ -75,18 +75,62 @@ fn request(
 }
 
 #[test]
+fn manifest_modules_and_read_grants_feed_the_activation_requirement() {
+    let manifest: PluginManifest = serde_json::from_str(
+        r#"{
+          "name": "@test/consumer",
+          "version": "0.1.0",
+          "protocol": ">=1.0.0, <2.0.0",
+          "runtime": "native",
+          "entry": "./x",
+          "modules": {
+            "project_discovery": {
+              "api": ">=0.1.0, <0.2.0",
+              "hooks": ["infer-projects"],
+              "dependencies": {
+                "javascript": {"plugin": "@omni/javascript", "read": "all"},
+                "python": {"plugin": "@omni/python"}
+              }
+            }
+          }
+        }"#,
+    )
+    .unwrap();
+
+    let requirement =
+        ActivationRequirement::from_manifest(&manifest, "consumer".into())
+            .unwrap();
+    assert_eq!(requirement.modules.len(), 1);
+    assert_eq!(requirement.modules[0].name, "project_discovery");
+    assert_eq!(
+        requirement.modules[0].api,
+        VersionReq::parse(">=0.1.0, <0.2.0").unwrap()
+    );
+
+    let javascript = requirement
+        .slots
+        .iter()
+        .find(|slot| slot.slot == "javascript")
+        .expect("javascript slot");
+    assert_eq!(javascript.declared_plugin, "@omni/javascript");
+    assert_eq!(javascript.read, (true, true));
+
+    let python = requirement
+        .slots
+        .iter()
+        .find(|slot| slot.slot == "python")
+        .expect("python slot");
+    assert_eq!(python.read, (true, false));
+}
+
+#[test]
 fn ranges_select_supported_api() {
     let r = request(
         host(&[("1.0.0", &["0.1.0", "0.2.0"])], &[&[]]),
         vec![activation(
             "a",
             ">=1.0.0, <2.0.0",
-            vec![capability(
-                "project_discovery",
-                ">=0.1.0, <0.2.0",
-                true,
-                &[],
-            )],
+            vec![module("project_discovery", ">=0.1.0, <0.2.0", true, &[])],
         )],
     );
     let s = negotiate(&r).unwrap();
@@ -100,7 +144,7 @@ fn missing_required_feature_fails() {
         vec![activation(
             "a",
             ">=1.0.0, <2.0.0",
-            vec![capability("project_discovery", ">=0.1.0", true, &["extra"])],
+            vec![module("project_discovery", ">=0.1.0", true, &["extra"])],
         )],
     );
     assert!(matches!(
@@ -110,15 +154,15 @@ fn missing_required_feature_fails() {
 }
 
 #[test]
-fn optional_capability_is_skipped() {
+fn optional_module_is_skipped() {
     let r = request(
         host(&[("1.0.0", &["0.1.0"])], &[&[]]),
         vec![activation(
             "a",
             ">=1.0.0, <2.0.0",
             vec![
-                capability("project_discovery", ">=0.1.0", true, &[]),
-                capability("future_capability", ">=9.0.0", false, &[]),
+                module("project_discovery", ">=0.1.0", true, &[]),
+                module("future_module", ">=9.0.0", false, &[]),
             ],
         )],
     );
@@ -134,12 +178,7 @@ fn envelope_fallback() {
         vec![activation(
             "a",
             ">=1.0.0, <3.0.0",
-            vec![capability(
-                "project_discovery",
-                ">=1.0.0, <2.0.0",
-                true,
-                &[],
-            )],
+            vec![module("project_discovery", ">=1.0.0, <2.0.0", true, &[])],
         )],
     );
     let s = negotiate(&r).unwrap();
@@ -154,22 +193,12 @@ fn disjoint_required_ranges_fail() {
             activation(
                 "a",
                 ">=1.0.0, <2.0.0",
-                vec![capability(
-                    "project_discovery",
-                    ">=0.1.0, <0.2.0",
-                    true,
-                    &[],
-                )],
+                vec![module("project_discovery", ">=0.1.0, <0.2.0", true, &[])],
             ),
             activation(
                 "b",
                 ">=1.0.0, <2.0.0",
-                vec![capability(
-                    "project_discovery",
-                    ">=0.2.0, <0.3.0",
-                    true,
-                    &[],
-                )],
+                vec![module("project_discovery", ">=0.2.0, <0.3.0", true, &[])],
             ),
         ],
     );
@@ -183,12 +212,7 @@ fn overclaiming_manifest_fails() {
         vec![activation(
             "a",
             ">=1.0.0, <2.0.0",
-            vec![capability(
-                "project_discovery",
-                ">=0.1.0",
-                true,
-                &["missing"],
-            )],
+            vec![module("project_discovery", ">=0.1.0", true, &["missing"])],
         )],
     );
     assert!(matches!(
@@ -202,16 +226,17 @@ fn binding_identity_is_checked() {
     let mut a = activation(
         "a",
         ">=1.0.0, <2.0.0",
-        vec![capability("project_discovery", ">=0.1.0", true, &[])],
+        vec![module("project_discovery", ">=0.1.0", true, &[])],
     );
     a.slots = vec![SlotRequirement {
         slot: "js".into(),
         declared_plugin: "@test/b".into(),
+        read: (true, false),
     }];
     let mut b = activation(
         "b",
         ">=1.0.0, <2.0.0",
-        vec![capability("project_discovery", ">=0.1.0", true, &[])],
+        vec![module("project_discovery", ">=0.1.0", true, &[])],
     );
     b.plugin_name = "@test/wrong".into();
     let mut r = request(host(&[("1.0.0", &["0.1.0"])], &[&[]]), vec![a, b]);
@@ -232,11 +257,12 @@ fn binding_producer_must_select_project_discovery() {
     let mut consumer = activation(
         "a",
         ">=1.0.0, <2.0.0",
-        vec![capability("project_discovery", ">=0.1.0", true, &[])],
+        vec![module("project_discovery", ">=0.1.0", true, &[])],
     );
     consumer.slots = vec![SlotRequirement {
         slot: "js".into(),
         declared_plugin: "@test/b".into(),
+        read: (true, false),
     }];
     let mut producer = activation("b", ">=1.0.0, <2.0.0", vec![]);
     producer.plugin_name = "@test/b".into();
@@ -262,21 +288,17 @@ fn skipped_producer_in_one_feature_set_does_not_abort_others() {
     let mut consumer = activation(
         "a",
         ">=1.0.0, <2.0.0",
-        vec![capability("project_discovery", ">=0.1.0", true, &[])],
+        vec![module("project_discovery", ">=0.1.0", true, &[])],
     );
     consumer.slots = vec![SlotRequirement {
         slot: "js".into(),
         declared_plugin: "@test/b".into(),
+        read: (true, false),
     }];
     let mut producer = activation(
         "b",
         ">=1.0.0, <2.0.0",
-        vec![capability(
-            "project_discovery",
-            ">=0.1.0",
-            false,
-            &["extra"],
-        )],
+        vec![module("project_discovery", ">=0.1.0", false, &["extra"])],
     );
     producer.plugin_name = "@test/b".into();
     let mut r = request(
@@ -294,18 +316,18 @@ fn skipped_producer_in_one_feature_set_does_not_abort_others() {
 }
 
 #[test]
-fn unadvertised_capability_name_fails() {
+fn unadvertised_module_name_fails() {
     let r = request(
         host(&[("1.0.0", &["0.1.0"])], &[&[]]),
         vec![activation(
             "a",
             ">=1.0.0, <2.0.0",
-            vec![capability("project_analysis", ">=0.1.0", true, &[])],
+            vec![module("project_analysis", ">=0.1.0", true, &[])],
         )],
     );
     assert!(matches!(
         negotiate(&r),
-        Err(NegotiationError::RequiredCapabilityUnsupported { .. })
+        Err(NegotiationError::RequiredModuleUnsupported { .. })
     ));
 }
 
@@ -314,21 +336,17 @@ fn all_feature_sets_skipping_the_bound_producer_report_the_binding_error() {
     let mut consumer = activation(
         "a",
         ">=1.0.0, <2.0.0",
-        vec![capability("project_discovery", ">=0.1.0", true, &[])],
+        vec![module("project_discovery", ">=0.1.0", true, &[])],
     );
     consumer.slots = vec![SlotRequirement {
         slot: "js".into(),
         declared_plugin: "@test/b".into(),
+        read: (true, false),
     }];
     let mut producer = activation(
         "b",
         ">=1.0.0, <2.0.0",
-        vec![capability(
-            "project_discovery",
-            ">=0.1.0",
-            false,
-            &["extra"],
-        )],
+        vec![module("project_discovery", ">=0.1.0", false, &["extra"])],
     );
     producer.plugin_name = "@test/b".into();
     let mut r = request(
@@ -354,12 +372,7 @@ fn missing_required_feature_names_the_absent_feature() {
         vec![activation(
             "a",
             ">=1.0.0, <2.0.0",
-            vec![capability(
-                "project_discovery",
-                ">=0.1.0",
-                true,
-                &["a", "b"],
-            )],
+            vec![module("project_discovery", ">=0.1.0", true, &["a", "b"])],
         )],
     );
     match negotiate(&r) {
@@ -379,12 +392,7 @@ fn unavailable_feature_combination_is_reported() {
         vec![activation(
             "a",
             ">=1.0.0, <2.0.0",
-            vec![capability(
-                "project_discovery",
-                ">=0.1.0",
-                true,
-                &["a", "b"],
-            )],
+            vec![module("project_discovery", ">=0.1.0", true, &["a", "b"])],
         )],
     );
     match negotiate(&r) {
