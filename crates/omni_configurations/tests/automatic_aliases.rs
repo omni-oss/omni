@@ -299,3 +299,37 @@ fn a_literal_qualified_looking_local_name_occupies_its_automatic_alias() {
     assert!(p.config.tasks.as_map().contains_key("a::b"));
     assert!(p.config.tasks.as_map().contains_key(r"x::a\:\:b"));
 }
+
+#[test]
+fn an_authored_literal_alias_key_is_publicly_spelled() {
+    let p = compose(
+        &[],
+        vec![],
+        vec![explicit(
+            r#"{"name":"web","tasks":{
+                "real":{"exec":"x"},
+                "frontend\\:\\:build":{"alias":"real"}
+            }}"#,
+        )],
+    )
+    .unwrap();
+    assert_eq!(p.aliases.resolve("frontend::build"), Some("real"));
+    assert_eq!(p.aliases.resolve(r"frontend\:\:build"), None);
+
+    let p = compose(
+        &["frontend"],
+        vec![contribution(
+            "frontend",
+            r#"{"frontend::build":{"exec":"scoped"}}"#,
+        )],
+        vec![explicit(
+            r#"{"name":"web","tasks":{
+                "real":{"exec":"x"},
+                "frontend\\:\\:build":{"alias":"real"}
+            }}"#,
+        )],
+    )
+    .unwrap();
+    assert_eq!(p.aliases.resolve(r"frontend\:\:build"), Some("real"));
+    assert_eq!(p.aliases.resolve("frontend::build"), None);
+}

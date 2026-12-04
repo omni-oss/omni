@@ -2097,7 +2097,7 @@ impl LoadedLayer {
                     .iter()
                     .map(|(alias, canonical)| {
                         (
-                            alias.to_owned(),
+                            display_task_key_with(alias, &scoped_displays),
                             display_task_key_with(canonical, &scoped_displays),
                         )
                     })
