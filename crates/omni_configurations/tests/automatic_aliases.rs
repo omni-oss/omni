@@ -333,3 +333,31 @@ fn an_authored_literal_alias_key_is_publicly_spelled() {
     assert_eq!(p.aliases.resolve(r"frontend\:\:build"), Some("real"));
     assert_eq!(p.aliases.resolve("frontend::build"), None);
 }
+
+#[test]
+fn a_literal_reference_resolves_through_the_alias_index() {
+    let p = compose(
+        &["frontend"],
+        vec![contribution(
+            "frontend",
+            r#"{"frontend::build":{"exec":"scoped"}}"#,
+        )],
+        vec![explicit(
+            r#"{"name":"web","tasks":{
+                "real":{"exec":"x"},
+                "frontend\\:\\:build":{"alias":"real"}
+            }}"#,
+        )],
+    )
+    .unwrap();
+    let mut task: omni_configurations::TaskConfiguration =
+        serde_json::from_str(r#"{"dependencies":["frontend\\:\\:build"]}"#)
+            .unwrap();
+    task.resolve_literal_task_keys(&p, |_| None);
+    let deps = task.dependencies.to_vec();
+    assert!(matches!(
+        &deps[0],
+        omni_configurations::TaskDependencyConfiguration::Own { task }
+            if task == r"frontend\:\:build"
+    ));
+}

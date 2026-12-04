@@ -2276,9 +2276,15 @@ impl LoadedLayer {
                         _ => None,
                     };
                     let from_applied = match resolved.source {
-                        CacheEnabledSource::TaskExplicit => {
-                            !matches!(task_enabled, Tracked::Value(_))
-                        }
+                        CacheEnabledSource::TaskExplicit => !matches!(
+                            &task_enabled,
+                            Tracked::Value(declared)
+                                if declared
+                                    .origin
+                                    .source
+                                    .contributor_id()
+                                    .is_none()
+                        ),
                         CacheEnabledSource::ProjectExplicit => {
                             !matches!(project_declared, Tracked::Value(_))
                         }

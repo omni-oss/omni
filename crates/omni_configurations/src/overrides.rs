@@ -478,7 +478,12 @@ pub(crate) fn compute(
                     (FieldPath::ProjectCacheEnabled, OverrideTier::Applied)
                 }
                 (EnabledScope::Task(name), false) => (
-                    FieldPath::TaskCacheEnabled(crate::display_task_key(name)),
+                    FieldPath::TaskCacheEnabled(
+                        crate::layer::display_task_key_with(
+                            name,
+                            &scoped_displays,
+                        ),
+                    ),
                     OverrideTier::Emitted,
                 ),
                 (EnabledScope::Task(name), true) => {

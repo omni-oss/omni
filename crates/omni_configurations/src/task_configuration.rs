@@ -9,7 +9,7 @@ use omni_task_output_logs::OutputLogsConfiguration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{CacheConfiguration, MetaConfiguration};
+use crate::{CacheConfiguration, FinalizedProject, MetaConfiguration};
 
 use super::{TaskDependencyConfiguration, TaskReferenceOrigin};
 
@@ -255,21 +255,63 @@ impl TaskConfiguration {
     /// Resolve literal `::` references through the finalized task map.
     pub fn resolve_literal_task_keys(
         &mut self,
-        tasks: &crate::TaskConfigurationMap,
+        own: &FinalizedProject,
+        explicit: impl Fn(&str) -> Option<crate::TaskConfigurationMap>,
     ) {
+        let empty_aliases = omni_core::TaskAliases::default();
         for reference in self
             .dependencies
             .as_vec_mut()
             .iter_mut()
             .chain(self.with.as_vec_mut())
         {
-            reference.resolve_literal_task_key(tasks);
+            match reference {
+                crate::TaskDependencyConfiguration::OwnLiteral { task } => {
+                    let mut value = crate::TaskDependencyConfiguration::OwnLiteral {
+                        task: task.clone(),
+                    };
+                    value.resolve_literal_task_key(
+                        &own.config.tasks,
+                        &own.aliases,
+                        |_| None,
+                    );
+                    *reference = value;
+                }
+                crate::TaskDependencyConfiguration::ExplicitProjectLiteral {
+                    project,
+                    task,
+                } => {
+                    let mut value =
+                        crate::TaskDependencyConfiguration::ExplicitProjectLiteral {
+                            project: project.clone(),
+                            task: task.clone(),
+                        };
+                    if let Some(tasks) = explicit(project) {
+                        value.resolve_literal_task_key(
+                            &tasks,
+                            &empty_aliases,
+                            |_| None,
+                        );
+                    }
+                    *reference = value;
+                }
+                crate::TaskDependencyConfiguration::UpstreamLiteral { task } => {
+                    let mut value =
+                        crate::TaskDependencyConfiguration::UpstreamLiteral {
+                            task: task.clone(),
+                        };
+                    value.resolve_literal_task_key(
+                        &own.config.tasks,
+                        &own.aliases,
+                        |_| None,
+                    );
+                    *reference = value;
+                }
+                _ => {}
+            }
         }
     }
 
-    /// Lower this configuration into an executable [`Task`].
-    /// The caller resolves root references against the finalized runnable
-    /// projects, given the field (`dependencies` or `with`) and contributor.
     pub fn into_task<E>(
         self,
         mut resolve_root: impl FnMut(

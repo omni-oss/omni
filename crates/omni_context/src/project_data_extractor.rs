@@ -9,8 +9,8 @@ use merge::Merge as _;
 use omni_config_types::MergeSingleOrMany;
 use omni_configurations::{
     CacheEnabledSource, CacheScope, ContributorId, FinalizedProject,
-    LoadedLayer, MetaConfiguration, OverriddenDecl, ProjectConfiguration,
-    RedactPolicy, WorkspaceConfiguration,
+    LoadedLayer, MetaConfiguration, OverriddenDecl, RedactPolicy,
+    WorkspaceConfiguration,
 };
 use omni_core::{ExtensionGraph, ExtensionGraphError, Project, Task};
 use omni_glob_config::MergeGlobConfig;
@@ -45,10 +45,11 @@ fn config_file_inputs(
     Ok(files)
 }
 
-struct RunnableProjectRoots<'a>(
+struct RunnableProjectRoots<'a> {
     // None marks an ambiguous root; no insertion order can choose its project.
-    UnorderedMap<ProjectRootId, Option<&'a FinalizedProject>>,
-);
+    by_root: UnorderedMap<ProjectRootId, Option<&'a FinalizedProject>>,
+    by_name: UnorderedMap<String, &'a FinalizedProject>,
+}
 
 impl<'a> RunnableProjectRoots<'a> {
     fn new(
@@ -56,7 +57,9 @@ impl<'a> RunnableProjectRoots<'a> {
         projects: impl Iterator<Item = &'a FinalizedProject>,
     ) -> Self {
         let mut roots = UnorderedMap::default();
+        let mut by_name = UnorderedMap::default();
         for project in projects {
+            by_name.insert(project.config.name.clone(), project);
             let dir = project.dir.path().expect("path should be resolved");
             // Unrepresentable native paths cannot be named by a ProjectRootId.
             // They remain available through ordinary project-name references.
@@ -69,7 +72,10 @@ impl<'a> RunnableProjectRoots<'a> {
                 .and_modify(|entry| *entry = None)
                 .or_insert(Some(project));
         }
-        Self(roots)
+        Self {
+            by_root: roots,
+            by_name,
+        }
     }
 
     fn resolve(
@@ -77,7 +83,7 @@ impl<'a> RunnableProjectRoots<'a> {
         root: &ProjectRootId,
         task: &str,
     ) -> Result<String, &'static str> {
-        match self.0.get(root) {
+        match self.by_root.get(root) {
             None => Err("no runnable project has this root"),
             Some(None) => Err("multiple runnable projects have this root"),
             Some(Some(project))
@@ -89,18 +95,30 @@ impl<'a> RunnableProjectRoots<'a> {
             Some(Some(project)) => Ok(project.config.name.clone()),
         }
     }
+
+    fn project_tasks(
+        &self,
+        name: &str,
+    ) -> Option<omni_configurations::TaskConfigurationMap> {
+        self.by_name
+            .get(name)
+            .map(|project| project.config.tasks.clone())
+    }
 }
 
 fn lower_tasks(
-    config: &ProjectConfiguration,
+    finalized: &FinalizedProject,
     roots: &RunnableProjectRoots<'_>,
 ) -> Result<OrderedMap<String, Task>, ProjectDataExtractorErrorInner> {
+    let config = &finalized.config;
     config
         .tasks
         .iter()
         .map(|(task_name, task)| {
             let mut task = task.clone();
-            task.resolve_literal_task_keys(&config.tasks);
+            task.resolve_literal_task_keys(finalized, |name| {
+                roots.project_tasks(name)
+            });
             let lowered = task.into_task(|field, root, target, origin| {
                 roots.resolve(root, target).map_err(|reason| {
                     ProjectDataExtractorErrorInner::InvalidTaskRootReference {
@@ -201,7 +219,7 @@ impl<'a, TSys: EnvCacheSys> ProjectDataExtractor<'a, TSys> {
             RunnableProjectRoots::new(self.root_dir, filtered.clone());
         let lowered_tasks = filtered
             .clone()
-            .map(|finalized| lower_tasks(&finalized.config, &project_roots))
+            .map(|finalized| lower_tasks(finalized, &project_roots))
             .collect::<Result<Vec<_>, _>>()?;
         let (ws_vars, ws_vars_os) = self.get_ws_vars_vars()?;
 

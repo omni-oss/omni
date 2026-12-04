@@ -59,6 +59,11 @@ pub enum TaskDependencyConfiguration {
     OwnLiteral {
         task: String,
     },
+    /// A literal explicit-project reference whose raw task name contains `::`.
+    ExplicitProjectLiteral {
+        project: String,
+        task: String,
+    },
     /// A literal upstream reference whose raw name contains `::`.
     UpstreamLiteral {
         task: String,
@@ -114,6 +119,12 @@ impl TaskDependencyConfiguration {
                     task,
                 }
             }
+            (false, Some(project), None) if task.contains("::") => {
+                Self::ExplicitProjectLiteral {
+                    project: project.to_string(),
+                    task,
+                }
+            }
             (false, Some(project), None) => Self::ExplicitProject {
                 project: project.to_string(),
                 task,
@@ -137,6 +148,9 @@ impl TaskDependencyConfiguration {
                 (false, None, Some(plugin), task)
             }
             Self::OwnLiteral { task } => (false, None, None, task),
+            Self::ExplicitProjectLiteral { project, task } => {
+                (false, Some(project), None, task)
+            }
             Self::UpstreamLiteral { task } => (true, None, None, task),
             Self::ScopedUpstream { plugin, task } => {
                 (true, None, Some(plugin), task)
@@ -166,9 +180,9 @@ impl TaskDependencyConfiguration {
     /// reference. Upstreamness selects the lookup role, not the key spelling.
     fn task_key(&self) -> String {
         let (plugin, task) = match self {
-            Self::Own { task } | Self::ExplicitProject { task, .. } => {
-                (None, task)
-            }
+            Self::Own { task }
+            | Self::ExplicitProject { task, .. }
+            | Self::ExplicitProjectLiteral { task, .. } => (None, task),
             Self::OwnLiteral { task } | Self::UpstreamLiteral { task } => {
                 (None, task)
             }
@@ -247,6 +261,10 @@ impl TaskDependencyConfiguration {
                 task, ..
             }
             | TaskDependencyConfiguration::OwnLiteral { task }
+            | TaskDependencyConfiguration::ExplicitProjectLiteral {
+                task,
+                ..
+            }
             | TaskDependencyConfiguration::UpstreamLiteral { task }
             | TaskDependencyConfiguration::Upstream { task } => task,
         }
@@ -263,6 +281,10 @@ impl TaskDependencyConfiguration {
             | TaskDependencyConfiguration::Upstream { .. } => None,
             TaskDependencyConfiguration::ExplicitProject {
                 project, ..
+            }
+            | TaskDependencyConfiguration::ExplicitProjectLiteral {
+                project,
+                ..
             }
             | TaskDependencyConfiguration::ScopedExplicitProject {
                 project,
@@ -284,6 +306,7 @@ impl TaskDependencyConfiguration {
             }
             TaskDependencyConfiguration::Own { .. }
             | TaskDependencyConfiguration::OwnLiteral { .. }
+            | TaskDependencyConfiguration::ExplicitProjectLiteral { .. }
             | TaskDependencyConfiguration::UpstreamLiteral { .. }
             | TaskDependencyConfiguration::ExplicitProject { .. }
             | TaskDependencyConfiguration::Upstream { .. } => None,
@@ -294,12 +317,22 @@ impl TaskDependencyConfiguration {
     /// identity map. The raw identity stays for literal-only projects; when a
     /// scoped task occupies the same public spelling, the literal task's
     /// escaped key is selected.
-    pub fn resolve_literal_task_key(
+    pub fn resolve_literal_task_key<'a>(
         &mut self,
-        tasks: &crate::TaskConfigurationMap,
+        own_tasks: &crate::TaskConfigurationMap,
+        own_aliases: &omni_core::TaskAliases,
+        explicit: impl Fn(
+            &str,
+        ) -> Option<(
+            &'a crate::TaskConfigurationMap,
+            &'a omni_core::TaskAliases,
+        )>,
     ) {
-        let fallback = self.clone();
-        let resolve = |task: &str, upstream: bool| {
+        fn key(
+            tasks: &crate::TaskConfigurationMap,
+            aliases: &omni_core::TaskAliases,
+            task: &str,
+        ) -> String {
             let escaped = TaskReference::from_raw_components(
                 false,
                 None,
@@ -308,29 +341,31 @@ impl TaskDependencyConfiguration {
             )
             .map(|reference| reference.format())
             .unwrap_or_else(|_| task.to_owned());
-            if tasks.as_map().contains_key(&escaped) {
-                if upstream {
-                    Self::Upstream { task: escaped }
-                } else {
-                    Self::Own { task: escaped }
-                }
-            } else if tasks.as_map().contains_key(task) {
-                if upstream {
-                    Self::Upstream {
-                        task: task.to_owned(),
-                    }
-                } else {
-                    Self::Own {
-                        task: task.to_owned(),
-                    }
-                }
+            if tasks.as_map().contains_key(&escaped)
+                || aliases.resolve(&escaped).is_some()
+            {
+                escaped
             } else {
-                fallback.clone()
+                task.to_owned()
             }
-        };
+        }
         *self = match self {
-            Self::OwnLiteral { task } => resolve(task, false),
-            Self::UpstreamLiteral { task } => resolve(task, true),
+            Self::OwnLiteral { task } => Self::Own {
+                task: key(own_tasks, own_aliases, task),
+            },
+            Self::ExplicitProjectLiteral { project, task } => {
+                if let Some((tasks, aliases)) = explicit(project) {
+                    Self::ExplicitProject {
+                        project: project.clone(),
+                        task: key(tasks, aliases, task),
+                    }
+                } else {
+                    self.clone()
+                }
+            }
+            Self::UpstreamLiteral { task } => Self::Upstream {
+                task: key(own_tasks, own_aliases, task),
+            },
             _ => return,
         };
     }
@@ -349,6 +384,7 @@ impl TaskDependencyConfiguration {
             | Self::OwnLiteral { .. }
             | Self::ScopedOwn { .. } => TaskDependency::Own { task: key },
             Self::ExplicitProject { project, .. }
+            | Self::ExplicitProjectLiteral { project, .. }
             | Self::ScopedExplicitProject { project, .. } => {
                 TaskDependency::ExplicitProject { project, task: key }
             }
@@ -597,7 +633,7 @@ mod tests {
             parse(r#"{"project":"common","task":"native::build"}"#).unwrap();
         assert_eq!(
             dc,
-            TaskDependencyConfiguration::ExplicitProject {
+            TaskDependencyConfiguration::ExplicitProjectLiteral {
                 project: "common".into(),
                 task: "native::build".into()
             }

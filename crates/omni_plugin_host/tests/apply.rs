@@ -1136,3 +1136,35 @@ tasks:
     );
     assert!(p.task_cache_enabled["frontend::build"].value);
 }
+
+#[tokio::test]
+async fn an_unqualified_patch_skip_reports_the_authored_key() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let project = root.join("packages/web");
+    write(
+        root,
+        "configs/apply.omni.yaml",
+        r#"
+tasks:
+  lint:
+    cache:
+      enabled: true
+"#,
+    );
+    let report = apply_files(
+        &RealSys,
+        root,
+        &project,
+        &inferred(&["build"]),
+        &[selection(root, &["./configs/apply.omni.yaml"])],
+    )
+    .await
+    .unwrap();
+    let skip = report
+        .skipped
+        .iter()
+        .find(|skip| skip.reason == ApplySkipReason::TaskNotInferred)
+        .expect("skip");
+    assert_eq!(skip.task, "lint");
+}

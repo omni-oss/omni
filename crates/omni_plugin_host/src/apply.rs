@@ -89,27 +89,38 @@ pub async fn apply_files<TSys: FsReadAsync + Send + Sync>(
     inferred_tasks: &BTreeMap<String, BTreeSet<String>>,
     selections: &[ApplySelection],
 ) -> Result<ApplyReport, ApplyError> {
+    let workspace_root = std::path::absolute(workspace_root)
+        .unwrap_or_else(|_| workspace_root.to_path_buf());
+    let project_root = std::path::absolute(project_root)
+        .unwrap_or_else(|_| project_root.to_path_buf());
     let mut loaded: BTreeMap<PathBuf, LoadedLayer> = BTreeMap::new();
     let mut selected: Vec<(String, Vec<PathBuf>)> = Vec::new();
 
     for selection in selections {
-        let declaring_dir =
-            selection.declaring_file.parent().ok_or_else(|| {
-                ApplyError::NoParentDirectory {
-                    path: selection.declaring_file.clone(),
-                }
-            })?;
+        let declaring_file = std::path::absolute(&selection.declaring_file)
+            .unwrap_or_else(|_| selection.declaring_file.clone());
+        let declaring_dir = declaring_file.parent().ok_or_else(|| {
+            ApplyError::NoParentDirectory {
+                path: declaring_file.clone(),
+            }
+        })?;
         let mut roots = Vec::new();
         for file in &selection.files {
             let path = clean(declaring_dir.join(file));
-            if !path.starts_with(workspace_root) {
+            if !path.starts_with(&workspace_root) {
                 return Err(ApplyError::OutsideWorkspace {
                     path,
                     workspace_root: workspace_root.to_path_buf(),
                 });
             }
-            load_closure(sys, workspace_root, project_root, &path, &mut loaded)
-                .await?;
+            load_closure(
+                sys,
+                &workspace_root,
+                &project_root,
+                &path,
+                &mut loaded,
+            )
+            .await?;
             roots.push(path);
         }
         selected.push((selection.activation.clone(), roots));
@@ -273,10 +284,8 @@ fn normalize_tasks(
                 second: key,
             });
         }
-        authored_keys.insert(target.clone(), key);
-        filter_task_refs(
-            &mut task, activation, inferred, file, &target, skipped,
-        );
+        authored_keys.insert(target.clone(), key.clone());
+        filter_task_refs(&mut task, activation, inferred, file, &key, skipped);
         normalized.insert(target, task);
     }
     let map = if replace {
@@ -311,7 +320,7 @@ fn filter_task_refs(
     activation: &str,
     inferred: &BTreeSet<String>,
     file: &OmniPath,
-    task_key: &str,
+    authored_key: &str,
     skipped: &mut Vec<SkippedApply>,
 ) {
     for declaration in task.declarations_mut() {
@@ -385,7 +394,7 @@ fn filter_task_refs(
                 skipped.push(SkippedApply {
                     activation: activation.to_owned(),
                     file: Some(file.clone()),
-                    task: omni_configurations::display_task_key(task_key),
+                    task: omni_configurations::display_task_key(authored_key),
                     reference: Some(reference),
                     reason: ApplySkipReason::DependencyTargetNotInferred,
                 });
