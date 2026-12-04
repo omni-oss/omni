@@ -423,3 +423,108 @@ async fn a_malformed_applied_file_still_fails() {
     .unwrap_err();
     assert!(matches!(error, omni_plugin_host::ApplyError::Load { .. }));
 }
+
+#[tokio::test]
+async fn applied_task_map_operators_are_preserved() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let project = root.join("packages/web");
+    write(
+        root,
+        "configs/apply.omni.yaml",
+        r#"
+tasks:
+  replace:
+    build:
+      description: applied
+"#,
+    );
+    let report = apply_files(
+        &RealSys,
+        root,
+        &project,
+        &inferred(&["build"]),
+        &[selection(root, &["./configs/apply.omni.yaml"])],
+    )
+    .await
+    .unwrap();
+    let tasks = report.layers[0].layer().tasks.as_value().unwrap();
+    assert!(tasks.is_replace(), "the applied task-map operator survives");
+}
+
+#[tokio::test]
+async fn two_applied_keys_targeting_one_task_are_an_error() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let project = root.join("packages/web");
+    write(
+        root,
+        "configs/apply.omni.yaml",
+        r#"
+tasks:
+  build:
+    description: first
+  "frontend::build":
+    description: second
+"#,
+    );
+    let error = apply_files(
+        &RealSys,
+        root,
+        &project,
+        &inferred(&["build"]),
+        &[selection(root, &["./configs/apply.omni.yaml"])],
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            omni_plugin_host::ApplyError::DuplicateAppliedTask { .. }
+        ),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn applied_cross_project_unqualified_components_bind_to_the_activation() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let project = root.join("packages/web");
+    write(
+        root,
+        "configs/apply.omni.yaml",
+        r#"
+tasks:
+  test:
+    dependencies: ["common#build"]
+"#,
+    );
+    let report = apply_files(
+        &RealSys,
+        root,
+        &project,
+        &inferred(&["test"]),
+        &[selection(root, &["./configs/apply.omni.yaml"])],
+    )
+    .await
+    .unwrap();
+    let tasks = report.layers[0].layer().tasks.as_value().unwrap().as_map();
+    let TaskLayer::Normal(declarations) = &tasks["frontend::test"] else {
+        panic!("normal task");
+    };
+    assert_eq!(
+        declarations
+            .first_task()
+            .unwrap()
+            .dependencies
+            .as_value()
+            .unwrap()
+            .as_vec(),
+        &vec![TaskDependencyConfiguration::ScopedExplicitProject {
+            project: "common".into(),
+            plugin: "frontend".into(),
+            task: "build".into(),
+        }]
+    );
+}

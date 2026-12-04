@@ -587,3 +587,100 @@ fn records_never_carry_values() {
     let text = format!("{all:?}");
     assert!(!text.contains("SECRET"), "{text}");
 }
+
+#[test]
+fn whole_task_dependencies_and_with_fields_are_recorded_and_masked() {
+    let all = overrides(
+        &["a", "b"],
+        vec![
+            contribution(
+                "a",
+                r#"{"tasks":{"t":{"exec":"x","dependencies":["a1"],"with":["w1"]}}}"#,
+            ),
+            contribution(
+                "b",
+                r#"{"tasks":{"t":{"exec":"x","dependencies":["b1"],"with":["w2"]}}}"#,
+            ),
+        ],
+        vec![],
+    );
+    for field in [
+        FieldPath::TaskDependencies("t".into()),
+        FieldPath::TaskWith("t".into()),
+    ] {
+        let record = find(&all, &field).unwrap_or_else(|| panic!("{field:?}"));
+        assert_eq!(record.winner, id("b"), "{field:?}");
+        assert_eq!(record.overridden, ids(&["a"]), "{field:?}");
+    }
+
+    let masked = overrides(
+        &["a", "b"],
+        vec![
+            contribution(
+                "a",
+                r#"{"tasks":{"t":{"exec":"x","dependencies":["a1"]}}}"#,
+            ),
+            contribution(
+                "b",
+                r#"{"tasks":{"t":{"exec":"x","dependencies":["b1"]}}}"#,
+            ),
+        ],
+        vec![explicit(
+            r#"{"name":"w","tasks":{"t":{"dependencies":{"replace":[]}}}}"#,
+        )],
+    );
+    assert!(
+        find(&masked, &FieldPath::TaskDependencies("t".into()))
+            .unwrap()
+            .masked_by_explicit
+    );
+
+    let appended = overrides(
+        &["a", "b"],
+        vec![
+            contribution(
+                "a",
+                r#"{"tasks":{"t":{"exec":"x","dependencies":["a1"]}}}"#,
+            ),
+            contribution(
+                "b",
+                r#"{"tasks":{"t":{"exec":"x","dependencies":["b1"]}}}"#,
+            ),
+        ],
+        vec![explicit(
+            r#"{"name":"w","tasks":{"t":{"dependencies":{"append":["c"]}}}}"#,
+        )],
+    );
+    assert!(
+        !find(&appended, &FieldPath::TaskDependencies("t".into()))
+            .unwrap()
+            .masked_by_explicit,
+        "an append still lets the plugin whole value contribute"
+    );
+}
+
+#[test]
+fn a_partial_explicit_env_does_not_mask_the_whole_env_override() {
+    let all = overrides(
+        &["a", "b"],
+        vec![
+            contribution("a", r#"{"env":{"vars":{"A":"1","B":"1"}}}"#),
+            contribution("b", r#"{"env":{"vars":{"A":"2","B":"2"}}}"#),
+        ],
+        vec![explicit(r#"{"name":"w","env":{"vars":{"A":"9"}}}"#)],
+    );
+    let env = find(&all, &FieldPath::Env).unwrap();
+    assert!(
+        !env.masked_by_explicit,
+        "B still comes from the plugin composition"
+    );
+    let replaced = overrides(
+        &["a", "b"],
+        vec![
+            contribution("a", r#"{"env":{"vars":{"A":"1","B":"1"}}}"#),
+            contribution("b", r#"{"env":{"vars":{"A":"2","B":"2"}}}"#),
+        ],
+        vec![explicit(r#"{"name":"w","env":{"vars":{"replace":{}}}}"#)],
+    );
+    assert!(find(&replaced, &FieldPath::Env).unwrap().masked_by_explicit);
+}

@@ -78,7 +78,7 @@ pub(crate) fn generate_automatic_aliases(
             None,
             reference.task().to_owned(),
         )
-        .map(|reference| reference.format())
+        .map(|reference| crate::layer::canonical_task_key(&reference))
         .unwrap_or_else(|_| reference.task().to_owned());
         candidates.entry(alias_name).or_default().push(name.clone());
     }

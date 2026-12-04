@@ -425,6 +425,12 @@ fn guard(contribution: &Contribution) -> Result<(), ComposeError> {
                 .forbid("tasks", "`replace` would erase other contributors");
         }
         for (name, task) in tasks.as_map() {
+            if matches!(task, TaskLayer::Alias(_)) {
+                return g.forbid(
+                    &format!("tasks.{name}"),
+                    "contributors cannot declare aliases",
+                );
+            }
             for declaration in task.long_forms() {
                 g.task(name, declaration)?;
             }

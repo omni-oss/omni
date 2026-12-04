@@ -209,3 +209,34 @@ fn plugin_qualified_dependencies_and_with_lower_to_scoped_keys() {
             if plugin == "native" && task == "watch"
     ));
 }
+
+#[test]
+fn escaped_local_names_get_the_same_alias_key_as_authored_declarations() {
+    let p = compose(
+        &["frontend"],
+        vec![contribution(
+            "frontend",
+            r#"{"frontend::check\\#fast":{"exec":"check"}}"#,
+        )],
+        vec![explicit(r#"{"name":"web"}"#)],
+    )
+    .unwrap();
+    assert_eq!(
+        p.aliases.resolve("check#fast"),
+        Some(r"frontend::check\#fast")
+    );
+
+    let occupied = compose(
+        &["frontend"],
+        vec![contribution(
+            "frontend",
+            r#"{"frontend::check\\#fast":{"exec":"check"}}"#,
+        )],
+        vec![explicit(
+            r#"{"name":"web","tasks":{"check\\#fast":{"exec":"own"}}}"#,
+        )],
+    )
+    .unwrap();
+    assert_eq!(occupied.aliases.resolve("check#fast"), None);
+    assert!(occupied.config.tasks.as_map().contains_key("check#fast"));
+}

@@ -206,9 +206,7 @@ struct Masks {
     tasks_reset: BTreeSet<String>,
     task_dependencies: BTreeSet<String>,
     task_with: BTreeSet<String>,
-    cache_key: bool,
     key_defaults: bool,
-    cache_output: bool,
     logs_new: bool,
     logs_cached: bool,
     tasks_replaced: bool,
@@ -259,10 +257,11 @@ impl Masks {
             if let Presence::Value(env) = &layer.env
                 && let Presence::Value(vars) = &env.vars
             {
-                masks.env |= vars.is_value() || vars.is_replace();
+                masks.env |= vars.is_replace();
             }
-            if layer.dependencies.is_value() {
-                masks.dependencies = true;
+            if let Presence::Value(dependencies) = &layer.dependencies {
+                masks.dependencies =
+                    dependencies.is_value() || dependencies.is_replace();
             }
             if let Presence::Value(meta) = &layer.meta {
                 if meta.0.is_replace() {
@@ -271,8 +270,6 @@ impl Masks {
                 meta_masks(&mut masks, &mut Vec::new(), &meta.0);
             }
             if let Presence::Value(cache) = &layer.cache {
-                masks.cache_key |= cache.key.is_value();
-                masks.cache_output |= cache.output.is_value();
                 if let Presence::Value(key) = &cache.key {
                     masks.key_defaults |= key.defaults.is_value();
                 }
@@ -307,10 +304,14 @@ impl Masks {
                         masks.tasks_reset.insert(name.clone());
                     }
                     for declaration in task.long_forms() {
-                        if declaration.dependencies.is_value() {
+                        if let Presence::Value(list) = &declaration.dependencies
+                            && (list.is_value() || list.is_replace())
+                        {
                             masks.task_dependencies.insert(name.clone());
                         }
-                        if declaration.with.is_value() {
+                        if let Presence::Value(list) = &declaration.with
+                            && (list.is_value() || list.is_replace())
+                        {
                             masks.task_with.insert(name.clone());
                         }
                         if let Presence::Value(cache) = &declaration.cache {
@@ -365,9 +366,8 @@ impl Masks {
                     || (!winner_is_list && self.meta_list_at.contains(path))
             }
             FieldPath::Dependencies => self.dependencies,
-            FieldPath::CacheKey => self.cache_key,
+            FieldPath::CacheKey | FieldPath::CacheOutput => false,
             FieldPath::CacheKeyDefaults => self.key_defaults,
-            FieldPath::CacheOutput => self.cache_output,
             FieldPath::TaskDependencies(task) => {
                 self.tasks_replaced
                     || self.tasks_aliased.contains(task)
@@ -437,6 +437,9 @@ pub(crate) fn compute(
                 .push((contribution.id.clone(), leaf));
         }
         for decl in &contribution.enabled {
+            if decl.origin.source.is_activation_defaults() {
+                continue;
+            }
             let applied = decl.origin.source.contributor_id().is_none();
             let (field, tier) = match (&decl.scope, applied) {
                 (EnabledScope::Project, false) => {

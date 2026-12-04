@@ -193,6 +193,21 @@ impl Merge for TaskDependencyConfiguration {
     }
 }
 
+/// The canonical task-map key for an activation-bound raw local name.
+///
+/// Public so the observe/reporting layer renders the same identity as the
+/// composed task map instead of concatenating raw components.
+pub fn task_key_for(plugin: Option<&str>, task: &str) -> String {
+    TaskReference::from_raw_components(
+        false,
+        None,
+        plugin.map(str::to_owned),
+        task.to_owned(),
+    )
+    .map(|reference| crate::layer::canonical_task_key(&reference))
+    .unwrap_or_else(|_| task.to_owned())
+}
+
 impl TaskDependencyConfiguration {
     pub fn task(&self) -> &str {
         match self {

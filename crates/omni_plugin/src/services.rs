@@ -643,27 +643,40 @@ impl TryFrom<omni_configurations::TaskDependencyConfiguration>
                 })?,
             },
             C::ProjectRoot {
-                project_root, task, ..
+                project_root,
+                task,
+                plugin,
+                ..
             } => Self::ProjectRoot {
                 project_root: WorkspacePath::try_from(project_root.into_path())
                     .map_err(|source| {
                         crate::hook::OutputError::InvalidProjectRoot { source }
                     })?,
-                task: FinalTaskKey::parse(&task).map_err(|source| {
+                task: FinalTaskKey::parse(&omni_configurations::task_key_for(
+                    plugin.as_deref(),
+                    &task,
+                ))
+                .map_err(|source| {
                     crate::hook::OutputError::InvalidTaskName { source }
                 })?,
             },
             C::ScopedOwn { plugin, task } => Self::Own {
-                task: FinalTaskKey::parse(&format!("{plugin}::{task}"))
-                    .map_err(|source| {
-                        crate::hook::OutputError::InvalidTaskName { source }
-                    })?,
+                task: FinalTaskKey::parse(&omni_configurations::task_key_for(
+                    Some(&plugin),
+                    &task,
+                ))
+                .map_err(|source| {
+                    crate::hook::OutputError::InvalidTaskName { source }
+                })?,
             },
             C::ScopedUpstream { plugin, task } => Self::Upstream {
-                task: FinalTaskKey::parse(&format!("{plugin}::{task}"))
-                    .map_err(|source| {
-                        crate::hook::OutputError::InvalidTaskName { source }
-                    })?,
+                task: FinalTaskKey::parse(&omni_configurations::task_key_for(
+                    Some(&plugin),
+                    &task,
+                ))
+                .map_err(|source| {
+                    crate::hook::OutputError::InvalidTaskName { source }
+                })?,
             },
             C::ScopedExplicitProject {
                 project,
@@ -671,10 +684,13 @@ impl TryFrom<omni_configurations::TaskDependencyConfiguration>
                 task,
             } => Self::ExplicitProject {
                 project,
-                task: FinalTaskKey::parse(&format!("{plugin}::{task}"))
-                    .map_err(|source| {
-                        crate::hook::OutputError::InvalidTaskName { source }
-                    })?,
+                task: FinalTaskKey::parse(&omni_configurations::task_key_for(
+                    Some(&plugin),
+                    &task,
+                ))
+                .map_err(|source| {
+                    crate::hook::OutputError::InvalidTaskName { source }
+                })?,
             },
         })
     }
@@ -855,4 +871,49 @@ pub struct ObservationContext<'a> {
     pub limits: &'a Limits,
     pub cancellation: &'a dyn Cancellation,
     pub budget: &'a dyn Budget,
+}
+
+#[cfg(test)]
+mod scoped_dependency_tests {
+    use super::*;
+
+    #[test]
+    fn scoped_dependencies_use_the_canonical_escaped_key() {
+        let own = FinalTaskDependency::try_from(
+            omni_configurations::TaskDependencyConfiguration::ScopedOwn {
+                plugin: "frontend".into(),
+                task: "build::debug".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            own,
+            FinalTaskDependency::Own {
+                task: FinalTaskKey::parse(r"frontend::build\:\:debug").unwrap()
+            }
+        );
+
+        let root = FinalTaskDependency::try_from(
+            omni_configurations::TaskDependencyConfiguration::ProjectRoot {
+                project_root: omni_path_utils::ProjectRootId::new(
+                    omni_path_utils::WorkspacePath::parse("packages/shared")
+                        .unwrap(),
+                ),
+                task: "build".into(),
+                origin: omni_configurations::TaskReferenceOrigin {
+                    task: "run".into(),
+                    file: None,
+                },
+                plugin: Some("frontend".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            root,
+            FinalTaskDependency::ProjectRoot {
+                project_root: WorkspacePath::parse("packages/shared").unwrap(),
+                task: FinalTaskKey::parse("frontend::build").unwrap(),
+            }
+        );
+    }
 }

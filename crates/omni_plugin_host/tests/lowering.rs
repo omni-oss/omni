@@ -223,6 +223,7 @@ fn the_lowered_layer_composes_but_raw_operator_envelopes_are_rejected() {
         r#"{"dependencies":{"replace":[]}}"#,
         r#"{"cache":{"key":{"env":{"append":["A"]}}}}"#,
         r#"{"cache":{"key":{"files":{"include":{"append":["@project/src/**"]}}}}}"#,
+        r#"{"tasks":{"a":{"alias":"build"}}}"#,
     ] {
         let raw_layer: omni_configurations::ProjectLayer =
             serde_json::from_str(raw).unwrap();
@@ -272,4 +273,65 @@ fn field_paths_are_available_for_override_records() {
         FieldPath::TaskWith("frontend::build".into()),
     ];
     assert_eq!(fields.len(), 7);
+}
+
+#[test]
+fn canonical_clears_lower_to_absence_before_the_guard_sees_them() {
+    let cleared = activation(
+        serde_json::from_str(
+            r#"{
+          "description": null,
+          "env": null,
+          "output_logs": null,
+          "cache": null,
+          "tasks": {"build": {
+            "exec": null,
+            "description": null,
+            "retry": null,
+            "extends": null,
+            "output_logs": null,
+            "cache": null
+          }}
+        }"#,
+        )
+        .unwrap(),
+    );
+    let lowered =
+        lower_activation(&cleared, &OmniPath::new("packages/web")).unwrap();
+    assert!(lowered.layer.description.is_absent());
+    assert!(lowered.layer.env.is_absent());
+    assert!(lowered.layer.output_logs.is_absent());
+    assert!(lowered.layer.cache.is_absent());
+    let task = lowered
+        .layer
+        .tasks
+        .as_value()
+        .unwrap()
+        .as_map()
+        .get("frontend::build")
+        .unwrap();
+    let omni_configurations::TaskLayer::Normal(declarations) = task else {
+        panic!("normal task");
+    };
+    let task = declarations.first_task().unwrap();
+    assert!(task.exec.is_absent());
+    assert!(task.description.is_absent());
+    assert!(task.retry.is_absent());
+    assert!(task.extends.is_absent());
+    assert!(task.output_logs.is_absent());
+    assert!(task.cache.is_absent());
+    assert!(
+        compose_ordered(
+            OmniPath::new("packages/web"),
+            &[ContributorId::new("frontend")],
+            vec![Contribution {
+                id: ContributorId::new("frontend"),
+                layer: lowered.layer,
+                base_dir: OmniPath::new("packages/web"),
+                enabled: lowered.enabled,
+            }],
+            vec![explicit("packages/web/project.yaml", r#"{"name":"web"}"#,)],
+        )
+        .is_ok()
+    );
 }

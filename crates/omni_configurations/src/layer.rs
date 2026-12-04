@@ -1307,7 +1307,7 @@ pub struct ProjectLayer {
 /// escaped so it cannot collide with a scoped activation key. A scoped name is
 /// the canonical escaped `plugin::task` string.
 pub(crate) fn canonical_task_key(reference: &TaskReference) -> String {
-    if reference.plugin().is_some() || reference.task().contains("::") {
+    if reference.plugin().is_some() {
         reference.format()
     } else {
         reference.task().to_owned()
@@ -1847,17 +1847,28 @@ pub enum FinalizeError {
 
 /// Side `cache.enabled` declarations folded into per-tier slots: the last
 /// declaration of a slot, in composition order, wins.
+#[derive(Clone, Copy)]
+enum SideTier {
+    Plugin,
+    Defaults,
+    Applied,
+}
+
 #[derive(Default)]
 struct SideSlots {
     plugin_project: Option<Declared<bool>>,
+    defaults_project: Option<Declared<bool>>,
     applied_project: Option<Declared<bool>>,
     plugin_tasks: std::collections::HashMap<String, Declared<bool>>,
+    defaults_tasks: std::collections::HashMap<String, Declared<bool>>,
     applied_tasks: std::collections::HashMap<String, Declared<bool>>,
 }
 
 struct TaskSideSlots<'a> {
     plugin_task: Option<&'a Declared<bool>>,
     plugin_project: Option<&'a Declared<bool>>,
+    defaults_task: Option<&'a Declared<bool>>,
+    defaults_project: Option<&'a Declared<bool>>,
     applied_task: Option<&'a Declared<bool>>,
     applied_project: Option<&'a Declared<bool>>,
 }
@@ -1866,6 +1877,8 @@ impl TaskSideSlots<'_> {
     fn is_empty(&self) -> bool {
         self.plugin_task.is_none()
             && self.plugin_project.is_none()
+            && self.defaults_task.is_none()
+            && self.defaults_project.is_none()
             && self.applied_task.is_none()
             && self.applied_project.is_none()
     }
@@ -1875,22 +1888,34 @@ impl SideSlots {
     fn fold(decls: Vec<EnabledDecl>) -> Self {
         let mut slots = Self::default();
         for decl in decls {
-            let plugin = decl.origin.source.contributor_id().is_some();
+            let tier = if decl.origin.source.contributor_id().is_some() {
+                SideTier::Plugin
+            } else if decl.origin.source.is_activation_defaults() {
+                SideTier::Defaults
+            } else {
+                SideTier::Applied
+            };
             let declared = Declared {
                 value: decl.value,
                 origin: decl.origin,
             };
-            match (decl.scope, plugin) {
-                (EnabledScope::Project, true) => {
+            match (decl.scope, tier) {
+                (EnabledScope::Project, SideTier::Plugin) => {
                     slots.plugin_project = Some(declared)
                 }
-                (EnabledScope::Project, false) => {
+                (EnabledScope::Project, SideTier::Defaults) => {
+                    slots.defaults_project = Some(declared)
+                }
+                (EnabledScope::Project, SideTier::Applied) => {
                     slots.applied_project = Some(declared)
                 }
-                (EnabledScope::Task(name), true) => {
+                (EnabledScope::Task(name), SideTier::Plugin) => {
                     slots.plugin_tasks.insert(name, declared);
                 }
-                (EnabledScope::Task(name), false) => {
+                (EnabledScope::Task(name), SideTier::Defaults) => {
+                    slots.defaults_tasks.insert(name, declared);
+                }
+                (EnabledScope::Task(name), SideTier::Applied) => {
                     slots.applied_tasks.insert(name, declared);
                 }
             }
@@ -1902,13 +1927,18 @@ impl SideSlots {
         TaskSideSlots {
             plugin_task: self.plugin_tasks.get(name),
             plugin_project: self.plugin_project.as_ref(),
+            defaults_task: self.defaults_tasks.get(name),
+            defaults_project: self.defaults_project.as_ref(),
             applied_task: self.applied_tasks.get(name),
             applied_project: self.applied_project.as_ref(),
         }
     }
 
     fn task_names(&self) -> impl Iterator<Item = &String> {
-        self.plugin_tasks.keys().chain(self.applied_tasks.keys())
+        self.plugin_tasks
+            .keys()
+            .chain(self.defaults_tasks.keys())
+            .chain(self.applied_tasks.keys())
     }
 }
 
@@ -2089,6 +2119,7 @@ impl LoadedLayer {
                         side.plugin_task.cloned(),
                         side.plugin_project.cloned(),
                     );
+                    let defaults = side.defaults_task.or(side.defaults_project);
                     let resolved = CacheEnabled::resolve(
                         [
                             (
@@ -2103,6 +2134,10 @@ impl LoadedLayer {
                                 CacheEnabledSource::Plugin,
                                 plugin.as_ref().map(|(_, d)| d.value),
                             ),
+                            (
+                                CacheEnabledSource::ActivationDefaults,
+                                defaults.map(|d| d.value),
+                            ),
                         ],
                         CONFIGURED_TASK_CACHE_ENABLED_FALLBACK,
                     );
@@ -2115,6 +2150,9 @@ impl LoadedLayer {
                         }
                         CacheEnabledSource::Plugin => {
                             plugin.map(|(scope, d)| (d, Some(scope)))
+                        }
+                        CacheEnabledSource::ActivationDefaults => {
+                            defaults.cloned().map(|d| (d, None))
                         }
                         _ => None,
                     };

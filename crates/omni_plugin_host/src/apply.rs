@@ -137,7 +137,7 @@ pub async fn apply_files<TSys: FsReadAsync + Send + Sync>(
                     &activation,
                     &inferred,
                     &mut report.skipped,
-                );
+                )?;
                 report.layers.push(layer);
             }
         }
@@ -213,25 +213,22 @@ fn normalize_layer(
     activation: &str,
     inferred: &BTreeSet<String>,
     skipped: &mut Vec<SkippedApply>,
-) -> LoadedLayer {
+) -> Result<LoadedLayer, ApplyError> {
     // The application file's own `extends` and `base` were consumed by loading
     // and must never become project-extension or template markers. Inference
     // controls belong to the concrete discovered file, not to an applied layer.
     let file = loaded.file().clone();
     let mut normalized = loaded;
+    let mut tasks = Presence::Absent;
     normalized.update_layer(|layer| {
         layer.base = false;
         layer.extends = Presence::Absent;
         layer.inference = Presence::Absent;
-        layer.tasks = normalize_tasks(
-            std::mem::take(&mut layer.tasks),
-            activation,
-            inferred,
-            &file,
-            skipped,
-        );
+        tasks = std::mem::take(&mut layer.tasks);
     });
-    normalized
+    let tasks = normalize_tasks(tasks, activation, inferred, &file, skipped)?;
+    normalized.update_layer(|layer| layer.tasks = tasks);
+    Ok(normalized)
 }
 
 fn normalize_tasks(
@@ -240,11 +237,14 @@ fn normalize_tasks(
     inferred: &BTreeSet<String>,
     file: &OmniPath,
     skipped: &mut Vec<SkippedApply>,
-) -> Presence<omni_configurations::TaskMap> {
+) -> Result<Presence<omni_configurations::TaskMap>, ApplyError> {
     let Some(tasks) = tasks.into_value() else {
-        return Presence::Absent;
+        return Ok(Presence::Absent);
     };
+    let replace = tasks.is_replace();
+    let merge = tasks.is_merge();
     let mut normalized = maps::Map::default();
+    let mut authored_keys: BTreeMap<String, String> = BTreeMap::new();
     for (key, mut task) in tasks.into_map() {
         let target = applied_task_target(&key, activation);
         if !inferred.contains(&target) {
@@ -257,14 +257,29 @@ fn normalize_tasks(
             });
             continue;
         }
+        if let Some(first) = authored_keys.get(&target) {
+            return Err(ApplyError::DuplicateAppliedTask {
+                file: file.clone(),
+                activation: activation.to_owned(),
+                target,
+                first: first.clone(),
+                second: key,
+            });
+        }
+        authored_keys.insert(target.clone(), key);
         filter_task_refs(
             &mut task, activation, inferred, file, &target, skipped,
         );
         normalized.insert(target, task);
     }
-    Presence::Value(omni_configurations::TaskMap::value_with_profile(
-        normalized,
-    ))
+    let map = if replace {
+        omni_configurations::TaskMap::replace_with_profile(normalized)
+    } else if merge {
+        omni_configurations::TaskMap::merge_with_profile(normalized)
+    } else {
+        omni_configurations::TaskMap::value_with_profile(normalized)
+    };
+    Ok(Presence::Value(map))
 }
 
 fn applied_task_target(key: &str, activation: &str) -> String {
@@ -300,6 +315,21 @@ fn filter_task_refs(
             }
             let mut omitted = Vec::new();
             list.as_vec_mut().retain_mut(|reference| {
+                if let omni_configurations::TaskDependencyConfiguration::ExplicitProject {
+                    project,
+                    task,
+                } = &*reference
+                {
+                    let project = project.clone();
+                    let task = task.clone();
+                    *reference =
+                        omni_configurations::TaskDependencyConfiguration::ScopedExplicitProject {
+                            project,
+                            plugin: activation.to_owned(),
+                            task,
+                        };
+                    return true;
+                }
                 let upstream = match &*reference {
                     omni_configurations::TaskDependencyConfiguration::Own {
                         ..
@@ -377,6 +407,16 @@ pub enum ApplyError {
         path: PathBuf,
         #[source]
         source: omni_types::OmniPathError,
+    },
+    #[error(
+        "apply file `{file}` in activation `{activation}` declares task keys `{first}` and `{second}`, which both target `{target}`"
+    )]
+    DuplicateAppliedTask {
+        file: OmniPath,
+        activation: String,
+        target: String,
+        first: String,
+        second: String,
     },
     #[error(transparent)]
     ExtensionGraph(#[from] ExtensionGraphError),

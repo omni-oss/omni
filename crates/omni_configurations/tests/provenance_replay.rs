@@ -234,6 +234,9 @@ fn deciding(p: &FinalizedProject, task: &str) -> Option<String> {
             DeclarationSource::Contributor { id } => {
                 format!("contributor:{}", id.as_str())
             }
+            DeclarationSource::ActivationDefaults { id } => {
+                format!("defaults:{}", id.as_str())
+            }
         })
 }
 

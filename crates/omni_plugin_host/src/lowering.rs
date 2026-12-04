@@ -88,6 +88,8 @@ pub trait ContributionLowering {
 pub struct LoweredActivation {
     pub activation: String,
     pub canonical_name: String,
+    /// The canonical contribution this layer was lowered from.
+    pub contribution: ProjectContribution,
     pub layer: ProjectLayer,
     /// Plugin-tier `cache.enabled` declarations. They travel beside the layer
     /// so a later whole `cache` replacement does not confuse them with the
@@ -156,7 +158,7 @@ pub fn lower_activation(
     {
         layer.name = Presence::Value(name.clone());
     }
-    layer.description = project.description.clone();
+    layer.description = clear(project.description.clone());
     layer.env = lower_project_env(&project.env);
     layer.meta = lower_meta(&project.meta);
     layer.output_logs = lower_project_output_logs(&project.output_logs);
@@ -197,6 +199,7 @@ pub fn lower_activation(
     Ok(LoweredActivation {
         activation: contribution.activation.clone(),
         canonical_name: contribution.canonical_name.clone(),
+        contribution: contribution.contribution.clone(),
         layer,
         enabled,
         project_root_dependencies: project.dependencies.clone(),
@@ -221,6 +224,16 @@ pub fn qualify_task(
         task: local.to_owned(),
         message: error.to_string(),
     })
+}
+
+/// A canonical clear is relative to the activation's own contribution. The
+/// lowered plugin layer is the lowest layer, so there is nothing below it to
+/// clear: represent the clear as absence before the R09/R10 merge.
+fn clear<T>(value: Presence<Option<T>>) -> Presence<Option<T>> {
+    match value {
+        Presence::Value(None) => Presence::Absent,
+        other => other,
+    }
 }
 
 fn contributor_origin(activation: &str, dir: &OmniPath) -> Arc<Origin> {
@@ -252,9 +265,7 @@ fn lower_project_env(
                 vars: Presence::Value(vars),
             })
         }
-        Presence::Value(None) => Presence::Value(ProjectEnvLayer {
-            vars: Presence::Value(DictConfig::value(maps::Map::default())),
-        }),
+        Presence::Value(None) => Presence::Absent,
         Presence::Absent => Presence::Absent,
     }
 }
@@ -279,9 +290,7 @@ fn lower_task_env(
                 vars: Presence::Value(vars),
             })
         }
-        Presence::Value(None) => Presence::Value(TaskEnvLayer {
-            vars: Presence::Value(DictConfig::value(maps::Map::default())),
-        }),
+        Presence::Value(None) => Presence::Absent,
         Presence::Absent => Presence::Absent,
     }
 }
@@ -311,9 +320,7 @@ fn lower_args(
                 .map(|(k, v)| (k.clone(), dyn_value(v.clone())))
                 .collect(),
         )),
-        Presence::Value(None) => {
-            Presence::Value(DictConfig::value(maps::Map::default()))
-        }
+        Presence::Value(None) => Presence::Absent,
         Presence::Absent => Presence::Absent,
     }
 }
@@ -342,8 +349,8 @@ fn lower_project_output_logs(
     match logs {
         Presence::Value(Some(logs)) => {
             let split = OutputLogsSplitLayer {
-                new: logs.new,
-                cached: logs.cached,
+                new: clear(logs.new),
+                cached: clear(logs.cached),
             };
             if split.new.is_absent() && split.cached.is_absent() {
                 Presence::Absent
@@ -351,7 +358,7 @@ fn lower_project_output_logs(
                 Presence::Value(Some(OutputLogsLayer::Split(split)))
             }
         }
-        Presence::Value(None) => Presence::Value(None),
+        Presence::Value(None) => Presence::Absent,
         Presence::Absent => Presence::Absent,
     }
 }
@@ -367,15 +374,15 @@ fn lower_retry(
 ) -> Presence<Option<RetryLayer>> {
     match retry {
         Presence::Value(Some(retry)) => Presence::Value(Some(RetryLayer {
-            max_retries: retry.max_retries,
-            strategy: retry.strategy,
-            base: retry.base,
-            max_delay: retry.max_delay,
-            jitter: retry.jitter,
-            step: retry.step,
-            factor: retry.factor,
+            max_retries: clear(retry.max_retries),
+            strategy: clear(retry.strategy),
+            base: clear(retry.base),
+            max_delay: clear(retry.max_delay),
+            jitter: clear(retry.jitter),
+            step: clear(retry.step),
+            factor: clear(retry.factor),
         })),
-        Presence::Value(None) => Presence::Value(None),
+        Presence::Value(None) => Presence::Absent,
         Presence::Absent => Presence::Absent,
     }
 }
@@ -386,7 +393,7 @@ fn lower_cache(
 ) -> Result<Presence<CacheLayer>, LoweringError> {
     Ok(match cache {
         Presence::Absent => Presence::Absent,
-        Presence::Value(None) => Presence::Value(CacheLayer::default()),
+        Presence::Value(None) => Presence::Absent,
         Presence::Value(Some(cache)) => {
             let key = match &cache.key {
                 Presence::Value(key) => Some(lower_cache_key(key, activation)?),
@@ -413,7 +420,7 @@ fn lower_cache_key(
     activation: &str,
 ) -> Result<CacheKeyLayer, LoweringError> {
     Ok(CacheKeyLayer {
-        defaults: key.defaults,
+        defaults: clear(key.defaults),
         env: match &key.env {
             Presence::Value(Some(env)) => Presence::Value(ListConfig::value(
                 env.iter().map(|name| Replace::new(name.clone())).collect(),
@@ -512,22 +519,22 @@ fn lower_task(
 
     Ok(TaskLongFormLayer {
         base: matches!(&task.base, Presence::Value(Some(true))),
-        exec: task
-            .exec
-            .as_value()
-            .map(|command| command.as_ref().map(|c| c.clone().into()))
-            .map(Presence::Value)
-            .unwrap_or(Presence::Absent),
-        retry_exec: task
-            .retry_exec
-            .as_value()
-            .map(|command| command.as_ref().map(|c| c.clone().into()))
-            .map(Presence::Value)
-            .unwrap_or(Presence::Absent),
+        exec: match &task.exec {
+            Presence::Value(Some(command)) => {
+                Presence::Value(Some(command.clone().into()))
+            }
+            Presence::Value(None) | Presence::Absent => Presence::Absent,
+        },
+        retry_exec: match &task.retry_exec {
+            Presence::Value(Some(command)) => {
+                Presence::Value(Some(command.clone().into()))
+            }
+            Presence::Value(None) | Presence::Absent => Presence::Absent,
+        },
         args: lower_args(&task.args),
         dependencies: lower_task_refs(&task.dependencies, activation, local)?,
         with: lower_task_refs(&task.with, activation, local)?,
-        description: task.description.clone(),
+        description: clear(task.description.clone()),
         enabled: match &task.enabled {
             Presence::Value(Some(value)) => Presence::Value(value.clone()),
             Presence::Value(None) | Presence::Absent => Presence::Absent,
