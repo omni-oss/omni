@@ -54,6 +54,10 @@ pub enum CompositionError {
         "dependency root `{root}` referenced by {origin} has no final runnable project"
     )]
     UnresolvedRoot { root: String, origin: String },
+    #[error(
+        "inference.plugins names `{id}`, which is not an enabled activation"
+    )]
+    UnknownAllowlistActivation { id: String },
 }
 
 /// Compose one root's activations to one resolved layer. It does not include
@@ -397,6 +401,23 @@ pub fn resolve_root_dependencies_with_origins(
         }
     }
     Ok(resolved)
+}
+
+/// Validate a project `inference.plugins` allowlist against the enabled
+/// activation ids. The P04.1 context also performs this check; this is the
+/// host-side guard for callers composing outside a loaded context.
+pub fn validate_allowlist(
+    allowlist: &[String],
+    enabled_ids: &BTreeSet<String>,
+) -> Result<(), CompositionError> {
+    for id in allowlist {
+        if !enabled_ids.contains(id) {
+            return Err(CompositionError::UnknownAllowlistActivation {
+                id: id.clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Narrow activations by a project `inference.plugins` allowlist. The list

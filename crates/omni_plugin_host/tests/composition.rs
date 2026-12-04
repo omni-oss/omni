@@ -1,7 +1,7 @@
 //! P04.5: activation composition under ordered precedence, project-root
 //! dependencies, and whole-value override records.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use omni_configurations::{
@@ -663,4 +663,18 @@ fn cache_enabled_provenance_names_the_real_activation() {
             .as_str(),
         "native"
     );
+}
+
+#[test]
+fn a_stale_inference_allowlist_id_fails_clearly() {
+    let error = omni_plugin_host::validate_allowlist(
+        &["missing".to_string()],
+        &BTreeSet::from(["frontend".to_string()]),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        CompositionError::UnknownAllowlistActivation { ref id }
+            if id == "missing"
+    ));
 }

@@ -50,7 +50,7 @@ pub use composition::{
     ActivatedProject, COMPOSED_CONTRIBUTOR, CompositionError,
     compose_activations, compose_project, filter_activations,
     resolve_root_dependencies, resolve_root_dependencies_with_origins,
-    surviving_roots,
+    surviving_roots, validate_allowlist,
 };
 pub use defaults::{
     ActivationDefaults, DefaultsError, DefaultsGlobs,
