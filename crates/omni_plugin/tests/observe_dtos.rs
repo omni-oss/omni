@@ -2,8 +2,9 @@
 //! types or contribution presence semantics.
 
 use omni_plugin::{
-    CatalogQueryResponse, FinalProject, FinalProjectPage,
-    FinalProjectQueryRequest, FinalProjectQueryResponse, FinalTask,
+    CatalogQueryResponse, FinalCache, FinalCacheKey, FinalCacheOutput,
+    FinalEnv, FinalGlobs, FinalOutputLogs, FinalProject, FinalProjectPage,
+    FinalProjectQueryRequest, FinalProjectQueryResponse, FinalRetry, FinalTask,
     FinalTaskKey,
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -215,6 +216,54 @@ fn final_task_rejects_unknown_and_legacy_fields() {
 }
 
 #[test]
+fn final_records_reject_positional_sequences() {
+    let project = r#"["x", null, null, null, null, [], null, {}]"#;
+    assert!(serde_json::from_str::<FinalProject>(project).is_err());
+
+    let task = r#"[null, null, null, [], [], null, null, null, null, null, null, null, null, null]"#;
+    assert!(serde_json::from_str::<FinalTask>(task).is_err());
+
+    let cache = r#"[
+        true,
+        false,
+        {"defaults": true, "files": {"include": [], "exclude": []}, "env": []},
+        {"files": {"include": [], "exclude": []}, "logs": true}
+    ]"#;
+    assert!(serde_json::from_str::<FinalCache>(cache).is_err());
+    assert!(
+        serde_json::from_str::<FinalCacheKey>(
+            r#"[true, {"include": [], "exclude": []}, []]"#
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_str::<FinalCacheOutput>(
+            r#"[{"include": [], "exclude": []}, true]"#
+        )
+        .is_err()
+    );
+    assert!(serde_json::from_str::<FinalGlobs>(r#"[[], []]"#).is_err());
+    assert!(serde_json::from_str::<FinalEnv>(r#"[{}]"#).is_err());
+    assert!(
+        serde_json::from_str::<FinalOutputLogs>(r#"["all", "never"]"#).is_err()
+    );
+    assert!(
+        serde_json::from_str::<FinalRetry>(
+            r#"[2, "linear", "1s", "5s", "none", "1s", 2.0]"#
+        )
+        .is_err()
+    );
+
+    assert!(
+        serde_json::from_str::<FinalProjectQueryRequest>(r#"[[]]"#).is_err()
+    );
+    assert!(
+        serde_json::from_str::<FinalProjectQueryResponse>(r#"[[]]"#).is_err()
+    );
+    assert!(serde_json::from_str::<FinalProjectPage>(r#"[[], null]"#).is_err());
+}
+
+#[test]
 fn final_cache_rejects_host_shorthand_and_operators() {
     // A host cache accepts a bare string/list glob and a ListConfig env object.
     for cache in [
@@ -224,6 +273,19 @@ fn final_cache_rejects_host_shorthand_and_operators() {
             "key": {
               "defaults": true,
               "files": "@project/src/**",
+              "env": []
+            },
+            "output": {
+              "files": {"include": [], "exclude": []},
+              "logs": true
+            }
+          }"#,
+        r#"{
+            "enabled": true,
+            "remote": false,
+            "key": {
+              "defaults": true,
+              "files": ["@project/src/**"],
               "env": []
             },
             "output": {
