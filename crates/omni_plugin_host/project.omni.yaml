@@ -5,9 +5,7 @@ extends:
 
 dependencies:
   - config_utils
-  - enum-map
   - maps
-  - merge
   - omni_command_config
   - omni_config_types
   - omni_configurations
@@ -19,5 +17,4 @@ dependencies:
   - omni_retry_config
   - omni_task_output_logs
   - omni_types
-  - path-clean
   - system_traits
