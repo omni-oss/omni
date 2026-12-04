@@ -2,6 +2,8 @@
 
 **Size:** XL (split) · **Depends on:** P02.1, P03.2, P05, F05.2 · **Unblocks:** P04.2, P07, P08, P10, P11, P13
 
+**Status:** implemented in this PR (all slices 0-8; P04.2 lowering, P07/P08 wiring and adapters remain out of scope).
+
 ## Goal
 
 The scheduler and enforcement layer between the contract and any handler: stage
