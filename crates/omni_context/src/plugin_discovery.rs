@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use omni_configurations::FinalizedProject;
 use omni_plugin::WorkspacePath;
+use omni_plugin_configurations::PluginHook;
 use omni_plugin_host::{
     AssignedRoot, Assignments, Host, HostConfig, HostRegistry, InferenceRuntime,
 };
@@ -67,6 +68,19 @@ impl PluginDiscoveryRuntime {
         root_dir: &Path,
         roots: &RootIndex,
     ) -> Result<Vec<FinalizedProject>, ContextError> {
+        let infer_capable: BTreeSet<String> = self
+            .registry
+            .registrations()
+            .iter()
+            .filter(|registration| {
+                registration.handlers().infer_projects.is_some()
+                    && registration
+                        .module()
+                        .hooks
+                        .contains(&PluginHook::InferProjects)
+            })
+            .map(|registration| registration.effective_id().to_owned())
+            .collect();
         let mut assignments: Assignments = BTreeMap::new();
         let mut explicit_roots = BTreeSet::new();
         for candidate in roots.roots.iter().filter(|candidate| {
@@ -74,9 +88,11 @@ impl PluginDiscoveryRuntime {
                 && !candidate.eligible_activations.is_empty()
         }) {
             if candidate.explicit_file.is_some() {
-                explicit_roots.insert(plugin_root(&candidate.root));
+                explicit_roots.insert(plugin_root(&candidate.root)?);
             }
-            for activation in &candidate.eligible_activations {
+            for activation in
+                candidate.eligible_activations.intersection(&infer_capable)
+            {
                 let markers = candidate
                     .markers
                     .iter()
@@ -85,16 +101,12 @@ impl PluginDiscoveryRuntime {
                     .collect();
                 assignments.entry(activation.clone()).or_default().push(
                     AssignedRoot {
-                        root: plugin_root(&candidate.root),
+                        root: plugin_root(&candidate.root)?,
                         markers,
                     },
                 );
             }
         }
-        if assignments.is_empty() {
-            return Ok(Vec::new());
-        }
-
         let mut host = Host::start(
             &self.registry,
             self.config.clone(),
@@ -124,7 +136,7 @@ impl PluginDiscoveryRuntime {
                 continue;
             }
             let composed =
-                host.composed_contribution(&plugin_root(&candidate.root));
+                host.composed_contribution(&plugin_root(&candidate.root)?);
             if composed.contributions.is_empty() {
                 continue;
             }
@@ -160,18 +172,21 @@ fn plugin_error(error: impl std::fmt::Display) -> ContextError {
     plugin_error_text(error.to_string())
 }
 
+#[allow(clippy::result_large_err)]
 fn plugin_root(
     root: &omni_path_utils::ProjectRootId,
-) -> omni_plugin::ProjectRootId {
+) -> Result<omni_plugin::ProjectRootId, ContextError> {
     omni_plugin::ProjectRootId::try_from(root.path().as_str().to_owned())
-        .expect("classified root is a valid plugin root")
+        .map_err(|error| {
+            plugin_error_text(format!(
+                "project root `{}` is not representable: {error}",
+                root
+            ))
+        })
 }
 
 fn plugin_error_text(message: String) -> ContextError {
-    crate::context::ContextErrorInner::Internal(format!(
-        "plugin discovery failed: {message}"
-    ))
-    .into()
+    crate::context::ContextErrorInner::PluginDiscovery(message).into()
 }
 
 #[cfg(test)]
@@ -354,6 +369,17 @@ mod tests {
         assert!(
             app.dependencies.as_vec().is_empty(),
             "fileless inferred project is runnable"
+        );
+
+        // The production path also sees the inferred project, including after
+        // reload (which must preserve the discovery runtime).
+        let loaded = context.reload().unwrap().into_loaded().await.unwrap();
+        assert!(
+            loaded
+                .projects()
+                .iter()
+                .any(|project| project.name == "app"),
+            "into_loaded sees the inferred project after reload"
         );
     }
 }

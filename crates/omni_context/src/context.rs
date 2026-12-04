@@ -269,7 +269,7 @@ impl<TSys: ContextSys> Context<TSys> {
     /// re-reading the workspace and remote cache configurations.
     #[allow(clippy::result_large_err)]
     pub fn reload(&self) -> Result<Self, ContextError> {
-        Self::new_with_cache_resolution(
+        let mut context = Self::new_with_cache_resolution(
             self.sys.clone(),
             self.env.clone(),
             &self.root_dir,
@@ -280,7 +280,9 @@ impl<TSys: ContextSys> Context<TSys> {
             self.cache_resolution.clone(),
             self.sources_explicit.clone(),
             self.working_dir.clone(),
-        )
+        )?;
+        context.plugin_discovery = self.plugin_discovery.clone();
+        Ok(context)
     }
 
     /// Captures the size and modification time of every file that
@@ -410,10 +412,10 @@ impl<TSys: ContextSys> Context<TSys> {
         let loaded =
             self.load_discovered_project_configs(project_paths).await?;
 
-        let discovered =
-            crate::project_config_entry::DiscoveredLocations::from_files(
-                loaded.discovered_paths,
-            );
+        let discovered = crate::project_config_entry::DiscoveredLocations::new(
+            loaded.discovered_paths,
+            loaded.virtual_roots,
+        );
 
         let entries = loaded
             .configs
@@ -489,6 +491,7 @@ impl<TSys: ContextSys> Context<TSys> {
         let LoadedProjectConfigs {
             configs: project_configs,
             discovered_paths: project_paths,
+            virtual_roots,
             root_index,
             extension_graph: xt_graph,
             ..
@@ -520,10 +523,10 @@ impl<TSys: ContextSys> Context<TSys> {
             } else {
                 extractor
             };
-        let discovered =
-            crate::project_config_entry::DiscoveredLocations::from_files(
-                project_paths,
-            );
+        let discovered = crate::project_config_entry::DiscoveredLocations::new(
+            project_paths,
+            virtual_roots,
+        );
         let extractions =
             extractor.extract_all(&project_configs, &discovered, &xt_graph)?;
 
@@ -652,21 +655,26 @@ impl<TSys: ContextSys> Context<TSys> {
             &enabled_activations,
         )?;
         let root_index = classify_roots(raw, &projects, &self.sys)?;
+        let mut virtual_roots = Vec::new();
         if let Some(runtime) = &self.plugin_discovery {
             let inferred = runtime
                 .inferred_projects(self.root_dir(), &root_index)
                 .await?;
             for project in inferred {
-                if !projects.iter().any(|existing| existing.dir == project.dir)
-                {
-                    projects.push(project);
+                if projects.iter().any(|existing| existing.dir == project.dir) {
+                    continue;
                 }
+                if let Ok(root) = project.dir.path() {
+                    virtual_roots.push(root.to_path_buf());
+                }
+                projects.push(project);
             }
         }
 
         Ok(LoadedProjectConfigs {
             configs: projects,
             discovered_paths,
+            virtual_roots,
             root_index,
             extension_graph,
         })
@@ -1047,6 +1055,7 @@ fn get_remote_cache_configuration(
 struct LoadedProjectConfigs {
     configs: Vec<FinalizedProject>,
     discovered_paths: Vec<PathBuf>,
+    virtual_roots: Vec<PathBuf>,
     root_index: RootIndex,
     extension_graph: ExtensionGraph<LoadedLayer>,
 }
@@ -1143,6 +1152,15 @@ pub(crate) enum ContextErrorInner {
     #[error("internal project discovery error: {0}")]
     #[diagnostic(skip)]
     Internal(String),
+
+    /// A plugin discovery pass failed. The message carries the host/stage
+    /// failure; later slices add per-activation/root diagnostic fields.
+    #[error("plugin discovery failed: {0}")]
+    #[diagnostic(
+        code = "workspace.plugin_discovery",
+        hint = "inspect the plugin's activation, hook output and captured inputs"
+    )]
+    PluginDiscovery(String),
 
     /// The cache directory configuration is invalid or unsafe.
     #[error("{0}")]
