@@ -29,6 +29,7 @@ pub mod dispositions;
 pub mod error;
 pub mod host;
 pub mod identity;
+pub mod impact;
 pub mod inference_cache;
 pub mod lowering;
 pub mod negotiation;
@@ -73,6 +74,7 @@ pub use identity::{
     InferenceCacheIdentity, ProducerContributionIdentity, SlotGrantIdentity,
     grant_identity, host_build_id, producer_contribution_identity,
 };
+pub use impact::{ImpactError, ImpactQuery, ImpactRelation};
 pub use inference_cache::{
     CacheWarning, CachedHook, CachedOutcome, EvidenceRecord,
     EvidenceValidation, InferenceInputs, InferenceRecord, InferenceRuntime,

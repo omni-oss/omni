@@ -1,0 +1,300 @@
+//! P08.5: the cycle-tolerant impact relation used only for affected/dependent
+//! selection. It is never used for scheduling or cycle validation.
+//!
+//! Edges are `dependency -> dependent`. The relation is transitive and
+//! cycle-safe. A workspace manifest/lockfile change selects every selected
+//! member. Excluded roots are handled conservatively: when their evidence is
+//! not complete, any selected project related to an excluded root is included.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use omni_plugin::{DependencyResolution, ProjectRootId, WorkspacePath};
+
+use crate::snapshot::StoredClaim;
+
+#[derive(Debug, Clone, Default)]
+pub struct ImpactRelation {
+    dependents: BTreeMap<ProjectRootId, BTreeSet<ProjectRootId>>,
+    known: BTreeSet<ProjectRootId>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ImpactQuery {
+    pub changed: BTreeSet<ProjectRootId>,
+    pub changed_paths: BTreeSet<WorkspacePath>,
+    pub selected: BTreeSet<ProjectRootId>,
+    pub excluded: BTreeSet<ProjectRootId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ImpactError {
+    #[error(
+        "changed project `{0}` is not part of the retained workspace evidence"
+    )]
+    UnknownChangedRoot(String),
+    #[error(
+        "selected project `{0}` is not part of the retained workspace evidence"
+    )]
+    UnknownSelectedRoot(String),
+}
+
+impl ImpactRelation {
+    pub fn new(
+        claims: &[StoredClaim],
+        project_edges: &BTreeMap<ProjectRootId, BTreeSet<ProjectRootId>>,
+    ) -> Self {
+        let mut relation = Self::default();
+        for (dependent, dependencies) in project_edges {
+            relation.known.insert(dependent.clone());
+            for dependency in dependencies {
+                relation.known.insert(dependency.clone());
+                relation.add_edge(dependency.clone(), dependent);
+            }
+        }
+        for stored in claims {
+            let omni_plugin::Claim::PackageDependency {
+                source_root,
+                resolution: DependencyResolution::Workspace { project_root },
+                ..
+            } = &stored.claim
+            else {
+                continue;
+            };
+            let Ok(source) =
+                ProjectRootId::try_from(source_root.as_str().to_owned())
+            else {
+                continue;
+            };
+            let Ok(target) =
+                ProjectRootId::try_from(project_root.as_str().to_owned())
+            else {
+                continue;
+            };
+            // RFC 4.3: workspace claims with a project edge are represented by
+            // that edge; do not double-count them.
+            if project_edges
+                .get(&source)
+                .is_some_and(|edges| edges.contains(&target))
+            {
+                continue;
+            }
+            relation.known.insert(source.clone());
+            relation.known.insert(target.clone());
+            relation.add_edge(target, &source);
+        }
+        relation
+    }
+
+    fn add_edge(
+        &mut self,
+        dependency: ProjectRootId,
+        dependent: &ProjectRootId,
+    ) {
+        self.dependents
+            .entry(dependency)
+            .or_default()
+            .insert(dependent.clone());
+    }
+
+    pub fn impacted(
+        &self,
+        query: &ImpactQuery,
+    ) -> Result<BTreeSet<ProjectRootId>, ImpactError> {
+        for changed in &query.changed {
+            if !self.known.contains(changed) {
+                return Err(ImpactError::UnknownChangedRoot(
+                    changed.as_str().to_owned(),
+                ));
+            }
+        }
+        for selected in &query.selected {
+            if !self.known.contains(selected) {
+                return Err(ImpactError::UnknownSelectedRoot(
+                    selected.as_str().to_owned(),
+                ));
+            }
+        }
+        if !query.changed_paths.is_empty() {
+            return Ok(query.selected.clone());
+        }
+        let mut visited = BTreeSet::new();
+        let mut queue: VecDeque<ProjectRootId> =
+            query.changed.iter().cloned().collect();
+        while let Some(root) = queue.pop_front() {
+            if !visited.insert(root.clone()) {
+                continue;
+            }
+            if let Some(dependents) = self.dependents.get(&root) {
+                for dependent in dependents {
+                    if !visited.contains(dependent) {
+                        queue.push_back(dependent.clone());
+                    }
+                }
+            }
+        }
+        // Conservative fallback: an excluded root may hide a relationship, so
+        // include anything related to it. This over-selects rather than misses.
+        let mut related_to_excluded = BTreeSet::new();
+        for excluded in &query.excluded {
+            let mut queue: VecDeque<ProjectRootId> =
+                std::iter::once(excluded.clone()).collect();
+            let mut seen = BTreeSet::new();
+            while let Some(root) = queue.pop_front() {
+                if !seen.insert(root.clone()) {
+                    continue;
+                }
+                if let Some(dependents) = self.dependents.get(&root) {
+                    queue.extend(dependents.iter().cloned());
+                }
+                let dependencies: Vec<ProjectRootId> = self
+                    .dependents
+                    .iter()
+                    .filter(|(_, dependents)| dependents.contains(&root))
+                    .map(|(dependency, _)| dependency.clone())
+                    .collect();
+                queue.extend(dependencies);
+                related_to_excluded.insert(root);
+            }
+        }
+        let mut out = BTreeSet::new();
+        for root in visited {
+            if query.selected.contains(&root) {
+                out.insert(root);
+            }
+        }
+        for root in related_to_excluded {
+            if query.selected.contains(&root) {
+                out.insert(root);
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use omni_plugin::{
+        Claim, DependencyResolution, PackageSystem, PackageSystemCore,
+        ProjectRootId, RequestedDependency, WorkspacePath,
+    };
+
+    use super::*;
+    use crate::snapshot::StoredClaim;
+
+    fn root(value: &str) -> ProjectRootId {
+        ProjectRootId::try_from(value.to_owned()).unwrap()
+    }
+
+    fn workspace_claim(source: &str, target: &str) -> StoredClaim {
+        StoredClaim {
+            activation: "a".into(),
+            root: root(source),
+            claim: Claim::PackageDependency {
+                package_system: PackageSystem::Core(PackageSystemCore::Cargo),
+                source_root: WorkspacePath::parse(source).unwrap(),
+                dependency_name: target.into(),
+                requested: RequestedDependency {
+                    package_name: None,
+                    version: None,
+                    source: None,
+                },
+                resolution: DependencyResolution::Workspace {
+                    project_root: WorkspacePath::parse(target).unwrap(),
+                },
+            },
+        }
+    }
+
+    fn query(changed: &[&str], selected: &[&str]) -> ImpactQuery {
+        ImpactQuery {
+            changed: changed.iter().map(|value| root(value)).collect(),
+            changed_paths: BTreeSet::new(),
+            selected: selected.iter().map(|value| root(value)).collect(),
+            excluded: BTreeSet::new(),
+        }
+    }
+
+    #[test]
+    fn direct_and_transitive_dependents_are_impacted() {
+        let relation = ImpactRelation::new(
+            &[
+                workspace_claim("app", "lib"),
+                workspace_claim("lib", "core"),
+            ],
+            &BTreeMap::new(),
+        );
+        let out = relation
+            .impacted(&query(&["core"], &["app", "lib", "core"]))
+            .unwrap();
+        assert_eq!(
+            out,
+            ["app", "lib", "core"]
+                .into_iter()
+                .map(root)
+                .collect::<BTreeSet<_>>()
+        );
+    }
+
+    #[test]
+    fn cycles_terminate() {
+        let relation = ImpactRelation::new(
+            &[workspace_claim("a", "b"), workspace_claim("b", "a")],
+            &BTreeMap::new(),
+        );
+        let out = relation.impacted(&query(&["a"], &["a", "b"])).unwrap();
+        assert_eq!(out.len(), 2);
+    }
+
+    #[test]
+    fn workspace_manifest_changes_select_every_selected_member() {
+        let relation = ImpactRelation::new(
+            &[workspace_claim("app", "lib")],
+            &BTreeMap::new(),
+        );
+        let mut query = query(&["app"], &["app", "lib"]);
+        query
+            .changed_paths
+            .insert(WorkspacePath::parse("Cargo.lock").unwrap());
+        assert_eq!(relation.impacted(&query).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn project_edges_and_workspace_claims_combine_without_double_counting() {
+        let edges =
+            BTreeMap::from([(root("app"), BTreeSet::from([root("lib")]))]);
+        let relation = ImpactRelation::new(
+            &[
+                workspace_claim("app", "lib"),
+                workspace_claim("lib", "core"),
+            ],
+            &edges,
+        );
+        let out = relation
+            .impacted(&query(&["core"], &["app", "lib", "core"]))
+            .unwrap();
+        assert_eq!(out.len(), 3);
+    }
+
+    #[test]
+    fn excluded_roots_use_the_conservative_relation() {
+        let relation = ImpactRelation::new(
+            &[workspace_claim("app", "excluded-lib")],
+            &BTreeMap::new(),
+        );
+        let mut query = query(&["app"], &["app"]);
+        query.excluded.insert(root("excluded-lib"));
+        let out = relation.impacted(&query).unwrap();
+        assert!(out.contains(&root("app")));
+    }
+
+    #[test]
+    fn unknown_changed_root_is_an_actionable_error() {
+        let relation = ImpactRelation::new(&[], &BTreeMap::new());
+        assert!(matches!(
+            relation.impacted(&query(&["missing"], &[])),
+            Err(ImpactError::UnknownChangedRoot(_))
+        ));
+    }
+}
