@@ -218,7 +218,7 @@ pub trait CatalogQueries: Send + Sync {
     ) -> Result<CatalogQueryResponse, ProjectDiscoveryError>;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FinalProject {
     pub name: String,
@@ -257,7 +257,7 @@ pub struct FinalEnv {
     pub vars: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FinalTask {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -368,8 +368,8 @@ pub struct FinalRetry {
     pub factor: Option<f64>,
 }
 
-// `factor` comes from JSON, where non-finite floats are not representable.
-impl Eq for FinalRetry {}
+// No `Eq`: `factor` is an unrestricted `f64`, so a native caller can hold a
+// NaN and break reflexivity. `PartialEq` is the strongest sound bound.
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -469,13 +469,13 @@ pub struct FinalProjectQueryRequest {
     pub queries: Vec<PageQuery>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FinalProjectQueryResponse {
     pub results: Vec<FinalProjectPage>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FinalProjectPage {
     pub items: Vec<FinalProject>,
