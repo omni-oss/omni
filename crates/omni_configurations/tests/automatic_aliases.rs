@@ -192,8 +192,9 @@ fn plugin_qualified_dependencies_and_with_lower_to_scoped_keys() {
         }}}"#,
     )
     .unwrap();
-    let task =
-        layer.tasks.as_value().unwrap().as_map()["frontend::test"].clone();
+    let task = layer.tasks.as_value().unwrap().as_map()
+        [&omni_configurations::scoped_task_key("frontend", "test")]
+        .clone();
     let omni_configurations::TaskLayer::Normal(declarations) = task else {
         panic!("normal task")
     };
@@ -239,4 +240,45 @@ fn escaped_local_names_get_the_same_alias_key_as_authored_declarations() {
     .unwrap();
     assert_eq!(occupied.aliases.resolve("check#fast"), None);
     assert!(occupied.config.tasks.as_map().contains_key("check#fast"));
+}
+
+#[test]
+fn a_literal_qualified_looking_task_coexists_with_the_scoped_task() {
+    let p = compose(
+        &["frontend"],
+        vec![contribution(
+            "frontend",
+            r#"{"frontend::build":{"exec":"scoped"}}"#,
+        )],
+        vec![explicit(
+            r#"{"name":"web","tasks":{"frontend\\:\\:build":{"exec":"literal"}}}"#,
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        p.config.tasks.as_map()["frontend::build"].exec,
+        Some(omni_command_config::CommandConfig::Shell("scoped".into()))
+    );
+    assert_eq!(
+        p.config.tasks.as_map()[r"frontend\:\:build"].exec,
+        Some(omni_command_config::CommandConfig::Shell("literal".into()))
+    );
+    assert_eq!(p.aliases.resolve("build"), Some("frontend::build"));
+}
+
+#[test]
+fn a_literal_qualified_looking_task_alone_keeps_its_raw_name() {
+    let p = compose(
+        &[],
+        vec![],
+        vec![explicit(
+            r#"{"name":"web","tasks":{"frontend\\:\\:build":{"exec":"literal"}}}"#,
+        )],
+    )
+    .unwrap();
+    assert!(
+        p.config.tasks.as_map().contains_key("frontend::build"),
+        "no scoped task exists, so the literal name keeps its old identity"
+    );
+    assert!(!p.config.tasks.as_map().contains_key(r"frontend\:\:build"));
 }

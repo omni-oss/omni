@@ -1301,16 +1301,71 @@ pub struct ProjectLayer {
     pub tasks: Presence<TaskMap>,
 }
 
+/// Internal prefix for an authored literal task name that looks qualified.
+///
+/// It keeps `frontend\:\:build` distinct from the scoped key for
+/// `frontend::build` without changing ordinary unqualified names.
+const LITERAL_TASK_PREFIX: &str = "\0L\0";
+
+/// The internal key for a literal unqualified task name.
+pub fn literal_task_key(task: &str) -> String {
+    format!("{LITERAL_TASK_PREFIX}{task}")
+}
+
+/// Split an internal literal task key into its raw unqualified name.
+pub fn literal_task_key_parts(key: &str) -> Option<&str> {
+    key.strip_prefix(LITERAL_TASK_PREFIX)
+}
+
+/// The internal task-map key for an activation-scoped local name.
+///
+/// NUL cannot occur in a validated task name, so it is a collision-free
+/// separator between the activation and the raw local name. The key is
+/// converted to the canonical public spelling at finalization; keeping the
+/// internal form distinct lets a literal unqualified task name containing `::`
+/// coexist with an activation-scoped task.
+pub fn scoped_task_key(plugin: &str, task: &str) -> String {
+    format!("\0{plugin}\0{task}")
+}
+
+/// Split an internal scoped task key into its activation and raw local name.
+pub fn scoped_task_key_parts(key: &str) -> Option<(&str, &str)> {
+    if key.starts_with(LITERAL_TASK_PREFIX) {
+        return None;
+    }
+    let rest = key.strip_prefix('\0')?;
+    rest.split_once('\0')
+}
+
+/// The canonical public spelling of a task-map key.
+pub fn display_task_key(key: &str) -> String {
+    if let Some(task) = literal_task_key_parts(key) {
+        return task.to_owned();
+    }
+    match scoped_task_key_parts(key) {
+        Some((plugin, task)) => TaskReference::from_raw_components(
+            false,
+            None,
+            Some(plugin.to_owned()),
+            task.to_owned(),
+        )
+        .map(|reference| reference.format())
+        .unwrap_or_else(|_| key.to_owned()),
+        None => key.to_owned(),
+    }
+}
+
 /// The canonical task-map key a same-project reference spells.
 ///
-/// Unqualified names keep their raw spelling, except a literal `::`, which is
-/// escaped so it cannot collide with a scoped activation key. A scoped name is
-/// the canonical escaped `plugin::task` string.
+/// Unqualified names keep their raw spelling. A scoped name uses the internal
+/// NUL-separated key so it never collides with a literal name.
 pub(crate) fn canonical_task_key(reference: &TaskReference) -> String {
-    if reference.plugin().is_some() {
-        reference.format()
-    } else {
-        reference.task().to_owned()
+    match reference.plugin() {
+        Some(plugin) => scoped_task_key(plugin, reference.task()),
+        None if reference.task().contains("::") => {
+            literal_task_key(reference.task())
+        }
+        None => reference.task().to_owned(),
     }
 }
 
@@ -2031,6 +2086,18 @@ impl LoadedLayer {
                 canonical,
                 |target| tasks.as_map().contains_key(target),
             )?;
+            let scoped_displays = scoped_display_keys(&tasks);
+            aliases = TaskAliases::new(
+                aliases
+                    .iter()
+                    .map(|(alias, canonical)| {
+                        (
+                            alias.to_owned(),
+                            display_task_key_with(canonical, &scoped_displays),
+                        )
+                    })
+                    .collect(),
+            );
             finalize_tasks_with(tasks, |name, task| {
                 // Seed the task cache from the project cache and fold every task
                 // declaration over it. Nullable leaves are restored from the
@@ -2199,12 +2266,14 @@ impl LoadedLayer {
                         source: CacheEnabledSource::HostFallback,
                     },
                 };
+                let display_name = display_task_key(name);
                 task_cache.insert(
-                    name.to_owned(),
+                    display_name.clone(),
                     cache.unwrap_or_default().finalize(),
                 );
-                task_meta.insert(name.to_owned(), meta.unwrap_or_default());
-                task_cache_enabled.insert(name.to_owned(), enabled);
+                task_meta
+                    .insert(display_name.clone(), meta.unwrap_or_default());
+                task_cache_enabled.insert(display_name, enabled);
                 Some(task)
             })
         } else {
@@ -2402,6 +2471,40 @@ impl TaskLayer {
     }
 }
 
+fn scoped_display_keys(tasks: &TaskMap) -> std::collections::BTreeSet<String> {
+    tasks
+        .as_map()
+        .keys()
+        .filter(|key| scoped_task_key_parts(key).is_some())
+        .map(|key| display_task_key(key))
+        .collect()
+}
+
+fn display_task_key_with(
+    key: &str,
+    scoped_displays: &std::collections::BTreeSet<String>,
+) -> String {
+    if let Some(raw) = literal_task_key_parts(key) {
+        let raw = raw.to_owned();
+        if scoped_displays.contains(&raw) {
+            return TaskReference::from_raw_components(false, None, None, raw)
+                .map(|reference| reference.format())
+                .unwrap_or_else(|_| key.to_owned());
+        }
+        return raw;
+    }
+    let Some((_, _)) = scoped_task_key_parts(key) else {
+        let raw = key.to_owned();
+        if scoped_displays.contains(&raw) {
+            return TaskReference::from_raw_components(false, None, None, raw)
+                .map(|reference| reference.format())
+                .unwrap_or_else(|_| key.to_owned());
+        }
+        return raw;
+    };
+    display_task_key(key)
+}
+
 fn finalize_tasks(tasks: TaskMap) -> crate::TaskConfigurationMap {
     finalize_tasks_with(tasks, |_, layer| layer.finalize())
 }
@@ -2410,11 +2513,12 @@ fn finalize_tasks_with(
     tasks: TaskMap,
     mut task: impl FnMut(&str, TaskLayer) -> Option<TaskConfiguration>,
 ) -> crate::TaskConfigurationMap {
+    let scoped_displays = scoped_display_keys(&tasks);
     let mut finalize = |map: maps::Map<String, TaskLayer>| {
         map.into_iter()
             .filter_map(|(k, v)| {
                 let task = task(&k, v)?;
-                Some((k, task))
+                Some((display_task_key_with(&k, &scoped_displays), task))
             })
             .collect()
     };

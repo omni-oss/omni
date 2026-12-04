@@ -145,7 +145,7 @@ fn tasks_are_qualified_and_cache_enablement_travels_beside_them() {
     let tasks = lowered.layer.tasks.as_value().expect("tasks");
     let build = tasks
         .as_map()
-        .get("frontend::build")
+        .get(&omni_configurations::scoped_task_key("frontend", "build"))
         .expect("qualified key");
     let omni_configurations::TaskLayer::Normal(declarations) = build else {
         panic!("normal task");
@@ -308,7 +308,7 @@ fn canonical_clears_lower_to_absence_before_the_guard_sees_them() {
         .as_value()
         .unwrap()
         .as_map()
-        .get("frontend::build")
+        .get(&omni_configurations::scoped_task_key("frontend", "build"))
         .unwrap();
     let omni_configurations::TaskLayer::Normal(declarations) = task else {
         panic!("normal task");

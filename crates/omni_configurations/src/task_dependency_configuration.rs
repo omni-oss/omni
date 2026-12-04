@@ -159,14 +159,17 @@ impl TaskDependencyConfiguration {
             }
             Self::ProjectRoot { task, plugin, .. } => (plugin.as_ref(), task),
         };
-        TaskReference::from_raw_components(
-            false,
-            None,
-            plugin.cloned(),
-            task.clone(),
-        )
-        .map(|reference| crate::layer::canonical_task_key(&reference))
-        .unwrap_or_else(|_| task.clone())
+        match plugin {
+            Some(plugin) => TaskReference::from_raw_components(
+                false,
+                None,
+                Some(plugin.clone()),
+                task.clone(),
+            )
+            .map(|reference| reference.format())
+            .unwrap_or_else(|_| task.clone()),
+            None => task.clone(),
+        }
     }
 }
 
@@ -198,14 +201,17 @@ impl Merge for TaskDependencyConfiguration {
 /// Public so the observe/reporting layer renders the same identity as the
 /// composed task map instead of concatenating raw components.
 pub fn task_key_for(plugin: Option<&str>, task: &str) -> String {
-    TaskReference::from_raw_components(
-        false,
-        None,
-        plugin.map(str::to_owned),
-        task.to_owned(),
-    )
-    .map(|reference| crate::layer::canonical_task_key(&reference))
-    .unwrap_or_else(|_| task.to_owned())
+    match plugin {
+        Some(plugin) => TaskReference::from_raw_components(
+            false,
+            None,
+            Some(plugin.to_owned()),
+            task.to_owned(),
+        )
+        .map(|reference| reference.format())
+        .unwrap_or_else(|_| task.to_owned()),
+        None => task.to_owned(),
+    }
 }
 
 impl TaskDependencyConfiguration {

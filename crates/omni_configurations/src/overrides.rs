@@ -165,6 +165,7 @@ fn leaves(layer: &ProjectLayer) -> Vec<(FieldPath, Leaf)> {
     }
     if let Some(tasks) = layer.tasks.as_value() {
         for (name, task) in tasks.as_map() {
+            let name = crate::display_task_key(name);
             for declaration in task.long_forms() {
                 if let Presence::Value(dependencies) = &declaration.dependencies
                 {
@@ -260,7 +261,7 @@ impl Masks {
                 masks.env |= vars.is_replace();
             }
             if let Presence::Value(dependencies) = &layer.dependencies {
-                masks.dependencies =
+                masks.dependencies |=
                     dependencies.is_value() || dependencies.is_replace();
             }
             if let Presence::Value(meta) = &layer.meta {
@@ -297,6 +298,7 @@ impl Masks {
             if let Some(tasks) = layer.tasks.as_value() {
                 masks.tasks_replaced |= tasks.is_replace();
                 for (name, task) in tasks.as_map() {
+                    let name = crate::display_task_key(name);
                     if matches!(task, TaskLayer::Alias(_)) {
                         masks.tasks_aliased.insert(name.clone());
                     }
@@ -318,7 +320,7 @@ impl Masks {
                             match &cache.enabled {
                                 Presence::Absent => {}
                                 Presence::Value(None) => {
-                                    tasks_enabled.remove(name);
+                                    tasks_enabled.remove(&name);
                                 }
                                 Presence::Value(Some(_)) => {
                                     tasks_enabled.insert(name.clone());
@@ -450,15 +452,13 @@ pub(crate) fn compute(
                     (FieldPath::ProjectCacheEnabled, OverrideTier::Applied)
                 }
                 (EnabledScope::Task(name), false) => (
-                    FieldPath::TaskCacheEnabled(name.clone()),
+                    FieldPath::TaskCacheEnabled(crate::display_task_key(name)),
                     OverrideTier::Emitted,
                 ),
                 (EnabledScope::Task(name), true) => {
+                    let name = crate::display_task_key(name);
                     masks.authored_tasks_enabled.insert(name.clone());
-                    (
-                        FieldPath::TaskCacheEnabled(name.clone()),
-                        OverrideTier::Applied,
-                    )
+                    (FieldPath::TaskCacheEnabled(name), OverrideTier::Applied)
                 }
             };
             groups

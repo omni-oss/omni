@@ -218,7 +218,7 @@ pub fn qualify_task(
         Some(activation.to_owned()),
         local.to_owned(),
     )
-    .map(|reference| reference.format())
+    .map(|_| omni_configurations::scoped_task_key(activation, local))
     .map_err(|error| LoweringError::InvalidTaskName {
         activation: activation.to_owned(),
         task: local.to_owned(),

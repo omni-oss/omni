@@ -110,7 +110,7 @@ tasks:
         .as_value()
         .unwrap()
         .as_map()
-        .get("frontend::build")
+        .get(&omni_configurations::scoped_task_key("frontend", "build"))
         .expect("scoped build");
     let TaskLayer::Normal(declarations) = files else {
         panic!("normal task");
@@ -197,7 +197,9 @@ tasks:
 
     let layer = &report.layers[0];
     let tasks = layer.layer().tasks.as_value().unwrap().as_map();
-    let TaskLayer::Normal(declarations) = &tasks["frontend::test"] else {
+    let TaskLayer::Normal(declarations) =
+        &tasks[&omni_configurations::scoped_task_key("frontend", "test")]
+    else {
         panic!("normal task");
     };
     let task = declarations.first_task().unwrap();
@@ -248,7 +250,9 @@ tasks:
 
     let layer = &report.layers[0];
     let tasks = layer.layer().tasks.as_value().unwrap().as_map();
-    let TaskLayer::Normal(declarations) = &tasks["frontend::test"] else {
+    let TaskLayer::Normal(declarations) =
+        &tasks[&omni_configurations::scoped_task_key("frontend", "test")]
+    else {
         panic!("normal task");
     };
     let task = declarations.first_task().unwrap();
@@ -298,9 +302,13 @@ tasks:
     .unwrap();
 
     let tasks = report.layers[0].layer().tasks.as_value().unwrap().as_map();
-    assert!(tasks.contains_key("frontend::build"));
+    assert!(tasks.contains_key(&omni_configurations::scoped_task_key(
+        "frontend", "build"
+    )));
     assert!(
-        !tasks.contains_key("native::build"),
+        !tasks.contains_key(&omni_configurations::scoped_task_key(
+            "native", "build"
+        )),
         "the applied file cannot define another activation's task"
     );
     assert!(
@@ -510,7 +518,9 @@ tasks:
     .await
     .unwrap();
     let tasks = report.layers[0].layer().tasks.as_value().unwrap().as_map();
-    let TaskLayer::Normal(declarations) = &tasks["frontend::test"] else {
+    let TaskLayer::Normal(declarations) =
+        &tasks[&omni_configurations::scoped_task_key("frontend", "test")]
+    else {
         panic!("normal task");
     };
     assert_eq!(
@@ -526,5 +536,63 @@ tasks:
             plugin: "frontend".into(),
             task: "build".into(),
         }]
+    );
+}
+
+#[tokio::test]
+async fn an_applied_escaped_literal_key_targets_the_activation_literal_task() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let project = root.join("packages/web");
+    write(
+        root,
+        "configs/apply.omni.yaml",
+        r#"
+tasks:
+  'frontend\:\:build':
+    description: literal patch
+"#,
+    );
+    let mut inferred_tasks = BTreeMap::new();
+    inferred_tasks.insert(
+        "x".to_string(),
+        BTreeSet::from([omni_configurations::scoped_task_key(
+            "x",
+            "frontend::build",
+        )]),
+    );
+    let report = apply_files(
+        &RealSys,
+        root,
+        &project,
+        &inferred_tasks,
+        &[ApplySelection {
+            activation: "x".into(),
+            files: vec!["./configs/apply.omni.yaml".into()],
+            declaring_file: root.join("workspace.omni.yaml"),
+        }],
+    )
+    .await
+    .unwrap();
+    let tasks = report.layers[0].layer().tasks.as_value().unwrap().as_map();
+    let literal =
+        &tasks[&omni_configurations::scoped_task_key("x", "frontend::build")];
+    let TaskLayer::Normal(declarations) = literal else {
+        panic!("normal task");
+    };
+    assert_eq!(
+        declarations
+            .first_task()
+            .unwrap()
+            .description
+            .as_value()
+            .unwrap(),
+        &Some("literal patch".to_string())
+    );
+    assert!(
+        !tasks.contains_key(&omni_configurations::scoped_task_key(
+            "frontend", "build"
+        )),
+        "the literal key must not patch the scoped frontend task"
     );
 }

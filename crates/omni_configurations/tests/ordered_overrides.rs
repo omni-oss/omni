@@ -684,3 +684,77 @@ fn a_partial_explicit_env_does_not_mask_the_whole_env_override() {
     );
     assert!(find(&replaced, &FieldPath::Env).unwrap().masked_by_explicit);
 }
+
+#[test]
+fn whole_name_dependencies_and_cache_objects_are_recorded() {
+    let all = overrides(
+        &["a", "b"],
+        vec![
+            contribution(
+                "a",
+                r#"{"name":"one","dependencies":["x"],
+                    "cache":{"key":{"env":["A"]},"output":{"logs":false}}}"#,
+            ),
+            contribution(
+                "b",
+                r#"{"name":"two","dependencies":["y"],
+                    "cache":{"key":{"env":["B"]},"output":{"logs":true}}}"#,
+            ),
+        ],
+        vec![],
+    );
+    for field in [
+        FieldPath::Name,
+        FieldPath::Dependencies,
+        FieldPath::CacheKey,
+        FieldPath::CacheOutput,
+    ] {
+        let record = find(&all, &field).unwrap_or_else(|| panic!("{field:?}"));
+        assert_eq!(record.winner, id("b"), "{field:?}");
+        assert_eq!(record.overridden, ids(&["a"]), "{field:?}");
+    }
+}
+
+#[test]
+fn a_partial_explicit_cache_object_does_not_mask_the_whole_key_or_output() {
+    let all = overrides(
+        &["a", "b"],
+        vec![
+            contribution(
+                "a",
+                r#"{"cache":{"key":{"env":["A"]},"output":{"logs":false}}}"#,
+            ),
+            contribution(
+                "b",
+                r#"{"cache":{"key":{"env":["B"]},"output":{"logs":true}}}"#,
+            ),
+        ],
+        vec![explicit(r#"{"name":"w","cache":{"key":{"env":["C"]}}}"#)],
+    );
+    assert!(!find(&all, &FieldPath::CacheKey).unwrap().masked_by_explicit);
+    assert!(
+        !find(&all, &FieldPath::CacheOutput)
+            .unwrap()
+            .masked_by_explicit
+    );
+}
+
+#[test]
+fn an_earlier_explicit_dependency_replacement_still_masks_a_later_append() {
+    let all = overrides(
+        &["a", "b"],
+        vec![
+            contribution("a", r#"{"dependencies":["x"]}"#),
+            contribution("b", r#"{"dependencies":["y"]}"#),
+        ],
+        vec![
+            explicit(r#"{"name":"w","dependencies":["z"]}"#),
+            explicit(r#"{"dependencies":{"append":["q"]}}"#),
+        ],
+    );
+    assert!(
+        find(&all, &FieldPath::Dependencies)
+            .unwrap()
+            .masked_by_explicit
+    );
+}

@@ -251,7 +251,7 @@ fn normalize_tasks(
             skipped.push(SkippedApply {
                 activation: activation.to_owned(),
                 file: Some(file.clone()),
-                task: key,
+                task: omni_configurations::display_task_key(&key),
                 reference: None,
                 reason: ApplySkipReason::TaskNotInferred,
             });
@@ -261,7 +261,7 @@ fn normalize_tasks(
             return Err(ApplyError::DuplicateAppliedTask {
                 file: file.clone(),
                 activation: activation.to_owned(),
-                target,
+                target: omni_configurations::display_task_key(&target),
                 first: first.clone(),
                 second: key,
             });
@@ -283,16 +283,18 @@ fn normalize_tasks(
 }
 
 fn applied_task_target(key: &str, activation: &str) -> String {
+    if let Some(literal) = omni_configurations::literal_task_key_parts(key) {
+        return omni_configurations::scoped_task_key(activation, literal);
+    }
+    if let Some((plugin, task)) =
+        omni_configurations::scoped_task_key_parts(key)
+    {
+        return omni_configurations::scoped_task_key(plugin, task);
+    }
     match TaskReference::parse(key) {
-        Ok(reference) if reference.plugin().is_some() => reference.format(),
-        Ok(reference) => TaskReference::from_raw_components(
-            false,
-            None,
-            Some(activation.to_owned()),
-            reference.task().to_owned(),
-        )
-        .map(|reference| reference.format())
-        .unwrap_or_else(|_| key.to_owned()),
+        Ok(reference) => {
+            omni_configurations::scoped_task_key(activation, reference.task())
+        }
         Err(_) => key.to_owned(),
     }
 }
@@ -374,14 +376,7 @@ fn filter_task_refs(
 }
 
 fn omni_plugin_host_qualify(activation: &str, local: &str) -> String {
-    TaskReference::from_raw_components(
-        false,
-        None,
-        Some(activation.to_owned()),
-        local.to_owned(),
-    )
-    .map(|reference| reference.format())
-    .unwrap_or_else(|_| local.to_owned())
+    omni_configurations::scoped_task_key(activation, local)
 }
 
 /// A failure while loading or normalizing application files.

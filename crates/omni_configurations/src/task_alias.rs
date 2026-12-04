@@ -58,7 +58,7 @@ pub(crate) fn generate_automatic_aliases(
         {
             continue;
         }
-        occupied.insert(name.clone());
+        occupied.insert(crate::display_task_key(name));
     }
 
     let mut candidates: maps::Map<String, Vec<String>> = maps::Map::default();
@@ -69,18 +69,19 @@ pub(crate) fn generate_automatic_aliases(
         if !declarations.has_contributor_origin() || declarations.base() {
             continue;
         }
-        let Some(reference) = parse_plugin_key(name) else {
+        let Some((plugin, local)) = parse_plugin_key(name) else {
             continue;
         };
-        let alias_name = TaskReference::from_raw_components(
+        let alias_name = local.to_owned();
+        let target = TaskReference::from_raw_components(
             false,
             None,
-            None,
-            reference.task().to_owned(),
+            Some(plugin.to_owned()),
+            local.to_owned(),
         )
-        .map(|reference| crate::layer::canonical_task_key(&reference))
-        .unwrap_or_else(|_| reference.task().to_owned());
-        candidates.entry(alias_name).or_default().push(name.clone());
+        .map(|reference| reference.format())
+        .unwrap_or_else(|_| name.to_owned());
+        candidates.entry(alias_name).or_default().push(target);
     }
 
     let mut automatic = maps::Map::default();
@@ -112,10 +113,8 @@ pub(crate) fn generate_automatic_aliases(
     Ok(())
 }
 
-fn parse_plugin_key(key: &str) -> Option<TaskReference> {
-    TaskReference::parse(key)
-        .ok()
-        .filter(|reference| reference.plugin().is_some())
+fn parse_plugin_key(key: &str) -> Option<(&str, &str)> {
+    crate::layer::scoped_task_key_parts(key)
 }
 
 /// Remove every alias entry from `tasks` and return `(alias, target spelling)`
