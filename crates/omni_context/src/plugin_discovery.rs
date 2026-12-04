@@ -1,0 +1,359 @@
+//! P08.1: run the plugin discovery host from `Context`.
+//!
+//! The first slice wires *inferred-only* (fileless) roots end to end. Explicit
+//! project files still take the ordinary loader path; composing inferred
+//! contributions beneath explicit layers needs the `ProjectConfigLoader`
+//! layer exposure described in RFC 0024 §13.4 and is intentionally separate.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::Path;
+use std::sync::Arc;
+
+use omni_configurations::FinalizedProject;
+use omni_plugin::WorkspacePath;
+use omni_plugin_host::{
+    AssignedRoot, Assignments, Host, HostConfig, HostRegistry, InferenceRuntime,
+};
+use omni_types::OmniPath;
+
+use crate::ContextError;
+use crate::project_discovery::{RootIndex, RootKind};
+
+/// Composition-root wiring for plugin project discovery.
+pub struct PluginDiscoveryRuntime {
+    pub registry: HostRegistry,
+    pub config: HostConfig,
+    pub inference: Option<InferenceRuntime>,
+}
+
+impl PluginDiscoveryRuntime {
+    pub fn new(registry: HostRegistry, config: HostConfig) -> Self {
+        Self {
+            registry,
+            config,
+            inference: None,
+        }
+    }
+
+    pub fn with_inference(mut self, inference: InferenceRuntime) -> Self {
+        self.inference = Some(inference);
+        self
+    }
+}
+
+impl fmt::Debug for PluginDiscoveryRuntime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PluginDiscoveryRuntime")
+            .field("activations", &self.registry.enabled_count())
+            .field("inference", &self.inference.is_some())
+            .finish()
+    }
+}
+
+// Discovery wiring is runtime state, not part of a context's identity. Tests
+// that compare contexts intentionally ignore it.
+impl PartialEq for PluginDiscoveryRuntime {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl PluginDiscoveryRuntime {
+    /// Run the host for inferred-only roots and return their finalized projects.
+    #[allow(clippy::result_large_err)]
+    pub(crate) async fn inferred_projects(
+        &self,
+        root_dir: &Path,
+        roots: &RootIndex,
+    ) -> Result<Vec<FinalizedProject>, ContextError> {
+        let mut assignments: Assignments = BTreeMap::new();
+        let mut explicit_roots = BTreeSet::new();
+        for candidate in roots.roots.iter().filter(|candidate| {
+            matches!(candidate.kind, RootKind::InferredOnly)
+                && !candidate.eligible_activations.is_empty()
+        }) {
+            if candidate.explicit_file.is_some() {
+                explicit_roots.insert(plugin_root(&candidate.root));
+            }
+            for activation in &candidate.eligible_activations {
+                let markers = candidate
+                    .markers
+                    .iter()
+                    .filter(|hit| &hit.activation == activation)
+                    .filter_map(|hit| WorkspacePath::parse(&hit.marker).ok())
+                    .collect();
+                assignments.entry(activation.clone()).or_default().push(
+                    AssignedRoot {
+                        root: plugin_root(&candidate.root),
+                        markers,
+                    },
+                );
+            }
+        }
+        if assignments.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut host = Host::start(
+            &self.registry,
+            self.config.clone(),
+            Arc::new(omni_plugin::NeverCancelled),
+        )
+        .map_err(plugin_error)?;
+        if let Some(inference) = &self.inference {
+            host = host.with_inference(inference.clone());
+        }
+        host.set_explicit_roots(explicit_roots);
+        host.run_on_workspace_stage().await.map_err(plugin_error)?;
+        host.run_filter_stage(&assignments)
+            .await
+            .map_err(plugin_error)?;
+        host.run_inference_stage(&assignments)
+            .await
+            .map_err(plugin_error)?;
+        host.run_resolution_stage(&assignments)
+            .await
+            .map_err(plugin_error)?;
+
+        let mut projects = Vec::new();
+        for candidate in roots.roots.iter().filter(|candidate| {
+            matches!(candidate.kind, RootKind::InferredOnly)
+        }) {
+            if candidate.explicit_file.is_some() {
+                continue;
+            }
+            let composed =
+                host.composed_contribution(&plugin_root(&candidate.root));
+            if composed.contributions.is_empty() {
+                continue;
+            }
+            let project = match omni_plugin_host::compose_project(
+                &composed,
+                &OmniPath::new(root_dir.join(candidate.root.path().as_str())),
+                Vec::new(),
+            )
+            .map_err(|error| error.to_string())
+            .and_then(|composed| {
+                composed
+                    .layer
+                    .finalize_composed()
+                    .map_err(|error| error.to_string())
+            }) {
+                Ok(project) => project,
+                Err(message) => {
+                    host.discard_inference_cache();
+                    return Err(plugin_error_text(message));
+                }
+            };
+            projects.push(project);
+        }
+        let token = host.accept_pass();
+        host.publish_inference_cache(token)
+            .await
+            .map_err(plugin_error)?;
+        Ok(projects)
+    }
+}
+
+fn plugin_error(error: impl std::fmt::Display) -> ContextError {
+    plugin_error_text(error.to_string())
+}
+
+fn plugin_root(
+    root: &omni_path_utils::ProjectRootId,
+) -> omni_plugin::ProjectRootId {
+    omni_plugin::ProjectRootId::try_from(root.path().as_str().to_owned())
+        .expect("classified root is a valid plugin root")
+}
+
+fn plugin_error_text(message: String) -> ContextError {
+    crate::context::ContextErrorInner::Internal(format!(
+        "plugin discovery failed: {message}"
+    ))
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use async_trait::async_trait;
+    use omni_plugin::{
+        EnvelopeSupport, FeatureSet, HostSupport, InferProjectsHandler,
+        InferProjectsRequest, InferProjectsResponse, InferProjectsResult,
+        InferenceContext, InferenceOutcome, ProjectDiscoveryError,
+        ProjectDiscoveryHandlers, StateUpdate,
+    };
+    use omni_plugin_configurations::PluginManifest;
+    use omni_plugin_host::{
+        ActivationRegistration, BatchConfig, BudgetConfig, HostConfig,
+        HostIdentityInputs, HostRegistry,
+    };
+    use omni_tracing_subscriber::TracingConfig;
+    use semver::Version;
+    use serde_json::json;
+    use system_traits::impls::RealSys;
+
+    use super::*;
+
+    struct Infer;
+    #[async_trait]
+    impl InferProjectsHandler for Infer {
+        async fn infer_projects(
+            &self,
+            _ctx: &InferenceContext<'_>,
+            req: InferProjectsRequest,
+        ) -> Result<InferProjectsResponse, ProjectDiscoveryError> {
+            Ok(InferProjectsResponse {
+                results: req
+                    .roots
+                    .iter()
+                    .map(|root| InferProjectsResult {
+                        root: root.root.clone(),
+                        outcome: InferenceOutcome::Accepted {
+                            project: Box::new(
+                                serde_json::from_value(json!({
+                                    "name": "app",
+                                    "tasks": {
+                                        "build": {
+                                            "exec": {"kind": "shell", "shell": "echo hi"}
+                                        }
+                                    }
+                                }))
+                                .expect("valid contribution"),
+                            ),
+                        },
+                        state: StateUpdate::Keep {},
+                        claims: Vec::new(),
+                        notices: Vec::new(),
+                    })
+                    .collect(),
+            })
+        }
+    }
+
+    fn config() -> HostConfig {
+        let mut limits = omni_plugin::Limits::new();
+        for (limit, value) in [
+            (omni_plugin::LimitId::MaxPathBytes, 1024),
+            (omni_plugin::LimitId::MaxTaskNameBytes, 256),
+            (omni_plugin::LimitId::MaxStateBytes, 4096),
+            (omni_plugin::LimitId::MaxNoticeBytes, 4096),
+            (omni_plugin::LimitId::MaxNoticesPerResponse, 16),
+            (omni_plugin::LimitId::MaxClaimsPerRoot, 16),
+            (omni_plugin::LimitId::MaxClaimBytes, 8192),
+            (omni_plugin::LimitId::MaxClaimsTotal, 128),
+            (omni_plugin::LimitId::MaxPackageNameBytes, 256),
+            (omni_plugin::LimitId::MaxPackageSystemBytes, 256),
+            (omni_plugin::LimitId::MaxVersionBytes, 128),
+            (omni_plugin::LimitId::MaxQueriesPerCall, 16),
+            (omni_plugin::LimitId::MaxPageSize, 50),
+            (omni_plugin::LimitId::MaxPageBytes, 1 << 20),
+            (omni_plugin::LimitId::MaxPriorContributionsPerRoot, 8),
+            (omni_plugin::LimitId::MaxPriorContributionBytes, 1 << 16),
+            (omni_plugin::LimitId::MaxInspectionEntries, 16),
+            (omni_plugin::LimitId::MaxInspectionBytes, 4096),
+            (omni_plugin::LimitId::MaxIndexEntries, 64),
+            (omni_plugin::LimitId::MaxIndexDepth, 8),
+            (omni_plugin::LimitId::MaxOutputBytes, 1 << 20),
+        ] {
+            limits.set(limit, value).unwrap();
+        }
+        HostConfig {
+            support: HostSupport {
+                envelopes: vec![EnvelopeSupport {
+                    envelope: Version::new(0, 1, 0),
+                    discovery_apis: vec![Version::new(0, 1, 0)],
+                }],
+                feature_sets: vec![FeatureSet(Vec::new())],
+                modules: BTreeMap::from([(
+                    "project_discovery".into(),
+                    vec![Version::new(0, 1, 0)],
+                )]),
+            },
+            limits,
+            budgets: BudgetConfig::new(100_000, 100_000, 64, 8),
+            batches: BatchConfig {
+                max_roots: 8,
+                max_bytes: 1 << 20,
+                max_concurrency: 2,
+            },
+            identity: HostIdentityInputs {
+                permission_profile: Some("test".into()),
+                input_limits: "test".into(),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn inferred_fileless_root_flows_through_context() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("workspace.omni.yaml"),
+            "projects:\n  - app/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(tmp.path().join("app")).unwrap();
+        std::fs::write(tmp.path().join("app/package.json"), "{}").unwrap();
+
+        let manifest: PluginManifest = serde_json::from_value(json!({
+            "name": "@omni/javascript",
+            "version": "1.0.0",
+            "protocol": ">=0.1.0, <0.2.0",
+            "runtime": "native",
+            "entry": "plugin.js",
+            "modules": {
+                "project_discovery": {
+                    "api": ">=0.1.0, <0.2.0",
+                    "hooks": ["infer-projects"],
+                    "package_systems": {"publishes": ["npm"]},
+                    "discovery": {"markers": ["package.json"]}
+                }
+            }
+        }))
+        .unwrap();
+        let mut registry = omni_plugin::ModuleRegistry::new();
+        registry
+            .register_project_discovery(
+                manifest,
+                ProjectDiscoveryHandlers {
+                    infer_projects: Some(Arc::new(Infer)),
+                    ..ProjectDiscoveryHandlers::default()
+                },
+            )
+            .unwrap();
+        let registered = registry.project_discovery().expect("registered");
+        let mut host_registry = HostRegistry::new();
+        host_registry.register(ActivationRegistration::new(registered));
+        let runtime =
+            Arc::new(PluginDiscoveryRuntime::new(host_registry, config()));
+
+        let context = crate::Context::new(
+            RealSys,
+            "dev",
+            tmp.path(),
+            false,
+            ".omni",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_plugin_discovery(runtime);
+        let projects = context.load_project_configurations().await.unwrap();
+        let app = projects
+            .iter()
+            .find(|project| project.name == "app")
+            .expect("inferred app");
+        let tasks = app.tasks.as_map();
+        assert!(
+            tasks.keys().any(|key| key.contains("build")),
+            "tasks: {tasks:?}"
+        );
+        assert!(
+            app.dependencies.as_vec().is_empty(),
+            "fileless inferred project is runnable"
+        );
+    }
+}

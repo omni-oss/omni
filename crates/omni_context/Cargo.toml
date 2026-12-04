@@ -63,12 +63,15 @@ omni_remote_cache_client = { workspace = true }
 omni_execution_plan = { workspace = true }
 omni_setup = { workspace = true }
 omni_configuration_discovery = { workspace = true }
+omni_plugin = { workspace = true }
 omni_plugin_configurations = { workspace = true }
+omni_plugin_host = { workspace = true }
 omni_plugin_builtins = { workspace = true }
 serde_json = { workspace = true }
 target-lexicon = { workspace = true }
 
 [dev-dependencies]
+semver = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true }
 criterion = { workspace = true }

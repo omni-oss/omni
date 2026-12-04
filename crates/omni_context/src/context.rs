@@ -62,6 +62,8 @@ pub struct Context<TSys: ContextSys = RealSysSync> {
     sources:
         std::sync::OnceLock<Result<(PathBuf, SourcesDirectorySource), String>>,
     tracing_config: TracingConfig,
+    plugin_discovery:
+        Option<std::sync::Arc<crate::plugin_discovery::PluginDiscoveryRuntime>>,
     sys: TSys,
 }
 
@@ -243,6 +245,7 @@ impl<TSys: ContextSys> Context<TSys> {
             env_root_dir_marker: root_marker.to_string(),
             sys,
             tracing_config: tracing_config.clone(),
+            plugin_discovery: None,
         };
 
         tracing::trace!(
@@ -365,6 +368,18 @@ impl<TSys: ContextSys> Context<TSys> {
 
     pub fn workspace_configuration(&self) -> &WorkspaceConfiguration {
         &self.workspace
+    }
+
+    /// Supply the plugin discovery runtime. Without it the ordinary loader
+    /// path is unchanged.
+    pub fn with_plugin_discovery(
+        mut self,
+        runtime: std::sync::Arc<
+            crate::plugin_discovery::PluginDiscoveryRuntime,
+        >,
+    ) -> Self {
+        self.plugin_discovery = Some(runtime);
+        self
     }
 
     pub fn remote_cache_configuration(
@@ -625,7 +640,7 @@ impl<TSys: ContextSys> Context<TSys> {
         )?;
 
         let LoadedProjects {
-            projects,
+            mut projects,
             extension_graph,
         } = ProjectConfigLoader::<TSys>::new(&self.sys, self.root_dir())
             .load_project_configs(&discovered_paths)
@@ -637,6 +652,17 @@ impl<TSys: ContextSys> Context<TSys> {
             &enabled_activations,
         )?;
         let root_index = classify_roots(raw, &projects, &self.sys)?;
+        if let Some(runtime) = &self.plugin_discovery {
+            let inferred = runtime
+                .inferred_projects(self.root_dir(), &root_index)
+                .await?;
+            for project in inferred {
+                if !projects.iter().any(|existing| existing.dir == project.dir)
+                {
+                    projects.push(project);
+                }
+            }
+        }
 
         Ok(LoadedProjectConfigs {
             configs: projects,
