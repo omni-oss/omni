@@ -66,6 +66,24 @@ fn activation_rejects_an_unknown_shared_entry_field() {
 }
 
 #[test]
+fn activation_rejects_old_top_level_module_settings() {
+    // R11 moved these inside `modules.project_discovery`; the old top-level
+    // spellings must not silently parse as ignored fields.
+    for json in [
+        r#"{"source":"builtin","name":"@omni/javascript","options":{}}"#,
+        r#"{"source":"builtin","name":"@omni/javascript","apply":["./a"]}"#,
+        r#"{"source":"builtin","name":"@omni/javascript","inference_bindings":{"javascript":"frontend"}}"#,
+    ] {
+        let err = parse_err(json);
+        assert!(
+            err.to_string().contains("did not match")
+                || err.to_string().contains("unknown field"),
+            "{json}: {err}"
+        );
+    }
+}
+
+#[test]
 fn activation_rejects_an_unknown_git_extra_field() {
     let err = parse_err(
         r#"{"source":"git","uri":"https://example.com/a.git","rev":"main","subdirectory":"plugins/x"}"#,
@@ -351,7 +369,7 @@ fn empty_binding_slots_and_values_are_rejected() {
 #[test]
 fn activation_module_key_is_closed() {
     let err = parse_err(
-        r#"{"source":"local","path":"./p","modules":{"package_systems":{}}}"#,
+        r#"{"source":"local","path":"./p","modules":{"future_module":{}}}"#,
     );
     assert!(
         err.to_string().contains("did not match")

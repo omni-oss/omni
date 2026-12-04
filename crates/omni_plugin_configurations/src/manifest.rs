@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     entry::{default_true, is_empty_map, is_true},
+    package_system::PackageSystems,
     validation::{
         ManifestValidationError, validate_manifest_bindings,
         validate_manifest_declarations,
@@ -177,6 +178,11 @@ pub struct ProjectDiscoveryModule {
 
     #[serde(default, skip_serializing_if = "PluginClaims::is_empty")]
     pub claims: PluginClaims,
+
+    /// Package systems this module may publish and query. Omitted or empty
+    /// means none; core systems are not implicit.
+    #[serde(default, skip_serializing_if = "PackageSystems::is_empty")]
+    pub package_systems: PackageSystems,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub participation: Option<Participation>,

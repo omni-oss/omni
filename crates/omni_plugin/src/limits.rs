@@ -30,6 +30,8 @@ pub enum LimitId {
     MaxClaimBytes,
     MaxClaimsTotal,
     MaxPackageNameBytes,
+    MaxPackageSystemBytes,
+    MaxManifestBytes,
     MaxVersionBytes,
     MaxQueriesPerCall,
     MaxPageSize,
@@ -63,6 +65,8 @@ impl LimitId {
             | MaxPackageNameBytes | MaxVersionBytes | MaxObserveTasks
             | MaxInspectionEntries | MaxInspectionBytes => LimitScope::Root,
             MaxNoticesPerResponse
+            | MaxPackageSystemBytes
+            | MaxManifestBytes
             | MaxQueriesPerCall
             | MaxPageSize
             | MaxIndexEntries
@@ -90,6 +94,8 @@ impl LimitId {
             | MaxNoticeBytes
             | MaxClaimBytes
             | MaxPackageNameBytes
+            | MaxPackageSystemBytes
+            | MaxManifestBytes
             | MaxVersionBytes
             | MaxInspectionBytes
             | MaxPageBytes

@@ -86,7 +86,7 @@ fn modules_are_required() {
 #[test]
 fn unknown_module_key_is_rejected() {
     let mut value: serde_json::Value = serde_json::from_str(SECTION_5).unwrap();
-    value["modules"]["package_systems"] = serde_json::json!({});
+    value["modules"]["future_module"] = serde_json::json!({});
     let err = serde_json::from_value::<PluginManifest>(value)
         .expect_err("the modules struct is closed");
     assert!(err.to_string().contains("unknown field"), "{err}");
@@ -506,4 +506,147 @@ fn read_detail_defaults_both_grants_to_false() {
     assert!(!detail.claims);
     assert!(!detail.contributions);
     assert_eq!(DependencyRead::Detailed(detail).grants(), (false, false));
+}
+
+fn with_package_systems(package_systems: serde_json::Value) -> PluginManifest {
+    let mut value: serde_json::Value = serde_json::from_str(SECTION_5).unwrap();
+    value["modules"]["project_discovery"]["package_systems"] = package_systems;
+    serde_json::from_value(value).expect("structurally valid manifest")
+}
+
+fn module_package_systems(
+    manifest: &PluginManifest,
+) -> &omni_plugin_configurations::PackageSystems {
+    &manifest
+        .modules
+        .project_discovery
+        .as_ref()
+        .expect("project_discovery module")
+        .package_systems
+}
+
+#[test]
+fn package_systems_are_optional_and_default_empty() {
+    let manifest = parse(SECTION_5);
+    assert!(module_package_systems(&manifest).is_empty());
+
+    let empty = with_package_systems(serde_json::json!({}));
+    assert!(module_package_systems(&empty).is_empty());
+    empty.validate().expect("an empty object means no systems");
+}
+
+#[test]
+fn package_systems_parse_core_and_owned_extensions() {
+    let manifest = with_package_systems(serde_json::json!({
+        "publishes": ["npm", "cargo", "@example/company:python"],
+        "consumes": ["npm", "@other/plugin:ruby"],
+    }));
+    let systems = module_package_systems(&manifest);
+    assert_eq!(systems.publishes.len(), 3);
+    assert_eq!(systems.consumes.len(), 2);
+    manifest
+        .validate()
+        .expect("owned extension and cross-namespace consumes are valid");
+}
+
+#[test]
+fn an_unowned_published_extension_is_a_load_error() {
+    let manifest = with_package_systems(serde_json::json!({
+        "publishes": ["@acme/tooling:python"],
+    }));
+    let err = manifest
+        .validate()
+        .expect_err("only the canonical owner may publish an extension")
+        .to_string();
+    assert!(err.contains("@acme/tooling:python"), "{err}");
+    assert!(err.contains("@example/company"), "{err}");
+}
+
+#[test]
+fn an_unscoped_name_cannot_own_a_scoped_extension() {
+    let mut value: serde_json::Value = serde_json::from_str(SECTION_5).unwrap();
+    value["name"] = serde_json::json!("acme");
+    value["modules"]["project_discovery"]["package_systems"] =
+        serde_json::json!({ "publishes": ["@acme/tooling:python"] });
+    let manifest: PluginManifest =
+        serde_json::from_value(value).expect("structurally valid");
+    let err = manifest
+        .validate()
+        .expect_err("an unscoped name cannot own an @scope extension")
+        .to_string();
+    assert!(err.contains("@acme/tooling:python"), "{err}");
+}
+
+#[test]
+fn consumes_may_name_another_plugins_extension() {
+    let manifest = with_package_systems(serde_json::json!({
+        "consumes": ["@acme/tooling:python"],
+    }));
+    manifest.validate().expect("consumes is not owner-checked");
+}
+
+#[test]
+fn package_systems_null_is_rejected() {
+    let mut value: serde_json::Value = serde_json::from_str(SECTION_5).unwrap();
+    value["modules"]["project_discovery"]["package_systems"] =
+        serde_json::json!(null);
+    serde_json::from_value::<PluginManifest>(value)
+        .expect_err("package_systems: null is not an empty declaration");
+}
+
+#[test]
+fn null_package_system_lists_are_rejected() {
+    for field in ["publishes", "consumes"] {
+        let mut value: serde_json::Value =
+            serde_json::from_str(SECTION_5).unwrap();
+        value["modules"]["project_discovery"]["package_systems"] =
+            serde_json::json!({ field: null });
+        serde_json::from_value::<PluginManifest>(value)
+            .expect_err("null publishes/consumes is not empty");
+    }
+}
+
+#[test]
+fn malformed_package_system_ids_are_rejected_at_load() {
+    for value in [
+        "python",
+        "@acme/tooling::python",
+        "@acme/tooling:python:extra",
+        "@acme/python:UPPER",
+        "@acme/python:",
+        "@acme//python",
+    ] {
+        let mut manifest: serde_json::Value =
+            serde_json::from_str(SECTION_5).unwrap();
+        manifest["modules"]["project_discovery"]["package_systems"] =
+            serde_json::json!({ "publishes": [value] });
+        assert!(
+            serde_json::from_value::<PluginManifest>(manifest).is_err(),
+            "must reject {value:?}"
+        );
+    }
+}
+
+#[test]
+fn old_top_level_manifest_keys_are_rejected() {
+    for key in ["capabilities", "inference_dependencies", "discovery"] {
+        let mut value: serde_json::Value =
+            serde_json::from_str(SECTION_5).unwrap();
+        value[key] = serde_json::json!({});
+        let err = serde_json::from_value::<PluginManifest>(value)
+            .expect_err("the manifest struct is closed");
+        assert!(err.to_string().contains("unknown field"), "{key}: {err}");
+    }
+}
+
+#[test]
+fn contributions_only_read_is_valid_with_infer_projects() {
+    let manifest = manifest_with_dependency(serde_json::json!({
+        "plugin": "@omni/javascript",
+        "read": {"contributions": true},
+    }));
+    assert_eq!(dependency(&manifest).read.grants(), (false, true));
+    manifest
+        .validate()
+        .expect("contributions-only is a valid grant with infer-projects");
 }

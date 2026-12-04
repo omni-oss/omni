@@ -282,6 +282,7 @@ fn h10_h21_query_access() {
         if case["authorized_views"].as_u64().unwrap_or(0) > 0 {
             auth.authorized_views.insert(AuthorizedView {
                 claim: ClaimKind::PackageIdentity,
+                package_system: PackageSystem::Core(PackageSystemCore::Cargo),
                 view: PublisherView::SelfView {},
             });
         }
@@ -323,6 +324,7 @@ fn h11_query_shape() {
     a.declared_claims.insert(ClaimKind::PackageIdentity);
     a.authorized_views.insert(AuthorizedView {
         claim: ClaimKind::PackageIdentity,
+        package_system: PackageSystem::Core(PackageSystemCore::Cargo),
         view: PublisherView::SelfView {},
     });
     let empty = [];
@@ -448,6 +450,7 @@ fn h13_h14_claim_pipeline() {
         for slot in slots.keys() {
             authorized.authorized_views.insert(AuthorizedView {
                 claim: ClaimKind::PackageIdentity,
+                package_system: PackageSystem::Core(PackageSystemCore::Cargo),
                 view: PublisherView::Slot { slot: slot.clone() },
             });
         }
@@ -779,10 +782,12 @@ fn h11_all_cases() {
         auth.declared_claims.insert(ClaimKind::PackageDependency);
         auth.authorized_views.insert(AuthorizedView {
             claim: ClaimKind::PackageIdentity,
+            package_system: PackageSystem::Core(PackageSystemCore::Cargo),
             view: PublisherView::SelfView {},
         });
         auth.authorized_views.insert(AuthorizedView {
             claim: ClaimKind::PackageDependency,
+            package_system: PackageSystem::Core(PackageSystemCore::Cargo),
             view: PublisherView::SelfView {},
         });
         let ctx = ClaimQueryContext {
@@ -940,6 +945,7 @@ fn h10_real_cases() {
     auth.declared_claims.insert(ClaimKind::PackageIdentity);
     auth.authorized_views.insert(AuthorizedView {
         claim: ClaimKind::PackageIdentity,
+        package_system: PackageSystem::Core(PackageSystemCore::Cargo),
         view: PublisherView::SelfView {},
     });
     let ctx = ClaimQueryContext {
@@ -952,6 +958,7 @@ fn h10_real_cases() {
     let mut undeclared = ClaimQueryAuthorization::default();
     undeclared.authorized_views.insert(AuthorizedView {
         claim: ClaimKind::PackageIdentity,
+        package_system: PackageSystem::Core(PackageSystemCore::Cargo),
         view: PublisherView::SelfView {},
     });
     let ctx_undeclared = ClaimQueryContext {
@@ -1020,6 +1027,7 @@ fn h11_real_classification() {
     auth.declared_claims.insert(ClaimKind::PackageIdentity);
     auth.authorized_views.insert(AuthorizedView {
         claim: ClaimKind::PackageIdentity,
+        package_system: PackageSystem::Core(PackageSystemCore::Cargo),
         view: PublisherView::SelfView {},
     });
     let ctx = ClaimQueryContext {

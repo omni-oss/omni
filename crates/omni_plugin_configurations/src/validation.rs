@@ -139,6 +139,7 @@ fn validate_rooted_input(
 const PROJECT_DISCOVERY_MODULE: &str = "project_discovery";
 
 fn validate_project_discovery_module(
+    manifest_name: &str,
     module: &ProjectDiscoveryModule,
 ) -> Result<(), ManifestValidationError> {
     if module.api.trim().is_empty() {
@@ -202,6 +203,21 @@ fn validate_project_discovery_module(
         }
     }
 
+    // Only `publishes` is owner-checked: `consumes` may reference another
+    // plugin's extension namespace. Ownership is the manifest's canonical name
+    // compared exactly and case-sensitively, never an activation id or alias.
+    for system in &module.package_systems.publishes {
+        if let Some(owner) = system.owner()
+            && owner != manifest_name
+        {
+            return Err(ManifestValidationError::new(format!(
+                "plugin manifest publishes package system `{system}` owned by \
+                 `{owner}`, but the manifest name is `{manifest_name}`; an \
+                 extension must be owned by the plugin's canonical name"
+            )));
+        }
+    }
+
     if let Some(discovery) = &module.discovery {
         for marker in &discovery.markers {
             validate_marker(marker)?;
@@ -241,7 +257,7 @@ pub(crate) fn validate_manifest_declarations(
     validate_artifact_relative(&manifest.entry, "entry")?;
 
     if let Some(module) = &manifest.modules.project_discovery {
-        validate_project_discovery_module(module)?;
+        validate_project_discovery_module(&manifest.name, module)?;
     }
 
     Ok(())
