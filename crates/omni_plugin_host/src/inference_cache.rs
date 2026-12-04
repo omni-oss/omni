@@ -17,10 +17,13 @@ use omni_plugin::{
 use omni_plugin_configurations::PluginHook;
 use serde::{Deserialize, Serialize};
 
-use crate::identity::{INFERENCE_CACHE_FORMAT_VERSION, host_build_id};
+use crate::identity::host_build_id;
 
 /// Bump when the record/evidence encoding changes. A cache-only cold start.
 pub const INFERENCE_RECORD_FORMAT_VERSION: u32 = 1;
+/// Evidence bounds (also enforced by the P08 adapter's input limits).
+pub const MAX_EVIDENCE_PATHS: usize = 4096;
+pub const MAX_EVIDENCE_PATH_BYTES: usize = 4096;
 
 /// A hook whose output can be reused.
 #[derive(
@@ -57,7 +60,12 @@ impl CachedHook {
 
 /// A stage-appropriate hook outcome.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "hook", content = "outcome", rename_all = "kebab-case")]
+#[serde(
+    tag = "hook",
+    content = "outcome",
+    rename_all = "kebab-case",
+    deny_unknown_fields
+)]
 pub enum CachedOutcome {
     OnWorkspace {},
     FilterCandidates { disposition: CandidateDisposition },
@@ -124,17 +132,67 @@ impl EvidenceRecord {
         });
     }
 
-    /// Sort and de-duplicate by path; the last observation wins.
+    /// Sort by path and drop exact duplicates. Multiple different observations
+    /// of one path are preserved: F10 records `exists`/`read`/`list` separately
+    /// and the strongest content evidence must survive canonicalization.
     pub fn canonicalize(&mut self) {
-        self.paths.sort_by(|a, b| a.path.cmp(&b.path));
-        self.paths.dedup_by(|later, earlier| {
-            if later.path == earlier.path {
-                earlier.observation = later.observation.clone();
-                true
-            } else {
-                false
-            }
+        self.paths.sort_by(|a, b| {
+            a.path.cmp(&b.path).then_with(|| {
+                format!("{:?}", a.observation)
+                    .cmp(&format!("{:?}", b.observation))
+            })
         });
+        self.paths.dedup();
+    }
+
+    /// Enforce count/path/digest bounds and reject malformed evidence.
+    pub fn validate(&self) -> Result<(), InputValidationError> {
+        if self.paths.len() > MAX_EVIDENCE_PATHS {
+            return Err(InputValidationError::Limit(format!(
+                "evidence has more than {MAX_EVIDENCE_PATHS} paths"
+            )));
+        }
+        for entry in &self.paths {
+            if entry.path.is_empty()
+                || entry.path.len() > MAX_EVIDENCE_PATH_BYTES
+                || entry.path.starts_with('/')
+                || entry.path.contains('\\')
+                || entry.path.split('/').any(|segment| segment == "..")
+            {
+                return Err(InputValidationError::Limit(format!(
+                    "invalid evidence path `{}`",
+                    entry.path
+                )));
+            }
+            match &entry.observation {
+                ObservationRecord::File { digest, .. }
+                | ObservationRecord::Dir {
+                    membership_digest: digest,
+                    ..
+                } => {
+                    if digest.len() != 64
+                        || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    {
+                        return Err(InputValidationError::Limit(format!(
+                            "invalid evidence digest for `{}`",
+                            entry.path
+                        )));
+                    }
+                }
+                ObservationRecord::Present { kind } => {
+                    if !matches!(
+                        kind.as_str(),
+                        "file" | "dir" | "symlink" | "other"
+                    ) {
+                        return Err(InputValidationError::Limit(format!(
+                            "invalid evidence kind `{kind}`"
+                        )));
+                    }
+                }
+                ObservationRecord::Missing => {}
+            }
+        }
+        Ok(())
     }
 }
 
@@ -150,17 +208,29 @@ pub struct InferenceRecord {
     /// The stable semantic identity this record was written for.
     pub identity: String,
     pub outcome: CachedOutcome,
-    #[serde(default)]
     pub state: StateUpdate,
-    #[serde(default)]
     pub claims: Vec<Claim>,
-    #[serde(default)]
     pub notices: Vec<Notice>,
-    #[serde(default)]
     pub dependencies: Vec<RootRef>,
-    #[serde(default)]
     pub extra_inputs: Vec<InputPath>,
     pub evidence: EvidenceRecord,
+}
+
+/// A strict record decode/validation failure.
+#[derive(Debug, thiserror::Error)]
+pub enum RecordError {
+    #[error("invalid inference record JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("unsupported inference record format {0}")]
+    UnsupportedFormat(u32),
+    #[error("record hook does not match its outcome")]
+    HookMismatch,
+    #[error("record root does not match its hook")]
+    RootMismatch,
+    #[error("record evidence is invalid: {0}")]
+    Evidence(InputValidationError),
+    #[error("record targets a different activation/root/identity")]
+    TargetMismatch,
 }
 
 impl InferenceRecord {
@@ -172,20 +242,68 @@ impl InferenceRecord {
         self.hook == hook && self.outcome.hook() == hook
     }
 
-    pub fn encode(&self) -> Result<Vec<u8>, serde_json::Error> {
-        serde_json::to_vec(self)
+    /// Validate the internal invariants a decoded record must satisfy.
+    pub fn validate_self(&self) -> Result<(), RecordError> {
+        if self.format != INFERENCE_RECORD_FORMAT_VERSION {
+            return Err(RecordError::UnsupportedFormat(self.format));
+        }
+        if self.hook != self.outcome.hook() {
+            return Err(RecordError::HookMismatch);
+        }
+        let root_hook = self.hook != CachedHook::OnWorkspace;
+        if root_hook != self.root.is_some() {
+            return Err(RecordError::RootMismatch);
+        }
+        if (self.hook != CachedHook::InferProjects && !self.claims.is_empty())
+            || (self.hook != CachedHook::ResolveDependencies
+                && !self.dependencies.is_empty())
+            || (self.hook != CachedHook::FilterCandidates
+                && !self.extra_inputs.is_empty())
+        {
+            return Err(RecordError::HookMismatch);
+        }
+        self.evidence.validate().map_err(RecordError::Evidence)?;
+        Ok(())
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Self, serde_json::Error> {
-        serde_json::from_slice(bytes)
+    /// Validate the record against the lookup target before reuse.
+    pub fn validate_target(
+        &self,
+        hook: CachedHook,
+        activation: &str,
+        root: Option<&ProjectRootId>,
+        identity: &str,
+    ) -> Result<(), RecordError> {
+        self.validate_self()?;
+        if !self.matches_hook(hook)
+            || self.activation != activation
+            || self.root.as_ref() != root
+            || self.identity != identity
+        {
+            return Err(RecordError::TargetMismatch);
+        }
+        Ok(())
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
+        self.validate_self()?;
+        let mut canonical = self.clone();
+        canonical.evidence.canonicalize();
+        serde_json::to_vec(&canonical).map_err(RecordError::Json)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
+        let record: Self = serde_json::from_slice(bytes)?;
+        record.validate_self()?;
+        Ok(record)
     }
 
     /// Build the small header the store checks before reading the body.
     pub fn header(&self, lookup_hash: &str, body: &[u8]) -> CacheHeader {
         CacheHeader {
-            format: INFERENCE_CACHE_FORMAT_VERSION,
+            format: self.format,
             host_impl: host_build_id(),
-            hook: self.hook().as_str().to_owned(),
+            hook: self.hook.as_str().to_owned(),
             lookup_hash: lookup_hash.to_owned(),
             identity_hash: self.identity.clone(),
             body_len: body.len() as u64,
@@ -211,6 +329,10 @@ pub enum InputValidationError {
     Containment(String),
     #[error("input evidence exceeded a bound: {0}")]
     Limit(String),
+    #[error("input validation was cancelled")]
+    Cancelled,
+    #[error("input validation exhausted a command budget: {0}")]
+    Budget(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -244,15 +366,27 @@ pub trait InferenceInputs: Send + Sync {
         root: Option<&ProjectRootId>,
     ) -> EvidenceRecord;
 
-    /// Re-observe external evidence. `Err` is a reuse miss, not a pass failure.
+    /// Whether this service can validate and capture evidence at all.
+    fn is_available(&self) -> bool {
+        true
+    }
+
+    /// Re-observe external evidence for one target. A mismatch is a reuse
+    /// miss; `Cancelled`/`Budget` are fatal for the pass.
     async fn validate_evidence(
         &self,
+        activation: &str,
+        hook: CachedHook,
+        root: Option<&ProjectRootId>,
         evidence: &EvidenceRecord,
     ) -> Result<EvidenceValidation, InputValidationError>;
 
     /// Include validated evidence in the pass's final revalidation.
     async fn track_validated(
         &self,
+        activation: &str,
+        hook: CachedHook,
+        root: Option<&ProjectRootId>,
         evidence: &EvidenceRecord,
     ) -> Result<(), InputValidationError>;
 }
@@ -266,6 +400,7 @@ pub struct InferenceRuntime {
     pub max_candidates: usize,
     pub max_body_bytes: u64,
     pub max_total_bytes: u64,
+    pub max_command_lookup_bytes: u64,
     pub max_provisional_records: usize,
     pub max_provisional_bytes: u64,
 }
@@ -301,8 +436,15 @@ impl InferenceInputs for UnavailableInferenceInputs {
         EvidenceRecord::default()
     }
 
+    fn is_available(&self) -> bool {
+        false
+    }
+
     async fn validate_evidence(
         &self,
+        _activation: &str,
+        _hook: CachedHook,
+        _root: Option<&ProjectRootId>,
         _evidence: &EvidenceRecord,
     ) -> Result<EvidenceValidation, InputValidationError> {
         Err(InputValidationError::Unavailable(
@@ -312,6 +454,9 @@ impl InferenceInputs for UnavailableInferenceInputs {
 
     async fn track_validated(
         &self,
+        _activation: &str,
+        _hook: CachedHook,
+        _root: Option<&ProjectRootId>,
         _evidence: &EvidenceRecord,
     ) -> Result<(), InputValidationError> {
         Ok(())
@@ -356,7 +501,7 @@ mod tests {
 
     fn record() -> InferenceRecord {
         let mut evidence = EvidenceRecord::default();
-        evidence.push("package.json", file_observation(4, "abcd"));
+        evidence.push("package.json", file_observation(4, "a".repeat(64)));
         evidence.push("missing.txt", ObservationRecord::Missing);
         InferenceRecord {
             format: INFERENCE_RECORD_FORMAT_VERSION,
@@ -382,7 +527,9 @@ mod tests {
     fn record_round_trips_with_strict_shape() {
         let record = record();
         let bytes = record.encode().unwrap();
-        assert_eq!(InferenceRecord::decode(&bytes).unwrap(), record);
+        let mut expected = record.clone();
+        expected.evidence.canonicalize();
+        assert_eq!(InferenceRecord::decode(&bytes).unwrap(), expected);
         let header = record.header("lookup", &bytes);
         assert_eq!(header.hook, "infer-projects");
         assert_eq!(header.body_len, bytes.len() as u64);
@@ -403,12 +550,51 @@ mod tests {
     }
 
     #[test]
+    fn wrong_format_nested_unknown_and_root_invariants_are_rejected() {
+        let mut value = serde_json::to_value(record()).unwrap();
+        value["format"] = serde_json::json!(99);
+        assert!(
+            InferenceRecord::decode(&serde_json::to_vec(&value).unwrap())
+                .is_err()
+        );
+
+        let mut value = serde_json::to_value(record()).unwrap();
+        value["outcome"]["bogus"] = serde_json::json!(1);
+        assert!(
+            InferenceRecord::decode(&serde_json::to_vec(&value).unwrap())
+                .is_err()
+        );
+
+        let mut value = serde_json::to_value(record()).unwrap();
+        value["root"] = serde_json::Value::Null;
+        assert!(
+            InferenceRecord::decode(&serde_json::to_vec(&value).unwrap())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn compatible_multi_observations_survive_canonicalization() {
+        let mut evidence = EvidenceRecord::default();
+        evidence.push("p", file_observation(4, "c".repeat(64)));
+        evidence.push(
+            "p",
+            ObservationRecord::Present {
+                kind: "file".into(),
+            },
+        );
+        evidence.canonicalize();
+        assert_eq!(evidence.paths.len(), 2, "content evidence is not dropped");
+        assert!(evidence.validate().is_ok());
+    }
+
+    #[test]
     fn evidence_is_canonical_and_deterministic() {
         let mut a = EvidenceRecord::default();
         a.push("b", ObservationRecord::Missing);
-        a.push("a", file_observation(1, "x"));
+        a.push("a", file_observation(1, "b".repeat(64)));
         let mut b = EvidenceRecord::default();
-        b.push("a", file_observation(1, "x"));
+        b.push("a", file_observation(1, "b".repeat(64)));
         b.push("b", ObservationRecord::Missing);
         a.canonicalize();
         b.canonicalize();

@@ -34,6 +34,7 @@ use crate::error::{HostError, StageError};
 use crate::identity::grant_identity;
 use crate::inference_cache::{
     CachedHook, CachedOutcome, EvidenceValidation, InferenceRecord,
+    InputValidationError,
 };
 use crate::negotiation::{negotiate_graph, validate_hook_sets};
 use crate::registry::HostRegistry;
@@ -147,6 +148,7 @@ pub struct Host {
     provisional: Vec<crate::inference_cache::InferenceRecord>,
     provisional_bytes: u64,
     cache_warnings: Vec<crate::inference_cache::CacheWarning>,
+    cache_lookup_bytes: u64,
 }
 
 impl Host {
@@ -191,6 +193,7 @@ impl Host {
                 provisional: Vec::new(),
                 provisional_bytes: 0,
                 cache_warnings: Vec::new(),
+                cache_lookup_bytes: 0,
             });
         };
         metrics.graph_builds += 1;
@@ -221,6 +224,7 @@ impl Host {
             provisional: Vec::new(),
             provisional_bytes: 0,
             cache_warnings: Vec::new(),
+            cache_lookup_bytes: 0,
         })
     }
 
@@ -298,7 +302,11 @@ impl Host {
         _token: PublishToken,
     ) -> Result<(), StageError> {
         let records = std::mem::take(&mut self.provisional);
-        self.provisional_bytes = 0;
+        let released = std::mem::take(&mut self.provisional_bytes);
+        self.budget
+            .lock()
+            .expect("budget ledger poisoned")
+            .release_bytes(released);
         let Some(runtime) = self.inference.clone() else {
             return Ok(());
         };
@@ -343,7 +351,11 @@ impl Host {
     /// Drop every provisional record. Called on rejection or restart.
     pub fn discard_inference_cache(&mut self) {
         self.provisional.clear();
-        self.provisional_bytes = 0;
+        let released = std::mem::take(&mut self.provisional_bytes);
+        self.budget
+            .lock()
+            .expect("budget ledger poisoned")
+            .release_bytes(released);
     }
 
     pub fn cache_warnings(&self) -> &[crate::inference_cache::CacheWarning] {
@@ -452,6 +464,13 @@ impl Host {
         }
     }
 
+    fn charge_host_work(&self, units: u64) -> Result<(), StageError> {
+        self.budget
+            .lock()
+            .expect("budget ledger poisoned")
+            .charge_host_work(units)
+    }
+
     fn charge_attempt(
         &self,
         activation: &str,
@@ -490,7 +509,7 @@ impl Host {
 
     // --------------------------------------------------------- on-workspace
 
-    pub async fn run_on_workspace_stage(
+    async fn run_on_workspace_stage_inner(
         &mut self,
     ) -> Result<usize, StageError> {
         if self.is_idle() {
@@ -570,45 +589,49 @@ impl Host {
             None => Vec::new(),
         };
 
-        let identity = activation.artifact_identity.as_ref().map(|artifact| {
-            crate::identity::HookIdentityInputs {
-                hook: CachedHook::OnWorkspace.as_str(),
-                activation: &activation.effective_id,
-                canonical_name: &activation.canonical_name,
-                artifact,
-                options: &activation.options,
-                protocol: self
-                    .negotiated
-                    .as_ref()
-                    .map(|session| &session.envelope)
-                    .unwrap_or(&Version::new(0, 1, 0)),
-                api: self
-                    .negotiated
-                    .as_ref()
-                    .map(|session| &session.api)
-                    .unwrap_or(&Version::new(0, 1, 0)),
-                features: self
-                    .negotiated
-                    .as_ref()
-                    .map(|session| session.features.as_slice())
-                    .unwrap_or(&[]),
-                limits: &self.config.limits,
-                budget: &self.config.budgets,
-                identity: &self.config.identity,
-                grants: &grant_identity(&self.graph, &activation),
-                authorization: "",
-                claim_view: "",
-                producer_contributions: &[],
-                input_scopes: &scopes,
-                state: &omni_plugin::StateSnapshot {
-                    workspace: stage.state.workspace.clone(),
-                    roots: BTreeMap::new(),
-                },
-                target: None,
-                markers: &markers,
-            }
-            .fingerprint()
-        });
+        let identity = activation
+            .artifact_identity
+            .as_ref()
+            .filter(|_| self.config.identity.cache_enabled())
+            .map(|artifact| {
+                crate::identity::HookIdentityInputs {
+                    hook: CachedHook::OnWorkspace.as_str(),
+                    activation: &activation.effective_id,
+                    canonical_name: &activation.canonical_name,
+                    artifact,
+                    options: &activation.options,
+                    protocol: self
+                        .negotiated
+                        .as_ref()
+                        .map(|session| &session.envelope)
+                        .unwrap_or(&Version::new(0, 1, 0)),
+                    api: self
+                        .negotiated
+                        .as_ref()
+                        .map(|session| &session.api)
+                        .unwrap_or(&Version::new(0, 1, 0)),
+                    features: self
+                        .negotiated
+                        .as_ref()
+                        .map(|session| session.features.as_slice())
+                        .unwrap_or(&[]),
+                    limits: &self.config.limits,
+                    budget: &self.config.budgets,
+                    identity: &self.config.identity,
+                    grants: &grant_identity(&self.graph, &activation),
+                    authorization: "",
+                    claim_view: "",
+                    producer_contributions: &[],
+                    input_scopes: &scopes,
+                    state: &omni_plugin::StateSnapshot {
+                        workspace: stage.state.workspace.clone(),
+                        roots: BTreeMap::new(),
+                    },
+                    target: None,
+                    markers: &markers,
+                }
+                .fingerprint()
+            });
 
         if let (Some(runtime), Some(identity)) = (&runtime, &identity) {
             for record in self
@@ -619,19 +642,43 @@ impl Host {
                     &activation.effective_id,
                     None,
                 )
-                .await
+                .await?
             {
                 if record.matches_hook(CachedHook::OnWorkspace) {
                     let result = on_workspace_result_from_record(&record);
-                    if let Ok(()) = self.apply_on_workspace_result(
-                        &activation.effective_id,
-                        &result,
-                    ) {
-                        let _ = runtime
-                            .inputs
-                            .track_validated(&record.evidence)
-                            .await;
-                        return Ok(result.notices.len());
+                    match runtime
+                        .inputs
+                        .track_validated(
+                            &activation.effective_id,
+                            CachedHook::OnWorkspace,
+                            None,
+                            &record.evidence,
+                        )
+                        .await
+                    {
+                        Ok(()) => {
+                            if self
+                                .apply_on_workspace_result(
+                                    &activation.effective_id,
+                                    &result,
+                                )
+                                .is_ok()
+                            {
+                                return Ok(result.notices.len());
+                            }
+                        }
+                        Err(InputValidationError::Cancelled) => {
+                            return Err(StageError::Cancelled);
+                        }
+                        Err(InputValidationError::Budget(_)) => {
+                            return Err(StageError::BudgetExhausted {
+                                scope: "host",
+                                activation: None,
+                                configured: 0,
+                                observed: 0,
+                            });
+                        }
+                        Err(_) => {}
                     }
                 }
             }
@@ -726,7 +773,7 @@ impl Host {
         }
         pending.apply(&mut self.committed);
         if let Some(record) = record {
-            self.cache_record(record);
+            self.cache_record(record)?;
         }
         Ok(notices)
     }
@@ -762,7 +809,7 @@ impl Host {
 
     // --------------------------------------------------------------- filter
 
-    pub async fn run_filter_stage(
+    async fn run_filter_stage_inner(
         &mut self,
         assignments: &Assignments,
     ) -> Result<FilterStageOutcome, StageError> {
@@ -805,42 +852,48 @@ impl Host {
             for root in roots {
                 let identity =
                     match (&activation.artifact_identity, &input_scopes) {
-                        (Some(artifact), Some(scopes)) => Some(
-                            crate::identity::HookIdentityInputs {
-                                hook: CachedHook::FilterCandidates.as_str(),
-                                activation: &activation.effective_id,
-                                canonical_name: &activation.canonical_name,
-                                artifact,
-                                options: &activation.options,
-                                protocol: self
-                                    .negotiated
-                                    .as_ref()
-                                    .map(|session| &session.envelope)
-                                    .unwrap_or(&Version::new(0, 1, 0)),
-                                api: self
-                                    .negotiated
-                                    .as_ref()
-                                    .map(|session| &session.api)
-                                    .unwrap_or(&Version::new(0, 1, 0)),
-                                features: self
-                                    .negotiated
-                                    .as_ref()
-                                    .map(|session| session.features.as_slice())
-                                    .unwrap_or(&[]),
-                                limits: &self.config.limits,
-                                budget: &self.config.budgets,
-                                identity: &self.config.identity,
-                                grants: &grant_identity,
-                                authorization: "",
-                                claim_view: "",
-                                producer_contributions: &[],
-                                input_scopes: scopes,
-                                state: &state_snapshot,
-                                target: Some(&root.root),
-                                markers: &root.markers,
-                            }
-                            .fingerprint(),
-                        ),
+                        (Some(artifact), Some(scopes))
+                            if self.config.identity.cache_enabled() =>
+                        {
+                            Some(
+                                crate::identity::HookIdentityInputs {
+                                    hook: CachedHook::FilterCandidates.as_str(),
+                                    activation: &activation.effective_id,
+                                    canonical_name: &activation.canonical_name,
+                                    artifact,
+                                    options: &activation.options,
+                                    protocol: self
+                                        .negotiated
+                                        .as_ref()
+                                        .map(|session| &session.envelope)
+                                        .unwrap_or(&Version::new(0, 1, 0)),
+                                    api: self
+                                        .negotiated
+                                        .as_ref()
+                                        .map(|session| &session.api)
+                                        .unwrap_or(&Version::new(0, 1, 0)),
+                                    features: self
+                                        .negotiated
+                                        .as_ref()
+                                        .map(|session| {
+                                            session.features.as_slice()
+                                        })
+                                        .unwrap_or(&[]),
+                                    limits: &self.config.limits,
+                                    budget: &self.config.budgets,
+                                    identity: &self.config.identity,
+                                    grants: &grant_identity,
+                                    authorization: "",
+                                    claim_view: "",
+                                    producer_contributions: &[],
+                                    input_scopes: scopes,
+                                    state: &state_snapshot,
+                                    target: Some(&root.root),
+                                    markers: &root.markers,
+                                }
+                                .fingerprint(),
+                            )
+                        }
                         _ => None,
                     };
                 if let Some(identity) = &identity {
@@ -859,7 +912,7 @@ impl Host {
                             &activation.effective_id,
                             Some(&root.root),
                         )
-                        .await
+                        .await?
                     {
                         let mut trial = state.clone();
                         let result =
@@ -872,13 +925,34 @@ impl Host {
                             )
                             .is_ok()
                         {
-                            state = trial;
-                            let _ = runtime
+                            match runtime
                                 .inputs
-                                .track_validated(&record.evidence)
-                                .await;
-                            hit = true;
-                            break;
+                                .track_validated(
+                                    &activation.effective_id,
+                                    CachedHook::FilterCandidates,
+                                    Some(&root.root),
+                                    &record.evidence,
+                                )
+                                .await
+                            {
+                                Ok(()) => {
+                                    state = trial;
+                                    hit = true;
+                                    break;
+                                }
+                                Err(InputValidationError::Cancelled) => {
+                                    return Err(StageError::Cancelled);
+                                }
+                                Err(InputValidationError::Budget(_)) => {
+                                    return Err(StageError::BudgetExhausted {
+                                        scope: "host",
+                                        activation: None,
+                                        configured: 0,
+                                        observed: 0,
+                                    });
+                                }
+                                Err(_) => {}
+                            }
                         }
                     }
                 }
@@ -1027,7 +1101,7 @@ impl Host {
             )
             .await?;
             for record in live_records {
-                self.cache_record(record);
+                self.cache_record(record)?;
             }
         }
 
@@ -1047,7 +1121,7 @@ impl Host {
 
     // ------------------------------------------------------------ inference
 
-    pub async fn run_inference_stage(
+    async fn run_inference_stage_inner(
         &mut self,
         assignments: &Assignments,
     ) -> Result<InferenceStageOutcome, StageError> {
@@ -1221,7 +1295,9 @@ impl Host {
                 }
                 let identity = match (&activation.artifact_identity, &input_scopes)
                 {
-                    (Some(artifact), Some(scopes)) => Some(
+                    (Some(artifact), Some(scopes))
+                    if self.config.identity.cache_enabled() =>
+                Some(
                         crate::identity::HookIdentityInputs {
                             hook: CachedHook::InferProjects.as_str(),
                             activation: &activation.effective_id,
@@ -1271,77 +1347,54 @@ impl Host {
 
                 let mut hit = None;
                 if let (Some(runtime), Some(identity)) = (&runtime, &identity) {
-                    runtime.inputs.begin_invocation(
-                        &activation.effective_id,
-                        CachedHook::InferProjects,
-                        Some(&root.root),
-                    );
-                    if let Ok(candidates) = runtime
-                        .cache
-                        .lookup(omni_cache::inference::LookupRequest {
-                            scope: &runtime.scope,
-                            format:
-                                crate::identity::INFERENCE_CACHE_FORMAT_VERSION,
-                            host_impl: &crate::identity::host_build_id(),
-                            lookup_hash: identity,
-                            max_candidates: runtime.max_candidates,
-                            max_body_bytes: runtime.max_body_bytes,
-                            max_total_bytes: runtime.max_total_bytes,
-                        })
-                        .await
+                    for record in self
+                        .cached_records(
+                            runtime,
+                            identity,
+                            CachedHook::InferProjects,
+                            &activation.effective_id,
+                            Some(&root.root),
+                        )
+                        .await?
                     {
-                        for candidate in candidates {
-                            let Ok(record) =
-                                InferenceRecord::decode(&candidate.body)
-                            else {
-                                self.cache_warn(
-                                    "plugin_host.inference_cache_record_corrupt",
-                                    "an inference cache record could not be decoded",
-                                );
-                                continue;
-                            };
-                            if record.format
-                                != crate::inference_cache::INFERENCE_RECORD_FORMAT_VERSION
-                                || !record.matches_hook(
-                                    CachedHook::InferProjects,
-                                )
-                                || record.activation
-                                    != activation.effective_id
-                                || record.root.as_ref()
-                                    != Some(&root.root)
-                                || &record.identity != identity
-                            {
-                                continue;
-                            }
+                        let mut trial = state.clone();
+                        let result =
+                            infer_result_from_record(&root.root, &record);
+                        if trial
+                            .apply_result(
+                                activation,
+                                result,
+                                &self.config.limits,
+                            )
+                            .is_ok()
+                        {
                             match runtime
                                 .inputs
-                                .validate_evidence(&record.evidence)
+                                .track_validated(
+                                    &activation.effective_id,
+                                    CachedHook::InferProjects,
+                                    Some(&root.root),
+                                    &record.evidence,
+                                )
                                 .await
                             {
-                                Ok(EvidenceValidation::Unchanged) => {}
-                                Ok(EvidenceValidation::Changed { .. }) => {
-                                    continue;
+                                Ok(()) => {
+                                    state = trial;
+                                    hit = Some(record);
+                                    break;
                                 }
-                                Err(_) => continue,
-                            }
-                            let mut trial = state.clone();
-                            let result =
-                                infer_result_from_record(&root.root, &record);
-                            if trial
-                                .apply_result(
-                                    activation,
-                                    result,
-                                    &self.config.limits,
-                                )
-                                .is_ok()
-                            {
-                                state = trial;
-                                let _ = runtime
-                                    .inputs
-                                    .track_validated(&record.evidence)
-                                    .await;
-                                hit = Some(record);
-                                break;
+                                Err(InputValidationError::Cancelled) => {
+                                    return Err(StageError::Cancelled);
+                                }
+                                Err(InputValidationError::Budget(_)) => {
+                                    return Err(StageError::BudgetExhausted {
+                                        scope: "host",
+                                        activation: None,
+                                        configured: 0,
+                                        observed: 0,
+                                    });
+                                }
+                                Err(_) => {}
                             }
                         }
                     }
@@ -1566,7 +1619,7 @@ impl Host {
                         });
                     state.apply_result(activation, result, &limits)?;
                     if let Some(record) = record {
-                        self.cache_record(record);
+                        self.cache_record(record)?;
                     }
                 }
             }
@@ -1599,7 +1652,13 @@ impl Host {
         hook: CachedHook,
         activation: &str,
         root: Option<&ProjectRootId>,
-    ) -> Vec<InferenceRecord> {
+    ) -> Result<Vec<InferenceRecord>, StageError> {
+        if self.cancellation.is_cancelled() {
+            return Err(StageError::Cancelled);
+        }
+        if !runtime.inputs.is_available() {
+            return Ok(Vec::new());
+        }
         runtime.inputs.begin_invocation(activation, hook, root);
         let candidates = match runtime
             .cache
@@ -1620,9 +1679,22 @@ impl Host {
                     "plugin_host.inference_cache_lookup_failed",
                     format!("inference cache lookup failed: {error}"),
                 );
-                return Vec::new();
+                return Ok(Vec::new());
             }
         };
+        let bytes: u64 = candidates
+            .iter()
+            .map(|candidate| candidate.body.len() as u64 + 256)
+            .sum();
+        self.cache_lookup_bytes = self.cache_lookup_bytes.saturating_add(bytes);
+        if self.cache_lookup_bytes > runtime.max_command_lookup_bytes {
+            self.cache_warn(
+                "plugin_host.inference_cache_lookup_budget_exhausted",
+                "the command inference-cache lookup byte cap was reached",
+            );
+            return Ok(Vec::new());
+        }
+        self.charge_host_work(bytes / 4096 + 1)?;
         let mut records = Vec::new();
         for candidate in candidates {
             let Ok(record) = InferenceRecord::decode(&candidate.body) else {
@@ -1632,28 +1704,43 @@ impl Host {
                 );
                 continue;
             };
-            if record.format
-                != crate::inference_cache::INFERENCE_RECORD_FORMAT_VERSION
-                || record.hook != hook
-                || !record.matches_hook(hook)
-                || record.activation != activation
-                || record.root.as_ref() != root
-                || record.identity != identity
+            if record
+                .validate_target(hook, activation, root, identity)
+                .is_err()
             {
                 continue;
             }
-            match runtime.inputs.validate_evidence(&record.evidence).await {
+            self.charge_host_work(1 + record.evidence.paths.len() as u64)?;
+            match runtime
+                .inputs
+                .validate_evidence(activation, hook, root, &record.evidence)
+                .await
+            {
                 Ok(EvidenceValidation::Unchanged) => records.push(record),
                 Ok(EvidenceValidation::Changed { .. }) => {}
+                Err(InputValidationError::Cancelled) => {
+                    return Err(StageError::Cancelled);
+                }
+                Err(InputValidationError::Budget(_message)) => {
+                    return Err(StageError::BudgetExhausted {
+                        scope: "host",
+                        activation: None,
+                        configured: 0,
+                        observed: 0,
+                    });
+                }
                 Err(_) => {}
             }
         }
-        records
+        Ok(records)
     }
 
-    fn cache_record(&mut self, record: InferenceRecord) {
+    fn cache_record(
+        &mut self,
+        record: InferenceRecord,
+    ) -> Result<(), StageError> {
         let Some(runtime) = &self.inference else {
-            return;
+            return Ok(());
         };
         let size = serde_json::to_vec(&record)
             .map(|bytes| bytes.len() as u64)
@@ -1662,15 +1749,20 @@ impl Host {
             || self.provisional_bytes.saturating_add(size)
                 > runtime.max_provisional_bytes
         {
-            return;
+            return Ok(());
         }
+        self.budget
+            .lock()
+            .expect("budget ledger poisoned")
+            .retain_bytes(size)?;
         self.provisional_bytes = self.provisional_bytes.saturating_add(size);
         self.provisional.push(record);
+        Ok(())
     }
 
     // ----------------------------------------------------------- resolution
 
-    pub async fn run_resolution_stage(
+    async fn run_resolution_stage_inner(
         &mut self,
         assignments: &Assignments,
     ) -> Result<ResolutionStageOutcome, StageError> {
@@ -1770,42 +1862,49 @@ impl Host {
             for root in roots {
                 let identity =
                     match (&activation.artifact_identity, &input_scopes) {
-                        (Some(artifact), Some(scopes)) => Some(
-                            crate::identity::HookIdentityInputs {
-                                hook: CachedHook::ResolveDependencies.as_str(),
-                                activation: &activation.effective_id,
-                                canonical_name: &activation.canonical_name,
-                                artifact,
-                                options: &activation.options,
-                                protocol: self
-                                    .negotiated
-                                    .as_ref()
-                                    .map(|session| &session.envelope)
-                                    .unwrap_or(&Version::new(0, 1, 0)),
-                                api: self
-                                    .negotiated
-                                    .as_ref()
-                                    .map(|session| &session.api)
-                                    .unwrap_or(&Version::new(0, 1, 0)),
-                                features: self
-                                    .negotiated
-                                    .as_ref()
-                                    .map(|session| session.features.as_slice())
-                                    .unwrap_or(&[]),
-                                limits: &self.config.limits,
-                                budget: &self.config.budgets,
-                                identity: &self.config.identity,
-                                grants: &grant_identity,
-                                authorization: &authorization,
-                                claim_view: &claims_stage.snapshot_id,
-                                producer_contributions: &[],
-                                input_scopes: scopes,
-                                state: &state_snapshot,
-                                target: Some(&root.root),
-                                markers: &[],
-                            }
-                            .fingerprint(),
-                        ),
+                        (Some(artifact), Some(scopes))
+                            if self.config.identity.cache_enabled() =>
+                        {
+                            Some(
+                                crate::identity::HookIdentityInputs {
+                                    hook: CachedHook::ResolveDependencies
+                                        .as_str(),
+                                    activation: &activation.effective_id,
+                                    canonical_name: &activation.canonical_name,
+                                    artifact,
+                                    options: &activation.options,
+                                    protocol: self
+                                        .negotiated
+                                        .as_ref()
+                                        .map(|session| &session.envelope)
+                                        .unwrap_or(&Version::new(0, 1, 0)),
+                                    api: self
+                                        .negotiated
+                                        .as_ref()
+                                        .map(|session| &session.api)
+                                        .unwrap_or(&Version::new(0, 1, 0)),
+                                    features: self
+                                        .negotiated
+                                        .as_ref()
+                                        .map(|session| {
+                                            session.features.as_slice()
+                                        })
+                                        .unwrap_or(&[]),
+                                    limits: &self.config.limits,
+                                    budget: &self.config.budgets,
+                                    identity: &self.config.identity,
+                                    grants: &grant_identity,
+                                    authorization: &authorization,
+                                    claim_view: &claims_stage.snapshot_id,
+                                    producer_contributions: &[],
+                                    input_scopes: scopes,
+                                    state: &state_snapshot,
+                                    target: Some(&root.root),
+                                    markers: &[],
+                                }
+                                .fingerprint(),
+                            )
+                        }
                         _ => None,
                     };
                 if let Some(identity) = &identity {
@@ -1824,7 +1923,7 @@ impl Host {
                             &activation.effective_id,
                             Some(&root.root),
                         )
-                        .await
+                        .await?
                     {
                         let mut trial = state.clone();
                         let result =
@@ -1837,13 +1936,34 @@ impl Host {
                             )
                             .is_ok()
                         {
-                            state = trial;
-                            let _ = runtime
+                            match runtime
                                 .inputs
-                                .track_validated(&record.evidence)
-                                .await;
-                            hit = true;
-                            break;
+                                .track_validated(
+                                    &activation.effective_id,
+                                    CachedHook::ResolveDependencies,
+                                    Some(&root.root),
+                                    &record.evidence,
+                                )
+                                .await
+                            {
+                                Ok(()) => {
+                                    state = trial;
+                                    hit = true;
+                                    break;
+                                }
+                                Err(InputValidationError::Cancelled) => {
+                                    return Err(StageError::Cancelled);
+                                }
+                                Err(InputValidationError::Budget(_)) => {
+                                    return Err(StageError::BudgetExhausted {
+                                        scope: "host",
+                                        activation: None,
+                                        configured: 0,
+                                        observed: 0,
+                                    });
+                                }
+                                Err(_) => {}
+                            }
                         }
                     }
                 }
@@ -2007,7 +2127,7 @@ impl Host {
                 }
             }
             for record in live_records {
-                self.cache_record(record);
+                self.cache_record(record)?;
             }
         }
 
@@ -2025,7 +2145,7 @@ impl Host {
     ///
     /// `subjects` maps each activation to the accepted roots that survive as
     /// runnable projects. Observe never sees a root another activation accepted.
-    pub async fn run_observe_stage(
+    async fn run_observe_stage_inner(
         &mut self,
         subjects: &BTreeMap<String, BTreeSet<ProjectRootId>>,
     ) -> Result<ObserveStageOutcome, StageError> {
@@ -2545,6 +2665,59 @@ fn activation_input_scopes(
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(vec![InputScope { include, exclude }])
+}
+
+impl Host {
+    pub async fn run_on_workspace_stage(
+        &mut self,
+    ) -> Result<usize, StageError> {
+        let result = self.run_on_workspace_stage_inner().await;
+        self.settle_stage(&result);
+        result
+    }
+
+    pub async fn run_filter_stage(
+        &mut self,
+        assignments: &Assignments,
+    ) -> Result<FilterStageOutcome, StageError> {
+        let result = self.run_filter_stage_inner(assignments).await;
+        self.settle_stage(&result);
+        result
+    }
+
+    pub async fn run_inference_stage(
+        &mut self,
+        assignments: &Assignments,
+    ) -> Result<InferenceStageOutcome, StageError> {
+        let result = self.run_inference_stage_inner(assignments).await;
+        self.settle_stage(&result);
+        result
+    }
+
+    pub async fn run_resolution_stage(
+        &mut self,
+        assignments: &Assignments,
+    ) -> Result<ResolutionStageOutcome, StageError> {
+        let result = self.run_resolution_stage_inner(assignments).await;
+        self.settle_stage(&result);
+        result
+    }
+
+    pub async fn run_observe_stage(
+        &mut self,
+        subjects: &BTreeMap<String, BTreeSet<ProjectRootId>>,
+    ) -> Result<ObserveStageOutcome, StageError> {
+        let result = self.run_observe_stage_inner(subjects).await;
+        self.settle_stage(&result);
+        result
+    }
+
+    fn settle_stage<T>(&mut self, result: &Result<T, StageError>) {
+        if result.is_err() {
+            self.discard_inference_cache();
+            self.cache_warnings.clear();
+        }
+    }
 }
 
 fn hook_label(hook: PluginHook) -> &'static str {

@@ -28,6 +28,7 @@ use support::*;
 #[derive(Default)]
 struct FakeInputs {
     valid: AtomicBool,
+    cancelled: AtomicBool,
 }
 
 impl FakeInputs {
@@ -59,8 +60,14 @@ impl InferenceInputs for FakeInputs {
 
     async fn validate_evidence(
         &self,
+        _activation: &str,
+        _hook: CachedHook,
+        _root: Option<&ProjectRootId>,
         _evidence: &EvidenceRecord,
     ) -> Result<EvidenceValidation, InputValidationError> {
+        if self.cancelled.load(Ordering::SeqCst) {
+            return Err(InputValidationError::Cancelled);
+        }
         if self.valid.load(Ordering::SeqCst) {
             Ok(EvidenceValidation::Unchanged)
         } else {
@@ -72,6 +79,9 @@ impl InferenceInputs for FakeInputs {
 
     async fn track_validated(
         &self,
+        _activation: &str,
+        _hook: CachedHook,
+        _root: Option<&ProjectRootId>,
         _evidence: &EvidenceRecord,
     ) -> Result<(), InputValidationError> {
         Ok(())
@@ -90,6 +100,7 @@ fn runtime(
         max_candidates: 4,
         max_body_bytes: 1 << 20,
         max_total_bytes: 4 << 20,
+        max_command_lookup_bytes: 64 << 20,
         max_provisional_records: 8,
         max_provisional_bytes: 1 << 20,
     }
@@ -650,4 +661,104 @@ async fn accepted_pass_publishes_only_after_the_token() {
     host.publish_inference_cache(token).await.expect("publish");
     assert_eq!(cache.published_keys().len(), 1);
     assert!(host.provisional_records().is_empty());
+}
+
+#[tokio::test]
+async fn no_permission_profile_disables_caching() {
+    let cache = Arc::new(MemoryInferenceCache::default());
+    let inputs = FakeInputs::valid();
+    let scope = CacheScope::from_canonical_root(std::path::Path::new("/w"));
+    let handler: Arc<InferFn> =
+        Arc::new(|req: &omni_plugin::InferProjectsRequest| {
+            Ok(InferProjectsResponse {
+                results: req
+                    .roots
+                    .iter()
+                    .map(|root| InferProjectsResult {
+                        root: root.root.clone(),
+                        outcome: InferenceOutcome::Declined {},
+                        state: omni_plugin::StateUpdate::Keep {},
+                        claims: Vec::new(),
+                        notices: Vec::new(),
+                    })
+                    .collect(),
+            })
+        });
+    let mut registry = HostRegistry::new();
+    registry.register(cached_activation(handler));
+    let mut config = host_config();
+    config.identity.permission_profile = None;
+    let mut host = Host::start(&registry, config, Arc::new(NeverCancelled))
+        .expect("starts")
+        .with_inference(runtime(cache.clone(), inputs, scope));
+    host.run_inference_stage(&assignments(&["a"]))
+        .await
+        .expect("stage");
+    assert!(host.provisional_records().is_empty());
+    assert!(cache.published_keys().is_empty());
+}
+
+#[tokio::test]
+async fn lookup_budget_and_cancelled_validation_keep_their_policies() {
+    let cache = Arc::new(MemoryInferenceCache::default());
+    let inputs = FakeInputs::valid();
+    let scope = CacheScope::from_canonical_root(std::path::Path::new("/w"));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let call_count = calls.clone();
+    let handler: Arc<InferFn> =
+        Arc::new(move |req: &omni_plugin::InferProjectsRequest| {
+            call_count.fetch_add(req.roots.len(), Ordering::SeqCst);
+            Ok(InferProjectsResponse {
+                results: req
+                    .roots
+                    .iter()
+                    .map(|root| InferProjectsResult {
+                        root: root.root.clone(),
+                        outcome: InferenceOutcome::Declined {},
+                        state: omni_plugin::StateUpdate::Keep {},
+                        claims: Vec::new(),
+                        notices: Vec::new(),
+                    })
+                    .collect(),
+            })
+        });
+    let mut registry = HostRegistry::new();
+    registry.register(cached_activation(handler));
+    let mut cold =
+        Host::start(&registry, host_config(), Arc::new(NeverCancelled))
+            .expect("starts")
+            .with_inference(runtime(
+                cache.clone(),
+                inputs.clone(),
+                scope.clone(),
+            ));
+    cold.run_inference_stage(&assignments(&["a"]))
+        .await
+        .expect("cold");
+    publish_record(cache.as_ref(), &scope, &cold.provisional_records()[0])
+        .await;
+
+    // A lookup byte cap degrades to a live miss, not a failure.
+    let mut capped = runtime(cache.clone(), inputs.clone(), scope.clone());
+    capped.max_command_lookup_bytes = 0;
+    calls.store(0, Ordering::SeqCst);
+    let mut warm =
+        Host::start(&registry, host_config(), Arc::new(NeverCancelled))
+            .expect("starts")
+            .with_inference(capped);
+    warm.run_inference_stage(&assignments(&["a"]))
+        .await
+        .expect("budget miss");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // A cancelled validation is fatal.
+    inputs.cancelled.store(true, Ordering::SeqCst);
+    let mut cancelled =
+        Host::start(&registry, host_config(), Arc::new(NeverCancelled))
+            .expect("starts")
+            .with_inference(runtime(cache, inputs, scope));
+    assert!(matches!(
+        cancelled.run_inference_stage(&assignments(&["a"])).await,
+        Err(omni_plugin_host::StageError::Cancelled)
+    ));
 }
