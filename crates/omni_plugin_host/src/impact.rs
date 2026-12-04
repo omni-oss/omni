@@ -24,6 +24,9 @@ pub struct ImpactQuery {
     pub changed_paths: BTreeSet<WorkspacePath>,
     pub selected: BTreeSet<ProjectRootId>,
     pub excluded: BTreeSet<ProjectRootId>,
+    /// Whether the relation has complete evidence for the excluded roots.
+    /// When false, the conservative fallback runs.
+    pub excluded_evidence_complete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -42,8 +45,10 @@ impl ImpactRelation {
     pub fn new(
         claims: &[StoredClaim],
         project_edges: &BTreeMap<ProjectRootId, BTreeSet<ProjectRootId>>,
+        workspace_roots: &BTreeSet<ProjectRootId>,
     ) -> Self {
         let mut relation = Self::default();
+        relation.known.extend(workspace_roots.iter().cloned());
         for (dependent, dependencies) in project_edges {
             relation.known.insert(dependent.clone());
             for dependency in dependencies {
@@ -101,7 +106,9 @@ impl ImpactRelation {
         query: &ImpactQuery,
     ) -> Result<BTreeSet<ProjectRootId>, ImpactError> {
         for changed in &query.changed {
-            if !self.known.contains(changed) {
+            if !self.known.contains(changed)
+                && !query.excluded.contains(changed)
+            {
                 return Err(ImpactError::UnknownChangedRoot(
                     changed.as_str().to_owned(),
                 ));
@@ -117,6 +124,9 @@ impl ImpactRelation {
         if !query.changed_paths.is_empty() {
             return Ok(query.selected.clone());
         }
+        if query.changed.is_empty() {
+            return Ok(BTreeSet::new());
+        }
         let mut visited = BTreeSet::new();
         let mut queue: VecDeque<ProjectRootId> =
             query.changed.iter().cloned().collect();
@@ -131,6 +141,15 @@ impl ImpactRelation {
                     }
                 }
             }
+        }
+        let mut out = BTreeSet::new();
+        for root in visited {
+            if query.selected.contains(&root) {
+                out.insert(root);
+            }
+        }
+        if query.excluded_evidence_complete || query.excluded.is_empty() {
+            return Ok(out);
         }
         // Conservative fallback: an excluded root may hide a relationship, so
         // include anything related to it. This over-selects rather than misses.
@@ -154,12 +173,6 @@ impl ImpactRelation {
                     .collect();
                 queue.extend(dependencies);
                 related_to_excluded.insert(root);
-            }
-        }
-        let mut out = BTreeSet::new();
-        for root in visited {
-            if query.selected.contains(&root) {
-                out.insert(root);
             }
         }
         for root in related_to_excluded {
@@ -207,12 +220,17 @@ mod tests {
         }
     }
 
+    fn roots(values: &[&str]) -> BTreeSet<ProjectRootId> {
+        values.iter().map(|value| root(value)).collect()
+    }
+
     fn query(changed: &[&str], selected: &[&str]) -> ImpactQuery {
         ImpactQuery {
             changed: changed.iter().map(|value| root(value)).collect(),
             changed_paths: BTreeSet::new(),
             selected: selected.iter().map(|value| root(value)).collect(),
             excluded: BTreeSet::new(),
+            excluded_evidence_complete: false,
         }
     }
 
@@ -224,6 +242,7 @@ mod tests {
                 workspace_claim("lib", "core"),
             ],
             &BTreeMap::new(),
+            &roots(&["app", "lib", "core"]),
         );
         let out = relation
             .impacted(&query(&["core"], &["app", "lib", "core"]))
@@ -242,6 +261,7 @@ mod tests {
         let relation = ImpactRelation::new(
             &[workspace_claim("a", "b"), workspace_claim("b", "a")],
             &BTreeMap::new(),
+            &roots(&["a", "b"]),
         );
         let out = relation.impacted(&query(&["a"], &["a", "b"])).unwrap();
         assert_eq!(out.len(), 2);
@@ -252,6 +272,7 @@ mod tests {
         let relation = ImpactRelation::new(
             &[workspace_claim("app", "lib")],
             &BTreeMap::new(),
+            &roots(&["app", "lib"]),
         );
         let mut query = query(&["app"], &["app", "lib"]);
         query
@@ -270,6 +291,7 @@ mod tests {
                 workspace_claim("lib", "core"),
             ],
             &edges,
+            &roots(&["app", "lib", "core"]),
         );
         let out = relation
             .impacted(&query(&["core"], &["app", "lib", "core"]))
@@ -282,6 +304,7 @@ mod tests {
         let relation = ImpactRelation::new(
             &[workspace_claim("app", "excluded-lib")],
             &BTreeMap::new(),
+            &roots(&["app", "excluded-lib"]),
         );
         let mut query = query(&["app"], &["app"]);
         query.excluded.insert(root("excluded-lib"));
@@ -290,8 +313,63 @@ mod tests {
     }
 
     #[test]
+    fn independent_leaf_can_select_itself() {
+        let relation =
+            ImpactRelation::new(&[], &BTreeMap::new(), &roots(&["leaf"]));
+        let out = relation.impacted(&query(&["leaf"], &["leaf"])).unwrap();
+        assert_eq!(out, roots(&["leaf"]));
+    }
+
+    #[test]
+    fn full_workspace_with_independent_member_is_accepted() {
+        let relation = ImpactRelation::new(
+            &[workspace_claim("app", "lib")],
+            &BTreeMap::new(),
+            &roots(&["app", "lib", "standalone"]),
+        );
+        let out = relation
+            .impacted(&query(&["app"], &["app", "lib", "standalone"]))
+            .unwrap();
+        assert!(out.contains(&root("app")));
+        assert!(!out.contains(&root("standalone")));
+    }
+
+    #[test]
+    fn changed_under_excluded_root_uses_fallback() {
+        let relation = ImpactRelation::new(
+            &[
+                workspace_claim("app", "lib"),
+                workspace_claim("lib", "core"),
+            ],
+            &BTreeMap::new(),
+            &roots(&["app", "lib", "core"]),
+        );
+        let mut query = query(&["core"], &["app", "lib"]);
+        query.excluded.insert(root("core"));
+        let out = relation.impacted(&query).unwrap();
+        assert!(out.contains(&root("app")));
+    }
+
+    #[test]
+    fn excluded_chain_between_selected_projects_is_found() {
+        let relation = ImpactRelation::new(
+            &[
+                workspace_claim("app", "lib"),
+                workspace_claim("lib", "core"),
+            ],
+            &BTreeMap::new(),
+            &roots(&["app", "lib", "core"]),
+        );
+        let mut query = query(&["core"], &["app", "core"]);
+        query.excluded.insert(root("lib"));
+        let out = relation.impacted(&query).unwrap();
+        assert!(out.contains(&root("app")));
+    }
+
+    #[test]
     fn unknown_changed_root_is_an_actionable_error() {
-        let relation = ImpactRelation::new(&[], &BTreeMap::new());
+        let relation =
+            ImpactRelation::new(&[], &BTreeMap::new(), &roots(&["known"]));
         assert!(matches!(
             relation.impacted(&query(&["missing"], &[])),
             Err(ImpactError::UnknownChangedRoot(_))
