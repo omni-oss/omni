@@ -240,9 +240,13 @@ impl ArtifactIdentity {
         for (name, bytes) in modules {
             let mut hasher = blake3::Hasher::new();
             hasher.update(b"omni.artifact-module\0\x01");
+            hasher.update(&(name.len() as u64).to_le_bytes());
             hasher.update(name.as_bytes());
-            hasher.update(b"\0");
             hasher.update(&bytes);
+            debug_assert!(
+                !module_digests.contains_key(&name),
+                "artifact module names must be unique"
+            );
             module_digests.insert(name, *hasher.finalize().as_bytes());
         }
         Self {
@@ -274,15 +278,14 @@ pub struct HostIdentityInputs {
     pub permission_profile: Option<String>,
     /// Canonical input-view limits (`InputLimits`).
     pub input_limits: String,
-    /// The authorized/narrowed index snapshot for filter records.
-    pub index_snapshot: Option<String>,
-    /// The catalog snapshot for resolution records.
-    pub catalog_snapshot: Option<String>,
 }
 
 impl HostIdentityInputs {
     pub fn cache_enabled(&self) -> bool {
-        self.permission_profile.is_some()
+        self.permission_profile
+            .as_deref()
+            .is_some_and(|profile| !profile.is_empty())
+            && !self.input_limits.is_empty()
     }
 }
 
@@ -308,6 +311,10 @@ pub struct HookIdentityInputs<'a> {
     pub state: &'a omni_plugin::StateSnapshot,
     pub target: Option<&'a omni_plugin::ProjectRootId>,
     pub markers: &'a [omni_plugin::WorkspacePath],
+    /// The authorized/narrowed index the filter actually sees.
+    pub index_snapshot: Option<&'a str>,
+    /// The catalog the resolver actually sees.
+    pub catalog_snapshot: Option<&'a str>,
 }
 
 impl HookIdentityInputs<'_> {
@@ -360,18 +367,29 @@ impl HookIdentityInputs<'_> {
         for contribution in self.producer_contributions {
             encoder.json(contribution);
         }
-        encoder.u64(self.input_scopes.len() as u64);
-        for scope in self.input_scopes {
-            encoder.json(scope);
+        let mut scopes: Vec<Vec<u8>> = self
+            .input_scopes
+            .iter()
+            .map(|scope| {
+                serde_json::to_vec(scope).expect("input scope serializes")
+            })
+            .collect();
+        scopes.sort();
+        encoder.u64(scopes.len() as u64);
+        for scope in scopes {
+            encoder.bytes(&scope);
         }
         encoder.json(self.state);
         encoder.option_str(self.target.map(|root| root.as_str()));
-        encoder.u64(self.markers.len() as u64);
-        for marker in self.markers {
-            encoder.str(marker.as_str());
+        let mut markers: Vec<&str> =
+            self.markers.iter().map(|marker| marker.as_str()).collect();
+        markers.sort_unstable();
+        encoder.u64(markers.len() as u64);
+        for marker in markers {
+            encoder.str(marker);
         }
-        encoder.option_str(self.identity.index_snapshot.as_deref());
-        encoder.option_str(self.identity.catalog_snapshot.as_deref());
+        encoder.option_str(self.index_snapshot);
+        encoder.option_str(self.catalog_snapshot);
         encoder.finish()
     }
 }
@@ -462,8 +480,6 @@ mod tests {
                 identity: HostIdentityInputs {
                     permission_profile: Some("profile".into()),
                     input_limits: "input-limits".into(),
-                    index_snapshot: Some("index".into()),
-                    catalog_snapshot: Some("catalog".into()),
                 },
                 grants: GrantIdentity {
                     activation: "a".into(),
@@ -521,6 +537,8 @@ mod tests {
                 state: &self.state,
                 target: Some(&self.target),
                 markers: &self.markers,
+                index_snapshot: Some("index"),
+                catalog_snapshot: Some("catalog"),
             }
         }
     }
@@ -570,12 +588,32 @@ mod tests {
                     .unwrap();
             }),
             Box::new(|f| f.budget.max_memory_bytes += 1),
+            Box::new(|f| f.budget.host_units += 1),
+            Box::new(|f| {
+                f.grants.published_claims.insert("kind".into());
+            }),
+            Box::new(|f| {
+                f.producer[0].slot = "other".into();
+            }),
+            Box::new(|f| {
+                f.state.roots.insert(
+                    omni_plugin::ProjectRootId::try_from("other".to_owned())
+                        .unwrap(),
+                    omni_plugin::StateValue {
+                        version: 1,
+                        bytes: vec![1],
+                    },
+                );
+            }),
+            Box::new(|f| {
+                f.scopes[0].exclude.push(
+                    omni_plugin::PathPattern::parse("@project/tmp/**").unwrap(),
+                );
+            }),
             Box::new(|f| {
                 f.identity.permission_profile = Some("narrower".into());
             }),
             Box::new(|f| f.identity.input_limits = "other".into()),
-            Box::new(|f| f.identity.index_snapshot = Some("other".into())),
-            Box::new(|f| f.identity.catalog_snapshot = Some("other".into())),
             Box::new(|f| f.grants.activation = "b".into()),
             Box::new(|f| f.authorization = "other".into()),
             Box::new(|f| f.claim_view = "other".into()),
@@ -633,6 +671,19 @@ mod tests {
     }
 
     #[test]
+    fn golden_identity_vector() {
+        let fixture = Fixture::new();
+        let protocol = version();
+        let api = version();
+        assert_eq!(
+            fixture
+                .inputs("infer-projects", &protocol, &api, &[])
+                .fingerprint_with_build("test-build"),
+            "e43eae3df54d953d1a553a6e753ab983051fd3df68b9e3fa550e4f04f74be8d5"
+        );
+    }
+
+    #[test]
     fn build_identity_and_format_versions_are_pinned_inputs() {
         let fixture = Fixture::new();
         let protocol = version();
@@ -668,5 +719,22 @@ mod tests {
         );
         assert_eq!(a, b);
         assert_ne!(a, c);
+        let two_a = ArtifactIdentity::from_captured(
+            b"m",
+            [
+                ("a".to_owned(), b"x".to_vec()),
+                ("b".to_owned(), b"y".to_vec()),
+            ],
+            "a",
+        );
+        let two_b = ArtifactIdentity::from_captured(
+            b"m",
+            [
+                ("b".to_owned(), b"y".to_vec()),
+                ("a".to_owned(), b"x".to_vec()),
+            ],
+            "a",
+        );
+        assert_eq!(two_a, two_b, "module map order is neutral");
     }
 }

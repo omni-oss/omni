@@ -129,8 +129,16 @@ pub struct ObserveStageOutcome {
 /// filesystem did not change.
 #[derive(Debug)]
 pub struct PublishToken {
+    host_id: u64,
     generation: u64,
     records: Vec<crate::inference_cache::InferenceRecord>,
+}
+
+static NEXT_HOST_ID: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+
+fn next_host_id() -> u64 {
+    NEXT_HOST_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The scheduler.
@@ -157,6 +165,7 @@ pub struct Host {
     cache_lookup_bytes: u64,
     publish_generation: u64,
     pass_accepted: bool,
+    host_id: u64,
 }
 
 impl Host {
@@ -204,6 +213,7 @@ impl Host {
                 cache_lookup_bytes: 0,
                 publish_generation: 0,
                 pass_accepted: false,
+                host_id: next_host_id(),
             });
         };
         metrics.graph_builds += 1;
@@ -237,6 +247,7 @@ impl Host {
             cache_lookup_bytes: 0,
             publish_generation: 0,
             pass_accepted: false,
+            host_id: next_host_id(),
         })
     }
 
@@ -307,6 +318,7 @@ impl Host {
         self.publish_generation = self.publish_generation.wrapping_add(1);
         self.pass_accepted = true;
         PublishToken {
+            host_id: self.host_id,
             generation: self.publish_generation,
             records: std::mem::take(&mut self.provisional),
         }
@@ -318,7 +330,10 @@ impl Host {
         &mut self,
         token: PublishToken,
     ) -> Result<(), StageError> {
-        if !self.pass_accepted || token.generation != self.publish_generation {
+        if !self.pass_accepted
+            || token.host_id != self.host_id
+            || token.generation != self.publish_generation
+        {
             return Err(StageError::InvalidParticipation {
                 message: "stale or rejected pass publication token".into(),
             });
@@ -401,11 +416,12 @@ impl Host {
         {
             return;
         }
+        let mut message = message.into();
+        if message.chars().count() > 256 {
+            message = message.chars().take(256).collect::<String>() + "…";
+        }
         self.cache_warnings
-            .push(crate::inference_cache::CacheWarning {
-                code,
-                message: message.into(),
-            });
+            .push(crate::inference_cache::CacheWarning { code, message });
     }
 
     pub fn inference_identity(
@@ -650,12 +666,11 @@ impl Host {
                     claim_view: "",
                     producer_contributions: &[],
                     input_scopes: &scopes,
-                    state: &omni_plugin::StateSnapshot {
-                        workspace: stage.state.workspace.clone(),
-                        roots: BTreeMap::new(),
-                    },
+                    state: &stage.state.snapshot(&activation.effective_id),
                     target: None,
                     markers: &markers,
+                    index_snapshot: None,
+                    catalog_snapshot: None,
                 }
                 .fingerprint()
             });
@@ -821,15 +836,13 @@ impl Host {
             workspace_state: Some(result.workspace_state.clone()),
             ..PendingCommit::default()
         };
-        pending
-            .notices
-            .extend(result.notices.iter().cloned().map(|notice| {
-                StoredNotice {
-                    activation: activation.to_owned(),
-                    stage: "on-workspace".into(),
-                    notice,
-                }
-            }));
+        for notice in &result.notices {
+            pending.push_notice(StoredNotice {
+                activation: activation.to_owned(),
+                stage: "on-workspace".into(),
+                notice: notice.clone(),
+            });
+        }
         pending.apply(&mut self.committed);
         Ok(())
     }
@@ -875,59 +888,58 @@ impl Host {
                 .expect("declared hook has a handler");
             let grant_identity = grant_identity(&self.graph, activation);
             let input_scopes = activation_input_scopes(activation).ok();
-            let mut identity_inputs = self.config.identity.clone();
-            if identity_inputs.index_snapshot.is_none() {
-                identity_inputs.index_snapshot =
-                    Some(crate::services::EmptyIndex::fingerprint().into());
-            }
             let mut live_roots = Vec::new();
             for root in roots {
-                let identity =
-                    match (&activation.artifact_identity, &input_scopes) {
-                        (Some(artifact), Some(scopes))
-                            if self.config.identity.cache_enabled() =>
-                        {
-                            Some(
-                                crate::identity::HookIdentityInputs {
-                                    hook: CachedHook::FilterCandidates.as_str(),
-                                    activation: &activation.effective_id,
-                                    canonical_name: &activation.canonical_name,
-                                    artifact,
-                                    options: &activation.options,
-                                    protocol: self
-                                        .negotiated
-                                        .as_ref()
-                                        .map(|session| &session.envelope)
-                                        .unwrap_or(&Version::new(0, 1, 0)),
-                                    api: self
-                                        .negotiated
-                                        .as_ref()
-                                        .map(|session| &session.api)
-                                        .unwrap_or(&Version::new(0, 1, 0)),
-                                    features: self
-                                        .negotiated
-                                        .as_ref()
-                                        .map(|session| {
-                                            session.features.as_slice()
-                                        })
-                                        .unwrap_or(&[]),
-                                    limits: &self.config.limits,
-                                    budget: &self.config.budgets,
-                                    identity: &identity_inputs,
-                                    grants: &grant_identity,
-                                    authorization: "",
-                                    claim_view: "",
-                                    producer_contributions: &[],
-                                    input_scopes: scopes,
-                                    state: &state_snapshot,
-                                    target: Some(&root.root),
-                                    markers: &root.markers,
-                                }
-                                .fingerprint(),
-                            )
-                        }
-                        _ => None,
-                    };
+                let identity = match (
+                    &activation.artifact_identity,
+                    &input_scopes,
+                ) {
+                    (Some(artifact), Some(scopes))
+                        if self.config.identity.cache_enabled() =>
+                    {
+                        Some(
+                            crate::identity::HookIdentityInputs {
+                                hook: CachedHook::FilterCandidates.as_str(),
+                                activation: &activation.effective_id,
+                                canonical_name: &activation.canonical_name,
+                                artifact,
+                                options: &activation.options,
+                                protocol: self
+                                    .negotiated
+                                    .as_ref()
+                                    .map(|session| &session.envelope)
+                                    .unwrap_or(&Version::new(0, 1, 0)),
+                                api: self
+                                    .negotiated
+                                    .as_ref()
+                                    .map(|session| &session.api)
+                                    .unwrap_or(&Version::new(0, 1, 0)),
+                                features: self
+                                    .negotiated
+                                    .as_ref()
+                                    .map(|session| session.features.as_slice())
+                                    .unwrap_or(&[]),
+                                limits: &self.config.limits,
+                                budget: &self.config.budgets,
+                                identity: &self.config.identity,
+                                grants: &grant_identity,
+                                authorization: "",
+                                claim_view: "",
+                                producer_contributions: &[],
+                                input_scopes: scopes,
+                                state: &state_snapshot,
+                                target: Some(&root.root),
+                                markers: &root.markers,
+                                index_snapshot: Some(
+                                    crate::services::EmptyIndex::fingerprint(),
+                                ),
+                                catalog_snapshot: None,
+                            }
+                            .fingerprint(),
+                        )
+                    }
+                    _ => None,
+                };
                 if let Some(identity) = &identity {
                     identities.insert(
                         (activation.effective_id.clone(), root.root.clone()),
@@ -1365,6 +1377,10 @@ impl Host {
                             state: &state_snapshot,
                             target: Some(&root.root),
                             markers: &root.markers,
+                            index_snapshot: Some(
+                                crate::services::EmptyIndex::fingerprint(),
+                            ),
+                            catalog_snapshot: None,
                         }
                         .fingerprint(),
                     ),
@@ -1893,8 +1909,7 @@ impl Host {
             let authorization = claims_stage.authorization_digest();
             let grant_identity = grant_identity(&self.graph, activation);
             let input_scopes = activation_input_scopes(activation).ok();
-            let mut identity_inputs = self.config.identity.clone();
-            identity_inputs.catalog_snapshot = Some(self.catalog.fingerprint());
+            let catalog_fingerprint = self.catalog.fingerprint();
             let mut live_roots = Vec::new();
             for root in roots {
                 let identity =
@@ -1938,6 +1953,10 @@ impl Host {
                                     state: &state_snapshot,
                                     target: Some(&root.root),
                                     markers: &[],
+                                    index_snapshot: None,
+                                    catalog_snapshot: Some(
+                                        &catalog_fingerprint,
+                                    ),
                                 }
                                 .fingerprint(),
                             )

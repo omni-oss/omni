@@ -139,8 +139,6 @@ pub fn host_config() -> HostConfig {
         identity: omni_plugin_host::identity::HostIdentityInputs {
             permission_profile: Some("test-permissions".into()),
             input_limits: "test-input-limits".into(),
-            index_snapshot: None,
-            catalog_snapshot: None,
         },
     }
 }
