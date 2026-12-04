@@ -11,6 +11,7 @@ vendored-openssl = ["omni_execution_plan/vendored-openssl"]
 [dependencies]
 omni_diagnostic = { workspace = true }
 async-trait = { workspace = true }
+blake3 = { workspace = true }
 eyre = { workspace = true }
 thiserror = { workspace = true }
 strum = { workspace = true }
