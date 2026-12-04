@@ -2,6 +2,8 @@
 
 **Size:** M · **Depends on:** R01 · **Unblocks:** P03, P04, P05, P09
 
+**Status:** P02 and P02.1 are done ([#223](https://github.com/omni-oss/omni/pull/223), [#233](https://github.com/omni-oss/omni/pull/233)); P04.2 and P06 consume the declarations.
+
 ## Goal
 
 Data-only crate owning activation entries, manifests, module/version/hook/claim
