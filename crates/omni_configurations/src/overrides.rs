@@ -130,7 +130,25 @@ fn json_leaf(value: &impl serde::Serialize) -> Leaf {
     Leaf::Str(serde_json::to_string(value).unwrap_or_default())
 }
 
-fn leaves(layer: &ProjectLayer) -> Vec<(FieldPath, Leaf)> {
+fn scoped_displays(
+    contributions: &[Contribution],
+    explicit: &[LoadedLayer],
+) -> std::collections::BTreeSet<String> {
+    contributions
+        .iter()
+        .map(|contribution| &contribution.layer)
+        .chain(explicit.iter().map(|layer| layer.layer()))
+        .flat_map(|layer| layer.tasks.as_value().into_iter())
+        .flat_map(|tasks| tasks.as_map().keys())
+        .filter(|key| crate::scoped_task_key_parts(key).is_some())
+        .map(|key| crate::display_task_key(key))
+        .collect()
+}
+
+fn leaves(
+    layer: &ProjectLayer,
+    scoped_displays: &std::collections::BTreeSet<String>,
+) -> Vec<(FieldPath, Leaf)> {
     let mut out = Vec::new();
     if let Presence::Value(name) = &layer.name {
         out.push((FieldPath::Name, Leaf::Str(name.clone())));
@@ -165,7 +183,8 @@ fn leaves(layer: &ProjectLayer) -> Vec<(FieldPath, Leaf)> {
     }
     if let Some(tasks) = layer.tasks.as_value() {
         for (name, task) in tasks.as_map() {
-            let name = crate::display_task_key(name);
+            let name =
+                crate::layer::display_task_key_with(name, scoped_displays);
             for declaration in task.long_forms() {
                 if let Presence::Value(dependencies) = &declaration.dependencies
                 {
@@ -247,7 +266,10 @@ fn meta_masks(
 }
 
 impl Masks {
-    fn from_explicit(explicit: &[LoadedLayer]) -> Self {
+    fn from_explicit(
+        explicit: &[LoadedLayer],
+        scoped_displays: &std::collections::BTreeSet<String>,
+    ) -> Self {
         let mut masks = Masks::default();
         let mut project_enabled = false;
         let mut tasks_enabled = BTreeSet::new();
@@ -298,7 +320,10 @@ impl Masks {
             if let Some(tasks) = layer.tasks.as_value() {
                 masks.tasks_replaced |= tasks.is_replace();
                 for (name, task) in tasks.as_map() {
-                    let name = crate::display_task_key(name);
+                    let name = crate::layer::display_task_key_with(
+                        name,
+                        scoped_displays,
+                    );
                     if matches!(task, TaskLayer::Alias(_)) {
                         masks.tasks_aliased.insert(name.clone());
                     }
@@ -423,7 +448,8 @@ pub(crate) fn compute(
     contributions: &[Contribution],
     explicit: &[LoadedLayer],
 ) -> (Vec<FieldOverride>, Vec<OverrideLocation>) {
-    let mut masks = Masks::from_explicit(explicit);
+    let scoped_displays = scoped_displays(contributions, explicit);
+    let mut masks = Masks::from_explicit(explicit, &scoped_displays);
     let mut groups: BTreeMap<Key, Vec<(ContributorId, Leaf)>> = BTreeMap::new();
     // The declarations behind each `cache.enabled` group, in composition
     // order: the location of an overridden contributor comes from here.
@@ -432,7 +458,7 @@ pub(crate) fn compute(
         Vec<(ContributorId, bool, Arc<Origin>)>,
     > = BTreeMap::new();
     for contribution in contributions {
-        for (field, leaf) in leaves(&contribution.layer) {
+        for (field, leaf) in leaves(&contribution.layer, &scoped_displays) {
             groups
                 .entry((field, OverrideTier::Emitted))
                 .or_default()
@@ -456,7 +482,10 @@ pub(crate) fn compute(
                     OverrideTier::Emitted,
                 ),
                 (EnabledScope::Task(name), true) => {
-                    let name = crate::display_task_key(name);
+                    let name = crate::layer::display_task_key_with(
+                        name,
+                        &scoped_displays,
+                    );
                     masks.authored_tasks_enabled.insert(name.clone());
                     (FieldPath::TaskCacheEnabled(name), OverrideTier::Applied)
                 }
