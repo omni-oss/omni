@@ -301,7 +301,7 @@ impl InferenceRecord {
     /// Build the small header the store checks before reading the body.
     pub fn header(&self, lookup_hash: &str, body: &[u8]) -> CacheHeader {
         CacheHeader {
-            format: self.format,
+            format: crate::identity::INFERENCE_CACHE_FORMAT_VERSION,
             host_impl: host_build_id(),
             hook: self.hook.as_str().to_owned(),
             lookup_hash: lookup_hash.to_owned(),
@@ -486,12 +486,14 @@ pub fn dir_observation(
 
 pub fn evidence_map(
     evidence: &EvidenceRecord,
-) -> BTreeMap<&str, &ObservationRecord> {
-    evidence
-        .paths
-        .iter()
-        .map(|entry| (entry.path.as_str(), &entry.observation))
-        .collect()
+) -> BTreeMap<&str, Vec<&ObservationRecord>> {
+    let mut out: BTreeMap<&str, Vec<&ObservationRecord>> = BTreeMap::new();
+    for entry in &evidence.paths {
+        out.entry(entry.path.as_str())
+            .or_default()
+            .push(&entry.observation);
+    }
+    out
 }
 
 #[cfg(test)]

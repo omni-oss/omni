@@ -331,6 +331,9 @@ impl Host {
         let Some(runtime) = self.inference.clone() else {
             return Ok(());
         };
+        if !runtime.inputs.is_available() {
+            return Ok(());
+        }
         for record in token.records {
             let body = match record.encode() {
                 Ok(body) => body,
@@ -1771,6 +1774,9 @@ impl Host {
         let Some(runtime) = &self.inference else {
             return Ok(());
         };
+        if !runtime.inputs.is_available() {
+            return Ok(());
+        }
         let size = serde_json::to_vec(&record)
             .map(|bytes| bytes.len() as u64)
             .unwrap_or(u64::MAX);

@@ -798,3 +798,48 @@ async fn a_discarded_pass_invalidates_its_publish_token() {
     assert!(host.publish_inference_cache(token).await.is_err());
     assert!(cache.published_keys().is_empty());
 }
+
+#[tokio::test]
+async fn unavailable_input_service_never_publishes_empty_evidence() {
+    let cache = Arc::new(MemoryInferenceCache::default());
+    let runtime = InferenceRuntime {
+        cache: cache.clone(),
+        inputs: Arc::new(omni_plugin_host::UnavailableInferenceInputs),
+        scope: CacheScope::from_canonical_root(std::path::Path::new("/w")),
+        max_candidates: 4,
+        max_body_bytes: 1 << 20,
+        max_total_bytes: 4 << 20,
+        max_command_lookup_bytes: 64 << 20,
+        max_provisional_records: 8,
+        max_provisional_bytes: 1 << 20,
+    };
+    let handler: Arc<InferFn> =
+        Arc::new(|req: &omni_plugin::InferProjectsRequest| {
+            Ok(InferProjectsResponse {
+                results: req
+                    .roots
+                    .iter()
+                    .map(|root| InferProjectsResult {
+                        root: root.root.clone(),
+                        outcome: InferenceOutcome::Declined {},
+                        state: omni_plugin::StateUpdate::Keep {},
+                        claims: Vec::new(),
+                        notices: Vec::new(),
+                    })
+                    .collect(),
+            })
+        });
+    let mut registry = HostRegistry::new();
+    registry.register(cached_activation(handler));
+    let mut host =
+        Host::start(&registry, host_config(), Arc::new(NeverCancelled))
+            .expect("starts")
+            .with_inference(runtime);
+    host.run_inference_stage(&assignments(&["a"]))
+        .await
+        .expect("stage");
+    assert!(host.provisional_records().is_empty());
+    let token = host.accept_pass();
+    host.publish_inference_cache(token).await.expect("publish");
+    assert!(cache.published_keys().is_empty());
+}
