@@ -23,6 +23,13 @@ use crate::budget::BudgetLedger;
 /// not silently observe an empty workspace.
 pub struct EmptyIndex;
 
+impl EmptyIndex {
+    /// Stable identity of the empty index service.
+    pub fn fingerprint() -> &'static str {
+        "empty-index/v1"
+    }
+}
+
 #[async_trait]
 impl IndexView for EmptyIndex {
     async fn list(
@@ -187,6 +194,15 @@ impl Budget for StageBudget {
 #[derive(Debug, Clone, Default)]
 pub struct StaticCatalog {
     pub roots: Vec<omni_plugin::CatalogRoot>,
+}
+
+impl StaticCatalog {
+    /// Canonical identity of the catalog the hook actually queries.
+    pub fn fingerprint(&self) -> String {
+        let bytes =
+            serde_json::to_vec(&self.roots).expect("catalog roots serialize");
+        blake3::hash(&bytes).to_hex().to_string()
+    }
 }
 
 #[async_trait]

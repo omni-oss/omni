@@ -762,3 +762,39 @@ async fn lookup_budget_and_cancelled_validation_keep_their_policies() {
         Err(omni_plugin_host::StageError::Cancelled)
     ));
 }
+
+#[tokio::test]
+async fn a_discarded_pass_invalidates_its_publish_token() {
+    let cache = Arc::new(MemoryInferenceCache::default());
+    let inputs = FakeInputs::valid();
+    let scope = CacheScope::from_canonical_root(std::path::Path::new("/w"));
+    let handler: Arc<InferFn> =
+        Arc::new(|req: &omni_plugin::InferProjectsRequest| {
+            Ok(InferProjectsResponse {
+                results: req
+                    .roots
+                    .iter()
+                    .map(|root| InferProjectsResult {
+                        root: root.root.clone(),
+                        outcome: InferenceOutcome::Declined {},
+                        state: omni_plugin::StateUpdate::Keep {},
+                        claims: Vec::new(),
+                        notices: Vec::new(),
+                    })
+                    .collect(),
+            })
+        });
+    let mut registry = HostRegistry::new();
+    registry.register(cached_activation(handler));
+    let mut host =
+        Host::start(&registry, host_config(), Arc::new(NeverCancelled))
+            .expect("starts")
+            .with_inference(runtime(cache.clone(), inputs, scope));
+    host.run_inference_stage(&assignments(&["a"]))
+        .await
+        .expect("stage");
+    let token = host.accept_pass();
+    host.discard_inference_cache();
+    assert!(host.publish_inference_cache(token).await.is_err());
+    assert!(cache.published_keys().is_empty());
+}

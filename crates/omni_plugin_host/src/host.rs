@@ -120,11 +120,17 @@ pub struct ObserveStageOutcome {
     pub inspection_count: usize,
 }
 
-/// Proof that a pass reached final consistency. Only [`Host::accept_pass`]
-/// produces one; it carries no public constructor.
+/// A pass-local publication authorization.
+///
+/// `accept_pass` drains the provisional records into the token; `publish`
+/// accepts only the token minted by this host generation. It still relies on
+/// the composition root calling `accept_pass` only after final input
+/// revalidation (P08.4): the token proves commit-point intent, not that the
+/// filesystem did not change.
 #[derive(Debug)]
 pub struct PublishToken {
-    _private: (),
+    generation: u64,
+    records: Vec<crate::inference_cache::InferenceRecord>,
 }
 
 /// The scheduler.
@@ -149,6 +155,8 @@ pub struct Host {
     provisional_bytes: u64,
     cache_warnings: Vec<crate::inference_cache::CacheWarning>,
     cache_lookup_bytes: u64,
+    publish_generation: u64,
+    pass_accepted: bool,
 }
 
 impl Host {
@@ -194,6 +202,8 @@ impl Host {
                 provisional_bytes: 0,
                 cache_warnings: Vec::new(),
                 cache_lookup_bytes: 0,
+                publish_generation: 0,
+                pass_accepted: false,
             });
         };
         metrics.graph_builds += 1;
@@ -225,6 +235,8 @@ impl Host {
             provisional_bytes: 0,
             cache_warnings: Vec::new(),
             cache_lookup_bytes: 0,
+            publish_generation: 0,
+            pass_accepted: false,
         })
     }
 
@@ -292,16 +304,25 @@ impl Host {
     /// has no public constructor, so a caller cannot publish a provisional
     /// record from a rejected pass by accident.
     pub fn accept_pass(&mut self) -> PublishToken {
-        PublishToken { _private: () }
+        self.publish_generation = self.publish_generation.wrapping_add(1);
+        self.pass_accepted = true;
+        PublishToken {
+            generation: self.publish_generation,
+            records: std::mem::take(&mut self.provisional),
+        }
     }
 
     /// Publish provisional records. Best-effort: failures become bounded
     /// warnings and never fail an accepted discovery result.
     pub async fn publish_inference_cache(
         &mut self,
-        _token: PublishToken,
+        token: PublishToken,
     ) -> Result<(), StageError> {
-        let records = std::mem::take(&mut self.provisional);
+        if !self.pass_accepted || token.generation != self.publish_generation {
+            return Err(StageError::InvalidParticipation {
+                message: "stale or rejected pass publication token".into(),
+            });
+        }
         let released = std::mem::take(&mut self.provisional_bytes);
         self.budget
             .lock()
@@ -310,7 +331,7 @@ impl Host {
         let Some(runtime) = self.inference.clone() else {
             return Ok(());
         };
-        for record in records {
+        for record in token.records {
             let body = match record.encode() {
                 Ok(body) => body,
                 Err(error) => {
@@ -351,6 +372,9 @@ impl Host {
     /// Drop every provisional record. Called on rejection or restart.
     pub fn discard_inference_cache(&mut self) {
         self.provisional.clear();
+        self.cache_warnings.clear();
+        self.pass_accepted = false;
+        self.publish_generation = self.publish_generation.wrapping_add(1);
         let released = std::mem::take(&mut self.provisional_bytes);
         self.budget
             .lock()
@@ -848,6 +872,11 @@ impl Host {
                 .expect("declared hook has a handler");
             let grant_identity = grant_identity(&self.graph, activation);
             let input_scopes = activation_input_scopes(activation).ok();
+            let mut identity_inputs = self.config.identity.clone();
+            if identity_inputs.index_snapshot.is_none() {
+                identity_inputs.index_snapshot =
+                    Some(crate::services::EmptyIndex::fingerprint().into());
+            }
             let mut live_roots = Vec::new();
             for root in roots {
                 let identity =
@@ -881,7 +910,7 @@ impl Host {
                                         .unwrap_or(&[]),
                                     limits: &self.config.limits,
                                     budget: &self.config.budgets,
-                                    identity: &self.config.identity,
+                                    identity: &identity_inputs,
                                     grants: &grant_identity,
                                     authorization: "",
                                     claim_view: "",
@@ -1858,6 +1887,8 @@ impl Host {
             let authorization = claims_stage.authorization_digest();
             let grant_identity = grant_identity(&self.graph, activation);
             let input_scopes = activation_input_scopes(activation).ok();
+            let mut identity_inputs = self.config.identity.clone();
+            identity_inputs.catalog_snapshot = Some(self.catalog.fingerprint());
             let mut live_roots = Vec::new();
             for root in roots {
                 let identity =
