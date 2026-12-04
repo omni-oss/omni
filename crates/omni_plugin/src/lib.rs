@@ -32,8 +32,7 @@ pub use command::{Command, CommandError, Operand};
 pub use contribution::{
     CacheContribution, CacheKeyContribution, CacheOutputContribution,
     ContributionValidationError, EnvVars, Globs, OutputLogsContribution,
-    OutputLogsView, ProjectContribution, RetryContribution, RootRef,
-    TaskContribution, TaskRef,
+    ProjectContribution, RetryContribution, RootRef, TaskContribution, TaskRef,
 };
 pub use error::{
     ErrorDetail, ErrorKind, ErrorValidation, ProjectDiscoveryError,
@@ -68,8 +67,8 @@ pub use package_system::{
     PackageSystemCore,
 };
 pub use path::{
-    DeclaredRelativePath, InputPath, InputRoot, LocalTaskName, PathError,
-    PathErrorKind, PathPattern, ProjectRootId, WorkspacePath,
+    DeclaredRelativePath, FinalTaskKey, InputPath, InputRoot, LocalTaskName,
+    PathError, PathErrorKind, PathPattern, ProjectRootId, WorkspacePath,
 };
 pub use query::{
     AuthorizedView, CatalogQueryRequest, CatalogQueryResponse, CatalogRoot,
@@ -93,10 +92,11 @@ pub use registry::{
 };
 pub use services::{
     Budget, BudgetError, Cancellation, CandidateContext, CatalogQueries,
-    ClaimQueries, ExistsRequest, FinalProject, FinalProjectPage,
+    ClaimQueries, ExistsRequest, FinalCache, FinalCacheKey, FinalCacheOutput,
+    FinalEnv, FinalGlobs, FinalOutputLogs, FinalProject, FinalProjectPage,
     FinalProjectQueries, FinalProjectQueryRequest, FinalProjectQueryResponse,
-    FinalTask, FinalTaskDependency, IndexEntry, IndexKind, IndexView,
-    InferenceContext, ListObservation, ListRequest, NeverCancelled,
+    FinalRetry, FinalTask, FinalTaskDependency, IndexEntry, IndexKind,
+    IndexView, InferenceContext, ListObservation, ListRequest, NeverCancelled,
     ObservationContext, ReadClassification, ReadKind, ReadObservation,
     ReadRequest, ResolutionContext, Revalidation, RootStateMirror,
     TrackedInputs, TrackedObservation, WorkspaceContext, classify_read,

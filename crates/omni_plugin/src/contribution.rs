@@ -28,7 +28,7 @@ use crate::path::{LocalTaskName, PathPattern, WorkspacePath};
 /// The payload must be an object; `{}` is a valid project that contributes
 /// nothing. Host merge/alias syntax and host-only project fields are rejected
 /// as unknown fields.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ProjectContribution {
     #[serde(default, skip_serializing_if = "Presence::is_absent")]
     pub name: Presence<Option<String>>,
@@ -62,7 +62,7 @@ pub struct ProjectContribution {
 /// contract requires a project payload to be an object. The manual
 /// [`Deserialize`] impl checks the top-level JSON kind first, then decodes this
 /// helper so `{}` stays valid and every field keeps its strict decoding.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct ProjectContributionWire {
     #[serde(default)]
@@ -121,7 +121,7 @@ impl ProjectContribution {
 }
 
 /// A task contribution inside one activation.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TaskContribution {
     #[serde(default, skip_serializing_if = "Presence::is_absent")]
@@ -318,8 +318,8 @@ pub struct RetryContribution {
     pub factor: Presence<Option<f64>>,
 }
 
-// `factor` comes from JSON, where non-finite floats are not representable.
-impl Eq for RetryContribution {}
+// No `Eq`: `factor` is an unrestricted `f64`, so a native caller can hold a
+// NaN and break reflexivity. `PartialEq` is the strongest sound bound.
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -340,34 +340,6 @@ pub enum TaskRef {
         project_root: WorkspacePath,
         task: LocalTaskName,
     },
-}
-
-/// Display-only output logs on the host's effective DTOs.
-///
-/// The observe `FinalProject`/`FinalTask` view keeps accepting a uniform scalar
-/// and projects it to a split pair; plugin output uses
-/// [`OutputLogsContribution`] and accepts the split object only.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(transparent)]
-pub struct OutputLogsView(pub omni_task_output_logs::OutputLogsConfiguration);
-
-impl<'de> Deserialize<'de> for OutputLogsView {
-    fn deserialize<D: serde::Deserializer<'de>>(
-        d: D,
-    ) -> Result<Self, D::Error> {
-        let value = StrictJson::deserialize(d)?.into_value();
-        if let serde_json::Value::Object(map) = &value
-            && let Some(key) =
-                map.keys().find(|key| *key != "new" && *key != "cached")
-        {
-            return Err(serde::de::Error::custom(format!(
-                "unknown field `{key}`"
-            )));
-        }
-        let configuration =
-            serde_json::from_value(value).map_err(serde::de::Error::custom)?;
-        Ok(Self(configuration))
-    }
 }
 
 #[cfg(test)]

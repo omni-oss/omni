@@ -214,7 +214,7 @@ impl std::fmt::Display for DependencyHandle {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InferProjectsRequest {
     pub envelope: Envelope,
@@ -237,7 +237,7 @@ pub struct InferProjectsRequest {
 /// `project` uses the producer's local task names; the host qualifies them only
 /// after every contribution is settled. This is inspection data, not a consume
 /// or merge instruction.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProducerContribution {
     /// Dependency slot with `read.contributions`.
@@ -247,7 +247,7 @@ pub struct ProducerContribution {
     pub project: ProjectContribution,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InferProjectsResponse {
     pub results: Vec<InferProjectsResult>,
@@ -271,7 +271,7 @@ impl InferProjectsResponse {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InferProjectsResult {
     pub root: ProjectRootId,
@@ -284,7 +284,7 @@ pub struct InferProjectsResult {
     pub notices: Vec<Notice>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum InferenceOutcome {
     Accepted { project: Box<ProjectContribution> },

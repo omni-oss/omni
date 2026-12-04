@@ -1,6 +1,6 @@
 # R11: plugin modules and canonical contributions
 
-Status: implemented in P02.1 and P03.2 ([#233](https://github.com/omni-oss/omni/pull/233)); P03.3 tracks the observe DTOs, and P04.2 lowering/P06 host enforcement remain.
+Status: implemented in P02.1 and P03.2 ([#233](https://github.com/omni-oss/omni/pull/233)); the P03.3 observe DTOs are implemented in [#235](https://github.com/omni-oss/omni/pull/235) (open, not merged), and P04.2 lowering/P06 host enforcement remain.
 
 Related: [P02](../plugins/P02-plugin-configuration-crate.md),
 [P03](../plugins/P03-plugin-contract-crate.md),
@@ -629,8 +629,9 @@ though this revision is docs-only.
   old capability/additive shapes are rejected rather than aliased; there is no
   migration promise inside v0. A released host must version any later break.
 - **Rollout:** P02.1 and P03.2 are merged ([#233](https://github.com/omni-oss/omni/pull/233));
-  P03.3 tracks the observe DTOs, P04.2 lowers the canonical contributions and
-  P06 wires the host. The lowering follows P06.0's scaffold.
+  P03.3 observe DTOs are implemented in [#235](https://github.com/omni-oss/omni/pull/235)
+  (open, not merged); P04.2 lowers the canonical contributions and P06 wires the
+  host. The lowering follows P06.0's scaffold.
 
 ## Alternatives rejected
 

@@ -2,7 +2,7 @@
 
 **Size:** L · **Depends on:** P01, P02, R02 · **Unblocks:** P06, P10, P11, P13
 
-**Status:** P03 and P03.2 are done ([#223](https://github.com/omni-oss/omni/pull/223), [#233](https://github.com/omni-oss/omni/pull/233)); P03.3 tracks the observe DTOs and P04.2 consumes the canonical contributions.
+**Status:** P03 and P03.2 are done ([#223](https://github.com/omni-oss/omni/pull/223), [#233](https://github.com/omni-oss/omni/pull/233)); P03.3 canonicalizes the observe DTOs in [#235](https://github.com/omni-oss/omni/pull/235) (open, not merged), and P04.2 consumes the canonical contributions.
 
 ## Goal
 

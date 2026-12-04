@@ -3,18 +3,93 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
+use omni_config_types::TeraExprBoolean;
+use omni_retry_config::{ConfigDuration, JitterConfiguration, RetryStrategy};
+use omni_task_output_logs::LogsDisplay;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::command::Command;
 use crate::error::{ErrorKind, ProjectDiscoveryError};
 use crate::limits::{LimitId, LimitViolation, Limits};
-use crate::path::{InputPath, LocalTaskName, ProjectRootId, WorkspacePath};
+use crate::path::{
+    FinalTaskKey, InputPath, PathPattern, ProjectRootId, WorkspacePath,
+};
 use crate::query::{
     CatalogQueryRequest, CatalogQueryResponse, ClaimQueryRequest,
     ClaimQueryResponse, Cursor, PageQuery,
 };
 use crate::state::{StateSnapshot, StateValue};
+
+/// Restricts a derived record decoder to its object form.
+///
+/// Serde's derived struct decoder also accepts a positional sequence. The
+/// contract's fixed records are objects, so every final observe record checks
+/// the JSON kind before decoding its shadow struct.
+macro_rules! object_only_deserialize {
+    ($ty:ty, $wire:ident, $expecting:literal) => {
+        impl<'de> Deserialize<'de> for $ty {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                struct ObjectVisitor;
+
+                impl<'de> serde::de::Visitor<'de> for ObjectVisitor {
+                    type Value = $ty;
+
+                    fn expecting(
+                        &self,
+                        formatter: &mut std::fmt::Formatter<'_>,
+                    ) -> std::fmt::Result {
+                        formatter.write_str($expecting)
+                    }
+
+                    fn visit_map<A>(
+                        self,
+                        map: A,
+                    ) -> Result<Self::Value, A::Error>
+                    where
+                        A: serde::de::MapAccess<'de>,
+                    {
+                        $wire::deserialize(
+                            serde::de::value::MapAccessDeserializer::new(map),
+                        )
+                    }
+                }
+
+                deserializer.deserialize_map(ObjectVisitor)
+            }
+        }
+    };
+}
+
+fn string_only<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let value = String::deserialize(deserializer)?;
+    serde_json::from_value(Value::String(value))
+        .map_err(serde::de::Error::custom)
+}
+
+fn optional_string_only<'de, D, T>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let value = Option::<String>::deserialize(deserializer)?;
+    match value {
+        Some(value) => serde_json::from_value(Value::String(value))
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+        None => Ok(None),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RootStateMirror {
@@ -213,7 +288,7 @@ pub trait CatalogQueries: Send + Sync {
     ) -> Result<CatalogQueryResponse, ProjectDiscoveryError>;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FinalProject {
     pub name: String,
@@ -226,18 +301,71 @@ pub struct FinalProject {
     )]
     pub meta: Option<BTreeMap<String, Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub env: Option<crate::contribution::EnvVars>,
+    pub env: Option<FinalEnv>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache: Option<omni_configurations::CacheConfiguration>,
+    pub cache: Option<FinalCache>,
     #[serde(default)]
     pub dependencies: Vec<crate::contribution::RootRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_logs: Option<crate::contribution::OutputLogsView>,
+    pub output_logs: Option<FinalOutputLogs>,
     #[serde(deserialize_with = "crate::json::strict_map::deserialize")]
-    pub tasks: BTreeMap<LocalTaskName, FinalTask>,
+    pub tasks: BTreeMap<FinalTaskKey, FinalTask>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Deserialize)]
+#[serde(remote = "FinalProject", deny_unknown_fields)]
+struct FinalProjectObject {
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default, with = "crate::json::strict_value_map_opt")]
+    meta: Option<BTreeMap<String, Value>>,
+    #[serde(default)]
+    env: Option<FinalEnv>,
+    #[serde(default)]
+    cache: Option<FinalCache>,
+    #[serde(default)]
+    dependencies: Vec<crate::contribution::RootRef>,
+    #[serde(default)]
+    output_logs: Option<FinalOutputLogs>,
+    #[serde(deserialize_with = "crate::json::strict_map::deserialize")]
+    tasks: BTreeMap<FinalTaskKey, FinalTask>,
+}
+
+object_only_deserialize!(
+    FinalProject,
+    FinalProjectObject,
+    "a final project object"
+);
+
+/// The effective project/task environment in the observe view.
+///
+/// This is a concrete map, not a contribution presence shape: loaded dotenv
+/// values are never exposed and a plugin cannot use it to clear a value.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FinalEnv {
+    #[serde(
+        default,
+        deserialize_with = "crate::json::strict_map::deserialize",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub vars: BTreeMap<String, String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(remote = "FinalEnv", default, deny_unknown_fields)]
+struct FinalEnvObject {
+    #[serde(
+        default,
+        deserialize_with = "crate::json::strict_map::deserialize"
+    )]
+    vars: BTreeMap<String, String>,
+}
+
+object_only_deserialize!(FinalEnv, FinalEnvObject, "a final env object");
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FinalTask {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -254,19 +382,16 @@ pub struct FinalTask {
     pub with: Vec<FinalTaskDependency>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(
-        with = "crate::json::strict_value_opt",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub enabled: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<TeraExprBoolean>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interactive: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub persistent: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub env: Option<crate::contribution::EnvVars>,
+    pub env: Option<FinalEnv>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub cache: Option<omni_configurations::CacheConfiguration>,
+    pub cache: Option<FinalCache>,
     #[serde(
         default,
         with = "crate::json::strict_value_map_opt",
@@ -274,29 +399,220 @@ pub struct FinalTask {
     )]
     pub meta: Option<BTreeMap<String, Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub output_logs: Option<crate::contribution::OutputLogsView>,
+    pub output_logs: Option<FinalOutputLogs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry: Option<FinalRetry>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(remote = "FinalTask", default, deny_unknown_fields)]
+struct FinalTaskObject {
+    #[serde(default)]
+    exec: Option<Command>,
+    #[serde(default)]
+    retry_exec: Option<Command>,
+    #[serde(default, with = "crate::json::strict_value_map_opt")]
+    args: Option<BTreeMap<String, Value>>,
+    #[serde(default)]
+    dependencies: Vec<FinalTaskDependency>,
+    #[serde(default)]
+    with: Vec<FinalTaskDependency>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    enabled: Option<TeraExprBoolean>,
+    #[serde(default)]
+    interactive: Option<bool>,
+    #[serde(default)]
+    persistent: Option<bool>,
+    #[serde(default)]
+    env: Option<FinalEnv>,
+    #[serde(default)]
+    cache: Option<FinalCache>,
+    #[serde(default, with = "crate::json::strict_value_map_opt")]
+    meta: Option<BTreeMap<String, Value>>,
+    #[serde(default)]
+    output_logs: Option<FinalOutputLogs>,
+    #[serde(default)]
+    retry: Option<FinalRetry>,
+}
+
+object_only_deserialize!(FinalTask, FinalTaskObject, "a final task object");
+
+/// The effective cache in the observe view.
+///
+/// It carries the host-authored `remote` value and concrete masks. Plugin
+/// output uses [`crate::contribution::CacheContribution`] instead, which never
+/// contains `remote` and may omit fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinalCache {
+    pub enabled: bool,
+    pub remote: bool,
+    pub key: FinalCacheKey,
+    pub output: FinalCacheOutput,
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "FinalCache", deny_unknown_fields)]
+struct FinalCacheObject {
+    enabled: bool,
+    remote: bool,
+    key: FinalCacheKey,
+    output: FinalCacheOutput,
+}
+
+object_only_deserialize!(FinalCache, FinalCacheObject, "a final cache object");
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinalCacheKey {
+    pub defaults: bool,
+    pub files: FinalGlobs,
+    pub env: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "FinalCacheKey", deny_unknown_fields)]
+struct FinalCacheKeyObject {
+    defaults: bool,
+    files: FinalGlobs,
+    env: Vec<String>,
+}
+
+object_only_deserialize!(
+    FinalCacheKey,
+    FinalCacheKeyObject,
+    "a final cache key object"
+);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinalCacheOutput {
+    pub files: FinalGlobs,
+    pub logs: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "FinalCacheOutput", deny_unknown_fields)]
+struct FinalCacheOutputObject {
+    files: FinalGlobs,
+    logs: bool,
+}
+
+object_only_deserialize!(
+    FinalCacheOutput,
+    FinalCacheOutputObject,
+    "a final cache output object"
+);
+
+/// Concrete include/exclude glob sides in the observe view.
+///
+/// Both sides are always present, possibly empty; the host glob shorthands
+/// (bare string, list, or host list operators) are not part of the contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinalGlobs {
+    pub include: Vec<PathPattern>,
+    pub exclude: Vec<PathPattern>,
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "FinalGlobs", deny_unknown_fields)]
+struct FinalGlobsObject {
+    include: Vec<PathPattern>,
+    exclude: Vec<PathPattern>,
+}
+
+object_only_deserialize!(FinalGlobs, FinalGlobsObject, "a final globs object");
+
+/// Display-only output logs in the observe view, with both facets concrete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinalOutputLogs {
+    pub new: LogsDisplay,
+    pub cached: LogsDisplay,
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "FinalOutputLogs", deny_unknown_fields)]
+struct FinalOutputLogsObject {
+    #[serde(deserialize_with = "string_only")]
+    new: LogsDisplay,
+    #[serde(deserialize_with = "string_only")]
+    cached: LogsDisplay,
+}
+
+object_only_deserialize!(
+    FinalOutputLogs,
+    FinalOutputLogsObject,
+    "a final output logs object"
+);
+
+/// The effective retry settings in the observe view.
+///
+/// Unlike [`crate::contribution::RetryContribution`], this is a resolved value:
+/// no field is empty based on an omitted-versus-cleared distinction, and an
+/// absent field is simply absent until host defaults apply.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FinalRetry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_retries: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub retry_interval: Option<String>,
+    pub strategy: Option<RetryStrategy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<ConfigDuration>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_delay: Option<ConfigDuration>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jitter: Option<JitterConfiguration>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<ConfigDuration>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub factor: Option<f64>,
 }
+
+// No `Eq`: `factor` is an unrestricted `f64`, so a native caller can hold a
+// NaN and break reflexivity. `PartialEq` is the strongest sound bound.
+
+#[derive(Default, Deserialize)]
+#[serde(remote = "FinalRetry", default, deny_unknown_fields)]
+struct FinalRetryObject {
+    #[serde(default)]
+    max_retries: Option<u8>,
+    #[serde(default, deserialize_with = "optional_string_only")]
+    strategy: Option<RetryStrategy>,
+    #[serde(default)]
+    base: Option<ConfigDuration>,
+    #[serde(default)]
+    max_delay: Option<ConfigDuration>,
+    #[serde(default, deserialize_with = "optional_string_only")]
+    jitter: Option<JitterConfiguration>,
+    #[serde(default)]
+    step: Option<ConfigDuration>,
+    #[serde(default)]
+    factor: Option<f64>,
+}
+
+object_only_deserialize!(FinalRetry, FinalRetryObject, "a final retry object");
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FinalTaskDependency {
     Own {
-        task: LocalTaskName,
+        task: FinalTaskKey,
     },
     Upstream {
-        task: LocalTaskName,
+        task: FinalTaskKey,
     },
     ExplicitProject {
         project: String,
-        task: LocalTaskName,
+        task: FinalTaskKey,
     },
     ProjectRoot {
         project_root: WorkspacePath,
-        task: LocalTaskName,
+        task: FinalTaskKey,
     },
 }
 
@@ -311,18 +627,18 @@ impl TryFrom<omni_configurations::TaskDependencyConfiguration>
         use omni_configurations::TaskDependencyConfiguration as C;
         Ok(match value {
             C::Own { task } => Self::Own {
-                task: LocalTaskName::parse(&task).map_err(|source| {
+                task: FinalTaskKey::parse(&task).map_err(|source| {
                     crate::hook::OutputError::InvalidTaskName { source }
                 })?,
             },
             C::Upstream { task } => Self::Upstream {
-                task: LocalTaskName::parse(&task).map_err(|source| {
+                task: FinalTaskKey::parse(&task).map_err(|source| {
                     crate::hook::OutputError::InvalidTaskName { source }
                 })?,
             },
             C::ExplicitProject { project, task } => Self::ExplicitProject {
                 project,
-                task: LocalTaskName::parse(&task).map_err(|source| {
+                task: FinalTaskKey::parse(&task).map_err(|source| {
                     crate::hook::OutputError::InvalidTaskName { source }
                 })?,
             },
@@ -333,7 +649,7 @@ impl TryFrom<omni_configurations::TaskDependencyConfiguration>
                     .map_err(|source| {
                         crate::hook::OutputError::InvalidProjectRoot { source }
                     })?,
-                task: LocalTaskName::parse(&task).map_err(|source| {
+                task: FinalTaskKey::parse(&task).map_err(|source| {
                     crate::hook::OutputError::InvalidTaskName { source }
                 })?,
             },
@@ -373,25 +689,63 @@ impl FinalTaskDependency {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FinalProjectQueryRequest {
     pub queries: Vec<PageQuery>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Deserialize)]
+#[serde(remote = "FinalProjectQueryRequest", deny_unknown_fields)]
+struct FinalProjectQueryRequestObject {
+    queries: Vec<PageQuery>,
+}
+
+object_only_deserialize!(
+    FinalProjectQueryRequest,
+    FinalProjectQueryRequestObject,
+    "a final project query request object"
+);
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FinalProjectQueryResponse {
     pub results: Vec<FinalProjectPage>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Deserialize)]
+#[serde(remote = "FinalProjectQueryResponse", deny_unknown_fields)]
+struct FinalProjectQueryResponseObject {
+    results: Vec<FinalProjectPage>,
+}
+
+object_only_deserialize!(
+    FinalProjectQueryResponse,
+    FinalProjectQueryResponseObject,
+    "a final project query response object"
+);
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FinalProjectPage {
     pub items: Vec<FinalProject>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<Cursor>,
 }
+
+#[derive(Deserialize)]
+#[serde(remote = "FinalProjectPage", deny_unknown_fields)]
+struct FinalProjectPageObject {
+    items: Vec<FinalProject>,
+    #[serde(default)]
+    next: Option<Cursor>,
+}
+
+object_only_deserialize!(
+    FinalProjectPage,
+    FinalProjectPageObject,
+    "a final project page object"
+);
 
 #[async_trait]
 pub trait FinalProjectQueries: Send + Sync {
