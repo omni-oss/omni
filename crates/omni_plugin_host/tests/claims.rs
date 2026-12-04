@@ -603,3 +603,80 @@ fn invalid_page_shape_wins_over_cursor_validation() {
         QueryErrorKind::InvalidQuery
     );
 }
+
+#[tokio::test]
+async fn large_nonmatching_snapshot_charges_scan_budget() {
+    use omni_plugin_host::{BudgetConfig, BudgetLedger};
+    use std::sync::{Arc, Mutex};
+    let fixture = fixture();
+    let mut stage = fixture.stage.clone();
+    stage.rows = (0..100)
+        .map(|index| {
+            raw(
+                "@t/consumer",
+                identity_claim(
+                    core_system("cargo"),
+                    &format!("pkg-{index}"),
+                    "packages/app",
+                ),
+            )
+        })
+        .collect();
+    let ledger = Arc::new(Mutex::new(BudgetLedger::new(BudgetConfig::new(
+        1, 100, 8, 0,
+    ))));
+    let stage = stage.with_budget(ledger.clone());
+    let mut query = identity_query(ClaimScope::All {}, None, 10);
+    if let ClaimQuery::PackageIdentity { filter, .. } = &mut query {
+        filter.name = Some("does-not-match".into());
+    }
+    let error = stage
+        .query(omni_plugin::ClaimQueryRequest {
+            queries: vec![query],
+        })
+        .unwrap_err();
+    assert_eq!(error.kind, QueryErrorKind::LimitExceeded);
+    let detail = error.detail.expect("budget detail");
+    assert_eq!(detail.scope, Some(omni_plugin::LimitScope::Command));
+    assert_eq!(detail.configured, Some(1));
+    assert_eq!(detail.observed, Some(100));
+    assert!(ledger.lock().unwrap().host_used() >= 100);
+}
+
+#[tokio::test]
+async fn invalid_cursor_still_charges_scan_work() {
+    use omni_plugin_host::{BudgetConfig, BudgetLedger};
+    use std::sync::{Arc, Mutex};
+    let fixture = fixture();
+    let mut stage = fixture.stage.clone();
+    stage.rows = (0..100)
+        .map(|index| {
+            raw(
+                "@t/consumer",
+                identity_claim(
+                    core_system("cargo"),
+                    &format!("pkg-{index}"),
+                    "packages/app",
+                ),
+            )
+        })
+        .collect();
+    let ledger = Arc::new(Mutex::new(BudgetLedger::new(BudgetConfig::new(
+        10_000, 10_000, 8, 0,
+    ))));
+    let stage = stage.with_budget(ledger.clone());
+    let mut query = identity_query(ClaimScope::All {}, None, 10);
+    if let ClaimQuery::PackageIdentity { page, .. } = &mut query {
+        page.cursor = Some(omni_plugin::Cursor::new(b"bad".to_vec()));
+    }
+    assert_eq!(
+        stage
+            .query(omni_plugin::ClaimQueryRequest {
+                queries: vec![query],
+            })
+            .unwrap_err()
+            .kind,
+        QueryErrorKind::InvalidCursor
+    );
+    assert_eq!(ledger.lock().unwrap().host_used(), 100);
+}

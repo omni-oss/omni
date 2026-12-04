@@ -12,10 +12,10 @@ use omni_plugin::{
     AuthorizedView, Claim, ClaimKind, ClaimPage, ClaimPublisher, ClaimQueries,
     ClaimQuery, ClaimQueryAuthorization, ClaimQueryContext, ClaimQueryRequest,
     ClaimQueryResponse, ClaimRow, ClaimScope, Cursor, CursorBinding,
-    CursorState, DependencyResolutionKind, ErrorKind,
-    PackageDependencySelector, PackageIdentitySelector, PackageSystem, Page,
-    PresentedCursor, ProjectDiscoveryError, ProjectRootId, PublisherView,
-    QueryError, QueryErrorKind, QueryStage, RawClaimRow,
+    CursorState, DependencyResolutionKind, ErrorDetail, ErrorKind, LimitScope,
+    LimitUnit, PackageDependencySelector, PackageIdentitySelector,
+    PackageSystem, Page, PresentedCursor, ProjectDiscoveryError, ProjectRootId,
+    PublisherView, QueryError, QueryErrorKind, QueryStage, RawClaimRow,
     WorkspaceMembershipSelector, WorkspacePath, claim_pipeline,
     classify_claim_request,
 };
@@ -332,27 +332,29 @@ impl ClaimStage {
             return Ok(());
         };
         let mut ledger = ledger.lock().expect("budget ledger poisoned");
-        ledger.charge_work(&self.activation, work).map_err(
-            |error| match error {
+        ledger.charge_work(&self.activation, work).map_err(|error| {
+            let (configured, observed) = match error {
                 StageError::BudgetExhausted {
                     configured,
                     observed,
                     ..
-                } => QueryError::limit_exceeded(omni_plugin::LimitViolation {
-                    limit: omni_plugin::LimitId::MaxQueriesPerCall,
-                    configured,
-                    observed,
-                }),
+                } => (configured, observed),
                 StageError::MissingLimit { limit } => {
-                    QueryError::missing_limit(limit)
+                    return QueryError::missing_limit(limit);
                 }
-                _ => QueryError::limit_exceeded(omni_plugin::LimitViolation {
-                    limit: omni_plugin::LimitId::MaxQueriesPerCall,
-                    configured: 0,
-                    observed: work,
+                _ => (work, work),
+            };
+            QueryError {
+                kind: QueryErrorKind::LimitExceeded,
+                detail: Some(ErrorDetail {
+                    scope: Some(LimitScope::Command),
+                    unit: Some(LimitUnit::Units),
+                    configured: Some(configured),
+                    observed: Some(observed),
+                    ..ErrorDetail::default()
                 }),
-            },
-        )
+            }
+        })
     }
 
     fn record_error(&self, error: &QueryError) {
@@ -416,6 +418,12 @@ impl ClaimStage {
             query_page(query).validate(max_page)?;
         }
 
+        // Reserve the scan over the frozen snapshot before materializing rows or
+        // validating a cursor. This charges the invalid-cursor path too.
+        let reservation = (request.queries.len() as u64)
+            .saturating_mul(self.rows.len() as u64);
+        self.charge_query_work(reservation)?;
+
         let mut filtered = Vec::with_capacity(request.queries.len());
         let mut presented = Vec::with_capacity(request.queries.len());
         for query in &request.queries {
@@ -455,11 +463,6 @@ impl ClaimStage {
             }
             filtered.push(rows);
         }
-
-        // Charge actual scan/serialization work, including denied requests.
-        let work = request.queries.len() as u64
-            + filtered.iter().map(|rows| rows.len() as u64).sum::<u64>();
-        self.charge_query_work(work)?;
 
         let context = ClaimQueryContext {
             auth: &self.auth,
