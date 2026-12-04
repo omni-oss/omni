@@ -612,6 +612,13 @@ impl TaskDeclarations {
         self.0.last().is_some_and(|d| d.task.base)
     }
 
+    /// Whether any declaration of this task came from an ordered contributor.
+    pub(crate) fn has_contributor_origin(&self) -> bool {
+        self.0.iter().any(|declaration| {
+            declaration.origin.source.contributor_id().is_some()
+        })
+    }
+
     pub(crate) fn extends(&self) -> Option<&SingleOrMany<String>> {
         self.0.iter().rev().find_map(|d| d.task.extends.as_value())
     }
@@ -849,7 +856,12 @@ impl TaskLayer {
     }
 
     /// Every normal declaration of this task, mutably.
-    pub(crate) fn long_forms_mut(&mut self) -> Vec<&mut TaskLongFormLayer> {
+    pub fn declarations_mut(&mut self) -> Vec<&mut TaskLongFormLayer> {
+        self.long_forms_mut()
+    }
+
+    /// Every normal declaration of this task, mutably.
+    fn long_forms_mut(&mut self) -> Vec<&mut TaskLongFormLayer> {
         match self {
             TaskLayer::Normal(declarations) => declarations
                 .iter_mut()
@@ -1969,6 +1981,10 @@ impl LoadedLayer {
         } else if let Some(mut tasks) = resolved_tasks {
             let project_name =
                 layer.name.as_value().cloned().unwrap_or_default();
+            crate::task_alias::generate_automatic_aliases(
+                &project_name,
+                &mut tasks,
+            )?;
             let declared = crate::task_alias::take_aliases(&mut tasks);
             let task_names = tasks.keys().cloned().collect();
             let canonical = crate::task_alias::resolve_aliases(

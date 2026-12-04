@@ -1,0 +1,425 @@
+//! P04.3: workspace-selected application files, extension closure and
+//! activation-scoped task patches.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use omni_configurations::{
+    Contribution, ContributorId, LoadedLayer, ProjectLayer,
+    TaskDependencyConfiguration, TaskLayer,
+};
+use omni_plugin_host::{ApplySelection, ApplySkipReason, apply_files};
+use omni_types::OmniPath;
+use system_traits::impls::RealSys;
+use tempfile::TempDir;
+
+fn write(root: &Path, rel: &str, contents: &str) -> PathBuf {
+    let path = root.join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, contents).unwrap();
+    path
+}
+
+fn inferred(tasks: &[&str]) -> BTreeMap<String, BTreeSet<String>> {
+    let mut map = BTreeMap::new();
+    map.insert(
+        "frontend".to_string(),
+        tasks
+            .iter()
+            .map(|task| {
+                omni_plugin_host::qualify_task("frontend", task).unwrap()
+            })
+            .collect(),
+    );
+    map
+}
+
+fn selection(root: &Path, files: &[&str]) -> ApplySelection {
+    ApplySelection {
+        activation: "frontend".into(),
+        files: files.iter().map(|file| file.to_string()).collect(),
+        declaring_file: root.join("workspace.omni.yaml"),
+    }
+}
+
+#[tokio::test]
+async fn apply_resolves_declarations_and_project_paths_separately() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let project = root.join("packages/web");
+    write(
+        root,
+        "configs/base/common.omni.yaml",
+        r#"
+tasks:
+  build:
+    cache:
+      key:
+        files:
+          include:
+            append: ["@project/src/**", "@workspace/shared/**"]
+"#,
+    );
+    write(
+        root,
+        "configs/javascript.omni.yaml",
+        r#"
+extends: ./base/common.omni.yaml
+tasks:
+  build:
+    description: applied
+  lint:
+    cache:
+      enabled: true
+"#,
+    );
+
+    let report = apply_files(
+        &RealSys,
+        root,
+        &project,
+        &inferred(&["build"]),
+        &[selection(root, &["./configs/javascript.omni.yaml"])],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(report.layers.len(), 2, "{report:?}");
+    assert_eq!(
+        report.layers[0].file(),
+        &OmniPath::from(root.join("configs/base/common.omni.yaml"))
+    );
+    assert_eq!(
+        report.layers[1].file(),
+        &OmniPath::from(root.join("configs/javascript.omni.yaml"))
+    );
+    for layer in &report.layers {
+        assert!(
+            layer.layer().extends.is_absent(),
+            "apply must not enter the project extension graph"
+        );
+        assert!(!layer.layer().base);
+        assert!(layer.layer().inference.is_absent());
+    }
+
+    let base = &report.layers[0];
+    let files = base
+        .layer()
+        .tasks
+        .as_value()
+        .unwrap()
+        .as_map()
+        .get("frontend::build")
+        .expect("scoped build");
+    let TaskLayer::Normal(declarations) = files else {
+        panic!("normal task");
+    };
+    let key = declarations
+        .first_task()
+        .unwrap()
+        .cache
+        .as_value()
+        .unwrap()
+        .key
+        .as_value()
+        .unwrap();
+    let omni_glob_config::MergeGlobLayer::IncludeAndExclude { include, .. } =
+        key.files.as_value().unwrap()
+    else {
+        panic!("resolved globs");
+    };
+    let omni_config_types::MergeSingleOrMany::List(patterns) =
+        include.as_value().unwrap()
+    else {
+        panic!("list side");
+    };
+    let paths: Vec<String> = patterns
+        .as_vec()
+        .iter()
+        .map(std::string::ToString::to_string)
+        .collect();
+    assert_eq!(
+        paths,
+        vec![
+            format!("{}", project.join("src/**").display()),
+            "@workspace/shared/**".to_string(),
+        ]
+    );
+
+    assert!(
+        report.skipped.iter().any(|skip| {
+            skip.task == "lint"
+                && skip.reason == ApplySkipReason::TaskNotInferred
+        }),
+        "{:?}",
+        report.skipped
+    );
+    assert!(!report.layers.iter().any(|layer| {
+        layer
+            .layer()
+            .tasks
+            .as_value()
+            .unwrap()
+            .as_map()
+            .contains_key("frontend::lint")
+    }));
+}
+
+#[tokio::test]
+async fn apply_omits_only_absent_own_and_upstream_targets_and_keeps_the_operation()
+ {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let project = root.join("packages/web");
+    write(
+        root,
+        "configs/apply.omni.yaml",
+        r#"
+tasks:
+  test:
+    dependencies:
+      replace: [build, missing]
+    with:
+      append: ["^watch"]
+"#,
+    );
+
+    let report = apply_files(
+        &RealSys,
+        root,
+        &project,
+        &inferred(&["test"]),
+        &[selection(root, &["./configs/apply.omni.yaml"])],
+    )
+    .await
+    .unwrap();
+
+    let layer = &report.layers[0];
+    let tasks = layer.layer().tasks.as_value().unwrap().as_map();
+    let TaskLayer::Normal(declarations) = &tasks["frontend::test"] else {
+        panic!("normal task");
+    };
+    let task = declarations.first_task().unwrap();
+    let dependencies = task.dependencies.as_value().unwrap();
+    assert!(dependencies.is_replace(), "the empty replace is preserved");
+    assert!(dependencies.as_vec().is_empty());
+    assert!(task.with.as_value().unwrap().as_vec().is_empty());
+
+    assert!(report.skipped.iter().any(|skip| {
+        skip.reference.as_deref() == Some("missing")
+            && skip.reason == ApplySkipReason::DependencyTargetNotInferred
+    }));
+    assert!(
+        report.skipped.iter().any(|skip| {
+            skip.reference.as_deref() == Some("watch")
+                && skip.reason == ApplySkipReason::DependencyTargetNotInferred
+        }),
+        "{:?}",
+        report.skipped
+    );
+}
+
+#[tokio::test]
+async fn apply_binds_retained_unqualified_references_to_the_activation() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let project = root.join("packages/web");
+    write(
+        root,
+        "configs/apply.omni.yaml",
+        r#"
+tasks:
+  test:
+    dependencies: [build]
+    with: ["^watch"]
+"#,
+    );
+
+    let report = apply_files(
+        &RealSys,
+        root,
+        &project,
+        &inferred(&["build", "test", "watch"]),
+        &[selection(root, &["./configs/apply.omni.yaml"])],
+    )
+    .await
+    .unwrap();
+
+    let layer = &report.layers[0];
+    let tasks = layer.layer().tasks.as_value().unwrap().as_map();
+    let TaskLayer::Normal(declarations) = &tasks["frontend::test"] else {
+        panic!("normal task");
+    };
+    let task = declarations.first_task().unwrap();
+    assert_eq!(
+        task.dependencies.as_value().unwrap().as_vec(),
+        &vec![TaskDependencyConfiguration::ScopedOwn {
+            plugin: "frontend".into(),
+            task: "build".into(),
+        }]
+    );
+    assert_eq!(
+        task.with.as_value().unwrap().as_vec(),
+        &vec![TaskDependencyConfiguration::ScopedUpstream {
+            plugin: "frontend".into(),
+            task: "watch".into(),
+        }]
+    );
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+}
+
+#[tokio::test]
+async fn an_unmatched_task_patch_cannot_create_a_task_or_edit_another_activation()
+ {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let project = root.join("packages/web");
+    write(
+        root,
+        "configs/apply.omni.yaml",
+        r#"
+tasks:
+  build:
+    description: frontend only
+  "native::build":
+    description: explicit cross-plugin
+"#,
+    );
+
+    let report = apply_files(
+        &RealSys,
+        root,
+        &project,
+        &inferred(&["build"]),
+        &[selection(root, &["./configs/apply.omni.yaml"])],
+    )
+    .await
+    .unwrap();
+
+    let tasks = report.layers[0].layer().tasks.as_value().unwrap().as_map();
+    assert!(tasks.contains_key("frontend::build"));
+    assert!(
+        !tasks.contains_key("native::build"),
+        "the applied file cannot define another activation's task"
+    );
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|skip| skip.task == "native::build")
+    );
+}
+
+#[tokio::test]
+async fn apply_files_outside_the_workspace_are_rejected() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("ws");
+    fs::create_dir_all(&root).unwrap();
+    write(&root, "workspace.omni.yaml", "name: ws\n");
+    let outside = dir.path().join("outside.omni.yaml");
+    fs::write(&outside, "tasks: {}\n").unwrap();
+
+    let error = apply_files(
+        &RealSys,
+        &root,
+        &root.join("packages/web"),
+        &inferred(&[]),
+        &[ApplySelection {
+            activation: "frontend".into(),
+            files: vec!["../outside.omni.yaml".into()],
+            declaring_file: root.join("workspace.omni.yaml"),
+        }],
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(error, omni_plugin_host::ApplyError::OutsideWorkspace { .. }),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_applied_task_patch_composes_above_the_inferred_task() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let project = root.join("packages/web");
+    write(
+        root,
+        "configs/apply.omni.yaml",
+        r#"
+tasks:
+  build:
+    description: applied
+    dependencies:
+      replace: []
+"#,
+    );
+    let report = apply_files(
+        &RealSys,
+        root,
+        &project,
+        &inferred(&["build"]),
+        &[selection(root, &["./configs/apply.omni.yaml"])],
+    )
+    .await
+    .unwrap();
+
+    let plugin: ProjectLayer = serde_json::from_str(
+        r#"{"tasks":{"frontend::build":{"exec":"echo","description":"plugin","dependencies":["^x"]}}}"#,
+    )
+    .unwrap();
+    let composed = omni_configurations::compose_ordered(
+        OmniPath::new("packages/web"),
+        &[ContributorId::new("frontend")],
+        vec![Contribution {
+            id: ContributorId::new("frontend"),
+            layer: plugin,
+            base_dir: OmniPath::new("packages/web"),
+            enabled: Vec::new(),
+        }],
+        {
+            let mut layers = report.layers;
+            layers.push(LoadedLayer::from_file(
+                OmniPath::new("packages/web/project.omni.yaml"),
+                OmniPath::new("packages/web"),
+                serde_json::from_str::<ProjectLayer>(r#"{"name":"web"}"#)
+                    .unwrap(),
+            ));
+            layers
+        },
+    )
+    .unwrap();
+    let finalized = composed.layer.finalize_composed().unwrap();
+    let task = finalized
+        .config
+        .tasks
+        .as_map()
+        .get("frontend::build")
+        .unwrap();
+    assert_eq!(
+        task.exec,
+        Some(omni_command_config::CommandConfig::Shell("echo".into()))
+    );
+    assert_eq!(task.description.as_deref(), Some("applied"));
+    assert!(task.dependencies.as_vec().is_empty());
+}
+
+#[tokio::test]
+async fn a_malformed_applied_file_still_fails() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let project = root.join("packages/web");
+    write(root, "configs/bad.omni.yaml", "tasks: [not-an-object]\n");
+
+    let error = apply_files(
+        &RealSys,
+        root,
+        &project,
+        &inferred(&["build"]),
+        &[selection(root, &["./configs/bad.omni.yaml"])],
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error, omni_plugin_host::ApplyError::Load { .. }));
+}

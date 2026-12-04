@@ -18,6 +18,7 @@
 #![allow(clippy::result_large_err)]
 
 pub mod activation;
+pub mod apply;
 pub mod budget;
 pub mod claims;
 pub mod dispositions;
@@ -33,6 +34,10 @@ pub mod snapshot;
 pub use activation::{
     Activation, ActivationError, ActivationGraph, ActivationRegistration,
     ProducerBinding, build_activation_graph,
+};
+pub use apply::{
+    ApplyError, ApplyReport, ApplySelection, ApplySkipReason, SkippedApply,
+    apply_files,
 };
 pub use budget::{BatchConfig, BudgetConfig, BudgetLedger, bounded_batches};
 pub use claims::{

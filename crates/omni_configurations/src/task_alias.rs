@@ -14,7 +14,7 @@ use thiserror::Error;
 
 omni_codes::prefixes!("task_alias");
 
-use crate::{TaskLayer, TaskMap};
+use crate::{TaskAliasLayer, TaskLayer, TaskMap};
 
 /// Decode a same-project reference operand (an `extends` entry or an alias
 /// target) to a raw task name.
@@ -37,6 +37,85 @@ pub(crate) fn decode_same_project_reference(
         .validate_for(ReferenceSurface::ExtendsOrAliasTarget)
         .map_err(|e| hint(&e))?;
     Ok(crate::layer::canonical_task_key(&reference))
+}
+
+/// Generate host-owned automatic aliases from surviving plugin declarations.
+///
+/// A local name gets an alias when exactly one activation inferred a task with
+/// that name and no explicit unqualified declaration occupies it. Competing
+/// inferred names are an error listing every qualified candidate; list order
+/// never chooses a winner. Base templates and aliases never produce an
+/// automatic alias.
+pub(crate) fn generate_automatic_aliases(
+    project: &str,
+    tasks: &mut TaskMap,
+) -> Result<(), TaskAliasError> {
+    let mut occupied: HashSet<String> = HashSet::new();
+    for (name, task) in tasks.as_map() {
+        if let TaskLayer::Normal(declarations) = task
+            && declarations.has_contributor_origin()
+            && parse_plugin_key(name).is_some()
+        {
+            continue;
+        }
+        occupied.insert(name.clone());
+    }
+
+    let mut candidates: maps::Map<String, Vec<String>> = maps::Map::default();
+    for (name, task) in tasks.as_map() {
+        let TaskLayer::Normal(declarations) = task else {
+            continue;
+        };
+        if !declarations.has_contributor_origin() || declarations.base() {
+            continue;
+        }
+        let Some(reference) = parse_plugin_key(name) else {
+            continue;
+        };
+        let alias_name = TaskReference::from_raw_components(
+            false,
+            None,
+            None,
+            reference.task().to_owned(),
+        )
+        .map(|reference| reference.format())
+        .unwrap_or_else(|_| reference.task().to_owned());
+        candidates.entry(alias_name).or_default().push(name.clone());
+    }
+
+    let mut automatic = maps::Map::default();
+    for (alias, mut candidates) in candidates {
+        if occupied.contains(&alias) {
+            continue;
+        }
+        match candidates.len() {
+            0 => {}
+            1 => {
+                automatic.insert(
+                    alias,
+                    TaskLayer::Alias(TaskAliasLayer {
+                        alias: candidates.remove(0),
+                    }),
+                );
+            }
+            _ => {
+                return Err(TaskAliasErrorInner::AmbiguousAutomaticAlias {
+                    project: project.to_owned(),
+                    name: alias,
+                    candidates,
+                }
+                .into());
+            }
+        }
+    }
+    tasks.as_map_mut().extend(automatic);
+    Ok(())
+}
+
+fn parse_plugin_key(key: &str) -> Option<TaskReference> {
+    TaskReference::parse(key)
+        .ok()
+        .filter(|reference| reference.plugin().is_some())
 }
 
 /// Remove every alias entry from `tasks` and return `(alias, target spelling)`
@@ -150,6 +229,9 @@ impl TaskAliasError {
             TaskAliasErrorInner::BaseTarget { .. } => {
                 TaskAliasErrorKind::BaseTarget
             }
+            TaskAliasErrorInner::AmbiguousAutomaticAlias { .. } => {
+                TaskAliasErrorKind::AmbiguousAutomaticAlias
+            }
         }
     }
 }
@@ -161,6 +243,7 @@ pub enum TaskAliasErrorKind {
     MissingTarget,
     Cycle,
     BaseTarget,
+    AmbiguousAutomaticAlias,
 }
 
 impl<T: Into<TaskAliasErrorInner>> From<T> for TaskAliasError {
@@ -233,5 +316,23 @@ pub(crate) enum TaskAliasErrorInner {
         alias: String,
         #[diagnostic(detail)]
         target: String,
+    },
+
+    /// Two activations inferred the same local task name and no explicit
+    /// declaration occupies the automatic alias.
+    #[error(
+        "automatic alias '{name}' in project '{project}' is ambiguous: {candidates:?}; declare an explicit alias to choose one"
+    )]
+    #[diagnostic(
+        code = "task_alias.ambiguous_automatic_alias",
+        hint = "declare `{name}` as an explicit alias to one of the qualified tasks"
+    )]
+    AmbiguousAutomaticAlias {
+        #[diagnostic(detail)]
+        project: String,
+        #[diagnostic(detail)]
+        name: String,
+        #[diagnostic(detail)]
+        candidates: Vec<String>,
     },
 }

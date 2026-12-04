@@ -5,6 +5,7 @@ extends:
 
 dependencies:
   - config_utils
+  - enum-map
   - maps
   - merge
   - omni_command_config

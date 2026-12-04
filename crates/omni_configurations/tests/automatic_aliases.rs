@@ -1,0 +1,211 @@
+//! P04.3 F03 variants: activation-scoped tasks and host-owned automatic
+//! aliases.
+
+use std::path::Path;
+
+use omni_configurations::{
+    Contribution, ContributorId, FinalizeError, FinalizedProject, LoadedLayer,
+    ProjectLayer, TaskAliasErrorKind, compose_ordered,
+};
+use omni_types::OmniPath;
+
+fn contribution(name: &str, tasks: &str) -> Contribution {
+    Contribution {
+        id: ContributorId::new(name),
+        layer: serde_json::from_str::<ProjectLayer>(&format!(
+            r#"{{"tasks":{tasks}}}"#
+        ))
+        .unwrap(),
+        base_dir: OmniPath::new(name),
+        enabled: Vec::new(),
+    }
+}
+
+fn explicit(json: &str) -> LoadedLayer {
+    LoadedLayer::from_file(
+        OmniPath::new("app/project.yaml"),
+        OmniPath::new(Path::new("app")),
+        serde_json::from_str::<ProjectLayer>(json).unwrap(),
+    )
+}
+
+fn compose(
+    names: &[&str],
+    contributions: Vec<Contribution>,
+    explicit: Vec<LoadedLayer>,
+) -> Result<FinalizedProject, FinalizeError> {
+    let order: Vec<_> =
+        names.iter().map(|name| ContributorId::new(*name)).collect();
+    let composed =
+        compose_ordered(OmniPath::new("app"), &order, contributions, explicit)
+            .expect("composition succeeds");
+    composed.layer.finalize_composed()
+}
+
+#[test]
+fn activation_scoped_tasks_stay_distinct_and_one_gets_an_automatic_alias() {
+    let p = compose(
+        &["frontend"],
+        vec![contribution(
+            "frontend",
+            r#"{"frontend::build":{"exec":"frontend"}}"#,
+        )],
+        vec![explicit(r#"{"name":"web"}"#)],
+    )
+    .unwrap();
+    assert!(p.config.tasks.as_map().contains_key("frontend::build"));
+    assert_eq!(p.aliases.resolve("build"), Some("frontend::build"));
+    assert!(!p.config.tasks.as_map().contains_key("build"));
+}
+
+#[test]
+fn two_activations_with_the_same_local_name_are_an_ambiguous_alias_error() {
+    let error = compose(
+        &["frontend", "native"],
+        vec![
+            contribution(
+                "frontend",
+                r#"{"frontend::build":{"exec":"frontend"}}"#,
+            ),
+            contribution("native", r#"{"native::build":{"exec":"native"}}"#),
+        ],
+        vec![explicit(r#"{"name":"web"}"#)],
+    )
+    .unwrap_err();
+    let FinalizeError::TaskAlias(error) = error else {
+        panic!("expected an alias error");
+    };
+    assert_eq!(error.kind(), TaskAliasErrorKind::AmbiguousAutomaticAlias);
+    let message = error.to_string();
+    assert!(
+        message.contains("frontend::build")
+            && message.contains("native::build"),
+        "{message}"
+    );
+    assert!(message.contains("'build'"), "{message}");
+}
+
+#[test]
+fn an_explicit_alias_selects_a_candidate_and_suppresses_ambiguity() {
+    let p = compose(
+        &["frontend", "native"],
+        vec![
+            contribution(
+                "frontend",
+                r#"{"frontend::build":{"exec":"frontend"}}"#,
+            ),
+            contribution("native", r#"{"native::build":{"exec":"native"}}"#),
+        ],
+        vec![explicit(
+            r#"{"name":"web","tasks":{"build":{"alias":"native::build"}}}"#,
+        )],
+    )
+    .unwrap();
+    assert_eq!(p.aliases.resolve("build"), Some("native::build"));
+    assert!(p.config.tasks.as_map().contains_key("frontend::build"));
+    assert!(p.config.tasks.as_map().contains_key("native::build"));
+}
+
+#[test]
+fn an_explicit_unqualified_task_occupies_the_name_and_never_inherits_inference()
+{
+    let p = compose(
+        &["frontend"],
+        vec![contribution(
+            "frontend",
+            r#"{"frontend::build":{"exec":"frontend"}}"#,
+        )],
+        vec![explicit(
+            r#"{"name":"web","tasks":{"build":{"description":"aggregate"}}}"#,
+        )],
+    )
+    .unwrap();
+    assert!(p.config.tasks.as_map().contains_key("build"));
+    assert_eq!(p.aliases.resolve("build"), None);
+    assert_eq!(
+        p.config.tasks.as_map()["build"].exec,
+        None,
+        "the unqualified task is its own commandless task"
+    );
+    assert_eq!(
+        p.config.tasks.as_map()["frontend::build"].exec,
+        Some(omni_command_config::CommandConfig::Shell("frontend".into()))
+    );
+}
+
+#[test]
+fn a_base_template_never_gets_an_automatic_alias() {
+    let p = compose(
+        &["frontend"],
+        vec![contribution(
+            "frontend",
+            r#"{"frontend::tpl":{"base":true,"exec":"tpl"},
+                "frontend::build":{"exec":"build"}}"#,
+        )],
+        vec![explicit(r#"{"name":"web"}"#)],
+    )
+    .unwrap();
+    assert_eq!(p.aliases.resolve("tpl"), None);
+    assert_eq!(p.aliases.resolve("build"), Some("frontend::build"));
+}
+
+#[test]
+fn qualified_declaration_keys_aliases_and_extends_parse() {
+    let p = compose(
+        &["frontend", "native"],
+        vec![
+            contribution(
+                "frontend",
+                r#"{"frontend::build":{"exec":"frontend"}}"#,
+            ),
+            contribution(
+                "native",
+                r#"{"native::build":{"exec":"native"},
+                    "native::release":{"extends":"native::build"}}"#,
+            ),
+        ],
+        vec![explicit(
+            r#"{"name":"web",
+               "tasks":{
+                 "build":{"alias":"frontend::build"},
+                 "frontend::build":{"description":"custom"},
+                 "compile":{"alias":"frontend::build"}}}"#,
+        )],
+    )
+    .unwrap();
+    assert_eq!(p.aliases.resolve("compile"), Some("frontend::build"));
+    assert_eq!(
+        p.config.tasks.as_map()["frontend::build"]
+            .description
+            .as_deref(),
+        Some("custom")
+    );
+}
+
+#[test]
+fn plugin_qualified_dependencies_and_with_lower_to_scoped_keys() {
+    let layer: ProjectLayer = serde_json::from_str(
+        r#"{"tasks":{"frontend::test":{
+            "exec":"test",
+            "dependencies":["frontend::build"],
+            "with":[{"plugin":"native","task":"watch"}]
+        }}}"#,
+    )
+    .unwrap();
+    let task =
+        layer.tasks.as_value().unwrap().as_map()["frontend::test"].clone();
+    let omni_configurations::TaskLayer::Normal(declarations) = task else {
+        panic!("normal task")
+    };
+    let task = declarations.first_task().unwrap();
+    assert!(matches!(
+        &task.dependencies.as_value().unwrap().as_vec()[0],
+        omni_configurations::TaskDependencyConfiguration::ScopedOwn { plugin, task }
+            if plugin == "frontend" && task == "build"
+    ));
+    assert!(matches!(
+        &task.with.as_value().unwrap().as_vec()[0],
+        omni_configurations::TaskDependencyConfiguration::ScopedOwn { plugin, task }
+            if plugin == "native" && task == "watch"
+    ));
+}

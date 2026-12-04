@@ -7983,6 +7983,7 @@ dependencies = [
  "async-trait",
  "blake3",
  "config_utils",
+ "enum-map",
  "futures 0.3.34",
  "maps",
  "merge",
