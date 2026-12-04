@@ -149,7 +149,7 @@ pub fn inspect_nodes(
         }
 
         tasks.push(InspectedTask {
-            task: node.key.to_string(),
+            task: node.key.canonical_label().into_string(),
             status,
             cache_enabled_source: node.cache_source.as_str().to_string(),
             condition_unevaluated: node.enabled == StaticEnabled::Conditional,
@@ -195,8 +195,8 @@ pub fn inspect_nodes(
             message: c.to_string(),
             dependent_source: c.dependent_source.as_str().to_string(),
             dependency_source: c.dependency_source.as_str().to_string(),
-            dependent: c.dependent.to_string(),
-            dependency: c.dependency.to_string(),
+            dependent: c.dependent.canonical_label().into_string(),
+            dependency: c.dependency.canonical_label().into_string(),
         })
         .collect();
 
@@ -521,8 +521,8 @@ mod tests {
         };
         let mut app = node("app", true, TaskExplicit, &[]);
         app.dependencies =
-            vec![TaskKey::new("a#b", "c"), TaskKey::new("a", "b#c")];
-        let nodes = [pair("a#b", "c", true), pair("a", "b#c", false), app];
+            vec![TaskKey::new("a#b", "c"), TaskKey::new("a", r"b\#c")];
+        let nodes = [pair("a#b", "c", true), pair("a", r"b\#c", false), app];
         let i = inspect_nodes(&nodes, false, false);
         let labels =
             i.tasks.iter().map(|t| t.task.as_str()).collect::<Vec<_>>();
