@@ -36,6 +36,8 @@ pub enum LimitId {
     MaxQueriesPerCall,
     MaxPageSize,
     MaxPageBytes,
+    MaxPriorContributionsPerRoot,
+    MaxPriorContributionBytes,
     MaxIndexEntries,
     MaxIndexDepth,
     MaxObserveProjects,
@@ -60,10 +62,19 @@ impl LimitId {
     pub const fn scope(self) -> LimitScope {
         use LimitId::*;
         match self {
-            MaxPathBytes | MaxTaskNameBytes | MaxStateBytes
-            | MaxNoticeBytes | MaxClaimsPerRoot | MaxClaimBytes
-            | MaxPackageNameBytes | MaxVersionBytes | MaxObserveTasks
-            | MaxInspectionEntries | MaxInspectionBytes => LimitScope::Root,
+            MaxPathBytes
+            | MaxTaskNameBytes
+            | MaxStateBytes
+            | MaxNoticeBytes
+            | MaxClaimsPerRoot
+            | MaxClaimBytes
+            | MaxPackageNameBytes
+            | MaxVersionBytes
+            | MaxObserveTasks
+            | MaxInspectionEntries
+            | MaxInspectionBytes
+            | MaxPriorContributionsPerRoot
+            | MaxPriorContributionBytes => LimitScope::Root,
             MaxNoticesPerResponse
             | MaxPackageSystemBytes
             | MaxManifestBytes
@@ -99,6 +110,7 @@ impl LimitId {
             | MaxVersionBytes
             | MaxInspectionBytes
             | MaxPageBytes
+            | MaxPriorContributionBytes
             | MaxOutputBytes
             | MaxReadBytes
             | MaxRuntimeMemoryBytes => LimitUnit::Bytes,

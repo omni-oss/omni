@@ -190,9 +190,9 @@ pub struct InferenceRoot {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct ClaimHandle(String);
+pub struct DependencyHandle(String);
 
-impl ClaimHandle {
+impl DependencyHandle {
     pub fn new(value: impl Into<String>) -> Self {
         Self(value.into())
     }
@@ -202,13 +202,13 @@ impl ClaimHandle {
     }
 }
 
-impl From<String> for ClaimHandle {
+impl From<String> for DependencyHandle {
     fn from(value: String) -> Self {
         Self(value)
     }
 }
 
-impl std::fmt::Display for ClaimHandle {
+impl std::fmt::Display for DependencyHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
@@ -223,7 +223,28 @@ pub struct InferProjectsRequest {
         default,
         deserialize_with = "crate::json::strict_map::deserialize"
     )]
-    pub bindings: BTreeMap<String, ClaimHandle>,
+    pub dependency_handles: BTreeMap<String, DependencyHandle>,
+    #[serde(
+        default,
+        deserialize_with = "crate::json::strict_map::deserialize"
+    )]
+    pub producer_contributions:
+        BTreeMap<ProjectRootId, Vec<ProducerContribution>>,
+}
+
+/// A read-only contribution from a bound producer for this infer-projects call.
+///
+/// `project` uses the producer's local task names; the host qualifies them only
+/// after every contribution is settled. This is inspection data, not a consume
+/// or merge instruction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProducerContribution {
+    /// Dependency slot with `read.contributions`.
+    pub slot: String,
+    /// Bound producing activation.
+    pub activation: String,
+    pub project: ProjectContribution,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

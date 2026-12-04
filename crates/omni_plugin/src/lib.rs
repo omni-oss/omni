@@ -40,14 +40,15 @@ pub use error::{
     TransportFailure,
 };
 pub use hook::{
-    CandidateDisposition, CandidateRoot, ClaimHandle, Envelope,
+    CandidateDisposition, CandidateRoot, DependencyHandle, Envelope,
     FilterCandidatesRequest, FilterCandidatesResponse, FilterCandidatesResult,
     HookError, HookResponse, InferProjectsRequest, InferProjectsResponse,
     InferProjectsResult, InferenceOutcome, InferenceRoot, InputScope,
     InspectionEntry, InspectionValue, ModuleId, ObserveRequest,
     ObserveResponse, OnWorkspaceRequest, OnWorkspaceResult, OutputError,
-    ResolutionRoot, ResolveDependenciesRequest, ResolveDependenciesResponse,
-    ResolveDependenciesResult, validate_envelope_state, validate_root_coverage,
+    ProducerContribution, ResolutionRoot, ResolveDependenciesRequest,
+    ResolveDependenciesResponse, ResolveDependenciesResult,
+    validate_envelope_state, validate_root_coverage,
 };
 pub use json::StrictJson;
 pub use limits::{

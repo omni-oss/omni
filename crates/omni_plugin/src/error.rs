@@ -29,6 +29,7 @@ pub enum ErrorKind {
     InvalidQuery,
     LimitExceeded,
     InvalidOutput,
+    InvalidPriorContribution,
     Timeout,
     Cancelled,
 }
