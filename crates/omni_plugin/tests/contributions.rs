@@ -2,6 +2,7 @@
 
 use config_utils::Presence;
 use omni_plugin::*;
+use omni_task_output_logs::LogsDisplay;
 use serde_json::{Value, json};
 
 fn project(value: Value) -> ProjectContribution {
@@ -160,20 +161,57 @@ fn task_host_fields_and_old_retry_fields_are_rejected() {
 
 #[test]
 fn extends_validation_maps_to_invalid_output() {
+    let task_name = LocalTaskName::parse("build").unwrap();
     let empty = task(json!({"extends": []}));
-    let error = empty.validate().unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::InvalidOutput);
-    assert_eq!(error, ContributionValidationError::EmptyExtends);
+    let error = empty.validate(&task_name).unwrap_err();
+    assert_eq!(error.error_kind(), ErrorKind::InvalidOutput);
+    assert_eq!(
+        error,
+        ContributionValidationError::EmptyExtends {
+            task: task_name.clone()
+        }
+    );
 
     let named = task(json!({"extends": ["base"]}));
-    assert!(named.validate().is_ok());
+    assert!(named.validate(&task_name).is_ok());
 
     let project = project(json!({
         "tasks": {"build": {"extends": []}},
     }));
     assert_eq!(
-        project.validate().unwrap_err().kind(),
+        project.validate().unwrap_err().error_kind(),
         ErrorKind::InvalidOutput
+    );
+}
+
+#[test]
+fn output_logs_contribution_is_the_split_object_only() {
+    for value in [
+        json!(["failed"]),
+        json!(["never", "all"]),
+        json!("failed"),
+        json!([["never", "all"]]),
+        json!({"new": "all", "cached_typo": "never"}),
+    ] {
+        assert!(
+            serde_json::from_value::<OutputLogsContribution>(value.clone())
+                .is_err(),
+            "output_logs must reject {value}"
+        );
+    }
+
+    let split: OutputLogsContribution =
+        serde_json::from_value(json!({"new": null, "cached": "never"}))
+            .unwrap();
+    assert_eq!(split.new, Presence::Value(None));
+    assert_eq!(split.cached, Presence::Value(Some(LogsDisplay::Never)));
+    let encoded = serde_json::to_string(&split).unwrap();
+    let reparsed: OutputLogsContribution =
+        serde_json::from_str(&encoded).unwrap();
+    assert_eq!(split, reparsed);
+    assert_eq!(
+        serde_json::from_value::<OutputLogsContribution>(json!({})).unwrap(),
+        OutputLogsContribution::default()
     );
 }
 

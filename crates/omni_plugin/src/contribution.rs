@@ -112,8 +112,8 @@ impl ProjectContribution {
     /// Validates every task in the contribution.
     pub fn validate(&self) -> Result<(), ContributionValidationError> {
         if let Some(Some(tasks)) = self.tasks.as_value() {
-            for task in tasks.values() {
-                task.validate()?;
+            for (name, task) in tasks {
+                task.validate(name)?;
             }
         }
         Ok(())
@@ -167,12 +167,17 @@ pub struct TaskContribution {
 }
 
 impl TaskContribution {
-    /// Validates the declaration-local canonical output rules.
-    pub fn validate(&self) -> Result<(), ContributionValidationError> {
+    /// Validates the declaration-local canonical output rules for `task`.
+    pub fn validate(
+        &self,
+        task: &LocalTaskName,
+    ) -> Result<(), ContributionValidationError> {
         if let Some(Some(extends)) = self.extends.as_value()
             && extends.is_empty()
         {
-            return Err(ContributionValidationError::EmptyExtends);
+            return Err(ContributionValidationError::EmptyExtends {
+                task: task.clone(),
+            });
         }
         Ok(())
     }
@@ -184,14 +189,14 @@ impl TaskContribution {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ContributionValidationError {
     #[error(
-        "task `extends` must not be an empty list; remove the field or name a template"
+        "task `{task}` must not have an empty `extends` list; remove the field or name a template"
     )]
-    EmptyExtends,
+    EmptyExtends { task: LocalTaskName },
 }
 
 impl ContributionValidationError {
     /// The contract error kind for a contribution validation failure.
-    pub fn kind(&self) -> ErrorKind {
+    pub fn error_kind(&self) -> ErrorKind {
         ErrorKind::InvalidOutput
     }
 }
@@ -251,13 +256,45 @@ pub struct Globs {
 }
 
 /// The split output-log display object accepted in plugin output.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct OutputLogsContribution {
     #[serde(default, skip_serializing_if = "Presence::is_absent")]
     pub new: Presence<Option<LogsDisplay>>,
     #[serde(default, skip_serializing_if = "Presence::is_absent")]
     pub cached: Presence<Option<LogsDisplay>>,
+}
+
+/// The field decode for [`OutputLogsContribution`].
+///
+/// The contract accepts only the split object in plugin output. Serde's
+/// derived struct decoder also accepts positional sequences, so the manual
+/// [`Deserialize`] impl checks the top-level JSON kind first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct OutputLogsContributionWire {
+    #[serde(default)]
+    new: Presence<Option<LogsDisplay>>,
+    #[serde(default)]
+    cached: Presence<Option<LogsDisplay>>,
+}
+
+impl<'de> Deserialize<'de> for OutputLogsContribution {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        let value = StrictJson::deserialize(deserializer)?.into_value();
+        if !value.is_object() {
+            return Err(serde::de::Error::custom(
+                "output_logs contribution must be an object",
+            ));
+        }
+        let wire: OutputLogsContributionWire =
+            serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            new: wire.new,
+            cached: wire.cached,
+        })
+    }
 }
 
 /// The canonical nested retry object. Every field is optional; defaults stay
@@ -408,19 +445,50 @@ mod tests {
 
     #[test]
     fn extends_validation() {
+        let task_name = LocalTaskName::parse("build").unwrap();
         let empty: TaskContribution =
             serde_json::from_str(r#"{"extends":[]}"#).unwrap();
         assert_eq!(
-            empty.validate(),
-            Err(ContributionValidationError::EmptyExtends)
+            empty.validate(&task_name),
+            Err(ContributionValidationError::EmptyExtends {
+                task: task_name.clone()
+            })
         );
         assert_eq!(
-            ContributionValidationError::EmptyExtends.kind(),
+            ContributionValidationError::EmptyExtends {
+                task: task_name.clone()
+            }
+            .error_kind(),
             ErrorKind::InvalidOutput
         );
         let named: TaskContribution =
             serde_json::from_str(r#"{"extends":["base"]}"#).unwrap();
-        assert!(named.validate().is_ok());
+        assert!(named.validate(&task_name).is_ok());
+    }
+
+    #[test]
+    fn output_logs_contribution_rejects_non_objects() {
+        assert!(
+            serde_json::from_str::<OutputLogsContribution>(r#"["failed"]"#)
+                .is_err()
+        );
+        assert!(
+            serde_json::from_str::<OutputLogsContribution>(r#""failed""#)
+                .is_err()
+        );
+        assert!(
+            serde_json::from_str::<OutputLogsContribution>(
+                r#"[["never","all"]]"#
+            )
+            .is_err()
+        );
+        let split: OutputLogsContribution =
+            serde_json::from_str(r#"{"new":null,"cached":"never"}"#).unwrap();
+        assert_eq!(split.new, Presence::Value(None));
+        assert_eq!(
+            serde_json::to_value(&split).unwrap(),
+            serde_json::json!({"new": null, "cached": "never"})
+        );
     }
 }
 

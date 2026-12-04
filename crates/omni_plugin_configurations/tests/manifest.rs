@@ -602,9 +602,9 @@ fn extension_ownership_is_case_sensitive() {
 }
 
 #[test]
-fn an_activation_alias_or_different_name_cannot_own_an_extension() {
-    // Ownership is the manifest's canonical `name`; an activation `id` or a
-    // different canonical name never becomes the extension owner.
+fn a_different_manifest_name_cannot_own_an_extension() {
+    // Ownership is the manifest's canonical `name`; a different canonical
+    // name never becomes the extension owner.
     for manifest_name in ["@example/renamed", "@example/effective-alias"] {
         let mut value: serde_json::Value =
             serde_json::from_str(SECTION_5).unwrap();

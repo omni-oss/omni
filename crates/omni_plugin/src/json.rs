@@ -252,11 +252,6 @@ where
             .map_err(serde::de::Error::custom)?;
         let value: V =
             serde_json::from_value(value).map_err(serde::de::Error::custom)?;
-        if out.contains_key(&key) {
-            return Err(serde::de::Error::custom(
-                "invalid entry: found duplicate key",
-            ));
-        }
         out.insert(key, value);
     }
     Ok(config_utils::Presence::Value(Some(out)))

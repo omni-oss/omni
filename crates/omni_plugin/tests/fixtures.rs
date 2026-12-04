@@ -154,7 +154,7 @@ fn h07_declared_relative() {
 
 #[test]
 fn h08_h23_closed_records() {
-    for (id, dynamic_env) in [("H08", false), ("H23", true)] {
+    for id in ["H08", "H23"] {
         let f = h(id);
         for (index, case) in
             f["input"]["cases"].as_array().unwrap().iter().enumerate()
@@ -176,13 +176,7 @@ fn h08_h23_closed_records() {
                     "enabled" | "if" => Value::Bool(false),
                     "interactive" | "persistent" => Value::Bool(false),
                     "extends" => serde_json::json!([]),
-                    "env" => {
-                        if dynamic_env {
-                            serde_json::json!({"NODE_ENV": "production"})
-                        } else {
-                            serde_json::json!({"vars": {}})
-                        }
-                    }
+                    "env" => serde_json::json!({"vars": {}}),
                     "cache" => serde_json::json!({}),
                     "output_logs" => serde_json::json!({"new": "failed"}),
                     "retry" => serde_json::json!({}),
