@@ -50,8 +50,8 @@ P08 can start after P07 (the rebased base already has P04.2/P04.5).
 - **P08.5:** host-side impact relation implemented in `f51d8244`, membership fix
   `19c4412f`; independent review PASS. The planner/affected-selection adapter
   is not wired yet (P10.7/P11.5 consumer).
-- **P08.1:** partial in `1625c454` + integration fixes `3af444f5`:
-  inferred-only/fileless roots run through the host, reach `into_loaded` and
+- **P08.1:** partial in `1625c454` + integration fixes `3af444f5`; independent review PASS for the partial scope. Remaining gaps are listed below.
+  Inferred-only/fileless roots run through the host, reach `into_loaded` and
   survive `reload`. Explicit-layer composition, activation `defaults`/`apply`
   composition, resolution-edge consumption, the `ProjectConfigLoader` §13.4
   exposure and zero-plugin hash/metrics parity are still open.
