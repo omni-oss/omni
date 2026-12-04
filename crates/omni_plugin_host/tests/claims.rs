@@ -568,19 +568,18 @@ async fn query_work_is_charged_to_the_command_ledger() {
     use std::sync::{Arc, Mutex};
     let fixture = fixture();
     let ledger = Arc::new(Mutex::new(BudgetLedger::new(BudgetConfig::new(
-        1, 100, 8, 0,
+        100, 100, 8, 0,
     ))));
     let stage = fixture.stage.with_budget(ledger.clone());
-    let error = stage
+    stage
         .query(omni_plugin::ClaimQueryRequest {
             queries: vec![
                 identity_query(ClaimScope::All {}, None, 2),
                 identity_query(ClaimScope::All {}, None, 2),
             ],
         })
-        .unwrap_err();
-    assert_eq!(error.kind, QueryErrorKind::LimitExceeded);
-    assert!(ledger.lock().unwrap().host_used() > 0);
+        .expect("scan work fits");
+    assert_eq!(ledger.lock().unwrap().host_used(), 8);
 }
 
 #[test]
@@ -605,7 +604,7 @@ fn invalid_page_shape_wins_over_cursor_validation() {
 }
 
 #[tokio::test]
-async fn large_nonmatching_snapshot_charges_scan_budget() {
+async fn large_nonmatching_snapshot_fails_scan_reservation() {
     use omni_plugin_host::{BudgetConfig, BudgetLedger};
     use std::sync::{Arc, Mutex};
     let fixture = fixture();
@@ -640,7 +639,7 @@ async fn large_nonmatching_snapshot_charges_scan_budget() {
     assert_eq!(detail.scope, Some(omni_plugin::LimitScope::Command));
     assert_eq!(detail.configured, Some(1));
     assert_eq!(detail.observed, Some(100));
-    assert!(ledger.lock().unwrap().host_used() >= 100);
+    assert_eq!(ledger.lock().unwrap().host_used(), 0);
 }
 
 #[tokio::test]
@@ -758,7 +757,7 @@ async fn invalid_cursor_charges_only_the_scanned_queries() {
 }
 
 #[tokio::test]
-async fn failed_scan_charge_records_only_the_attempted_scan() {
+async fn failed_scan_reservation_admits_no_work() {
     use omni_plugin_host::{BudgetConfig, BudgetLedger};
     use std::sync::{Arc, Mutex};
     let fixture = fixture();
@@ -792,5 +791,7 @@ async fn failed_scan_charge_records_only_the_attempted_scan() {
         error.detail.as_ref().and_then(|detail| detail.observed),
         Some(100)
     );
-    assert_eq!(ledger.lock().unwrap().host_used(), 100);
+    let ledger = ledger.lock().unwrap();
+    assert_eq!(ledger.host_used(), 0);
+    assert_eq!(ledger.plugin_used("@t/consumer"), 0);
 }

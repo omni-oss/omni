@@ -119,12 +119,46 @@ impl BudgetLedger {
         if self.attempts >= self.config.max_attempts {
             return Err(StageError::AttemptsExhausted);
         }
-        self.charge_work(activation, units)?;
+        self.try_charge_work(activation, units)?;
         self.attempts += 1;
         Ok(())
     }
 
-    /// Charge work without consuming a physical attempt.
+    /// Atomically reserve work against both ceilings.
+    ///
+    /// A failed reservation admits no work: neither ledger is mutated.
+    pub fn try_charge_work(
+        &mut self,
+        activation: &str,
+        units: u64,
+    ) -> Result<(), StageError> {
+        let host_observed = self.host_used.saturating_add(units);
+        let plugin_observed =
+            self.plugin_used(activation).saturating_add(units);
+        if host_observed > self.config.host_units {
+            return Err(StageError::BudgetExhausted {
+                scope: "host",
+                activation: Some(activation.to_owned()),
+                configured: self.config.host_units,
+                observed: host_observed,
+            });
+        }
+        if plugin_observed > self.config.plugin_units {
+            return Err(StageError::BudgetExhausted {
+                scope: "plugin",
+                activation: Some(activation.to_owned()),
+                configured: self.config.plugin_units,
+                observed: plugin_observed,
+            });
+        }
+        self.host_used = host_observed;
+        self.per_plugin
+            .insert(activation.to_owned(), plugin_observed);
+        Ok(())
+    }
+
+    /// Charge work actually performed, recording it even when it exhausts a
+    /// ceiling.
     pub fn charge_work(
         &mut self,
         activation: &str,

@@ -337,29 +337,31 @@ impl ClaimStage {
             return Ok(());
         };
         let mut ledger = ledger.lock().expect("budget ledger poisoned");
-        ledger.charge_work(&self.activation, work).map_err(|error| {
-            let (configured, observed) = match error {
-                StageError::BudgetExhausted {
-                    configured,
-                    observed,
-                    ..
-                } => (configured, observed),
-                StageError::MissingLimit { limit } => {
-                    return QueryError::missing_limit(limit);
+        ledger
+            .try_charge_work(&self.activation, work)
+            .map_err(|error| {
+                let (configured, observed) = match error {
+                    StageError::BudgetExhausted {
+                        configured,
+                        observed,
+                        ..
+                    } => (configured, observed),
+                    StageError::MissingLimit { limit } => {
+                        return QueryError::missing_limit(limit);
+                    }
+                    _ => (work, work),
+                };
+                QueryError {
+                    kind: QueryErrorKind::LimitExceeded,
+                    detail: Some(ErrorDetail {
+                        scope: Some(LimitScope::Command),
+                        unit: Some(LimitUnit::Units),
+                        configured: Some(configured),
+                        observed: Some(observed),
+                        ..ErrorDetail::default()
+                    }),
                 }
-                _ => (work, work),
-            };
-            QueryError {
-                kind: QueryErrorKind::LimitExceeded,
-                detail: Some(ErrorDetail {
-                    scope: Some(LimitScope::Command),
-                    unit: Some(LimitUnit::Units),
-                    configured: Some(configured),
-                    observed: Some(observed),
-                    ..ErrorDetail::default()
-                }),
-            }
-        })
+            })
     }
 
     fn record_error(&self, error: &QueryError) {
