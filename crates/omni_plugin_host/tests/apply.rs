@@ -1168,3 +1168,35 @@ tasks:
         .expect("skip");
     assert_eq!(skip.task, "lint");
 }
+
+#[tokio::test]
+async fn a_relative_workspace_root_accepts_in_workspace_apply_files() {
+    let cwd = std::env::current_dir().unwrap();
+    let dir = TempDir::new_in(&cwd).unwrap();
+    let root = dir.path();
+    let relative_root = root.strip_prefix(&cwd).unwrap();
+    write(
+        root,
+        "configs/apply.omni.yaml",
+        r#"
+tasks:
+  build:
+    description: applied
+"#,
+    );
+
+    let report = apply_files(
+        &RealSys,
+        relative_root,
+        &root.join("packages/web"),
+        &inferred(&["build"]),
+        &[ApplySelection {
+            activation: "frontend".into(),
+            files: vec!["./configs/apply.omni.yaml".into()],
+            declaring_file: relative_root.join("workspace.omni.yaml"),
+        }],
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.layers.len(), 1, "{report:?}");
+}

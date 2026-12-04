@@ -89,10 +89,14 @@ pub async fn apply_files<TSys: FsReadAsync + Send + Sync>(
     inferred_tasks: &BTreeMap<String, BTreeSet<String>>,
     selections: &[ApplySelection],
 ) -> Result<ApplyReport, ApplyError> {
-    let workspace_root = std::path::absolute(workspace_root)
-        .unwrap_or_else(|_| workspace_root.to_path_buf());
-    let project_root = std::path::absolute(project_root)
-        .unwrap_or_else(|_| project_root.to_path_buf());
+    let workspace_root = clean(
+        std::path::absolute(workspace_root)
+            .unwrap_or_else(|_| workspace_root.to_path_buf()),
+    );
+    let project_root = clean(
+        std::path::absolute(project_root)
+            .unwrap_or_else(|_| project_root.to_path_buf()),
+    );
     let mut loaded: BTreeMap<PathBuf, LoadedLayer> = BTreeMap::new();
     let mut selected: Vec<(String, Vec<PathBuf>)> = Vec::new();
 

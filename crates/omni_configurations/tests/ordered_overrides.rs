@@ -758,3 +758,71 @@ fn an_earlier_explicit_dependency_replacement_still_masks_a_later_append() {
             .masked_by_explicit
     );
 }
+
+fn contribution_with_task(
+    name: &str,
+    key: String,
+    dependencies: &str,
+) -> Contribution {
+    let mut contribution = contribution(name, "{}");
+    contribution.layer.tasks = config_utils::Presence::Value(
+        omni_configurations::TaskMap::value_with_profile(Default::default()),
+    );
+    contribution
+        .layer
+        .tasks
+        .as_value_mut()
+        .unwrap()
+        .as_map_mut()
+        .insert(
+            key,
+            serde_json::from_str::<omni_configurations::TaskLayer>(&format!(
+                r#"{{"dependencies":{dependencies}}}"#
+            ))
+            .unwrap(),
+        );
+    contribution
+}
+
+#[test]
+fn a_scoped_and_a_literal_task_are_not_grouped_as_overrides() {
+    let scoped = omni_configurations::scoped_task_key("frontend", "build");
+    let literal = omni_configurations::literal_task_key("frontend::build");
+    let all = overrides(
+        &["a", "b"],
+        vec![
+            contribution_with_task("a", scoped, r#"["one"]"#),
+            contribution_with_task("b", literal, r#"["two"]"#),
+        ],
+        vec![explicit(r#"{"name":"web"}"#)],
+    );
+    assert!(
+        !all.iter().any(|record| matches!(
+            record.field,
+            FieldPath::TaskDependencies(_)
+        )),
+        "different task identities must not produce an override: {all:?}"
+    );
+}
+
+#[test]
+fn a_literal_explicit_task_does_not_mask_a_scoped_override() {
+    let scoped = omni_configurations::scoped_task_key("frontend", "build");
+    let all = overrides(
+        &["a", "b"],
+        vec![
+            contribution_with_task("a", scoped.clone(), r#"["one"]"#),
+            contribution_with_task("b", scoped, r#"["two"]"#),
+        ],
+        vec![explicit(
+            r#"{"name":"web","tasks":{"frontend\\:\\:build":{"dependencies":["x"]}}}"#,
+        )],
+    );
+    let record =
+        find(&all, &FieldPath::TaskDependencies("frontend::build".into()))
+            .expect("the scoped tasks still override each other");
+    assert!(
+        !record.masked_by_explicit,
+        "the literal explicit task is a different identity"
+    );
+}

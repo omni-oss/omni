@@ -353,11 +353,157 @@ fn a_literal_reference_resolves_through_the_alias_index() {
     let mut task: omni_configurations::TaskConfiguration =
         serde_json::from_str(r#"{"dependencies":["frontend\\:\\:build"]}"#)
             .unwrap();
-    task.resolve_literal_task_keys(&p, |_| None);
+    task.resolve_literal_task_keys(&p, |_| None, &[]);
     let deps = task.dependencies.to_vec();
     assert!(matches!(
         &deps[0],
         omni_configurations::TaskDependencyConfiguration::Own { task }
             if task == r"frontend\:\:build"
+    ));
+}
+
+#[test]
+fn a_literal_reference_prefers_the_escaped_literal_task() {
+    let p = compose(
+        &["frontend"],
+        vec![contribution(
+            "frontend",
+            r#"{"frontend::build":{"exec":"scoped"}}"#,
+        )],
+        vec![explicit(
+            r#"{"name":"web","tasks":{"frontend\\:\\:build":{"exec":"literal"}}}"#,
+        )],
+    )
+    .unwrap();
+    let mut task: omni_configurations::TaskConfiguration =
+        serde_json::from_str(r#"{"dependencies":["frontend\\:\\:build"]}"#)
+            .unwrap();
+    task.resolve_literal_task_keys(&p, |_| None, &[]);
+    assert_eq!(task.dependencies.to_vec()[0].task(), r"frontend\:\:build");
+    assert!(matches!(
+        &task.dependencies.to_vec()[0],
+        omni_configurations::TaskDependencyConfiguration::Own { .. }
+    ));
+}
+
+#[test]
+fn a_literal_reference_alone_keeps_the_raw_identity() {
+    let p = compose(
+        &[],
+        vec![],
+        vec![explicit(
+            r#"{"name":"web","tasks":{"frontend\\:\\:build":{"exec":"literal"}}}"#,
+        )],
+    )
+    .unwrap();
+    let mut task: omni_configurations::TaskConfiguration =
+        serde_json::from_str(r#"{"dependencies":["frontend\\:\\:build"]}"#)
+            .unwrap();
+    task.resolve_literal_task_keys(&p, |_| None, &[]);
+    assert_eq!(task.dependencies.to_vec()[0].task(), "frontend::build");
+}
+
+#[test]
+fn a_missing_literal_does_not_bind_to_the_scoped_task() {
+    let p = compose(
+        &["frontend"],
+        vec![contribution(
+            "frontend",
+            r#"{"frontend::build":{"exec":"scoped"}}"#,
+        )],
+        vec![explicit(r#"{"name":"web"}"#)],
+    )
+    .unwrap();
+    let mut task: omni_configurations::TaskConfiguration =
+        serde_json::from_str(r#"{"dependencies":["frontend\\:\\:build"]}"#)
+            .unwrap();
+    task.resolve_literal_task_keys(&p, |_| None, &[]);
+    assert_eq!(
+        task.dependencies.to_vec()[0].task(),
+        r"frontend\:\:build",
+        "the escaped key is absent from the map, so the reference fails as a missing literal"
+    );
+}
+
+#[test]
+fn an_explicit_project_literal_resolves_against_the_target_project() {
+    let target = compose(
+        &["frontend"],
+        vec![contribution(
+            "frontend",
+            r#"{"frontend::build":{"exec":"scoped"}}"#,
+        )],
+        vec![explicit(
+            r#"{"name":"lib","tasks":{"frontend\\:\\:build":{"exec":"literal"}}}"#,
+        )],
+    )
+    .unwrap();
+    assert_eq!(target.config.name, "lib");
+    let p = compose(&[], vec![], vec![explicit(r#"{"name":"web"}"#)]).unwrap();
+    let mut task: omni_configurations::TaskConfiguration =
+        serde_json::from_str(
+            r#"{"dependencies":[{"project":"lib","task":"frontend::build"}]}"#,
+        )
+        .unwrap();
+    task.resolve_literal_task_keys(
+        &p,
+        |name| (name == "lib").then_some(&target),
+        &[],
+    );
+    assert!(matches!(
+        &task.dependencies.to_vec()[0],
+        omni_configurations::TaskDependencyConfiguration::ExplicitProject {
+            project,
+            task,
+        } if project == "lib" && task == r"frontend\:\:build"
+    ));
+}
+
+#[test]
+fn an_upstream_literal_resolves_against_the_upstream_project() {
+    let upstream = compose(
+        &["frontend"],
+        vec![contribution(
+            "frontend",
+            r#"{"frontend::build":{"exec":"scoped"}}"#,
+        )],
+        vec![explicit(
+            r#"{"name":"lib","tasks":{"frontend\\:\\:build":{"exec":"literal"}}}"#,
+        )],
+    )
+    .unwrap();
+    let p = compose(&[], vec![], vec![explicit(r#"{"name":"web"}"#)]).unwrap();
+    let mut task: omni_configurations::TaskConfiguration =
+        serde_json::from_str(r#"{"dependencies":["^frontend\\:\\:build"]}"#)
+            .unwrap();
+    task.resolve_literal_task_keys(&p, |_| None, &[&upstream]);
+    assert!(matches!(
+        &task.dependencies.to_vec()[0],
+        omni_configurations::TaskDependencyConfiguration::Upstream {
+            task,
+        } if task == r"frontend\:\:build"
+    ));
+}
+
+#[test]
+fn an_upstream_literal_in_a_literal_only_project_keeps_the_raw_identity() {
+    let upstream = compose(
+        &[],
+        vec![],
+        vec![explicit(
+            r#"{"name":"lib","tasks":{"frontend\\:\\:build":{"exec":"literal"}}}"#,
+        )],
+    )
+    .unwrap();
+    let p = compose(&[], vec![], vec![explicit(r#"{"name":"web"}"#)]).unwrap();
+    let mut task: omni_configurations::TaskConfiguration =
+        serde_json::from_str(r#"{"dependencies":["^frontend\\:\\:build"]}"#)
+            .unwrap();
+    task.resolve_literal_task_keys(&p, |_| None, &[&upstream]);
+    assert!(matches!(
+        &task.dependencies.to_vec()[0],
+        omni_configurations::TaskDependencyConfiguration::Upstream {
+            task,
+        } if task == "frontend::build"
     ));
 }

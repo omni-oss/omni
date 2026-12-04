@@ -384,12 +384,16 @@ fn compose_enabled(
     let mut applied_project: Option<EnabledDecl> = None;
     for (activation, lowered) in composed.contributions.iter().zip(lowered) {
         match &activation.contribution.cache {
-            Presence::Value(None) => enabled.clear(),
+            Presence::Value(None) => {
+                enabled.clear();
+                applied_project = None;
+            }
             Presence::Value(Some(cache)) => {
                 if matches!(cache.enabled, Presence::Value(None)) {
                     enabled.retain(|decl| {
                         !matches!(decl.scope, EnabledScope::Project)
                     });
+                    applied_project = None;
                 }
             }
             Presence::Absent => {}
@@ -403,6 +407,16 @@ fn compose_enabled(
                 match &cache.enabled {
                     Presence::Absent => {}
                     Presence::Value(None) => {
+                        // A later applied clear withdraws earlier applied
+                        // project opinions; canonical declarations stay.
+                        enabled.retain(|decl| {
+                            !(matches!(decl.scope, EnabledScope::Project)
+                                && decl
+                                    .origin
+                                    .source
+                                    .contributor_id()
+                                    .is_none())
+                        });
                         applied_project = None;
                     }
                     Presence::Value(Some(value)) => {
@@ -429,9 +443,11 @@ fn compose_enabled(
                 }
             }
         }
-    }
-    if let Some(declaration) = applied_project {
-        enabled.push(declaration);
+        // Flush at the activation's position so later activations compose
+        // above it and later canonical clears remove it.
+        if let Some(declaration) = applied_project.take() {
+            enabled.push(declaration);
+        }
     }
     enabled
 }

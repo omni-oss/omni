@@ -313,36 +313,33 @@ impl TaskDependencyConfiguration {
         }
     }
 
-    /// Resolve a literal same-project reference through the finalized task
-    /// identity map. The raw identity stays for literal-only projects; when a
-    /// scoped task occupies the same public spelling, the literal task's
-    /// escaped key is selected.
+    /// Resolve a literal reference through the target project's finalized
+    /// identity map. The raw identity stays for literal-only projects; a
+    /// scoped task occupying the same public spelling, or an existing escaped
+    /// literal task or alias, selects the escaped key. A reference that names
+    /// no literal task stays escaped so it fails as missing instead of binding
+    /// to the unrelated scoped task.
     pub fn resolve_literal_task_key<'a>(
         &mut self,
-        own_tasks: &crate::TaskConfigurationMap,
-        own_aliases: &omni_core::TaskAliases,
-        explicit: impl Fn(
-            &str,
-        ) -> Option<(
-            &'a crate::TaskConfigurationMap,
-            &'a omni_core::TaskAliases,
-        )>,
+        own: &'a crate::FinalizedProject,
+        explicit: impl Fn(&str) -> Option<&'a crate::FinalizedProject>,
+        upstream: &[&'a crate::FinalizedProject],
     ) {
-        fn key(
-            tasks: &crate::TaskConfigurationMap,
-            aliases: &omni_core::TaskAliases,
-            task: &str,
-        ) -> String {
-            let escaped = TaskReference::from_raw_components(
+        fn escape(task: &str) -> String {
+            TaskReference::from_raw_components(
                 false,
                 None,
                 None,
                 task.to_owned(),
             )
             .map(|reference| reference.format())
-            .unwrap_or_else(|_| task.to_owned());
-            if tasks.as_map().contains_key(&escaped)
-                || aliases.resolve(&escaped).is_some()
+            .unwrap_or_else(|_| task.to_owned())
+        }
+        fn key(project: &crate::FinalizedProject, task: &str) -> String {
+            let escaped = escape(task);
+            if project.config.tasks.as_map().contains_key(&escaped)
+                || project.aliases.resolve(&escaped).is_some()
+                || project.scoped_displays.contains(task)
             {
                 escaped
             } else {
@@ -351,21 +348,33 @@ impl TaskDependencyConfiguration {
         }
         *self = match self {
             Self::OwnLiteral { task } => Self::Own {
-                task: key(own_tasks, own_aliases, task),
+                task: key(own, task),
             },
             Self::ExplicitProjectLiteral { project, task } => {
-                if let Some((tasks, aliases)) = explicit(project) {
+                if let Some(target) = explicit(project) {
                     Self::ExplicitProject {
                         project: project.clone(),
-                        task: key(tasks, aliases, task),
+                        task: key(target, task),
                     }
                 } else {
                     self.clone()
                 }
             }
-            Self::UpstreamLiteral { task } => Self::Upstream {
-                task: key(own_tasks, own_aliases, task),
-            },
+            Self::UpstreamLiteral { task } => {
+                let escaped = escape(task);
+                // Resolve against the upstream projects, which are the targets
+                // of `^` references. If any of them needs the escaped literal
+                // key, use it for all of them.
+                let escaped_needed =
+                    upstream.iter().any(|target| key(target, task) == escaped);
+                Self::Upstream {
+                    task: if escaped_needed {
+                        escaped
+                    } else {
+                        task.clone()
+                    },
+                }
+            }
             _ => return,
         };
     }

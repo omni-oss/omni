@@ -96,13 +96,33 @@ impl<'a> RunnableProjectRoots<'a> {
         }
     }
 
-    fn project_tasks(
-        &self,
-        name: &str,
-    ) -> Option<omni_configurations::TaskConfigurationMap> {
-        self.by_name
+    fn project(&self, name: &str) -> Option<&'a FinalizedProject> {
+        self.by_name.get(name).copied()
+    }
+
+    /// Every direct or transitive project dependency of `name`, in traversal
+    /// order. `^` references are looked up in these projects.
+    fn upstream_projects(&self, name: &str) -> Vec<&'a FinalizedProject> {
+        let mut found = Vec::new();
+        let mut visited = std::collections::HashSet::new();
+        visited.insert(name.to_owned());
+        let mut pending: Vec<String> = self
+            .by_name
             .get(name)
-            .map(|project| project.config.tasks.clone())
+            .map(|project| project.config.dependencies.clone().into_vec_inner())
+            .unwrap_or_default();
+        while let Some(dependency) = pending.pop() {
+            if !visited.insert(dependency.clone()) {
+                continue;
+            }
+            let Some(project) = self.by_name.get(&dependency).copied() else {
+                continue;
+            };
+            found.push(project);
+            pending
+                .extend(project.config.dependencies.clone().into_vec_inner());
+        }
+        found
     }
 }
 
@@ -111,14 +131,17 @@ fn lower_tasks(
     roots: &RunnableProjectRoots<'_>,
 ) -> Result<OrderedMap<String, Task>, ProjectDataExtractorErrorInner> {
     let config = &finalized.config;
+    let upstream = roots.upstream_projects(&config.name);
     config
         .tasks
         .iter()
         .map(|(task_name, task)| {
             let mut task = task.clone();
-            task.resolve_literal_task_keys(finalized, |name| {
-                roots.project_tasks(name)
-            });
+            task.resolve_literal_task_keys(
+                finalized,
+                |name| roots.project(name),
+                &upstream,
+            );
             let lowered = task.into_task(|field, root, target, origin| {
                 roots.resolve(root, target).map_err(|reason| {
                     ProjectDataExtractorErrorInner::InvalidTaskRootReference {

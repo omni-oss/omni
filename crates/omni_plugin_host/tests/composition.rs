@@ -716,3 +716,43 @@ fn explicit_replacement_removes_surviving_roots_before_resolution() {
         .is_empty()
     );
 }
+
+#[test]
+fn a_later_canonical_cache_clear_withdraws_an_earlier_applied_project_value() {
+    let applied = BTreeMap::from([(
+        "frontend".to_string(),
+        vec![LoadedLayer::from_file(
+            OmniPath::new("packages/web/apply.yaml"),
+            OmniPath::new("packages/web"),
+            serde_json::from_str(r#"{"cache":{"enabled":true}}"#).unwrap(),
+        )],
+    )]);
+    for clear in [
+        json!({"name":"web","cache":null}),
+        json!({"name":"web","cache":{"enabled":null}}),
+    ] {
+        let composed = two(
+            json!({"name":"web","tasks":{"build":{
+                "exec":{"kind":"shell","shell":"frontend"}
+            }}}),
+            clear,
+        )
+        .with_applied(applied.clone());
+        let finalized = compose_project(
+            &composed,
+            &OmniPath::new("packages/web"),
+            Vec::new(),
+        )
+        .unwrap()
+        .layer
+        .finalize_composed()
+        .unwrap();
+        let task = "frontend::build";
+        assert_eq!(
+            finalized.task_cache_enabled[task].source,
+            CacheEnabledSource::HostFallback,
+            "the later clear must withdraw the applied project opinion for {task}"
+        );
+        assert!(!finalized.task_cache_enabled[task].value);
+    }
+}

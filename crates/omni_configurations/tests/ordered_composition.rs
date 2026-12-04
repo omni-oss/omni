@@ -1048,3 +1048,27 @@ fn an_unrelated_explicit_tasks_change_keeps_contributor_task_declarations() {
         (true, CacheEnabledSource::Plugin)
     );
 }
+
+#[test]
+fn an_applied_task_declaration_is_attributed_over_a_replayed_plugin_value() {
+    let mut a = contribution(
+        "a",
+        r#"{"name":"web","tasks":{"t":{"exec":"x","cache":{"enabled":false}}}}"#,
+    );
+    a.enabled
+        .push(applied("apply.yaml", EnabledScope::Task("t".into()), true));
+    let finalized = compose(&["a"], vec![a], vec![]);
+    assert_eq!(
+        finalized.task_cache_enabled["t"].source,
+        CacheEnabledSource::TaskExplicit
+    );
+    assert!(finalized.task_cache_enabled["t"].value);
+    assert!(
+        finalized
+            .task_cache_enabled_applied
+            .get("t")
+            .copied()
+            .unwrap_or(false),
+        "the applied declaration, not the replayed plugin value, decided"
+    );
+}

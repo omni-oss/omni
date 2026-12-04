@@ -1791,6 +1791,10 @@ pub struct FinalizedProject {
     /// `base` projects: their aliases are only validated once composed into a
     /// concrete project. Aliases are not tasks and never appear in `config`.
     pub aliases: TaskAliases,
+    /// Public spellings reserved by activation-scoped tasks. A literal
+    /// same-spelling reference must use its escaped key, and a literal-only
+    /// project keeps the raw spelling.
+    pub scoped_displays: std::collections::BTreeSet<String>,
 }
 
 /// One contributor whose `cache.enabled` value lost to a later one.
@@ -2074,6 +2078,7 @@ impl LoadedLayer {
                 task: orphan.to_owned(),
             });
         }
+        let mut scoped_displays = std::collections::BTreeSet::new();
         let tasks = if layer.base {
             resolved_tasks.map(finalize_tasks).unwrap_or_default()
         } else if let Some(mut tasks) = resolved_tasks {
@@ -2111,7 +2116,7 @@ impl LoadedLayer {
                 |target| tasks.as_map().contains_key(target),
             )?;
             let task_display_keys = display_keys_for_tasks(&tasks);
-            let scoped_displays = scoped_display_keys(&tasks);
+            scoped_displays = scoped_display_keys(&tasks);
             aliases = TaskAliases::new(
                 aliases
                     .iter()
@@ -2356,6 +2361,7 @@ impl LoadedLayer {
             task_cache_enabled_applied,
             task_meta,
             aliases,
+            scoped_displays,
         })
     }
 }

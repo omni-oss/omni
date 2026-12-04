@@ -252,63 +252,21 @@ pub struct TaskEnvConfiguration {
 }
 
 impl TaskConfiguration {
-    /// Resolve literal `::` references through the finalized task map.
-    pub fn resolve_literal_task_keys(
+    /// Resolve literal `::` references through each target project's finalized
+    /// identity map.
+    pub fn resolve_literal_task_keys<'a>(
         &mut self,
-        own: &FinalizedProject,
-        explicit: impl Fn(&str) -> Option<crate::TaskConfigurationMap>,
+        own: &'a FinalizedProject,
+        explicit: impl Fn(&str) -> Option<&'a FinalizedProject>,
+        upstream: &[&'a FinalizedProject],
     ) {
-        let empty_aliases = omni_core::TaskAliases::default();
         for reference in self
             .dependencies
             .as_vec_mut()
             .iter_mut()
             .chain(self.with.as_vec_mut())
         {
-            match reference {
-                crate::TaskDependencyConfiguration::OwnLiteral { task } => {
-                    let mut value = crate::TaskDependencyConfiguration::OwnLiteral {
-                        task: task.clone(),
-                    };
-                    value.resolve_literal_task_key(
-                        &own.config.tasks,
-                        &own.aliases,
-                        |_| None,
-                    );
-                    *reference = value;
-                }
-                crate::TaskDependencyConfiguration::ExplicitProjectLiteral {
-                    project,
-                    task,
-                } => {
-                    let mut value =
-                        crate::TaskDependencyConfiguration::ExplicitProjectLiteral {
-                            project: project.clone(),
-                            task: task.clone(),
-                        };
-                    if let Some(tasks) = explicit(project) {
-                        value.resolve_literal_task_key(
-                            &tasks,
-                            &empty_aliases,
-                            |_| None,
-                        );
-                    }
-                    *reference = value;
-                }
-                crate::TaskDependencyConfiguration::UpstreamLiteral { task } => {
-                    let mut value =
-                        crate::TaskDependencyConfiguration::UpstreamLiteral {
-                            task: task.clone(),
-                        };
-                    value.resolve_literal_task_key(
-                        &own.config.tasks,
-                        &own.aliases,
-                        |_| None,
-                    );
-                    *reference = value;
-                }
-                _ => {}
-            }
+            reference.resolve_literal_task_key(own, &explicit, upstream);
         }
     }
 
