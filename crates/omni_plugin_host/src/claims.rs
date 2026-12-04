@@ -1,0 +1,566 @@
+//! Claim and catalog query authorization, filtering and cursor paging.
+//!
+//! Authorization is per `(claim type, package system, view)` pair. A binding
+//! selects the producer; it is not the grant. `read.claims` gates slot views,
+//! `read.contributions` gates the prior-contribution view only.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use async_trait::async_trait;
+use omni_plugin::{
+    AuthorizedView, Claim, ClaimKind, ClaimPage, ClaimPublisher, ClaimQueries,
+    ClaimQuery, ClaimQueryAuthorization, ClaimQueryContext, ClaimQueryRequest,
+    ClaimQueryResponse, ClaimRow, ClaimScope, Cursor, CursorBinding,
+    CursorState, DependencyResolutionKind, ErrorDetail, ErrorKind,
+    PackageDependencySelector, PackageIdentitySelector, PackageSystem, Page,
+    PresentedCursor, ProjectDiscoveryError, ProjectRootId, PublisherView,
+    QueryError, QueryErrorKind, QueryStage, RawClaimRow,
+    WorkspaceMembershipSelector, WorkspacePath, claim_pipeline,
+    classify_claim_request,
+};
+use semver::Version;
+use serde::Serialize;
+
+use crate::activation::{Activation, ActivationGraph};
+
+/// Build the query authorization for one activation.
+pub fn build_authorization(
+    graph: &ActivationGraph,
+    activation: &Activation,
+    assigned_roots: &BTreeMap<String, BTreeSet<ProjectRootId>>,
+) -> ClaimQueryAuthorization {
+    let mut auth = ClaimQueryAuthorization::default();
+
+    let published_kinds: Vec<ClaimKind> = activation
+        .publishes_claims()
+        .iter()
+        .copied()
+        .map(Into::into)
+        .collect();
+    let consumed_kinds: Vec<ClaimKind> = activation
+        .consumes_claims()
+        .iter()
+        .copied()
+        .map(Into::into)
+        .collect();
+    auth.declared_claims.extend(published_kinds.iter().copied());
+    auth.declared_claims.extend(consumed_kinds.iter().copied());
+
+    let self_systems: Vec<PackageSystem> = activation
+        .module
+        .package_systems
+        .publishes
+        .iter()
+        .map(|system| PackageSystem::from(system.clone()))
+        .collect();
+    let self_roots = assigned_roots
+        .get(&activation.effective_id)
+        .cloned()
+        .unwrap_or_default();
+    for kind in &published_kinds {
+        for system in &self_systems {
+            let view = PublisherView::SelfView {};
+            auth.authorized_views.insert(AuthorizedView {
+                claim: *kind,
+                package_system: system.clone(),
+                view: view.clone(),
+            });
+            for root in &self_roots {
+                auth.view_subjects.insert((
+                    *kind,
+                    system.clone(),
+                    view.clone(),
+                    root.clone(),
+                ));
+            }
+        }
+    }
+
+    let consumed_systems: Vec<PackageSystem> = activation
+        .module
+        .package_systems
+        .consumes
+        .iter()
+        .map(|system| PackageSystem::from(system.clone()))
+        .collect();
+    for binding in activation.bindings.values() {
+        if !binding.read_claims {
+            continue;
+        }
+        let Some(producer) = graph.get(&binding.producer) else {
+            continue;
+        };
+        auth.bound_slots.insert(binding.slot.clone());
+        let producer_systems: Vec<PackageSystem> = producer
+            .module
+            .package_systems
+            .publishes
+            .iter()
+            .map(|system| PackageSystem::from(system.clone()))
+            .collect();
+        let published: BTreeSet<&str> =
+            producer_systems.iter().map(PackageSystem::as_str).collect();
+        let intersection: Vec<PackageSystem> = consumed_systems
+            .iter()
+            .filter(|system| published.contains(system.as_str()))
+            .cloned()
+            .collect();
+        if intersection.is_empty() {
+            continue;
+        }
+        for kind in &consumed_kinds {
+            for system in &intersection {
+                auth.authorized_views.insert(AuthorizedView {
+                    claim: *kind,
+                    package_system: system.clone(),
+                    view: PublisherView::Slot {
+                        slot: binding.slot.clone(),
+                    },
+                });
+            }
+        }
+        let producer_roots = assigned_roots
+            .get(&binding.producer)
+            .cloned()
+            .unwrap_or_default();
+        for kind in &consumed_kinds {
+            for system in &intersection {
+                for root in &producer_roots {
+                    auth.view_subjects.insert((
+                        *kind,
+                        system.clone(),
+                        PublisherView::Slot {
+                            slot: binding.slot.clone(),
+                        },
+                        root.clone(),
+                    ));
+                }
+            }
+        }
+    }
+
+    auth
+}
+
+/// A frozen claim view for one invocation.
+#[derive(Clone)]
+pub struct ClaimStage {
+    pub activation: String,
+    pub stage: QueryStage,
+    pub api: Version,
+    pub snapshot_id: String,
+    pub grants_id: String,
+    pub bindings: BTreeMap<String, String>,
+    pub auth: ClaimQueryAuthorization,
+    pub rows: Vec<RawClaimRow>,
+    pub limits: omni_plugin::Limits,
+}
+
+impl ClaimStage {
+    /// A canonical, order-independent fingerprint of the frozen claim rows.
+    pub fn snapshot_fingerprint(rows: &[RawClaimRow]) -> String {
+        let mut canonical: Vec<String> = rows
+            .iter()
+            .map(|row| {
+                serde_json::to_string(&(
+                    &row.publisher_activation,
+                    &row.publisher_root,
+                    &row.claim,
+                ))
+                .expect("claim row serializes")
+            })
+            .collect();
+        canonical.sort();
+        serde_json::to_string(&canonical).expect("snapshot serializes")
+    }
+}
+
+#[async_trait]
+impl ClaimQueries for ClaimStage {
+    async fn claims(
+        &self,
+        request: ClaimQueryRequest,
+    ) -> Result<ClaimQueryResponse, ProjectDiscoveryError> {
+        self.query(request).map_err(query_error_to_discovery)
+    }
+}
+
+impl ClaimStage {
+    pub fn query(
+        &self,
+        request: ClaimQueryRequest,
+    ) -> Result<ClaimQueryResponse, QueryError> {
+        let max_page_bytes = self
+            .limits
+            .require(omni_plugin::LimitId::MaxPageBytes)
+            .map_err(|_| {
+                QueryError::missing_limit(omni_plugin::LimitId::MaxPageBytes)
+            })?;
+
+        let mut filtered = Vec::with_capacity(request.queries.len());
+        let mut presented = Vec::with_capacity(request.queries.len());
+        for query in &request.queries {
+            let rows = self.rows_for(query);
+            let page = query_page(query);
+            let fingerprint = query_fingerprint(query);
+            if let Some(cursor) = &page.cursor {
+                let state: CursorState = serde_json::from_slice(&cursor.token)
+                    .map_err(|_| QueryError::invalid_cursor(None))?;
+                let expected = CursorBinding::for_request(
+                    &self.activation,
+                    self.stage,
+                    self.api.clone(),
+                    None,
+                    &self.snapshot_id,
+                    &self.grants_id,
+                    &fingerprint,
+                    page.limit,
+                    state.binding.position,
+                );
+                presented.push(Some(PresentedCursor { state, expected }));
+            } else {
+                presented.push(None);
+            }
+            filtered.push(rows);
+        }
+
+        let context = ClaimQueryContext {
+            auth: &self.auth,
+            limits: &self.limits,
+            presented_cursors: &presented,
+            result_counts: &filtered
+                .iter()
+                .map(|rows| rows.len())
+                .collect::<Vec<_>>(),
+        };
+        classify_claim_request(&request, &context)?;
+
+        let mut results = Vec::with_capacity(request.queries.len());
+        for (index, query) in request.queries.iter().enumerate() {
+            let page = query_page(query);
+            let rows = &filtered[index];
+            let start = presented[index]
+                .as_ref()
+                .map(|cursor| cursor.state.binding.position as usize)
+                .unwrap_or(0);
+            let sizes: Vec<usize> = rows
+                .iter()
+                .map(|row| {
+                    serde_json::to_vec(row)
+                        .map(|bytes| bytes.len())
+                        .unwrap_or(usize::MAX)
+                })
+                .collect();
+            let packed = omni_plugin::pack_page_by_size(
+                &sizes,
+                page.limit,
+                max_page_bytes,
+                start,
+            );
+            if let Some(error) = packed.error {
+                return Err(error);
+            }
+            let end = (start + packed.count).min(rows.len());
+            let items: Vec<ClaimRow> = rows
+                .get(start..end)
+                .map(<[ClaimRow]>::to_vec)
+                .unwrap_or_default();
+            let next = if packed.next {
+                let binding = CursorBinding::for_request(
+                    &self.activation,
+                    self.stage,
+                    self.api.clone(),
+                    None,
+                    &self.snapshot_id,
+                    &self.grants_id,
+                    &query_fingerprint(query),
+                    page.limit,
+                    end as u64,
+                );
+                let state = CursorState {
+                    cursor: Cursor::new(Vec::new()),
+                    binding,
+                };
+                let token = serde_json::to_vec(&state)
+                    .map_err(|_| QueryError::invalid_cursor(None))?;
+                Some(Cursor::new(token))
+            } else {
+                None
+            };
+            results.push(ClaimPage { items, next });
+        }
+        Ok(ClaimQueryResponse { results })
+    }
+
+    fn rows_for(&self, query: &ClaimQuery) -> Vec<ClaimRow> {
+        let raw = self
+            .rows
+            .iter()
+            .filter(|row| matches_selector(&row.claim, query))
+            .cloned()
+            .collect();
+        claim_pipeline(
+            raw,
+            &self.bindings,
+            &self.auth,
+            &self.activation,
+            query_scope(query),
+        )
+    }
+}
+
+fn query_page(query: &ClaimQuery) -> &Page {
+    match query {
+        ClaimQuery::PackageIdentity { page, .. }
+        | ClaimQuery::WorkspaceMembership { page, .. }
+        | ClaimQuery::PackageDependency { page, .. } => page,
+    }
+}
+
+fn query_scope(query: &ClaimQuery) -> &ClaimScope {
+    match query {
+        ClaimQuery::PackageIdentity { scope, .. }
+        | ClaimQuery::WorkspaceMembership { scope, .. }
+        | ClaimQuery::PackageDependency { scope, .. } => scope,
+    }
+}
+
+fn query_fingerprint(query: &ClaimQuery) -> String {
+    // The cursor token itself is not part of the normalized query; its
+    // position is bound separately in `CursorBinding`.
+    let mut normalized = query.clone();
+    match &mut normalized {
+        ClaimQuery::PackageIdentity { page, .. }
+        | ClaimQuery::WorkspaceMembership { page, .. }
+        | ClaimQuery::PackageDependency { page, .. } => page.cursor = None,
+    }
+    serde_json::to_string(&normalized).expect("claim query serializes")
+}
+
+/// Decode a claim query at the query boundary.
+///
+/// A malformed id or unknown bare package system is `invalid_query`, not a
+/// transport decode error.
+pub fn parse_claim_query(
+    value: serde_json::Value,
+) -> Result<ClaimQuery, QueryError> {
+    serde_json::from_value(value).map_err(|_| QueryError::invalid_query())
+}
+
+/// Decode a bulk claim query at the query boundary.
+pub fn parse_claim_query_request(
+    value: serde_json::Value,
+) -> Result<ClaimQueryRequest, QueryError> {
+    serde_json::from_value(value).map_err(|_| QueryError::invalid_query())
+}
+
+fn matches_selector(claim: &Claim, query: &ClaimQuery) -> bool {
+    match (claim, query) {
+        (
+            Claim::PackageIdentity {
+                package_system,
+                name,
+                project_root,
+                ..
+            },
+            ClaimQuery::PackageIdentity { filter, .. },
+        ) => {
+            matches_package_identity(package_system, name, project_root, filter)
+        }
+        (
+            Claim::WorkspaceMembership {
+                package_system,
+                workspace_root,
+                member_root,
+            },
+            ClaimQuery::WorkspaceMembership { filter, .. },
+        ) => matches_membership(
+            package_system,
+            workspace_root,
+            member_root,
+            filter,
+        ),
+        (
+            Claim::PackageDependency {
+                package_system,
+                source_root,
+                dependency_name,
+                resolution,
+                ..
+            },
+            ClaimQuery::PackageDependency { filter, .. },
+        ) => matches_dependency(
+            package_system,
+            source_root,
+            dependency_name,
+            resolution,
+            filter,
+        ),
+        _ => false,
+    }
+}
+
+fn matches_package_identity(
+    package_system: &PackageSystem,
+    name: &str,
+    project_root: &WorkspacePath,
+    filter: &PackageIdentitySelector,
+) -> bool {
+    filter
+        .package_system
+        .as_ref()
+        .is_none_or(|expected| expected == package_system)
+        && filter
+            .name
+            .as_deref()
+            .is_none_or(|expected| expected == name)
+        && filter
+            .project_root
+            .as_ref()
+            .is_none_or(|expected| expected == project_root)
+}
+
+fn matches_membership(
+    package_system: &PackageSystem,
+    workspace_root: &WorkspacePath,
+    member_root: &WorkspacePath,
+    filter: &WorkspaceMembershipSelector,
+) -> bool {
+    filter
+        .package_system
+        .as_ref()
+        .is_none_or(|expected| expected == package_system)
+        && filter
+            .workspace_root
+            .as_ref()
+            .is_none_or(|expected| expected == workspace_root)
+        && filter
+            .member_root
+            .as_ref()
+            .is_none_or(|expected| expected == member_root)
+}
+
+fn matches_dependency(
+    package_system: &PackageSystem,
+    source_root: &WorkspacePath,
+    dependency_name: &str,
+    resolution: &omni_plugin::DependencyResolution,
+    filter: &PackageDependencySelector,
+) -> bool {
+    if filter
+        .package_system
+        .as_ref()
+        .is_some_and(|expected| expected != package_system)
+    {
+        return false;
+    }
+    if filter
+        .source_root
+        .as_ref()
+        .is_some_and(|expected| expected != source_root)
+    {
+        return false;
+    }
+    if filter
+        .dependency_name
+        .as_deref()
+        .is_some_and(|expected| expected != dependency_name)
+    {
+        return false;
+    }
+    let Some(selector) = &filter.resolution else {
+        return true;
+    };
+    if let Some(kind) = selector.kind {
+        let actual = match resolution {
+            omni_plugin::DependencyResolution::Workspace { .. } => {
+                DependencyResolutionKind::Workspace
+            }
+            omni_plugin::DependencyResolution::External {} => {
+                DependencyResolutionKind::External
+            }
+            omni_plugin::DependencyResolution::Unresolved { .. } => {
+                DependencyResolutionKind::Unresolved
+            }
+        };
+        if actual != kind {
+            return false;
+        }
+    }
+    if let Some(expected_root) = &selector.project_root {
+        return matches!(
+            resolution,
+            omni_plugin::DependencyResolution::Workspace { project_root }
+                if project_root == expected_root
+        );
+    }
+    true
+}
+
+fn query_error_to_discovery(error: QueryError) -> ProjectDiscoveryError {
+    let kind = match error.kind {
+        QueryErrorKind::InvalidQuery => ErrorKind::InvalidQuery,
+        QueryErrorKind::InvalidCursor => ErrorKind::InvalidCursor,
+        QueryErrorKind::ClaimAccessDenied => ErrorKind::ClaimAccessDenied,
+        QueryErrorKind::LimitExceeded => ErrorKind::LimitExceeded,
+        QueryErrorKind::MissingLimit => ErrorKind::InvalidOutput,
+    };
+    let detail = match error.kind {
+        QueryErrorKind::InvalidQuery => Some(ErrorDetail::invalid_query(None)),
+        QueryErrorKind::InvalidCursor => {
+            Some(ErrorDetail::invalid_cursor(None))
+        }
+        QueryErrorKind::ClaimAccessDenied => {
+            Some(ErrorDetail::claim_access_denied(None))
+        }
+        QueryErrorKind::LimitExceeded | QueryErrorKind::MissingLimit => {
+            error.detail
+        }
+    };
+    ProjectDiscoveryError {
+        kind,
+        message: match kind {
+            ErrorKind::InvalidQuery => "invalid claim query",
+            ErrorKind::InvalidCursor => "invalid claim cursor",
+            ErrorKind::ClaimAccessDenied => "claim access denied",
+            ErrorKind::LimitExceeded => "claim query limit exceeded",
+            _ => "claim query failed",
+        }
+        .into(),
+        root: None,
+        path: None,
+        detail,
+        format: None,
+        version: None,
+    }
+}
+
+/// Rows exposed by a stored claim.
+pub fn raw_row(claim: &crate::snapshot::StoredClaim) -> RawClaimRow {
+    RawClaimRow {
+        publisher_activation: claim.activation.clone(),
+        publisher_root: claim.root.clone(),
+        claim: claim.claim.clone(),
+    }
+}
+
+/// Render a publisher view for diagnostics/tests.
+pub fn publisher_label(view: &PublisherView) -> String {
+    match view {
+        PublisherView::SelfView {} => "self".into(),
+        PublisherView::Slot { slot } => slot.clone(),
+    }
+}
+
+/// A tiny serializer shim so `Claim` stays the semantic value in snapshots.
+pub fn canonical_claim(claim: &Claim) -> String {
+    serde_json::to_string(claim).unwrap_or_default()
+}
+
+#[allow(dead_code)]
+fn _assert_claim_publisher(row: &ClaimRow) -> &ClaimPublisher {
+    &row.publisher
+}
+
+#[allow(dead_code)]
+fn _assert_serialize<T: Serialize>(_: &T) {}
