@@ -655,7 +655,10 @@ dependencies:
         vec![LoadedLayer::from_file(
             OmniPath::new("packages/web/project.omni.yaml"),
             OmniPath::new("packages/web"),
-            serde_json::from_str::<ProjectLayer>(r#"{"name":"web"}"#).unwrap(),
+            serde_json::from_str::<ProjectLayer>(
+                r#"{"name":"web","tasks":{"build":{"alias":"frontend::build"}}}"#,
+            )
+            .unwrap(),
         )],
     )
     .unwrap()
@@ -665,4 +668,140 @@ dependencies:
     assert_eq!(p.config.dependencies.to_vec_inner(), ["d"]);
     assert!(p.config.tasks.as_map().contains_key("frontend::build"));
     assert!(p.config.tasks.as_map().contains_key("native::build"));
+}
+
+#[tokio::test]
+async fn applied_project_fields_and_task_patches_keep_inferred_fallbacks() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let project = root.join("packages/web");
+    write(
+        root,
+        "configs/frontend.omni.yaml",
+        r#"
+description: applied
+cache:
+  enabled: true
+tasks:
+  build:
+    description: patched
+"#,
+    );
+    let report = apply_files(
+        &RealSys,
+        root,
+        &project,
+        &inferred(&["build"]),
+        &[selection(root, &["./configs/frontend.omni.yaml"])],
+    )
+    .await
+    .unwrap();
+    let root_id =
+        omni_plugin::ProjectRootId::try_from("packages/web".to_string())
+            .unwrap();
+    let composed = omni_plugin_host::ComposedContribution::new(
+        root_id,
+        vec![
+            omni_plugin_host::ActivationContribution {
+                activation: "frontend".into(),
+                canonical_name: "@omni/javascript".into(),
+                contribution: serde_json::from_value(serde_json::json!({
+                    "name":"web",
+                    "tasks":{"build":{"exec":{"kind":"shell","shell":"a"}}}
+                }))
+                .unwrap(),
+            },
+            omni_plugin_host::ActivationContribution {
+                activation: "native".into(),
+                canonical_name: "@omni/rust".into(),
+                contribution: serde_json::from_value(serde_json::json!({
+                    "name":"web",
+                    "tasks":{"build":{"exec":{"kind":"shell","shell":"b"}}}
+                }))
+                .unwrap(),
+            },
+        ],
+    )
+    .with_applied(BTreeMap::from([("frontend".into(), report.layers)]));
+    let p = omni_plugin_host::compose_project(
+        &composed,
+        &OmniPath::new("packages/web"),
+        vec![LoadedLayer::from_file(
+            OmniPath::new("packages/web/project.omni.yaml"),
+            OmniPath::new("packages/web"),
+            serde_json::from_str::<ProjectLayer>(
+                r#"{"name":"web","tasks":{"build":{"alias":"frontend::build"}}}"#,
+            )
+            .unwrap(),
+        )],
+    )
+    .unwrap()
+    .layer
+    .finalize_composed()
+    .unwrap();
+    assert_eq!(p.config.description.as_deref(), Some("applied"));
+    assert_eq!(
+        p.config.tasks.as_map()["frontend::build"]
+            .description
+            .as_deref(),
+        Some("patched")
+    );
+    assert_eq!(
+        p.task_cache_enabled["frontend::build"].source,
+        omni_configurations::CacheEnabledSource::ProjectExplicit
+    );
+    assert!(p.task_cache_enabled["native::build"].value);
+}
+
+#[tokio::test]
+async fn an_applied_dependency_replacement_removes_the_missing_root() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let project = root.join("packages/web");
+    write(
+        root,
+        "configs/frontend.omni.yaml",
+        "dependencies: {replace: [d]}\n",
+    );
+    let report = apply_files(
+        &RealSys,
+        root,
+        &project,
+        &inferred(&["build"]),
+        &[selection(root, &["./configs/frontend.omni.yaml"])],
+    )
+    .await
+    .unwrap();
+    let root_id =
+        omni_plugin::ProjectRootId::try_from("packages/web".to_string())
+            .unwrap();
+    let composed = omni_plugin_host::ComposedContribution::new(
+        root_id,
+        vec![omni_plugin_host::ActivationContribution {
+            activation: "frontend".into(),
+            canonical_name: "@omni/javascript".into(),
+            contribution: serde_json::from_value(serde_json::json!({
+                "name":"web",
+                "dependencies":[{"project_root":"packages/unused"}],
+                "tasks":{"build":{"exec":{"kind":"shell","shell":"a"}}}
+            }))
+            .unwrap(),
+        }],
+    )
+    .with_applied(BTreeMap::from([("frontend".into(), report.layers)]));
+    let activated = omni_plugin_host::compose_activations(
+        &composed,
+        &OmniPath::new("packages/web"),
+    )
+    .unwrap();
+    assert!(activated.root_dependencies.is_empty());
+    assert!(
+        omni_plugin_host::resolve_root_dependencies_with_origins(
+            &activated.root_dependencies,
+            &activated.root_dependency_origins,
+            &BTreeMap::new(),
+        )
+        .unwrap()
+        .is_empty()
+    );
 }

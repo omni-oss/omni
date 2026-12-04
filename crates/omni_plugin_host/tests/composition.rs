@@ -623,6 +623,14 @@ fn plugin_task_enablement_is_inherited_through_explicit_extends() {
         CacheEnabledSource::Plugin
     );
     assert!(!p.task_cache_enabled["release"].value);
+    assert_eq!(
+        p.task_cache_enabled_origin["release"]
+            .source
+            .contributor_id()
+            .unwrap()
+            .as_str(),
+        "frontend"
+    );
 }
 
 #[test]
@@ -677,4 +685,34 @@ fn a_stale_inference_allowlist_id_fails_clearly() {
         CompositionError::UnknownAllowlistActivation { ref id }
             if id == "missing"
     ));
+}
+
+#[test]
+fn explicit_replacement_removes_surviving_roots_before_resolution() {
+    let origins = BTreeMap::from([(
+        "packages/unused".to_string(),
+        "frontend".to_string(),
+    )]);
+    let composed = compose_project(
+        &composed(vec![activation(
+            "frontend",
+            "@omni/javascript",
+            json!({"name":"web","dependencies":[{"project_root":"packages/unused"}]}),
+        )]),
+        &OmniPath::new("packages/web"),
+        vec![explicit(r#"{"dependencies":{"replace":[]}}"#)],
+    )
+    .unwrap();
+    let (roots, origins) =
+        omni_plugin_host::surviving_roots_from_composed(&composed, &origins);
+    assert!(roots.is_empty());
+    assert!(
+        omni_plugin_host::resolve_root_dependencies_with_origins(
+            &roots,
+            &origins,
+            &BTreeMap::new(),
+        )
+        .unwrap()
+        .is_empty()
+    );
 }

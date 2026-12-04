@@ -11,13 +11,11 @@ use std::sync::Arc;
 
 use config_utils::{ListConfig, Presence, Replace, merge::Merge};
 use omni_configurations::{
-    ComposeError, Composed, Contribution, ContributorId, DeclarationSource,
-    EnabledDecl, EnabledScope, FieldOverride, LoadedLayer, Origin,
-    OverrideLocation, ProjectLayer, TaskMap, compose_ordered,
+    CacheLayer, ComposeError, Composed, Contribution, ContributorId,
+    DeclarationSource, EnabledDecl, EnabledScope, FieldOverride, LoadedLayer,
+    Origin, OverrideLocation, ProjectLayer, TaskMap, compose_ordered,
 };
-use omni_plugin::{
-    CacheContribution, ProjectContribution, ProjectRootId, RootRef,
-};
+use omni_plugin::{ProjectRootId, RootRef};
 use omni_types::OmniPath;
 
 use crate::defaults::apply_activation_defaults;
@@ -90,32 +88,29 @@ pub fn compose_activations(
             );
             activation.enabled.extend(enabled);
         }
+        let mut loaded = LoadedLayer::fileless(
+            omni_configurations::LayerId::new(format!(
+                "activation:{}",
+                activation.activation
+            )),
+            root_dir.clone(),
+            activation.layer.clone(),
+        );
+        loaded.attribute_task_origins(
+            DeclarationSource::ComposedContributor {
+                id: ContributorId::new(&*activation.activation),
+            },
+            root_dir.clone(),
+        );
         if let Some(applied) = composed.applied.get(&activation.activation) {
-            let mut loaded = LoadedLayer::fileless(
-                omni_configurations::LayerId::new(format!(
-                    "activation:{}",
-                    activation.activation
-                )),
-                root_dir.clone(),
-                activation.layer.clone(),
-            );
             for layer in applied {
                 loaded.merge(layer.clone());
             }
-            activation.layer = loaded.layer().clone();
         }
+        activation.layer = loaded.layer().clone();
     }
 
-    let fields = compose_project_fields(&lowered);
-    let lowered_fields = lower_activation(
-        &ActivationContribution {
-            activation: COMPOSED_CONTRIBUTOR.to_owned(),
-            canonical_name: COMPOSED_CONTRIBUTOR.to_owned(),
-            contribution: fields,
-        },
-        root_dir,
-    )?;
-    let mut layer = lowered_fields.layer;
+    let mut layer = compose_project_layer(&lowered);
     layer.tasks = compose_tasks(&lowered);
 
     let mut tasks_by_activation = BTreeMap::new();
@@ -129,15 +124,31 @@ pub fn compose_activations(
         tasks_by_activation.insert(activation.activation.clone(), keys);
     }
 
-    let (root_dependencies, root_dependency_origins) =
+    let (mut root_dependencies, mut root_dependency_origins) =
         compose_root_dependencies(composed);
+    let authored_dependencies = compose_authored_dependencies(&lowered);
+    if let Some(dependencies) = &authored_dependencies {
+        let surviving: std::collections::HashSet<String> = dependencies
+            .as_vec()
+            .iter()
+            .map(|dependency| dependency.as_ref().clone())
+            .collect();
+        root_dependencies.retain(|root| {
+            surviving.contains(&format!("@root/{}", root.project_root.as_str()))
+        });
+        root_dependency_origins
+            .retain(|root, _| surviving.contains(&format!("@root/{root}")));
+    } else {
+        root_dependencies.clear();
+        root_dependency_origins.clear();
+    }
     Ok(ActivatedProject {
         root: composed.root.clone(),
         layer,
         enabled: compose_enabled(composed, &lowered),
         root_dependencies,
         root_dependency_origins,
-        authored_dependencies: compose_authored_dependencies(&lowered),
+        authored_dependencies,
         tasks_by_activation,
     })
 }
@@ -245,64 +256,56 @@ fn contributor_id(name: &str) -> ContributorId {
     ContributorId::new(name)
 }
 
-fn compose_project_fields(
-    lowered: &[LoweredActivation],
-) -> ProjectContribution {
-    let mut project = ProjectContribution::default();
-    let mut cache: Option<CacheContribution> = None;
-    let mut cache_cleared = false;
+fn compose_project_layer(lowered: &[LoweredActivation]) -> ProjectLayer {
+    let mut composed = ProjectLayer::default();
     for activation in lowered {
-        let source = &activation.contribution;
-        if source.name.is_value() {
-            project.name = source.name.clone();
+        let canonical = &activation.contribution;
+        let layer = &activation.layer;
+        if layer.name.is_value() {
+            composed.name = layer.name.clone();
+        } else if matches!(canonical.name, Presence::Value(None)) {
+            composed.name = Presence::Absent;
         }
-        if source.description.is_value() {
-            project.description = source.description.clone();
+        if layer.description.is_value() {
+            composed.description = layer.description.clone();
+        } else if matches!(canonical.description, Presence::Value(None)) {
+            composed.description = Presence::Value(None);
         }
-        if source.meta.is_value() {
-            project.meta = source.meta.clone();
+        if layer.meta.is_value() {
+            composed.meta = layer.meta.clone();
+        } else if matches!(canonical.meta, Presence::Value(None)) {
+            composed.meta = Presence::Value(
+                omni_configurations::MetaConfiguration::default(),
+            );
         }
-        if source.env.is_value() {
-            project.env = source.env.clone();
+        if layer.env.is_value() {
+            composed.env = layer.env.clone();
+        } else if matches!(canonical.env, Presence::Value(None)) {
+            composed.env = Presence::Value(
+                omni_configurations::ProjectEnvLayer::default(),
+            );
         }
-        if source.output_logs.is_value() {
-            project.output_logs = source.output_logs.clone();
+        if layer.output_logs.is_value() {
+            composed.output_logs = layer.output_logs;
+        } else if matches!(canonical.output_logs, Presence::Value(None)) {
+            composed.output_logs = Presence::Value(None);
         }
-        match &source.cache {
-            Presence::Absent => {}
-            Presence::Value(None) => {
-                cache = None;
-                cache_cleared = true;
+        if let Presence::Value(cache) = &layer.cache {
+            if composed.cache.is_absent() {
+                composed.cache = Presence::Value(CacheLayer::default());
             }
-            Presence::Value(Some(contribution)) => {
-                cache_cleared = false;
-                let target = cache.get_or_insert_with(Default::default);
-                if contribution.enabled.is_value() {
-                    target.enabled = contribution.enabled;
-                }
-                if contribution.key.is_value() {
-                    target.key = contribution.key.clone();
-                }
-                if contribution.output.is_value() {
-                    target.output = contribution.output.clone();
-                }
+            let target = composed.cache.as_value_mut().expect("cache inserted");
+            if cache.key.is_value() {
+                target.key = cache.key.clone();
             }
+            if cache.output.is_value() {
+                target.output = cache.output.clone();
+            }
+        } else if matches!(canonical.cache, Presence::Value(None)) {
+            composed.cache = Presence::Value(CacheLayer::default());
         }
     }
-    project.cache = match (cache, cache_cleared) {
-        (Some(mut cache), _) => {
-            // Enablement is a separate tier candidate, never a layer value.
-            cache.enabled = Presence::Absent;
-            Presence::Value(Some(cache))
-        }
-        (None, true) => Presence::Value(None),
-        (None, false) => Presence::Absent,
-    };
-    // Project dependencies are kept as workspace-local roots until after
-    // composition and explicit replacement.
-    project.dependencies = Presence::Absent;
-    project.tasks = Presence::Absent;
-    project
+    composed
 }
 
 fn compose_tasks(lowered: &[LoweredActivation]) -> Presence<TaskMap> {
@@ -339,6 +342,33 @@ fn compose_enabled(
             Presence::Absent => {}
         }
         enabled.extend(lowered.enabled.clone());
+        if let Some(applied) = composed.applied.get(&activation.activation) {
+            for layer in applied {
+                if let Presence::Value(cache) = &layer.layer().cache
+                    && let Presence::Value(Some(value)) = &cache.enabled
+                {
+                    let source = layer
+                        .file()
+                        .path()
+                        .ok()
+                        .map(|path| DeclarationSource::file(path.into()))
+                        .unwrap_or_else(|| DeclarationSource::Fileless {
+                            id: omni_configurations::LayerId::new(format!(
+                                "apply:{}",
+                                activation.activation
+                            )),
+                        });
+                    enabled.push(EnabledDecl {
+                        scope: EnabledScope::Project,
+                        value: *value,
+                        origin: Arc::new(Origin::new(
+                            source,
+                            layer.dir().clone(),
+                        )),
+                    });
+                }
+            }
+        }
     }
     enabled
 }
@@ -404,6 +434,31 @@ fn compose_root_dependencies(
         }
     }
     (roots, origins)
+}
+
+/// Derive surviving workspace-local roots from a fully composed layer after
+/// explicit dependency operations have replayed.
+pub fn surviving_roots_from_composed(
+    composed: &Composed,
+    origins: &BTreeMap<String, String>,
+) -> (Vec<RootRef>, BTreeMap<String, String>) {
+    let mut roots = Vec::new();
+    let mut surviving_origins = BTreeMap::new();
+    if let Presence::Value(dependencies) = &composed.layer.layer().dependencies
+    {
+        for dependency in dependencies.as_vec() {
+            let Some(root) = dependency.as_ref().strip_prefix("@root/") else {
+                continue;
+            };
+            if let Ok(project_root) = omni_plugin::WorkspacePath::parse(root) {
+                roots.push(RootRef { project_root });
+                if let Some(origin) = origins.get(root) {
+                    surviving_origins.insert(root.to_owned(), origin.clone());
+                }
+            }
+        }
+    }
+    (roots, surviving_origins)
 }
 
 /// Resolve surviving project-root references after composition and explicit

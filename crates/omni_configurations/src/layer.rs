@@ -612,13 +612,6 @@ impl TaskDeclarations {
         self.0.last().is_some_and(|d| d.task.base)
     }
 
-    /// Whether the task's own (last) declaration came from a contributor.
-    pub(crate) fn last_origin_is_contributor(&self) -> bool {
-        self.0.last().is_some_and(|declaration| {
-            declaration.origin.source.contributor_id().is_some()
-        })
-    }
-
     /// Whether any declaration of this task came from an ordered contributor.
     pub(crate) fn has_contributor_origin(&self) -> bool {
         self.0.iter().any(|declaration| {
@@ -1601,6 +1594,21 @@ impl LoadedLayer {
     /// Invariant: `cache_enabled` always describes `layer`. The tracked value
     /// is dropped here and re-derived from the new layer on the next
     /// composition, so a previously composed layer cannot leave a stale value.
+    /// Attribute every task declaration to `source` without disturbing
+    /// declarations that already carry an authoring origin.
+    pub fn attribute_task_origins(
+        &mut self,
+        source: crate::DeclarationSource,
+        dir: OmniPath,
+    ) {
+        let origin = Arc::new(Origin::new(source, dir));
+        if let Some(tasks) = self.layer.tasks.as_value_mut() {
+            for task in tasks.as_map_mut().values_mut() {
+                task.attribute(&origin);
+            }
+        }
+    }
+
     pub fn with_layer(mut self, layer: ProjectLayer) -> Self {
         self.layer = layer;
         self.cache_enabled = Tracked::Absent;
@@ -2082,6 +2090,17 @@ impl LoadedLayer {
                 &declared,
                 &task_names,
             )?;
+            let inferred_tasks: std::collections::HashSet<String> = tasks
+                .iter()
+                .filter(|(_, task)| {
+                    matches!(
+                        task,
+                        TaskLayer::Normal(declarations)
+                            if declarations.has_contributor_origin()
+                    )
+                })
+                .map(|(name, _)| name.clone())
+                .collect();
             let resolved_extensions =
                 crate::task_extension::resolve_task_layer_extensions(
                     &mut tasks, &canonical,
@@ -2113,11 +2132,7 @@ impl LoadedLayer {
                 let mut cache = project_cache.clone().into_value();
                 let mut meta = layer.meta.as_value().cloned();
                 let mut task_enabled: Tracked<bool> = Tracked::Absent;
-                let inferred_task = matches!(
-                    &task,
-                    TaskLayer::Normal(declarations)
-                        if declarations.last_origin_is_contributor()
-                );
+                let inferred_task = inferred_tasks.contains(name);
                 let host_fallback = if inferred_task {
                     crate::INFERRED_TASK_CACHE_ENABLED_FALLBACK
                 } else {
