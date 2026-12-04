@@ -28,11 +28,12 @@ pub use claim::{
     DependencyResolution, RequestedDependency, SourceDescriptor,
     validate_claim_owner_set, validate_claim_package_system,
 };
-pub use command::{Command, CommandError, CommandOperand};
+pub use command::{Command, CommandError, Operand};
 pub use contribution::{
-    Append, CachePlaceholder, EnvVars, OutputLogsView,
-    PlaceholderProjectPayload, ProjectContribution, RootRef, TaskContribution,
-    TaskRef,
+    CacheContribution, CacheKeyContribution, CacheOutputContribution,
+    ContributionValidationError, EnvVars, Globs, OutputLogsContribution,
+    OutputLogsView, ProjectContribution, RetryContribution, RootRef,
+    TaskContribution, TaskRef,
 };
 pub use error::{
     ErrorDetail, ErrorKind, ErrorValidation, ProjectDiscoveryError,

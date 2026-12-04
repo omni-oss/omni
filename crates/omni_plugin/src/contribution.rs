@@ -1,162 +1,288 @@
-//! Project contribution shapes and the documented placeholder payload.
+//! Canonical project and task contribution shapes.
 //!
 //! These are plugin wire DTOs, not host configuration layers. The host's
 //! `ProjectLayer`/`ProjectConfiguration` types carry merge syntax (`Replace`,
 //! `ListConfig`, `DictConfig`) and host-only fields such as `redact` and
 //! `cache.remote`; accepting them at the plugin boundary would widen the
-//! contract. P04.2 owns the restricted contribution types and their lowering
-//! into those host configurations.
+//! contract. P04.2 owns lowering these values into those host configurations.
+//!
+//! Every whole-value field uses [`Presence`]: omitted keeps the lower value,
+//! `null` clears, and a value replaces. There is no plugin-side merge language.
 
 use std::collections::BTreeMap;
 
+use config_utils::Presence;
+use omni_config_types::TeraExprBoolean;
+use omni_retry_config::{ConfigDuration, JitterConfiguration, RetryStrategy};
+use omni_task_output_logs::LogsDisplay;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::command::Command;
+use crate::error::ErrorKind;
 use crate::json::StrictJson;
-use crate::path::{LocalTaskName, WorkspacePath};
+use crate::path::{LocalTaskName, PathPattern, WorkspacePath};
 
 /// A project contribution payload.
 ///
-/// This crate ships the documented placeholder payload; a later package
-/// replaces the default with the restricted contribution types and their
-/// validators. The restricted schema is intentionally not enforced here.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(transparent)]
-pub struct ProjectContribution<P = PlaceholderProjectPayload>(pub P);
-
-impl<P: Default> Default for ProjectContribution<P> {
-    fn default() -> Self {
-        Self(P::default())
-    }
+/// The payload must be an object; `{}` is a valid project that contributes
+/// nothing. Host merge/alias syntax and host-only project fields are rejected
+/// as unknown fields.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ProjectContribution {
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub name: Presence<Option<String>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub description: Presence<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::json::presence_strict_map",
+        skip_serializing_if = "Presence::is_absent"
+    )]
+    pub meta: Presence<Option<BTreeMap<String, Value>>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub env: Presence<Option<EnvVars>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub cache: Presence<Option<CacheContribution>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub dependencies: Presence<Option<Vec<RootRef>>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub output_logs: Presence<Option<OutputLogsContribution>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::json::presence_strict_map",
+        skip_serializing_if = "Presence::is_absent"
+    )]
+    pub tasks: Presence<Option<BTreeMap<LocalTaskName, TaskContribution>>>,
 }
 
-impl<'de, P: serde::de::DeserializeOwned> Deserialize<'de>
-    for ProjectContribution<P>
-{
+/// The field decode for [`ProjectContribution`].
+///
+/// Serde's derived struct decoder also accepts a positional sequence, but the
+/// contract requires a project payload to be an object. The manual
+/// [`Deserialize`] impl checks the top-level JSON kind first, then decodes this
+/// helper so `{}` stays valid and every field keeps its strict decoding.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ProjectContributionWire {
+    #[serde(default)]
+    name: Presence<Option<String>>,
+    #[serde(default)]
+    description: Presence<Option<String>>,
+    #[serde(default, deserialize_with = "crate::json::presence_strict_map")]
+    meta: Presence<Option<BTreeMap<String, Value>>>,
+    #[serde(default)]
+    env: Presence<Option<EnvVars>>,
+    #[serde(default)]
+    cache: Presence<Option<CacheContribution>>,
+    #[serde(default)]
+    dependencies: Presence<Option<Vec<RootRef>>>,
+    #[serde(default)]
+    output_logs: Presence<Option<OutputLogsContribution>>,
+    #[serde(default, deserialize_with = "crate::json::presence_strict_map")]
+    tasks: Presence<Option<BTreeMap<LocalTaskName, TaskContribution>>>,
+}
+
+impl<'de> Deserialize<'de> for ProjectContribution {
     fn deserialize<D: serde::Deserializer<'de>>(
-        d: D,
+        deserializer: D,
     ) -> Result<Self, D::Error> {
-        let value = StrictJson::deserialize(d)?.into_value();
+        let value = StrictJson::deserialize(deserializer)?.into_value();
         if !value.is_object() {
             return Err(serde::de::Error::custom(
                 "project contribution must be an object",
             ));
         }
-        serde_json::from_value(value)
-            .map(Self)
-            .map_err(serde::de::Error::custom)
+        let wire: ProjectContributionWire =
+            serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            name: wire.name,
+            description: wire.description,
+            meta: wire.meta,
+            env: wire.env,
+            cache: wire.cache,
+            dependencies: wire.dependencies,
+            output_logs: wire.output_logs,
+            tasks: wire.tasks,
+        })
     }
 }
 
-/// Temporary payload shape. The field names and aliases here are the contract
-/// shape, not the final restricted schema.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct PlaceholderProjectPayload {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(
-        default,
-        with = "crate::json::strict_value_map_opt",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub meta: Option<BTreeMap<String, Value>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub env: Option<EnvVars>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cache: Option<CachePlaceholder>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub dependencies: Option<Append<RootRef>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub output_logs: Option<OutputLogsView>,
-    #[serde(
-        default,
-        deserialize_with = "crate::json::strict_map::deserialize_opt"
-    )]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tasks: Option<BTreeMap<LocalTaskName, TaskContribution>>,
+impl ProjectContribution {
+    /// Validates every task in the contribution.
+    pub fn validate(&self) -> Result<(), ContributionValidationError> {
+        if let Some(Some(tasks)) = self.tasks.as_value() {
+            for task in tasks.values() {
+                task.validate()?;
+            }
+        }
+        Ok(())
+    }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct CachePlaceholder {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<bool>,
-    #[serde(
-        with = "crate::json::strict_value_opt",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub key: Option<Value>,
-    #[serde(
-        with = "crate::json::strict_value_opt",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub output: Option<Value>,
-}
-
+/// A task contribution inside one activation.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TaskContribution {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub base: Option<bool>,
-    pub exec: Option<Command>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub retry_exec: Option<Command>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub base: Presence<Option<bool>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub exec: Presence<Option<Command>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub retry_exec: Presence<Option<Command>>,
     #[serde(
         default,
-        with = "crate::json::strict_value_map_opt",
-        skip_serializing_if = "Option::is_none"
+        deserialize_with = "crate::json::presence_strict_map",
+        skip_serializing_if = "Presence::is_absent"
     )]
-    pub args: Option<BTreeMap<String, Value>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub dependencies: Option<Append<TaskRef>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub with: Option<Append<TaskRef>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(
-        with = "crate::json::strict_value_opt",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub enabled: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub interactive: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub persistent: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub extends: Option<Vec<LocalTaskName>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub env: Option<EnvVars>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cache: Option<CachePlaceholder>,
+    pub args: Presence<Option<BTreeMap<String, Value>>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub dependencies: Presence<Option<Vec<TaskRef>>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub with: Presence<Option<Vec<TaskRef>>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub description: Presence<Option<String>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub enabled: Presence<Option<TeraExprBoolean>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub interactive: Presence<Option<bool>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub persistent: Presence<Option<bool>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub extends: Presence<Option<Vec<LocalTaskName>>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub env: Presence<Option<EnvVars>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub cache: Presence<Option<CacheContribution>>,
     #[serde(
         default,
-        with = "crate::json::strict_value_map_opt",
-        skip_serializing_if = "Option::is_none"
+        deserialize_with = "crate::json::presence_strict_map",
+        skip_serializing_if = "Presence::is_absent"
     )]
-    pub meta: Option<BTreeMap<String, Value>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub output_logs: Option<OutputLogsView>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_retries: Option<u8>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub retry_interval: Option<String>,
+    pub meta: Presence<Option<BTreeMap<String, Value>>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub output_logs: Presence<Option<OutputLogsContribution>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub retry: Presence<Option<RetryContribution>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Append<T> {
-    pub append: Vec<T>,
-}
-
-impl<T> Default for Append<T> {
-    fn default() -> Self {
-        Self { append: Vec::new() }
+impl TaskContribution {
+    /// Validates the declaration-local canonical output rules.
+    pub fn validate(&self) -> Result<(), ContributionValidationError> {
+        if let Some(Some(extends)) = self.extends.as_value()
+            && extends.is_empty()
+        {
+            return Err(ContributionValidationError::EmptyExtends);
+        }
+        Ok(())
     }
 }
+
+/// A contribution that violates the canonical output rules.
+///
+/// The contract classifies all of these as `invalid_output`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ContributionValidationError {
+    #[error(
+        "task `extends` must not be an empty list; remove the field or name a template"
+    )]
+    EmptyExtends,
+}
+
+impl ContributionValidationError {
+    /// The contract error kind for a contribution validation failure.
+    pub fn kind(&self) -> ErrorKind {
+        ErrorKind::InvalidOutput
+    }
+}
+
+/// Literal environment variables contributed by a plugin.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EnvVars {
+    #[serde(
+        default,
+        deserialize_with = "crate::json::presence_strict_map",
+        skip_serializing_if = "Presence::is_absent"
+    )]
+    pub vars: Presence<Option<BTreeMap<String, String>>>,
+}
+
+/// Plugin cache contribution. `remote` and host list operators are excluded.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CacheContribution {
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub enabled: Presence<Option<bool>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub key: Presence<CacheKeyContribution>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub output: Presence<CacheOutputContribution>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CacheKeyContribution {
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub defaults: Presence<Option<bool>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub files: Presence<Option<Globs>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub env: Presence<Option<Vec<String>>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CacheOutputContribution {
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub files: Presence<Option<Globs>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub logs: Presence<Option<bool>>,
+}
+
+/// A canonical include/exclude glob pair. Each side is independently present.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Globs {
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub include: Presence<Vec<PathPattern>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub exclude: Presence<Vec<PathPattern>>,
+}
+
+/// The split output-log display object accepted in plugin output.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OutputLogsContribution {
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub new: Presence<Option<LogsDisplay>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub cached: Presence<Option<LogsDisplay>>,
+}
+
+/// The canonical nested retry object. Every field is optional; defaults stay
+/// with the host and are never baked into plugin output.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RetryContribution {
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub max_retries: Presence<Option<u8>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub strategy: Presence<Option<RetryStrategy>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub base: Presence<Option<ConfigDuration>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub max_delay: Presence<Option<ConfigDuration>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub jitter: Presence<Option<JitterConfiguration>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub step: Presence<Option<ConfigDuration>>,
+    #[serde(default, skip_serializing_if = "Presence::is_absent")]
+    pub factor: Presence<Option<f64>>,
+}
+
+// `factor` comes from JSON, where non-finite floats are not representable.
+impl Eq for RetryContribution {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -179,17 +305,11 @@ pub enum TaskRef {
     },
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct EnvVars {
-    #[serde(
-        default,
-        deserialize_with = "crate::json::strict_map::deserialize_opt"
-    )]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub vars: Option<BTreeMap<String, String>>,
-}
-
+/// Display-only output logs on the host's effective DTOs.
+///
+/// The observe `FinalProject`/`FinalTask` view keeps accepting a uniform scalar
+/// and projects it to a split pair; plugin output uses
+/// [`OutputLogsContribution`] and accepts the split object only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct OutputLogsView(pub omni_task_output_logs::OutputLogsConfiguration);
@@ -219,8 +339,8 @@ mod tests {
 
     #[test]
     fn accepted_empty_project() {
-        let p: PlaceholderProjectPayload = serde_json::from_str("{}").unwrap();
-        assert_eq!(p, PlaceholderProjectPayload::default());
+        let p: ProjectContribution = serde_json::from_str("{}").unwrap();
+        assert_eq!(p, ProjectContribution::default());
     }
 
     #[test]
@@ -248,13 +368,13 @@ mod tests {
             r#"{"args":{"any key: with spaces/and/slashes":1},"meta":{"x-anything":{"n":1}},"env":{"vars":{"NODE_ENV":"production"}}}"#,
         )
         .unwrap();
-        assert!(t.args.is_some());
-        assert!(t.meta.is_some());
-        assert!(t.env.is_some());
+        assert!(t.args.is_value());
+        assert!(t.meta.is_value());
+        assert!(t.env.is_value());
     }
 
     #[test]
-    fn output_logs_split_is_closed() {
+    fn output_logs_is_the_split_object_only() {
         let ok: Result<TaskContribution, _> =
             serde_json::from_str(r#"{"output_logs":{"new":"all"}}"#);
         assert!(ok.is_ok());
@@ -264,7 +384,7 @@ mod tests {
         assert!(unknown.is_err());
         let scalar: Result<TaskContribution, _> =
             serde_json::from_str(r#"{"output_logs":"failed"}"#);
-        assert!(scalar.is_ok());
+        assert!(scalar.is_err());
     }
 
     #[test]
@@ -284,6 +404,23 @@ mod tests {
         let c: Result<TaskContribution, _> =
             serde_json::from_str(r#"{"cache":{"remote":false}}"#);
         assert!(c.is_err());
+    }
+
+    #[test]
+    fn extends_validation() {
+        let empty: TaskContribution =
+            serde_json::from_str(r#"{"extends":[]}"#).unwrap();
+        assert_eq!(
+            empty.validate(),
+            Err(ContributionValidationError::EmptyExtends)
+        );
+        assert_eq!(
+            ContributionValidationError::EmptyExtends.kind(),
+            ErrorKind::InvalidOutput
+        );
+        let named: TaskContribution =
+            serde_json::from_str(r#"{"extends":["base"]}"#).unwrap();
+        assert!(named.validate().is_ok());
     }
 }
 
@@ -317,7 +454,7 @@ mod strict_map_tests {
         .unwrap_err()
         .to_string();
         assert!(
-            duplicate_env.contains("invalid entry: found duplicate key"),
+            duplicate_env.contains("duplicate key `A`"),
             "{duplicate_env}"
         );
     }

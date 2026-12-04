@@ -164,12 +164,14 @@ fn h08_h23_closed_records() {
                 let field = field.as_str().unwrap();
                 let value = match field {
                     "base" => Value::Bool(true),
-                    "exec" | "command" => serde_json::json!([{"literal": "x"}]),
-                    "retry_exec" => serde_json::json!([{"literal": "x"}]),
-                    "args" | "meta" => Value::Object(Default::default()),
-                    "dependencies" | "with" => {
-                        serde_json::json!({"append": []})
+                    "exec" | "command" | "retry_exec" => {
+                        serde_json::json!({
+                            "kind": "argv",
+                            "argv": [{"literal": "x"}],
+                        })
                     }
+                    "args" | "meta" => Value::Object(Default::default()),
+                    "dependencies" | "with" => serde_json::json!([]),
                     "description" => Value::String("x".into()),
                     "enabled" | "if" => Value::Bool(false),
                     "interactive" | "persistent" => Value::Bool(false),
@@ -182,7 +184,8 @@ fn h08_h23_closed_records() {
                         }
                     }
                     "cache" => serde_json::json!({}),
-                    "output_logs" => Value::String("failed".into()),
+                    "output_logs" => serde_json::json!({"new": "failed"}),
+                    "retry" => serde_json::json!({}),
                     "max_retries" => Value::from(1),
                     "retry_interval" => Value::String("1s".into()),
                     "redact" => serde_json::json!({}),
@@ -645,7 +648,11 @@ fn js05_cg04_literal_argv() {
             f["input"]["cases"].as_array().unwrap().iter().enumerate()
         {
             let argv = case["argv"].clone();
-            let parsed: Result<Command, _> = serde_json::from_value(argv);
+            // The fixture lists the operands; the canonical wire value wraps
+            // them in a tagged argv command.
+            let parsed: Result<Command, _> = serde_json::from_value(
+                serde_json::json!({"kind": "argv", "argv": argv}),
+            );
             let expected_valid =
                 f["expected"]["cases"][index]["classification"] == "valid";
             if id == "JS05" && index == 4 {
