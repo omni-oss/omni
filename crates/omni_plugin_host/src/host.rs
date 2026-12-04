@@ -51,6 +51,9 @@ pub struct HostConfig {
     pub limits: Limits,
     pub budgets: BudgetConfig,
     pub batches: BatchConfig,
+    /// Identity inputs supplied by the composition root (permissions, input
+    /// limits and service snapshots). Absent permissions disable caching.
+    pub identity: crate::identity::HostIdentityInputs,
 }
 
 impl Default for HostConfig {
@@ -64,6 +67,7 @@ impl Default for HostConfig {
             limits: Limits::new(),
             budgets: BudgetConfig::default(),
             batches: BatchConfig::default(),
+            identity: crate::identity::HostIdentityInputs::default(),
         }
     }
 }

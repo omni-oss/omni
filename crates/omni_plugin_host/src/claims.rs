@@ -295,6 +295,62 @@ impl ClaimStage {
         blake3::hash(&serialized).to_hex().to_string()
     }
 
+    /// A canonical digest of every authorization input a hook can observe.
+    ///
+    /// The assigned-root projection is already materialized into
+    /// `view_subjects`/`observation_subjects`; `ClaimStage` does not retain the
+    /// raw assignment map. Sorted serialization makes set iteration order
+    /// irrelevant while a changed authorized view still changes the digest.
+    pub fn authorization_digest(&self) -> String {
+        let mut parts = Vec::new();
+        for kind in &self.auth.declared_claims {
+            parts.push(
+                serde_json::to_string(&("declared", kind)).expect("kind"),
+            );
+        }
+        for slot in &self.auth.bound_slots {
+            parts.push(serde_json::to_string(&("slot", slot)).expect("slot"));
+        }
+        for view in &self.auth.authorized_views {
+            parts.push(
+                serde_json::to_string(&(
+                    "view",
+                    view.claim,
+                    &view.package_system,
+                    &view.view,
+                ))
+                .expect("view"),
+            );
+        }
+        for (kind, system, view, root) in &self.auth.view_subjects {
+            parts.push(
+                serde_json::to_string(&("subject", kind, system, view, root))
+                    .expect("subject"),
+            );
+        }
+        for root in &self.auth.observation_subjects {
+            parts.push(
+                serde_json::to_string(&("observation", root)).expect("obs"),
+            );
+        }
+        for (slot, producer) in &self.bindings {
+            parts.push(
+                serde_json::to_string(&("binding", slot, producer))
+                    .expect("binding"),
+            );
+        }
+        parts.push(
+            serde_json::to_string(&("grants", &self.grants_id))
+                .expect("grants"),
+        );
+        parts.push(
+            serde_json::to_string(&("stage", self.stage)).expect("stage"),
+        );
+        parts.sort();
+        let encoded = serde_json::to_vec(&parts).expect("parts");
+        blake3::hash(&encoded).to_hex().to_string()
+    }
+
     /// Fresh host continuation state for one physical invocation. Semantic
     /// fields are shared; cursors and recorded errors start empty.
     pub fn fresh_invocation(&self) -> Self {
@@ -814,3 +870,46 @@ fn _assert_claim_publisher(row: &ClaimRow) -> &ClaimPublisher {
 
 #[allow(dead_code)]
 fn _assert_serialize<T: Serialize>(_: &T) {}
+
+#[cfg(test)]
+mod authorization_tests {
+    use super::*;
+
+    fn stage() -> ClaimStage {
+        ClaimStage::new(
+            "a".into(),
+            QueryStage::Inference,
+            Version::new(0, 1, 0),
+            "snapshot".into(),
+            "grants".into(),
+            BTreeMap::new(),
+            ClaimQueryAuthorization::default(),
+            Vec::new(),
+            omni_plugin::Limits::default(),
+        )
+    }
+
+    #[test]
+    fn authorization_digest_covers_the_narrowed_view() {
+        let base = stage();
+        let base_digest = base.authorization_digest();
+
+        let mut narrowed = stage();
+        narrowed.auth.view_subjects.insert((
+            omni_plugin::ClaimKind::PackageIdentity,
+            omni_plugin::PackageSystem::Core(
+                omni_plugin::PackageSystemCore::Cargo,
+            ),
+            omni_plugin::PublisherView::SelfView {},
+            ProjectRootId::try_from("a".to_owned()).unwrap(),
+        ));
+        assert_ne!(base_digest, narrowed.authorization_digest());
+
+        let mut observed = stage();
+        observed
+            .auth
+            .observation_subjects
+            .insert(ProjectRootId::try_from("a".to_owned()).unwrap());
+        assert_ne!(base_digest, observed.authorization_digest());
+    }
+}

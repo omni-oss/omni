@@ -3,7 +3,7 @@
 //! P06 computes the canonical identity; P07 owns storage. Invocation ids, batch
 //! order and completion order are deliberately absent.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use omni_plugin::{PackageSystem, ProducerContribution};
 use serde::Serialize;
@@ -185,4 +185,488 @@ pub fn slot_claim_systems(
         .filter(|system| published.contains(system.as_str()))
         .map(|system| system.as_str().to_owned())
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// P07 semantic identity
+// ---------------------------------------------------------------------------
+
+/// The inference-cache record format. Bumping it is a cache-only cold start.
+pub const INFERENCE_CACHE_FORMAT_VERSION: u32 = 1;
+/// Host implementation identity. Bump when decoding, validation, restore or
+/// identity construction changes, so a new binary cannot reuse old records.
+pub const INFERENCE_HOST_IMPL_VERSION: u32 = 1;
+/// Claim-compatibility mapping identity (P06 grant/package-system semantics).
+pub const CLAIM_COMPATIBILITY_VERSION: u32 = 1;
+/// Hook schema identity.
+pub const HOOK_SCHEMA_VERSION: u32 = 1;
+
+/// Host build identity, supplied by `build.rs`.
+pub fn host_build_id() -> String {
+    format!(
+        "{}+{}{}",
+        crate::build::PKG_VERSION,
+        crate::build::COMMIT_HASH,
+        if crate::build::GIT_CLEAN {
+            ""
+        } else {
+            "-dirty"
+        }
+    )
+}
+
+/// A verified artifact identity: the manifest and every module byte actually
+/// loaded, hashed together. The constructor is the only way to build one, so
+/// a caller cannot pass a bare version string as a digest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactIdentity {
+    manifest: [u8; 32],
+    modules: BTreeMap<String, [u8; 32]>,
+    entry: String,
+}
+
+impl ArtifactIdentity {
+    /// Hash the exact manifest and module bytes the loader will execute.
+    pub fn from_captured(
+        manifest: &[u8],
+        modules: impl IntoIterator<Item = (String, Vec<u8>)>,
+        entry: &str,
+    ) -> Self {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"omni.artifact-manifest\0\x01");
+        hasher.update(manifest);
+        let manifest = *hasher.finalize().as_bytes();
+        let mut module_digests = BTreeMap::new();
+        for (name, bytes) in modules {
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(b"omni.artifact-module\0\x01");
+            hasher.update(name.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(&bytes);
+            module_digests.insert(name, *hasher.finalize().as_bytes());
+        }
+        Self {
+            manifest,
+            modules: module_digests,
+            entry: entry.to_owned(),
+        }
+    }
+
+    pub fn entry(&self) -> &str {
+        &self.entry
+    }
+
+    fn encode(&self, encoder: &mut CanonicalEncoder) {
+        encoder.bytes(&self.manifest);
+        encoder.u64(self.modules.len() as u64);
+        for (name, digest) in &self.modules {
+            encoder.str(name);
+            encoder.bytes(digest);
+        }
+        encoder.str(&self.entry);
+    }
+}
+
+/// Composition-root identity inputs that the host cannot derive itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostIdentityInputs {
+    /// Canonical capability/read profile. `None` disables inference caching.
+    pub permission_profile: Option<String>,
+    /// Canonical input-view limits (`InputLimits`).
+    pub input_limits: String,
+    /// The authorized/narrowed index snapshot for filter records.
+    pub index_snapshot: Option<String>,
+    /// The catalog snapshot for resolution records.
+    pub catalog_snapshot: Option<String>,
+}
+
+impl HostIdentityInputs {
+    pub fn cache_enabled(&self) -> bool {
+        self.permission_profile.is_some()
+    }
+}
+
+/// One hook invocation's semantic identity. Batch membership, invocation ids,
+/// completion order and timings are deliberately absent.
+pub struct HookIdentityInputs<'a> {
+    pub hook: &'a str,
+    pub activation: &'a str,
+    pub canonical_name: &'a str,
+    pub artifact: &'a ArtifactIdentity,
+    pub options: &'a BTreeMap<String, serde_json::Value>,
+    pub protocol: &'a semver::Version,
+    pub api: &'a semver::Version,
+    pub features: &'a [String],
+    pub limits: &'a omni_plugin::Limits,
+    pub budget: &'a crate::budget::BudgetConfig,
+    pub identity: &'a HostIdentityInputs,
+    pub grants: &'a GrantIdentity,
+    pub authorization: &'a str,
+    pub claim_view: &'a str,
+    pub producer_contributions: &'a [ProducerContributionIdentity],
+    pub input_scopes: &'a [omni_plugin::InputScope],
+    pub state: &'a omni_plugin::StateSnapshot,
+    pub target: Option<&'a omni_plugin::ProjectRootId>,
+    pub markers: &'a [omni_plugin::WorkspacePath],
+}
+
+impl HookIdentityInputs<'_> {
+    /// Canonical fingerprint. Any changed semantic input changes the hash; the
+    /// encoding and all domain tags are versioned.
+    pub fn fingerprint(&self) -> String {
+        self.fingerprint_with_build(&host_build_id())
+    }
+
+    fn fingerprint_with_build(&self, build: &str) -> String {
+        let mut encoder = CanonicalEncoder::new(b"omni.inference-cache\0\x03");
+        encoder.u64(INFERENCE_CACHE_FORMAT_VERSION as u64);
+        encoder.u64(INFERENCE_HOST_IMPL_VERSION as u64);
+        encoder.u64(CLAIM_COMPATIBILITY_VERSION as u64);
+        encoder.u64(HOOK_SCHEMA_VERSION as u64);
+        encoder.str(build);
+        encoder.str(self.hook);
+        encoder.str(self.activation);
+        encoder.str(self.canonical_name);
+        self.artifact.encode(&mut encoder);
+        encoder.json(self.options);
+        encoder.str(&self.protocol.to_string());
+        encoder.str(&self.api.to_string());
+        encoder.u64(self.features.len() as u64);
+        for feature in self.features {
+            encoder.str(feature);
+        }
+        let mut limits: Vec<(String, u64)> = self
+            .limits
+            .iter()
+            .map(|(id, value)| (id.as_ref().to_owned(), value))
+            .collect();
+        limits.sort();
+        encoder.u64(limits.len() as u64);
+        for (id, value) in limits {
+            encoder.str(&id);
+            encoder.u64(value);
+        }
+        encoder.str(self.identity.permission_profile.as_deref().unwrap_or(""));
+        encoder.str(&self.identity.input_limits);
+        encoder.u64(self.budget.host_units);
+        encoder.u64(self.budget.plugin_units);
+        encoder.u64(self.budget.max_attempts);
+        encoder.u64(self.budget.max_split_depth as u64);
+        encoder.u64(self.budget.max_memory_bytes);
+        encoder.json(self.grants);
+        encoder.str(self.authorization);
+        encoder.str(self.claim_view);
+        encoder.u64(self.producer_contributions.len() as u64);
+        for contribution in self.producer_contributions {
+            encoder.json(contribution);
+        }
+        encoder.u64(self.input_scopes.len() as u64);
+        for scope in self.input_scopes {
+            encoder.json(scope);
+        }
+        encoder.json(self.state);
+        encoder.option_str(self.target.map(|root| root.as_str()));
+        encoder.u64(self.markers.len() as u64);
+        for marker in self.markers {
+            encoder.str(marker.as_str());
+        }
+        encoder.option_str(self.identity.index_snapshot.as_deref());
+        encoder.option_str(self.identity.catalog_snapshot.as_deref());
+        encoder.finish()
+    }
+}
+
+/// A minimal, explicit canonical encoder: every variable-length value is
+/// length-framed and every map/set is sorted by its encoded form upstream.
+struct CanonicalEncoder {
+    bytes: Vec<u8>,
+}
+
+impl CanonicalEncoder {
+    fn new(domain: &[u8]) -> Self {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(domain);
+        Self { bytes }
+    }
+
+    fn u64(&mut self, value: u64) {
+        self.bytes.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn bytes(&mut self, value: &[u8]) {
+        self.u64(value.len() as u64);
+        self.bytes.extend_from_slice(value);
+    }
+
+    fn str(&mut self, value: &str) {
+        self.bytes(value.as_bytes());
+    }
+
+    fn option_str(&mut self, value: Option<&str>) {
+        match value {
+            Some(value) => {
+                self.u64(1);
+                self.str(value);
+            }
+            None => self.u64(0),
+        }
+    }
+
+    fn json<T: Serialize>(&mut self, value: &T) {
+        let bytes =
+            serde_json::to_vec(value).expect("identity input is serializable");
+        self.bytes(&bytes);
+    }
+
+    fn finish(self) -> String {
+        blake3::hash(&self.bytes).to_hex().to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omni_plugin::{InputScope, Limits, StateSnapshot, WorkspacePath};
+
+    struct Fixture {
+        artifact: ArtifactIdentity,
+        options: BTreeMap<String, serde_json::Value>,
+        limits: Limits,
+        budget: crate::budget::BudgetConfig,
+        identity: HostIdentityInputs,
+        grants: GrantIdentity,
+        authorization: String,
+        claim_view: String,
+        producer: Vec<ProducerContributionIdentity>,
+        scopes: Vec<InputScope>,
+        state: StateSnapshot,
+        target: omni_plugin::ProjectRootId,
+        markers: Vec<WorkspacePath>,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let mut limits = Limits::new();
+            limits
+                .set(omni_plugin::LimitId::MaxOutputBytes, 1024)
+                .unwrap();
+            Self {
+                artifact: ArtifactIdentity::from_captured(
+                    b"manifest",
+                    [("entry.js".to_owned(), b"module".to_vec())],
+                    "entry.js",
+                ),
+                options: BTreeMap::from([("key".into(), serde_json::json!(1))]),
+                limits,
+                budget: crate::budget::BudgetConfig::new(10, 10, 2, 1),
+                identity: HostIdentityInputs {
+                    permission_profile: Some("profile".into()),
+                    input_limits: "input-limits".into(),
+                    index_snapshot: Some("index".into()),
+                    catalog_snapshot: Some("catalog".into()),
+                },
+                grants: GrantIdentity {
+                    activation: "a".into(),
+                    published_claims: BTreeSet::new(),
+                    consumed_claims: BTreeSet::new(),
+                    published_systems: BTreeSet::new(),
+                    consumed_systems: BTreeSet::new(),
+                    slots: Vec::new(),
+                },
+                authorization: "auth".into(),
+                claim_view: "claims".into(),
+                producer: vec![ProducerContributionIdentity {
+                    slot: "s".into(),
+                    activation: "p".into(),
+                    project: serde_json::json!({"name": "p"}),
+                }],
+                scopes: vec![InputScope {
+                    include: vec![
+                        omni_plugin::PathPattern::parse("@project/src/**")
+                            .unwrap(),
+                    ],
+                    exclude: Vec::new(),
+                }],
+                state: StateSnapshot::default(),
+                target: omni_plugin::ProjectRootId::try_from("root".to_owned())
+                    .unwrap(),
+                markers: vec![WorkspacePath::parse("package.json").unwrap()],
+            }
+        }
+
+        fn inputs<'a>(
+            &'a self,
+            hook: &'a str,
+            protocol: &'a semver::Version,
+            api: &'a semver::Version,
+            features: &'a [String],
+        ) -> HookIdentityInputs<'a> {
+            HookIdentityInputs {
+                hook,
+                activation: "a",
+                canonical_name: "@t/a",
+                artifact: &self.artifact,
+                options: &self.options,
+                protocol,
+                api,
+                features,
+                limits: &self.limits,
+                budget: &self.budget,
+                identity: &self.identity,
+                grants: &self.grants,
+                authorization: &self.authorization,
+                claim_view: &self.claim_view,
+                producer_contributions: &self.producer,
+                input_scopes: &self.scopes,
+                state: &self.state,
+                target: Some(&self.target),
+                markers: &self.markers,
+            }
+        }
+    }
+
+    fn version() -> semver::Version {
+        semver::Version::new(0, 1, 0)
+    }
+
+    type Mutation = Box<dyn Fn(&mut Fixture)>;
+
+    fn fp(fixture: &Fixture) -> String {
+        let protocol = version();
+        let api = version();
+        fixture
+            .inputs("infer-projects", &protocol, &api, &[])
+            .fingerprint_with_build("test-build")
+    }
+
+    #[test]
+    fn identical_semantic_inputs_hash_identically() {
+        let fixture = Fixture::new();
+        assert_eq!(fp(&fixture), fp(&fixture));
+        assert_ne!(fp(&fixture), {
+            let mut other = Fixture::new();
+            other.authorization = "other-auth".into();
+            fp(&other)
+        });
+    }
+
+    #[test]
+    fn every_semantic_dimension_moves_the_hash() {
+        let base = fp(&Fixture::new());
+        let mutations: Vec<Mutation> = vec![
+            Box::new(|f| {
+                f.artifact = ArtifactIdentity::from_captured(
+                    b"manifest2",
+                    [("entry.js".to_owned(), b"module".to_vec())],
+                    "entry.js",
+                )
+            }),
+            Box::new(|f| {
+                f.options.insert("key".into(), serde_json::json!(2));
+            }),
+            Box::new(|f| {
+                f.limits
+                    .set(omni_plugin::LimitId::MaxOutputBytes, 2048)
+                    .unwrap();
+            }),
+            Box::new(|f| f.budget.max_memory_bytes += 1),
+            Box::new(|f| {
+                f.identity.permission_profile = Some("narrower".into());
+            }),
+            Box::new(|f| f.identity.input_limits = "other".into()),
+            Box::new(|f| f.identity.index_snapshot = Some("other".into())),
+            Box::new(|f| f.identity.catalog_snapshot = Some("other".into())),
+            Box::new(|f| f.grants.activation = "b".into()),
+            Box::new(|f| f.authorization = "other".into()),
+            Box::new(|f| f.claim_view = "other".into()),
+            Box::new(|f| {
+                f.producer[0].project = serde_json::json!({"name": "q"});
+            }),
+            Box::new(|f| {
+                f.scopes[0].include.push(
+                    omni_plugin::PathPattern::parse("@project/src/**").unwrap(),
+                );
+            }),
+            Box::new(|f| {
+                f.state.workspace = Some(omni_plugin::StateValue {
+                    version: 1,
+                    bytes: vec![1],
+                });
+            }),
+            Box::new(|f| {
+                f.target =
+                    omni_plugin::ProjectRootId::try_from("other".to_owned())
+                        .unwrap();
+            }),
+            Box::new(|f| {
+                f.markers.push(WorkspacePath::parse("Cargo.toml").unwrap());
+            }),
+        ];
+        for mutate in mutations {
+            let mut fixture = Fixture::new();
+            mutate(&mut fixture);
+            assert_ne!(base, fp(&fixture));
+        }
+    }
+
+    #[test]
+    fn hook_and_negotiated_versions_move_the_hash() {
+        let fixture = Fixture::new();
+        let protocol = version();
+        let api = version();
+        let base = fixture
+            .inputs("infer-projects", &protocol, &api, &[])
+            .fingerprint_with_build("test-build");
+        let other_hook = fixture
+            .inputs("filter-candidates", &protocol, &api, &[])
+            .fingerprint_with_build("test-build");
+        let newer_api = semver::Version::new(0, 2, 0);
+        let other_api = fixture
+            .inputs("infer-projects", &protocol, &newer_api, &[])
+            .fingerprint_with_build("test-build");
+        let other_features = fixture
+            .inputs("infer-projects", &protocol, &api, &["feature".to_owned()])
+            .fingerprint_with_build("test-build");
+        assert_ne!(base, other_hook);
+        assert_ne!(base, other_api);
+        assert_ne!(base, other_features);
+    }
+
+    #[test]
+    fn build_identity_and_format_versions_are_pinned_inputs() {
+        let fixture = Fixture::new();
+        let protocol = version();
+        let api = version();
+        let inputs = fixture.inputs("infer-projects", &protocol, &api, &[]);
+        assert_ne!(
+            inputs.fingerprint_with_build("build-a"),
+            inputs.fingerprint_with_build("build-b")
+        );
+        // The constants are the cache's cold-start boundary.
+        assert_eq!(INFERENCE_CACHE_FORMAT_VERSION, 1);
+        assert_eq!(INFERENCE_HOST_IMPL_VERSION, 1);
+        assert_eq!(CLAIM_COMPATIBILITY_VERSION, 1);
+        assert_eq!(HOOK_SCHEMA_VERSION, 1);
+    }
+
+    #[test]
+    fn artifact_identity_hashes_captured_bytes_only() {
+        let a = ArtifactIdentity::from_captured(
+            b"m",
+            [("a".to_owned(), b"x".to_vec())],
+            "a",
+        );
+        let b = ArtifactIdentity::from_captured(
+            b"m",
+            [("a".to_owned(), b"x".to_vec())],
+            "a",
+        );
+        let c = ArtifactIdentity::from_captured(
+            b"m",
+            [("a".to_owned(), b"y".to_vec())],
+            "a",
+        );
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+    }
 }

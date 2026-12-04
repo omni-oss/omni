@@ -136,6 +136,12 @@ pub fn host_config() -> HostConfig {
             max_bytes: 1 << 20,
             max_concurrency: 2,
         },
+        identity: omni_plugin_host::identity::HostIdentityInputs {
+            permission_profile: Some("test-permissions".into()),
+            input_limits: "test-input-limits".into(),
+            index_snapshot: None,
+            catalog_snapshot: None,
+        },
     }
 }
 

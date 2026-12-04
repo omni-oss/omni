@@ -17,6 +17,8 @@
 
 #![allow(clippy::result_large_err)]
 
+mod build;
+
 pub mod activation;
 pub mod apply;
 pub mod budget;
@@ -64,8 +66,11 @@ pub use host::{
     ResolutionStageOutcome, materialize_prior_contributions,
 };
 pub use identity::{
-    GrantIdentity, InferenceCacheIdentity, ProducerContributionIdentity,
-    SlotGrantIdentity, grant_identity, producer_contribution_identity,
+    ArtifactIdentity, CLAIM_COMPATIBILITY_VERSION, GrantIdentity,
+    HOOK_SCHEMA_VERSION, HookIdentityInputs, HostIdentityInputs,
+    INFERENCE_CACHE_FORMAT_VERSION, INFERENCE_HOST_IMPL_VERSION,
+    InferenceCacheIdentity, ProducerContributionIdentity, SlotGrantIdentity,
+    grant_identity, host_build_id, producer_contribution_identity,
 };
 pub use lowering::{
     ActivationContribution, ComposedContribution, ContributionLowering,
