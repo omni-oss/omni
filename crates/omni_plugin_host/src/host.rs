@@ -9,23 +9,24 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
+use futures::StreamExt;
 use futures::future::Either;
 use omni_plugin::{
     Cancellation, CandidateContext, CandidateRoot, Claim,
-    ClaimQueryAuthorization, Envelope, ErrorKind, InferProjectsRequest,
-    InferenceContext, InferenceOutcome, InferenceRoot, LimitId, Limits,
-    ModuleId, ObservationContext, ObserveRequest, OnWorkspaceRequest,
-    OnWorkspaceResult, OutputError, ProjectContribution, ProjectDiscoveryError,
-    ProjectRootId, QueryStage, ResolutionContext, ResolveDependenciesRequest,
-    WorkspaceContext, WorkspacePath, validate_claim_owner_set,
-    validate_claim_package_system, validate_root_coverage,
+    ClaimQueryAuthorization, Envelope, InferProjectsRequest, InferenceContext,
+    InferenceOutcome, InferenceRoot, LimitId, Limits, ModuleId,
+    ObservationContext, ObserveRequest, OnWorkspaceRequest, OnWorkspaceResult,
+    OutputError, ProjectContribution, ProjectRootId, QueryStage,
+    ResolutionContext, ResolveDependenciesRequest, WorkspaceContext,
+    WorkspacePath, validate_claim_owner_set, validate_claim_package_system,
+    validate_root_coverage,
 };
 use omni_plugin_configurations::PluginHook;
 use semver::Version;
 
 use crate::activation::{Activation, ActivationGraph};
 use crate::budget::{BatchConfig, BudgetConfig, BudgetLedger, bounded_batches};
-use crate::claims::{ClaimStage, build_authorization};
+use crate::claims::{ClaimStage, add_row_subjects, build_authorization};
 use crate::dispositions::Dispositions;
 use crate::error::{HostError, StageError};
 use crate::identity::{
@@ -34,8 +35,8 @@ use crate::identity::{
 use crate::negotiation::{negotiate_graph, validate_hook_sets};
 use crate::registry::HostRegistry;
 use crate::services::{
-    EmptyIndex, StageBudget, StaticCatalog, StaticFinalProjects,
-    UnavailableInputs,
+    EmptyIndex, NarrowedCatalog, NarrowedFinalProjects, StageBudget,
+    StaticCatalog, StaticFinalProjects, UnavailableInputs,
 };
 use crate::snapshot::{
     CommittedGraph, PendingCommit, StoredClaim, StoredNotice, validate_claim,
@@ -124,6 +125,7 @@ pub struct Host {
     metrics: HostMetrics,
     catalog: StaticCatalog,
     final_projects: StaticFinalProjects,
+    explicit_roots: BTreeSet<ProjectRootId>,
     inference_identities: BTreeMap<(String, ProjectRootId), String>,
 }
 
@@ -134,7 +136,7 @@ impl Host {
     /// graph, negotiating or inspecting handlers.
     pub fn start(
         registry: &HostRegistry,
-        config: HostConfig,
+        mut config: HostConfig,
         cancellation: Arc<dyn Cancellation>,
     ) -> Result<Self, HostError> {
         let mut metrics = HostMetrics::default();
@@ -153,9 +155,18 @@ impl Host {
                 metrics,
                 catalog: StaticCatalog::default(),
                 final_projects: StaticFinalProjects::default(),
+                explicit_roots: BTreeSet::new(),
                 inference_identities: BTreeMap::new(),
             });
         };
+        // The contract limits are authoritative when configured; the
+        // `BudgetConfig` values are the composition-root fallback.
+        if let Some(value) = config.limits.get(LimitId::MaxHookAttempts) {
+            config.budgets.max_attempts = value;
+        }
+        if let Some(value) = config.limits.get(LimitId::MaxSplitDepth) {
+            config.budgets.max_split_depth = value as u32;
+        }
         metrics.graph_builds += 1;
         validate_hook_sets(&graph)?;
         let negotiation = negotiate_graph(&graph, &config.support)?;
@@ -176,6 +187,7 @@ impl Host {
             metrics,
             catalog: StaticCatalog::default(),
             final_projects: StaticFinalProjects::default(),
+            explicit_roots: BTreeSet::new(),
             inference_identities: BTreeMap::new(),
         })
     }
@@ -208,6 +220,12 @@ impl Host {
         self.catalog = catalog;
     }
 
+    /// Explicit/discovered roots that survive independently of inference. P08
+    /// supplies the explicit set; resolution-only roots are intersected with it.
+    pub fn set_explicit_roots(&mut self, roots: BTreeSet<ProjectRootId>) {
+        self.explicit_roots = roots;
+    }
+
     pub fn set_final_projects(&mut self, projects: StaticFinalProjects) {
         self.final_projects = projects;
     }
@@ -229,7 +247,7 @@ impl Host {
     ) -> crate::lowering::ComposedContribution {
         let contributions = self
             .graph
-            .activations()
+            .activation_list()
             .filter_map(|activation| {
                 self.committed
                     .contributions
@@ -364,38 +382,57 @@ impl Host {
         let mut notices = 0usize;
 
         let discovery = activation.module.discovery.clone();
-        let scopes: Vec<omni_plugin::InputScope> = discovery
-            .as_ref()
-            .map(|discovery| {
-                vec![omni_plugin::InputScope {
-                    include: discovery
-                        .inputs
-                        .include
-                        .iter()
-                        .filter_map(|pattern| {
-                            omni_plugin::PathPattern::parse(pattern).ok()
-                        })
-                        .collect(),
-                    exclude: discovery
-                        .inputs
-                        .exclude
-                        .iter()
-                        .filter_map(|pattern| {
-                            omni_plugin::PathPattern::parse(pattern).ok()
-                        })
-                        .collect(),
-                }]
-            })
-            .unwrap_or_default();
-        let markers = discovery
-            .map(|discovery| {
-                discovery
-                    .markers
+        let scopes: Vec<omni_plugin::InputScope> = match &discovery {
+            Some(discovery) => {
+                let include = discovery
+                    .inputs
+                    .include
                     .iter()
-                    .filter_map(|marker| WorkspacePath::parse(marker).ok())
-                    .collect()
-            })
-            .unwrap_or_default();
+                    .map(|pattern| {
+                        omni_plugin::PathPattern::parse(pattern).map_err(
+                            |error| StageError::InvalidParticipation {
+                                message: format!(
+                                    "invalid on-workspace include pattern `{pattern}`: {error}"
+                                ),
+                            },
+                        )
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let exclude = discovery
+                    .inputs
+                    .exclude
+                    .iter()
+                    .map(|pattern| {
+                        omni_plugin::PathPattern::parse(pattern).map_err(
+                            |error| StageError::InvalidParticipation {
+                                message: format!(
+                                    "invalid on-workspace exclude pattern `{pattern}`: {error}"
+                                ),
+                            },
+                        )
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                vec![omni_plugin::InputScope { include, exclude }]
+            }
+            None => Vec::new(),
+        };
+        let markers = match &discovery {
+            Some(discovery) => discovery
+                .markers
+                .iter()
+                .map(|marker| {
+                    WorkspacePath::parse(marker).map_err(|error| {
+                        StageError::InvalidParticipation {
+                            message: format!(
+                                "invalid on-workspace marker `{marker}`: {error}"
+                            ),
+                        }
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            None => Vec::new(),
+        };
+        self.charge_attempt(&activation.effective_id, 1)?;
         let envelope = self.envelope(
             &activation,
             PluginHook::OnWorkspace,
@@ -514,8 +551,8 @@ impl Host {
                 .clone()
                 .expect("declared hook has a handler");
 
+            let mut requests = Vec::with_capacity(batches.len());
             for batch in batches {
-                self.metrics.dispatches += 1;
                 self.charge_attempt(
                     &activation.effective_id,
                     batch.len() as u64,
@@ -543,35 +580,22 @@ impl Host {
                     ),
                     roots: request_roots,
                 };
-                let limits = self.config.limits.clone();
-                let cancellation = self.cancellation.clone();
-                let budget = StageBudget::from_shared(
-                    self.budget.clone(),
-                    &activation.effective_id,
-                    self.limit_map(),
-                );
-                let index = EmptyIndex;
-                let response = {
-                    let context = CandidateContext {
-                        index: &index,
-                        state: &state_snapshot,
-                        budget: &budget,
-                        limits: &limits,
-                        cancellation: cancellation.as_ref(),
-                    };
-                    cancellable(
-                        cancellation.as_ref(),
-                        handler.filter_candidates(&context, request),
-                    )
-                    .await?
-                    .map_err(|error| {
-                        StageError::Handler {
-                            activation: activation.effective_id.clone(),
-                            hook: "filter-candidates",
-                            source: error,
-                        }
-                    })?
-                };
+                requests.push((batch, request));
+            }
+            let results = dispatch_filter_batches(
+                handler,
+                requests,
+                state_snapshot,
+                self.config.limits.clone(),
+                self.cancellation.clone(),
+                self.budget.clone(),
+                activation.effective_id.clone(),
+                self.limit_map(),
+                self.config.batches.max_concurrency,
+            )
+            .await;
+            for (batch, result) in results {
+                let response = result?;
                 let reported: Vec<ProjectRootId> = response
                     .results
                     .iter()
@@ -585,11 +609,11 @@ impl Host {
                     },
                 )?;
                 for result in response.results {
-                    validate_state_update(&result.state, &limits)?;
+                    validate_state_update(&result.state, &self.config.limits)?;
                     validate_notices(
                         &activation.effective_id,
                         &result.notices,
-                        &limits,
+                        &self.config.limits,
                     )?;
                     notice_count += result.notices.len();
                     pending.record_root_state(
@@ -649,6 +673,10 @@ impl Host {
             BTreeMap::new();
         let mut producer_claims: BTreeMap<String, Vec<StoredClaim>> =
             BTreeMap::new();
+        let mut identity_claims: BTreeMap<
+            (String, String, String),
+            (String, Option<String>),
+        > = BTreeMap::new();
         let mut identities = BTreeMap::new();
         let mut notice_count = 0usize;
         let mut claim_count = 0usize;
@@ -750,8 +778,14 @@ impl Host {
                     );
                 }
             }
-            let auth: ClaimQueryAuthorization =
+            let mut auth: ClaimQueryAuthorization =
                 build_authorization(&self.graph, activation, &assigned_roots);
+            add_row_subjects(
+                &mut auth,
+                &activation.effective_id,
+                &bindings,
+                &raw_rows,
+            );
             let grants_id =
                 serde_json::to_string(&grant_identity(&self.graph, activation))
                     .expect("grant identity serializes");
@@ -775,17 +809,26 @@ impl Host {
                 ProjectRootId,
                 Vec<omni_plugin::ProducerContribution>,
             > = BTreeMap::new();
+            let has_contributions = activation
+                .bindings
+                .values()
+                .any(|binding| binding.read_contributions);
             for root in &roots {
-                let prior = materialize_prior_contributions(
-                    &self.graph,
-                    activation,
-                    &root.root,
-                    &accepted,
-                    &declined_outputs,
-                    &self.config.limits,
-                )?;
+                let prior = if has_contributions {
+                    materialize_prior_contributions(
+                        &self.graph,
+                        activation,
+                        &root.root,
+                        &accepted,
+                        &declined_outputs,
+                        &self.config.limits,
+                    )?
+                } else {
+                    Vec::new()
+                };
                 let identity = InferenceCacheIdentity {
                     grants: grant_identity(&self.graph, activation),
+                    claim_view: claims_stage.snapshot_id.clone(),
                     producer_contributions: producer_contribution_identity(
                         &prior,
                     ),
@@ -794,20 +837,31 @@ impl Host {
                     (activation.effective_id.clone(), root.root.clone()),
                     identity.fingerprint(),
                 );
-                prior_by_root.insert(root.root.clone(), prior);
+                if has_contributions {
+                    prior_by_root.insert(root.root.clone(), prior);
+                }
             }
 
             let batches = bounded_batches(
                 roots
                     .iter()
                     .map(|root| {
+                        let prior_bytes = prior_by_root
+                            .get(&root.root)
+                            .map(|prior| {
+                                serde_json::to_vec(prior)
+                                    .map(|bytes| bytes.len())
+                                    .unwrap_or(usize::MAX)
+                            })
+                            .unwrap_or(0);
                         (
                             root.root.clone(),
                             estimated_root_bytes(
                                 root,
                                 &stage,
                                 &activation.effective_id,
-                            ),
+                            )
+                            .saturating_add(prior_bytes),
                         )
                     })
                     .collect(),
@@ -827,6 +881,61 @@ impl Host {
                     &activation.effective_id,
                     batch.len() as u64,
                 )?;
+                let max_transport = self
+                    .config
+                    .limits
+                    .require(LimitId::MaxOutputBytes)
+                    .map_err(|_| StageError::MissingLimit {
+                        limit: LimitId::MaxOutputBytes,
+                    })?;
+                let estimated = batch
+                    .iter()
+                    .map(|root| {
+                        let root_bytes = by_root
+                            .get(root)
+                            .map(|assigned| {
+                                estimated_root_bytes(
+                                    assigned,
+                                    &stage,
+                                    &activation.effective_id,
+                                )
+                            })
+                            .unwrap_or(0);
+                        let prior_bytes = prior_by_root
+                            .get(root)
+                            .map(|prior| {
+                                serde_json::to_vec(prior)
+                                    .map(|bytes| bytes.len())
+                                    .unwrap_or(usize::MAX)
+                            })
+                            .unwrap_or(0);
+                        root_bytes.saturating_add(prior_bytes)
+                    })
+                    .sum::<usize>()
+                    .saturating_add(handles.len().saturating_mul(32));
+                if estimated as u64 > max_transport {
+                    let error = crate::budget::overflow(
+                        omni_plugin::LimitExceededDetail {
+                            limit: LimitId::MaxOutputBytes,
+                            scope: omni_plugin::LimitScope::Transport,
+                            unit: omni_plugin::LimitUnit::Bytes,
+                            configured: max_transport,
+                            observed: estimated as u64,
+                            attempt: None,
+                        },
+                    );
+                    if batch.len() > 1
+                        && depth < self.config.budgets.max_split_depth
+                    {
+                        let mid = batch.len() / 2;
+                        let mut first = batch;
+                        let second = first.split_off(mid);
+                        queue.push_back((first, depth + 1));
+                        queue.push_back((second, depth + 1));
+                        continue;
+                    }
+                    return Err(error);
+                }
                 let inference_roots: Vec<InferenceRoot> = batch
                     .iter()
                     .filter_map(|root| by_root.get(root))
@@ -888,18 +997,6 @@ impl Host {
                 };
                 let response = match response {
                     Ok(response) => response,
-                    Err(error)
-                        if is_split_signal(&error)
-                            && batch.len() > 1
-                            && depth < self.config.budgets.max_split_depth =>
-                    {
-                        let mid = batch.len() / 2;
-                        let mut first = batch;
-                        let second = first.split_off(mid);
-                        queue.push_back((first, depth + 1));
-                        queue.push_back((second, depth + 1));
-                        continue;
-                    }
                     Err(error) => {
                         return Err(StageError::Handler {
                             activation: activation.effective_id.clone(),
@@ -950,6 +1047,39 @@ impl Host {
                         &limits,
                         stage.claims.len() + pending.claims.len(),
                     )?;
+                    for claim in &published {
+                        if let Claim::PackageIdentity {
+                            package_system,
+                            name,
+                            project_root,
+                            version,
+                        } = claim
+                        {
+                            let key = (
+                                activation.effective_id.clone(),
+                                package_system.as_str().to_owned(),
+                                project_root.as_str().to_owned(),
+                            );
+                            let value = (name.clone(), version.clone());
+                            if let Some(existing) = identity_claims.get(&key) {
+                                if existing != &value {
+                                    return Err(StageError::InvalidOutput {
+                                        activation: activation
+                                            .effective_id
+                                            .clone(),
+                                        hook: "infer-projects",
+                                        message: format!(
+                                            "conflicting package identities for `{}` in `{}`",
+                                            project_root.as_str(),
+                                            package_system.as_str()
+                                        ),
+                                    });
+                                }
+                            } else {
+                                identity_claims.insert(key, value);
+                            }
+                        }
+                    }
                     claim_count += published.len();
                     let stored: Vec<StoredClaim> = published
                         .into_iter()
@@ -1053,15 +1183,21 @@ impl Host {
                     participation.mode
                         == omni_plugin_configurations::ParticipationMode::ResolutionOnly
                 });
+            let dispositions = &self.dispositions;
+            let explicit_roots = &self.explicit_roots;
             let roots: Vec<AssignedRoot> = Self::sorted_roots(
                 requested
                     .iter()
                     .filter(|root| {
-                        resolution_only
-                            || self.dispositions.resolution_eligible(
-                                &activation.effective_id,
-                                &root.root,
-                            )
+                        dispositions
+                            .filter_kept(&activation.effective_id, &root.root)
+                            && dispositions
+                                .root_survives(&root.root, explicit_roots)
+                            && (resolution_only
+                                || dispositions.resolution_eligible(
+                                    &activation.effective_id,
+                                    &root.root,
+                                ))
                     })
                     .cloned()
                     .collect(),
@@ -1076,8 +1212,6 @@ impl Host {
                 .resolve_dependencies
                 .clone()
                 .expect("declared hook has a handler");
-            let auth =
-                build_authorization(&self.graph, activation, &assigned_roots);
             let raw_rows: Vec<omni_plugin::RawClaimRow> =
                 stage.claims.iter().map(map_stored_claim).collect();
             let bindings: BTreeMap<String, String> = activation
@@ -1086,6 +1220,14 @@ impl Host {
                 .filter(|binding| binding.read_claims)
                 .map(|binding| (binding.slot.clone(), binding.producer.clone()))
                 .collect();
+            let mut auth =
+                build_authorization(&self.graph, activation, &assigned_roots);
+            add_row_subjects(
+                &mut auth,
+                &activation.effective_id,
+                &bindings,
+                &raw_rows,
+            );
             let claims_stage = ClaimStage {
                 activation: activation.effective_id.clone(),
                 stage: QueryStage::Resolution,
@@ -1245,11 +1387,11 @@ impl Host {
 
     /// Run observe over frozen views.
     ///
-    /// `subjects` are the accepted roots that survive as runnable projects. The
-    /// stage never writes state, contributions, claims or edges.
+    /// `subjects` maps each activation to the accepted roots that survive as
+    /// runnable projects. Observe never sees a root another activation accepted.
     pub async fn run_observe_stage(
         &mut self,
-        subjects: &BTreeSet<ProjectRootId>,
+        subjects: &BTreeMap<String, BTreeSet<ProjectRootId>>,
     ) -> Result<ObserveStageOutcome, StageError> {
         if self.is_idle() {
             return Ok(ObserveStageOutcome::default());
@@ -1262,7 +1404,22 @@ impl Host {
             .graph
             .activations()
             .map(|activation| {
-                (activation.effective_id.clone(), subjects.clone())
+                let accepted = self
+                    .dispositions
+                    .accepted
+                    .get(&activation.effective_id)
+                    .cloned()
+                    .unwrap_or_default();
+                let visible = subjects
+                    .get(&activation.effective_id)
+                    .map(|requested| {
+                        requested
+                            .intersection(&accepted)
+                            .cloned()
+                            .collect::<BTreeSet<_>>()
+                    })
+                    .unwrap_or_default();
+                (activation.effective_id.clone(), visible)
             })
             .collect();
 
@@ -1282,9 +1439,14 @@ impl Host {
                 .clone()
                 .expect("declared hook has a handler");
             let state_snapshot = stage.state.snapshot(&activation.effective_id);
+            let activation_subjects = assigned_roots
+                .get(&activation.effective_id)
+                .cloned()
+                .unwrap_or_default();
             let mut auth =
                 build_authorization(&self.graph, activation, &assigned_roots);
-            auth.observation_subjects = subjects.iter().cloned().collect();
+            auth.observation_subjects =
+                activation_subjects.iter().cloned().collect();
             let raw_rows: Vec<omni_plugin::RawClaimRow> =
                 stage.claims.iter().map(map_stored_claim).collect();
             let bindings: BTreeMap<String, String> = activation
@@ -1293,6 +1455,12 @@ impl Host {
                 .filter(|binding| binding.read_claims)
                 .map(|binding| (binding.slot.clone(), binding.producer.clone()))
                 .collect();
+            add_row_subjects(
+                &mut auth,
+                &activation.effective_id,
+                &bindings,
+                &raw_rows,
+            );
             let claims_stage = ClaimStage {
                 activation: activation.effective_id.clone(),
                 stage: QueryStage::Observation,
@@ -1326,11 +1494,20 @@ impl Host {
                 &activation.effective_id,
                 self.limit_map(),
             );
+            self.charge_attempt(&activation.effective_id, 1)?;
+            let catalog = NarrowedCatalog {
+                inner: &self.catalog,
+                allowed: activation_subjects.clone(),
+            };
+            let final_projects = NarrowedFinalProjects {
+                inner: &self.final_projects,
+                allowed: activation_subjects.clone(),
+            };
             let response = {
                 let context = ObservationContext {
                     claims: &claims_stage,
-                    catalog: &self.catalog,
-                    final_projects: &self.final_projects,
+                    catalog: &catalog,
+                    final_projects: &final_projects,
                     state: &state_snapshot,
                     limits: &limits,
                     cancellation: cancellation.as_ref(),
@@ -1363,7 +1540,7 @@ impl Host {
             validate_inspection(
                 &activation.effective_id,
                 &response.inspection,
-                subjects,
+                &activation_subjects,
                 &limits,
             )?;
             inspection_count += response.inspection.len();
@@ -1433,11 +1610,61 @@ fn map_stored_claim(claim: &StoredClaim) -> omni_plugin::RawClaimRow {
     }
 }
 
-fn is_split_signal(error: &ProjectDiscoveryError) -> bool {
-    error.kind == ErrorKind::LimitExceeded
-        && error.detail.as_ref().is_some_and(|detail| {
-            detail.scope == Some(omni_plugin::LimitScope::Transport)
-        })
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_filter_batches(
+    handler: Arc<dyn omni_plugin::FilterCandidatesHandler>,
+    requests: Vec<(Vec<ProjectRootId>, omni_plugin::FilterCandidatesRequest)>,
+    state: omni_plugin::StateSnapshot,
+    limits: Limits,
+    cancellation: Arc<dyn Cancellation>,
+    ledger: Arc<Mutex<BudgetLedger>>,
+    activation: String,
+    limit_map: BTreeMap<LimitId, u64>,
+    concurrency: usize,
+) -> Vec<(
+    Vec<ProjectRootId>,
+    Result<omni_plugin::FilterCandidatesResponse, StageError>,
+)> {
+    let futures = requests.into_iter().map(|(batch, request)| {
+        let handler = handler.clone();
+        let state = state.clone();
+        let limits = limits.clone();
+        let cancellation = cancellation.clone();
+        let ledger = ledger.clone();
+        let activation = activation.clone();
+        let limit_map = limit_map.clone();
+        async move {
+            let budget =
+                StageBudget::from_shared(ledger, activation.clone(), limit_map);
+            let index = EmptyIndex;
+            let context = CandidateContext {
+                index: &index,
+                state: &state,
+                budget: &budget,
+                limits: &limits,
+                cancellation: cancellation.as_ref(),
+            };
+            let result = match cancellable(
+                cancellation.as_ref(),
+                handler.filter_candidates(&context, request),
+            )
+            .await
+            {
+                Ok(Ok(response)) => Ok(response),
+                Ok(Err(error)) => Err(StageError::Handler {
+                    activation: activation.clone(),
+                    hook: "filter-candidates",
+                    source: error,
+                }),
+                Err(error) => Err(error),
+            };
+            (batch, result)
+        }
+    });
+    futures::stream::iter(futures)
+        .buffer_unordered(concurrency.max(1))
+        .collect()
+        .await
 }
 
 async fn cancellable<F, T>(
@@ -1507,6 +1734,17 @@ fn validate_inference_claims(
     }
     let mut validated = Vec::with_capacity(claims.len());
     for claim in claims {
+        let kind = output_claim_kind(claim);
+        let declared: omni_plugin_configurations::ClaimKind = kind.into();
+        if !activation.publishes_claims().contains(&declared) {
+            return Err(StageError::InvalidOutput {
+                activation: activation_id.to_owned(),
+                hook: "infer-projects",
+                message: format!(
+                    "claim kind `{kind:?}` is not in `claims.publishes`"
+                ),
+            });
+        }
         validate_claim(activation_id, claim, limits)?;
         let bytes = serde_json::to_vec(claim)
             .map(|bytes| bytes.len() as u64)
@@ -1543,6 +1781,20 @@ fn validate_inference_claims(
     Ok(validated)
 }
 
+fn output_claim_kind(claim: &Claim) -> omni_plugin::ClaimKind {
+    match claim {
+        Claim::PackageIdentity { .. } => {
+            omni_plugin::ClaimKind::PackageIdentity
+        }
+        Claim::WorkspaceMembership { .. } => {
+            omni_plugin::ClaimKind::WorkspaceMembership
+        }
+        Claim::PackageDependency { .. } => {
+            omni_plugin::ClaimKind::PackageDependency
+        }
+    }
+}
+
 /// Materialize the prior-contribution view for one consumer/root.
 ///
 /// Only direct bound slots with `read.contributions` participate. A producer
@@ -1574,16 +1826,8 @@ pub fn materialize_prior_contributions(
         .filter(|b| b.read_contributions)
         .collect();
     bindings.sort_by(|a, b| {
-        let a_index = graph
-            .ids()
-            .iter()
-            .position(|id| id == &a.producer)
-            .unwrap_or(0);
-        let b_index = graph
-            .ids()
-            .iter()
-            .position(|id| id == &b.producer)
-            .unwrap_or(0);
+        let a_index = graph.position_in_activation_list(&a.producer);
+        let b_index = graph.position_in_activation_list(&b.producer);
         a_index.cmp(&b_index).then_with(|| a.slot.cmp(&b.slot))
     });
     for binding in bindings {

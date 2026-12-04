@@ -10,26 +10,33 @@ use async_trait::async_trait;
 use omni_plugin::{
     Budget, BudgetError, CatalogQueries, CatalogQueryRequest,
     CatalogQueryResponse, FinalProject, FinalProjectQueries,
-    FinalProjectQueryRequest, FinalProjectQueryResponse, IndexEntry, IndexView,
-    LimitId, LimitViolation, ListObservation, ListRequest,
-    ProjectDiscoveryError, ProjectRootId, TrackedInputs, WorkspacePath,
+    FinalProjectQueryRequest, FinalProjectQueryResponse, IndexView, LimitId,
+    LimitViolation, ListObservation, ListRequest, ProjectDiscoveryError,
+    ProjectRootId, TrackedInputs, WorkspacePath,
 };
 
-use crate::budget::{BudgetConfig, BudgetLedger};
+use crate::budget::BudgetLedger;
 
-/// An index view with no entries. Filter handlers that do not use the index can
-/// still be scheduled.
+/// An index view that reports the service as unavailable.
+///
+/// P08 supplies the real shared index. A filter that relies on the index must
+/// not silently observe an empty workspace.
 pub struct EmptyIndex;
 
 #[async_trait]
 impl IndexView for EmptyIndex {
     async fn list(
         &self,
-        _request: ListRequest,
+        request: ListRequest,
     ) -> Result<ListObservation, ProjectDiscoveryError> {
-        Ok(ListObservation {
-            entries: Vec::<IndexEntry>::new(),
-            next: None,
+        Err(ProjectDiscoveryError {
+            kind: omni_plugin::ErrorKind::InputUnavailable,
+            message: "no index service is wired for this host".into(),
+            root: Some(request.root),
+            path: None,
+            detail: None,
+            format: None,
+            version: None,
         })
     }
 }
@@ -70,28 +77,15 @@ impl TrackedInputs for UnavailableInputs {
     }
 }
 
-/// Budget view backed by the command ledger.
+/// Budget view backed by the command ledger and the configured finite limits.
 pub struct StageBudget {
     ledger: Arc<Mutex<BudgetLedger>>,
     activation: String,
     limits: BTreeMap<LimitId, u64>,
+    used: Mutex<BTreeMap<LimitId, u64>>,
 }
 
 impl StageBudget {
-    pub fn new(
-        config: &BudgetConfig,
-        activation: impl Into<String>,
-        limits: BTreeMap<LimitId, u64>,
-    ) -> (Arc<Mutex<BudgetLedger>>, Self) {
-        let ledger = Arc::new(Mutex::new(BudgetLedger::new(config.clone())));
-        let budget = Self {
-            ledger: ledger.clone(),
-            activation: activation.into(),
-            limits,
-        };
-        (ledger, budget)
-    }
-
     pub fn from_shared(
         ledger: Arc<Mutex<BudgetLedger>>,
         activation: impl Into<String>,
@@ -101,15 +95,44 @@ impl StageBudget {
             ledger,
             activation: activation.into(),
             limits,
+            used: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    fn limit_ceiling(&self, limit: LimitId) -> Result<u64, BudgetError> {
+        self.limits
+            .get(&limit)
+            .copied()
+            .ok_or(BudgetError::MissingLimit(limit))
+    }
+
+    fn limit_used(&self, limit: LimitId) -> u64 {
+        self.used
+            .lock()
+            .expect("budget usage poisoned")
+            .get(&limit)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn remaining_for(
+        &self,
+        limit: LimitId,
+        ceiling: u64,
+    ) -> Result<u64, BudgetError> {
+        let ledger = self.ledger.lock().expect("budget ledger poisoned");
+        let host = ledger.remaining_host();
+        let plugin = ledger.remaining_plugin(&self.activation);
+        let limit_remaining = ceiling.saturating_sub(self.limit_used(limit));
+        Ok(host.min(plugin).min(limit_remaining))
     }
 }
 
 #[async_trait]
 impl Budget for StageBudget {
-    async fn remaining(&self, _limit: LimitId) -> Result<u64, BudgetError> {
-        let ledger = self.ledger.lock().expect("budget ledger poisoned");
-        Ok(ledger.remaining_plugin(&self.activation))
+    async fn remaining(&self, limit: LimitId) -> Result<u64, BudgetError> {
+        let ceiling = self.limit_ceiling(limit)?;
+        self.remaining_for(limit, ceiling)
     }
 
     async fn check(
@@ -117,33 +140,45 @@ impl Budget for StageBudget {
         limit: LimitId,
         amount: u64,
     ) -> Result<u64, BudgetError> {
-        let mut ledger = self.ledger.lock().expect("budget ledger poisoned");
-        let remaining = ledger.remaining_plugin(&self.activation);
+        let ceiling = self.limit_ceiling(limit)?;
+        let remaining = self.remaining_for(limit, ceiling)?;
+        let used = self.limit_used(limit).saturating_add(amount);
         if amount > remaining {
             return Err(BudgetError::Exceeded(LimitViolation {
                 limit,
-                configured: remaining,
-                observed: amount,
+                configured: ceiling,
+                observed: used,
             }));
         }
-        ledger
-            .charge_work(&self.activation, amount)
-            .map_err(|error| match error {
-                crate::error::StageError::BudgetExhausted {
-                    configured,
-                    observed,
-                    ..
-                } => BudgetError::Exceeded(LimitViolation {
-                    limit,
-                    configured,
-                    observed,
-                }),
-                crate::error::StageError::MissingLimit { limit } => {
-                    BudgetError::MissingLimit(limit)
-                }
-                _ => BudgetError::MissingLimit(limit),
-            })?;
-        let _ = &self.limits;
+        {
+            let mut budgets =
+                self.ledger.lock().expect("budget ledger poisoned");
+            budgets
+                .charge_work(&self.activation, amount)
+                .map_err(|error| match error {
+                    crate::error::StageError::BudgetExhausted {
+                        configured,
+                        observed,
+                        ..
+                    } => BudgetError::Exceeded(LimitViolation {
+                        limit,
+                        configured,
+                        observed,
+                    }),
+                    crate::error::StageError::MissingLimit { limit } => {
+                        BudgetError::MissingLimit(limit)
+                    }
+                    _other => BudgetError::Exceeded(LimitViolation {
+                        limit,
+                        configured: ceiling,
+                        observed: used,
+                    }),
+                })?;
+        }
+        self.used
+            .lock()
+            .expect("budget usage poisoned")
+            .insert(limit, used);
         Ok(remaining.saturating_sub(amount))
     }
 }
@@ -164,7 +199,7 @@ impl CatalogQueries for StaticCatalog {
         if limit == 0 {
             return Err(invalid_query());
         }
-        let start = 0usize;
+        let start = cursor_position(request.page.cursor.as_ref())?;
         let items = self
             .roots
             .iter()
@@ -172,8 +207,10 @@ impl CatalogQueries for StaticCatalog {
             .take(limit)
             .cloned()
             .collect::<Vec<_>>();
-        let next = (start + items.len() < self.roots.len())
-            .then(|| omni_plugin::Cursor::new(Vec::new()));
+        let position = start + items.len();
+        let next = (position < self.roots.len()).then(|| {
+            omni_plugin::Cursor::new(position.to_string().into_bytes())
+        });
         Ok(CatalogQueryResponse { items, next })
     }
 }
@@ -192,20 +229,100 @@ impl FinalProjectQueries for StaticFinalProjects {
     ) -> Result<FinalProjectQueryResponse, ProjectDiscoveryError> {
         let mut results = Vec::new();
         for query in request.queries {
+            let limit = query.page.limit as usize;
+            if limit == 0 {
+                return Err(invalid_query());
+            }
+            let start = cursor_position(query.page.cursor.as_ref())?;
             let items: Vec<FinalProject> = match &query.root {
                 Some(root) => {
                     self.projects.get(root).cloned().into_iter().collect()
                 }
                 None => self.projects.values().cloned().collect(),
             };
-            let limit = query.page.limit as usize;
-            let page = items.into_iter().take(limit).collect();
-            results.push(omni_plugin::FinalProjectPage {
-                items: page,
-                next: None,
+            let page: Vec<FinalProject> =
+                items.iter().skip(start).take(limit).cloned().collect();
+            let position = start + page.len();
+            let next = (position < items.len()).then(|| {
+                omni_plugin::Cursor::new(position.to_string().into_bytes())
             });
+            results.push(omni_plugin::FinalProjectPage { items: page, next });
         }
         Ok(FinalProjectQueryResponse { results })
+    }
+}
+
+/// A catalog view narrowed to one activation's observation subjects.
+pub struct NarrowedCatalog<'a> {
+    pub inner: &'a StaticCatalog,
+    pub allowed: BTreeSet<ProjectRootId>,
+}
+
+#[async_trait]
+impl CatalogQueries for NarrowedCatalog<'_> {
+    async fn catalog(
+        &self,
+        request: CatalogQueryRequest,
+    ) -> Result<CatalogQueryResponse, ProjectDiscoveryError> {
+        let narrowed = StaticCatalog {
+            roots: self
+                .inner
+                .roots
+                .iter()
+                .filter(|root| self.allowed.contains(&root.root))
+                .cloned()
+                .collect(),
+        };
+        narrowed.catalog(request).await
+    }
+}
+
+/// A final-project view narrowed to one activation's observation subjects.
+pub struct NarrowedFinalProjects<'a> {
+    pub inner: &'a StaticFinalProjects,
+    pub allowed: BTreeSet<ProjectRootId>,
+}
+
+#[async_trait]
+impl FinalProjectQueries for NarrowedFinalProjects<'_> {
+    async fn final_projects(
+        &self,
+        request: FinalProjectQueryRequest,
+    ) -> Result<FinalProjectQueryResponse, ProjectDiscoveryError> {
+        let narrowed = StaticFinalProjects {
+            projects: self
+                .inner
+                .projects
+                .iter()
+                .filter(|(root, _)| self.allowed.contains(*root))
+                .map(|(root, project)| (root.clone(), project.clone()))
+                .collect(),
+        };
+        narrowed.final_projects(request).await
+    }
+}
+
+fn cursor_position(
+    cursor: Option<&omni_plugin::Cursor>,
+) -> Result<usize, ProjectDiscoveryError> {
+    match cursor {
+        None => Ok(0),
+        Some(cursor) => std::str::from_utf8(&cursor.token)
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .ok_or_else(invalid_cursor),
+    }
+}
+
+fn invalid_cursor() -> ProjectDiscoveryError {
+    ProjectDiscoveryError {
+        kind: omni_plugin::ErrorKind::InvalidCursor,
+        message: "invalid cursor".into(),
+        root: None,
+        path: None,
+        detail: None,
+        format: None,
+        version: None,
     }
 }
 

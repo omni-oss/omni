@@ -1,5 +1,9 @@
 //! Typed host errors.
 //!
+//! These are internal scheduling/load errors. P08 maps them into the shared
+//! diagnostic envelope with activation, hook and root provenance, so they do
+//! not carry `omni_diagnostic` codes in P06.
+//!
 //! There are three layers:
 //!
 //! - [`ActivationError`] covers the static graph: identity, bindings, grants,
@@ -90,7 +94,13 @@ pub enum StageError {
         hook: &'static str,
         message: String,
     },
-    #[error("limit `{detail:?}` was exceeded")]
+    #[error(
+        "limit `{}` was exceeded: configured {}, observed {} {:?}",
+        detail.limit,
+        detail.configured,
+        detail.observed,
+        detail.unit
+    )]
     LimitExceeded {
         detail: LimitExceededDetail,
         /// Only an attributable aggregate transport overflow may split.
@@ -161,8 +171,4 @@ pub enum HostError {
     Stage(#[from] StageError),
     #[error(transparent)]
     Query(#[from] QueryError),
-    #[error("invalid host configuration: {message}")]
-    Config { message: String },
-    #[error("missing limit `{limit}`")]
-    MissingLimit { limit: LimitId },
 }

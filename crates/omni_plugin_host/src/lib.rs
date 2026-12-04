@@ -36,7 +36,7 @@ pub use activation::{
 };
 pub use budget::{BatchConfig, BudgetConfig, BudgetLedger, bounded_batches};
 pub use claims::{
-    ClaimStage, build_authorization, parse_claim_query,
+    ClaimStage, add_row_subjects, build_authorization, parse_claim_query,
     parse_claim_query_request,
 };
 pub use dispositions::Dispositions;
@@ -58,7 +58,8 @@ pub use negotiation::{
 };
 pub use registry::HostRegistry;
 pub use services::{
-    EmptyIndex, StaticCatalog, StaticFinalProjects, UnavailableInputs,
+    EmptyIndex, NarrowedCatalog, NarrowedFinalProjects, StaticCatalog,
+    StaticFinalProjects, UnavailableInputs,
 };
 pub use snapshot::{
     CommittedGraph, CommittedState, PendingCommit, StageSnapshot, StoredClaim,

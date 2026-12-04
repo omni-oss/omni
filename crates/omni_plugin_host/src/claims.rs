@@ -108,7 +108,21 @@ pub fn build_authorization(
         if intersection.is_empty() {
             continue;
         }
-        for kind in &consumed_kinds {
+        let producer_kinds: std::collections::HashSet<ClaimKind> = producer
+            .publishes_claims()
+            .iter()
+            .copied()
+            .map(Into::into)
+            .collect();
+        let slot_kinds: Vec<ClaimKind> = consumed_kinds
+            .iter()
+            .copied()
+            .filter(|kind| producer_kinds.contains(kind))
+            .collect();
+        if slot_kinds.is_empty() {
+            continue;
+        }
+        for kind in &slot_kinds {
             for system in &intersection {
                 auth.authorized_views.insert(AuthorizedView {
                     claim: *kind,
@@ -123,7 +137,7 @@ pub fn build_authorization(
             .get(&binding.producer)
             .cloned()
             .unwrap_or_default();
-        for kind in &consumed_kinds {
+        for kind in &slot_kinds {
             for system in &intersection {
                 for root in &producer_roots {
                     auth.view_subjects.insert((
@@ -140,6 +154,59 @@ pub fn build_authorization(
     }
 
     auth
+}
+
+/// Add the *exposed* subject of each visible row to `view_subjects`.
+///
+/// Explicit selectors name `package-identity.project_root`,
+/// `workspace-membership.member_root` or `package-dependency.source_root`, not
+/// the publisher's assigned root. Supporting claims may describe any root.
+pub fn add_row_subjects(
+    auth: &mut ClaimQueryAuthorization,
+    activation_id: &str,
+    bindings: &BTreeMap<String, String>,
+    rows: &[RawClaimRow],
+) {
+    for row in rows {
+        let kind = claim_kind(&row.claim);
+        let system = row.claim.package_system();
+        let Some(subject) =
+            omni_plugin::observe_subject(&row.claim).and_then(|path| {
+                ProjectRootId::try_from(path.as_str().to_owned()).ok()
+            })
+        else {
+            continue;
+        };
+        for view in &auth.authorized_views {
+            if view.claim != kind || &view.package_system != system {
+                continue;
+            }
+            let visible = match &view.view {
+                PublisherView::SelfView {} => {
+                    row.publisher_activation == activation_id
+                }
+                PublisherView::Slot { slot } => {
+                    bindings.get(slot) == Some(&row.publisher_activation)
+                }
+            };
+            if visible {
+                auth.view_subjects.insert((
+                    kind,
+                    system.clone(),
+                    view.view.clone(),
+                    subject.clone(),
+                ));
+            }
+        }
+    }
+}
+
+fn claim_kind(claim: &Claim) -> ClaimKind {
+    match claim {
+        Claim::PackageIdentity { .. } => ClaimKind::PackageIdentity,
+        Claim::WorkspaceMembership { .. } => ClaimKind::WorkspaceMembership,
+        Claim::PackageDependency { .. } => ClaimKind::PackageDependency,
+    }
 }
 
 /// A frozen claim view for one invocation.
@@ -299,6 +366,15 @@ impl ClaimStage {
             .filter(|row| matches_selector(&row.claim, query))
             .cloned()
             .collect();
+        if self.stage == QueryStage::Observation {
+            return omni_plugin::observe_claim_pipeline(
+                raw,
+                &self.bindings,
+                &self.auth,
+                &self.activation,
+                query_scope(query),
+            );
+        }
         claim_pipeline(
             raw,
             &self.bindings,

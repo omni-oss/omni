@@ -71,9 +71,10 @@ impl ActivationRegistration {
         self
     }
 
-    /// A disabled entry reserves no id and does no work. The composition root
-    /// may still hand it over so the graph can distinguish disabled from
-    /// unknown bindings.
+    /// A disabled entry reserves no id and does no work.
+    ///
+    /// Disabled entries are dropped before graph construction; a binding that
+    /// names one is reported as an unknown effective id.
     pub fn disabled(mut self) -> Self {
         self.enabled = false;
         self
@@ -158,7 +159,9 @@ impl Activation {
 #[derive(Clone)]
 pub struct ActivationGraph {
     activations: BTreeMap<String, Activation>,
-    /// Producers before consumers, deterministic within a level.
+    /// Activation-list order from the registry input. Composition precedence.
+    declaration_order: Vec<String>,
+    /// Producers before consumers, deterministic within a level. Scheduling.
     order: Vec<String>,
 }
 
@@ -167,6 +170,7 @@ impl ActivationGraph {
     pub fn empty() -> Self {
         Self {
             activations: BTreeMap::new(),
+            declaration_order: Vec::new(),
             order: Vec::new(),
         }
     }
@@ -175,12 +179,30 @@ impl ActivationGraph {
         self.activations.get(effective_id)
     }
 
+    /// Scheduling order: producers before consumers, `(level, id)` within a
+    /// level. Not composition precedence.
     pub fn activations(&self) -> impl Iterator<Item = &Activation> {
         self.order.iter().filter_map(|id| self.activations.get(id))
     }
 
+    /// Activation-list order, earlier first. This is what §7.3 composition uses.
+    pub fn activation_list(&self) -> impl Iterator<Item = &Activation> {
+        self.declaration_order
+            .iter()
+            .filter_map(|id| self.activations.get(id))
+    }
+
+    /// Scheduling order. See [`Self::activation_list`] for composition.
     pub fn ids(&self) -> &[String] {
         &self.order
+    }
+
+    /// Position in activation-list order.
+    pub fn position_in_activation_list(&self, id: &str) -> usize {
+        self.declaration_order
+            .iter()
+            .position(|candidate| candidate == id)
+            .unwrap_or(usize::MAX)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -222,8 +244,8 @@ impl ActivationGraph {
 /// Static activation errors. Each one is a load error.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ActivationError {
-    #[error("activation has an empty effective id")]
-    EmptyEffectiveId,
+    #[error("activation `{canonical}` has an empty effective id")]
+    EmptyEffectiveId { canonical: String },
     #[error("duplicate enabled effective id `{id}`")]
     DuplicateEffectiveId { id: String },
     #[error(
@@ -235,9 +257,9 @@ pub enum ActivationError {
         plugin: String,
     },
     #[error(
-        "activation `{consumer}` slot `{slot}` defaults to canonical name `{plugin}`, which is ambiguous across enabled activations {candidates:?}; set an explicit effective-id binding"
+        "activation `{consumer}` slot `{slot}` declares plugin `{plugin}`, which exists only under explicit alias ids {candidates:?}; set `dependency_bindings.{slot}` to one of them"
     )]
-    AmbiguousProducer {
+    NoDefaultProducer {
         consumer: String,
         slot: String,
         plugin: String,
@@ -288,10 +310,6 @@ pub enum ActivationError {
         system: String,
         owner: String,
     },
-    #[error(
-        "activation `{consumer}` slot `{slot}` has no enabled producer activation"
-    )]
-    ProducerHasNoModule { consumer: String, slot: String },
 }
 
 /// Build the graph from enabled registrations.
@@ -308,7 +326,9 @@ pub fn build_activation_graph(
     for (index, registration) in enabled.iter().enumerate() {
         let id = registration.effective_id();
         if id.is_empty() {
-            return Err(ActivationError::EmptyEffectiveId);
+            return Err(ActivationError::EmptyEffectiveId {
+                canonical: registration.manifest().name.clone(),
+            });
         }
         if by_id.insert(id.to_owned(), index).is_some() {
             return Err(ActivationError::DuplicateEffectiveId {
@@ -323,6 +343,10 @@ pub fn build_activation_graph(
     for candidates in by_canonical.values_mut() {
         candidates.sort();
     }
+    let declaration_order: Vec<String> = enabled
+        .iter()
+        .map(|registration| registration.effective_id().to_owned())
+        .collect();
 
     let mut activations = BTreeMap::new();
     for registration in &enabled {
@@ -413,7 +437,11 @@ pub fn build_activation_graph(
     }
 
     let order = dependency_order(&activations)?;
-    Ok(ActivationGraph { activations, order })
+    Ok(ActivationGraph {
+        activations,
+        declaration_order,
+        order,
+    })
 }
 
 fn validate_publish_ownership(
@@ -464,23 +492,31 @@ fn resolve_producer(
         return Ok(target.clone());
     }
 
+    // The canonical default is exactly the producer whose effective id equals
+    // the declared canonical name. Never guess an explicitly aliased producer.
+    if let Some(index) = by_id.get(&dependency.plugin)
+        && enabled[*index].manifest().name == dependency.plugin
+    {
+        return Ok(dependency.plugin.clone());
+    }
+
     let candidates = by_canonical
         .get(&dependency.plugin)
         .cloned()
         .unwrap_or_default();
-    match candidates.as_slice() {
-        [] => Err(ActivationError::MissingProducer {
+    if candidates.is_empty() {
+        Err(ActivationError::MissingProducer {
             consumer: consumer.to_owned(),
             slot: slot.to_owned(),
             plugin: dependency.plugin.clone(),
-        }),
-        [only] => Ok(only.clone()),
-        many => Err(ActivationError::AmbiguousProducer {
+        })
+    } else {
+        Err(ActivationError::NoDefaultProducer {
             consumer: consumer.to_owned(),
             slot: slot.to_owned(),
             plugin: dependency.plugin.clone(),
-            candidates: many.to_vec(),
-        }),
+            candidates,
+        })
     }
 }
 
@@ -499,13 +535,11 @@ fn dependency_order(
     }
     for activation in activations.values() {
         for binding in activation.bindings.values() {
-            if activations.contains_key(&binding.producer) {
-                graph.add_edge(
-                    binding.producer.as_str(),
-                    activation.effective_id.as_str(),
-                    (),
-                );
-            }
+            graph.add_edge(
+                binding.producer.as_str(),
+                activation.effective_id.as_str(),
+                (),
+            );
         }
     }
 
@@ -558,7 +592,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn topological_order_is_deterministic() {
+    fn empty_graph_has_no_order() {
         let activations = BTreeMap::new();
         assert!(dependency_order(&activations).unwrap().is_empty());
     }

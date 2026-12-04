@@ -15,18 +15,19 @@ use omni_plugin::{ProjectContribution, ProjectRootId};
 /// One activation's validated contribution at one root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActivationContribution {
-    /// Effective activation id.
+    /// Effective activation id. P04.2 qualifies task names with this value.
     pub activation: String,
-    /// Canonical manifest name; P04.2 qualifies task names with this owner.
+    /// Canonical manifest name. Publisher/ownership identity only; task
+    /// scoping uses the effective `activation` id, not this name.
     pub canonical_name: String,
     pub contribution: ProjectContribution,
 }
 
-/// Contributions for one root in resolved activation order.
+/// Contributions for one root in activation-list order, earlier first.
 ///
-/// The order is deterministic: dependency order, then UTF-8 effective-id order.
-/// Tasks stay under their producer-local names; P04.2 qualifies them after every
-/// contribution is settled.
+/// §7.3 composition uses the activation list, not dependency order or a stable
+/// effective-id order. Tasks stay under their producer-local names; P04.2
+/// qualifies them after every contribution is settled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComposedContribution {
     pub root: ProjectRootId,

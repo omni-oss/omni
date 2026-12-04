@@ -33,6 +33,8 @@ pub struct SlotGrantIdentity {
     pub read_claims: bool,
     pub read_contributions: bool,
     /// `consumer.consumes ∩ producer.publishes`, sorted.
+    pub claim_kinds: BTreeSet<String>,
+    /// `consumer.consumes ∩ producer.publishes` package systems, sorted.
     pub claim_systems: BTreeSet<String>,
 }
 
@@ -49,6 +51,8 @@ pub struct ProducerContributionIdentity {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct InferenceCacheIdentity {
     pub grants: GrantIdentity,
+    /// Frozen semantic producer-claim view consumed by dependent inference.
+    pub claim_view: String,
     pub producer_contributions: Vec<ProducerContributionIdentity>,
 }
 
@@ -87,12 +91,28 @@ pub fn grant_identity(
                     .collect()
             })
             .unwrap_or_default();
+        let claim_kinds: BTreeSet<String> = producer
+            .map(|producer| {
+                let published: std::collections::HashSet<
+                    omni_plugin_configurations::ClaimKind,
+                > = producer.publishes_claims().iter().copied().collect();
+                let intersected: Vec<omni_plugin_configurations::ClaimKind> =
+                    activation
+                        .consumes_claims()
+                        .iter()
+                        .copied()
+                        .filter(|kind| published.contains(kind))
+                        .collect();
+                claim_names(&intersected)
+            })
+            .unwrap_or_default();
         slots.push(SlotGrantIdentity {
             slot: binding.slot.clone(),
             declared_plugin: binding.declared_plugin.clone(),
             producer: binding.producer.clone(),
             read_claims: binding.read_claims,
             read_contributions: binding.read_contributions,
+            claim_kinds,
             claim_systems,
         });
     }

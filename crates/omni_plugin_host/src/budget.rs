@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use omni_plugin::{LimitExceededDetail, LimitScope, ProjectRootId};
+use omni_plugin::{LimitExceededDetail, LimitId, LimitScope, ProjectRootId};
 
 use crate::error::StageError;
 
@@ -25,7 +25,7 @@ impl Default for BudgetConfig {
         Self {
             host_units: 1_000_000,
             plugin_units: 100_000,
-            max_attempts: 64,
+            max_attempts: 256,
             max_split_depth: 8,
         }
     }
@@ -155,14 +155,17 @@ impl BudgetLedger {
         Ok(())
     }
 
-    /// Charge work that was attempted even though the attempt failed. It is the
-    /// same ledger as a successful dispatch; nothing is refunded.
+    /// Charge work that was attempted even though the attempt failed.
+    ///
+    /// The physical attempt is already charged before dispatch; this only
+    /// records the work the failed attempt spent and never adds a second
+    /// attempt.
     pub fn charge_failed_attempt(
         &mut self,
         activation: &str,
         units: u64,
     ) -> Result<(), StageError> {
-        self.charge_attempt(activation, units)
+        self.charge_work(activation, units)
     }
 }
 
@@ -195,13 +198,28 @@ pub fn bounded_batches(
     batches
 }
 
+/// Whether one host-owned limit detail is an attributable aggregate transport
+/// overflow that may be split.
+///
+/// Scope alone is not enough: `MaxPageBytes` and `MaxRuntimeMemoryBytes` are
+/// also transport-scoped but are logical/resident limits. Only the per-batch
+/// output/read byte limits qualify, with the byte unit and an actually exceeded
+/// value.
+pub fn is_split_eligible(detail: &LimitExceededDetail) -> bool {
+    matches!(
+        detail.limit,
+        LimitId::MaxOutputBytes | LimitId::MaxReadBytes
+    ) && detail.scope == LimitScope::Transport
+        && detail.unit == omni_plugin::LimitUnit::Bytes
+        && detail.observed > detail.configured
+}
+
 /// Classify an attributable host transport overflow. Only an aggregate
 /// transport-size overflow may split; every other limit is terminal.
 pub fn overflow(detail: LimitExceededDetail) -> StageError {
-    let split_eligible = detail.scope == LimitScope::Transport;
     StageError::LimitExceeded {
+        split_eligible: is_split_eligible(&detail),
         detail,
-        split_eligible,
     }
 }
 
@@ -242,10 +260,82 @@ mod tests {
         ledger.charge_attempt("a", 3).unwrap();
         ledger.charge_failed_attempt("a", 3).unwrap();
         assert_eq!(ledger.host_used(), 6);
-        assert_eq!(ledger.attempts(), 2);
+        assert_eq!(ledger.attempts(), 1);
+        ledger.charge_attempt("a", 3).unwrap();
         assert!(matches!(
             ledger.charge_attempt("a", 1),
             Err(StageError::AttemptsExhausted)
         ));
+    }
+
+    #[test]
+    fn only_aggregate_transport_byte_overflows_split() {
+        let detail =
+            |limit, scope, unit, configured, observed| LimitExceededDetail {
+                limit,
+                scope,
+                unit,
+                configured,
+                observed,
+                attempt: None,
+            };
+        assert!(is_split_eligible(&detail(
+            LimitId::MaxOutputBytes,
+            LimitScope::Transport,
+            omni_plugin::LimitUnit::Bytes,
+            10,
+            11,
+        )));
+        assert!(is_split_eligible(&detail(
+            LimitId::MaxReadBytes,
+            LimitScope::Transport,
+            omni_plugin::LimitUnit::Bytes,
+            10,
+            11,
+        )));
+        assert!(!is_split_eligible(&detail(
+            LimitId::MaxPageBytes,
+            LimitScope::Transport,
+            omni_plugin::LimitUnit::Bytes,
+            10,
+            11,
+        )));
+        assert!(!is_split_eligible(&detail(
+            LimitId::MaxRuntimeMemoryBytes,
+            LimitScope::Transport,
+            omni_plugin::LimitUnit::Bytes,
+            10,
+            11,
+        )));
+        assert!(!is_split_eligible(&detail(
+            LimitId::MaxOutputBytes,
+            LimitScope::Root,
+            omni_plugin::LimitUnit::Bytes,
+            10,
+            11,
+        )));
+        assert!(!is_split_eligible(&detail(
+            LimitId::MaxOutputBytes,
+            LimitScope::Transport,
+            omni_plugin::LimitUnit::Count,
+            10,
+            11,
+        )));
+        assert!(!is_split_eligible(&detail(
+            LimitId::MaxOutputBytes,
+            LimitScope::Transport,
+            omni_plugin::LimitUnit::Bytes,
+            10,
+            10,
+        )));
+    }
+
+    #[test]
+    fn failed_attempt_charges_work_not_a_second_attempt() {
+        let mut ledger = BudgetLedger::new(BudgetConfig::new(10, 10, 2, 2));
+        ledger.charge_attempt("a", 3).unwrap();
+        ledger.charge_failed_attempt("a", 2).unwrap();
+        assert_eq!(ledger.attempts(), 1);
+        assert_eq!(ledger.host_used(), 5);
     }
 }
