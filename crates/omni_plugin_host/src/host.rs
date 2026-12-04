@@ -119,6 +119,13 @@ pub struct ObserveStageOutcome {
     pub inspection_count: usize,
 }
 
+/// Proof that a pass reached final consistency. Only [`Host::accept_pass`]
+/// produces one; it carries no public constructor.
+#[derive(Debug)]
+pub struct PublishToken {
+    _private: (),
+}
+
 /// The scheduler.
 pub struct Host {
     graph: ActivationGraph,
@@ -273,6 +280,70 @@ impl Host {
             .get(&(activation.to_owned(), root.clone()))
             .map(Vec::as_slice)
             .unwrap_or(&[])
+    }
+
+    /// End a successful pass and authorize cache publication.
+    ///
+    /// P08 produces the token only after final input revalidation. The token
+    /// has no public constructor, so a caller cannot publish a provisional
+    /// record from a rejected pass by accident.
+    pub fn accept_pass(&mut self) -> PublishToken {
+        PublishToken { _private: () }
+    }
+
+    /// Publish provisional records. Best-effort: failures become bounded
+    /// warnings and never fail an accepted discovery result.
+    pub async fn publish_inference_cache(
+        &mut self,
+        _token: PublishToken,
+    ) -> Result<(), StageError> {
+        let records = std::mem::take(&mut self.provisional);
+        self.provisional_bytes = 0;
+        let Some(runtime) = self.inference.clone() else {
+            return Ok(());
+        };
+        for record in records {
+            let body = match record.encode() {
+                Ok(body) => body,
+                Err(error) => {
+                    self.cache_warn(
+                        "plugin_host.inference_cache_write_failed",
+                        format!("inference record encoding failed: {error}"),
+                    );
+                    continue;
+                }
+            };
+            let header = record.header(&record.identity, &body);
+            let evidence_paths: Vec<String> = record
+                .evidence
+                .paths
+                .iter()
+                .map(|path| path.path.clone())
+                .collect();
+            if let Err(error) = runtime
+                .cache
+                .publish(omni_cache::inference::PublishRequest {
+                    scope: &runtime.scope,
+                    lookup_hash: &record.identity,
+                    header: &header,
+                    body: &body,
+                    evidence_paths: &evidence_paths,
+                })
+                .await
+            {
+                self.cache_warn(
+                    "plugin_host.inference_cache_write_failed",
+                    format!("inference cache write failed: {error}"),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Drop every provisional record. Called on rejection or restart.
+    pub fn discard_inference_cache(&mut self) {
+        self.provisional.clear();
+        self.provisional_bytes = 0;
     }
 
     pub fn cache_warnings(&self) -> &[crate::inference_cache::CacheWarning] {
@@ -646,13 +717,13 @@ impl Host {
             workspace_state: Some(workspace_state),
             ..PendingCommit::default()
         };
-        pending
-            .notices
-            .extend(response_notices.into_iter().map(|notice| StoredNotice {
+        for notice in response_notices {
+            pending.push_notice(StoredNotice {
                 activation: activation.effective_id.clone(),
                 stage: "on-workspace".into(),
                 notice,
-            }));
+            });
+        }
         pending.apply(&mut self.committed);
         if let Some(record) = record {
             self.cache_record(record);

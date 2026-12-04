@@ -63,7 +63,7 @@ pub use dispositions::Dispositions;
 pub use error::{HostError, StageError};
 pub use host::{
     AssignedRoot, Assignments, FilterStageOutcome, Host, HostConfig,
-    HostMetrics, InferenceStageOutcome, ObserveStageOutcome,
+    HostMetrics, InferenceStageOutcome, ObserveStageOutcome, PublishToken,
     ResolutionStageOutcome, materialize_prior_contributions,
 };
 pub use identity::{
