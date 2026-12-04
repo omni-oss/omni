@@ -318,3 +318,21 @@ fn baseline_env_does_not_deduplicate_before_positional_replay() {
         ["B", "A", "C"]
     );
 }
+
+#[test]
+fn explicit_cache_key_env_keeps_duplicate_names() {
+    let p = compose(
+        json!({}),
+        &ActivationDefaults::default(),
+        Vec::new(),
+        json!({"name": "web", "tasks": {"release": {
+            "exec": "echo",
+            "cache": {"key": {"env": ["MODE", "MODE"]}}
+        }}}),
+    );
+    assert_eq!(
+        p.task_cache["release"].key.env.to_vec_inner(),
+        ["MODE", "MODE"],
+        "explicit-only cache-key inputs must not be deduplicated"
+    );
+}

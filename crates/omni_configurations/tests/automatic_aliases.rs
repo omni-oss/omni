@@ -556,3 +556,98 @@ fn literal_identity_survives_colliding_declaration_orders() {
         }
     }
 }
+
+#[test]
+fn tasks_and_aliases_allocate_one_shared_public_namespace() {
+    let p = compose(
+        &["frontend"],
+        vec![contribution(
+            "frontend",
+            r#"{"frontend::build":{"exec":"scoped"}}"#,
+        )],
+        vec![
+            explicit(
+                r#"{"name":"web","tasks":{
+                    "real":{"exec":"x"},
+                    "frontend\\:\\:build":{"alias":"real"}
+                }}"#,
+            ),
+            internal_tasks_layer(&[(
+                omni_configurations::literal_task_key("frontend\\:\\:build"),
+                "raw-task",
+            )]),
+        ],
+    )
+    .unwrap();
+    let raw_task_key = r"frontend\:\:build".to_string();
+    let alias_key = omni_types::TaskReference::from_raw_components(
+        false,
+        None,
+        None,
+        raw_task_key.clone(),
+    )
+    .unwrap()
+    .format();
+    assert_ne!(alias_key, raw_task_key);
+    assert!(p.config.tasks.as_map().contains_key(&raw_task_key));
+    assert_eq!(p.aliases.resolve(&alias_key), Some("real"));
+    assert_eq!(p.aliases.resolve(&raw_task_key), None);
+
+    let mut alias_reference: omni_configurations::TaskConfiguration =
+        omni_configurations::TaskConfiguration {
+            dependencies: config_utils::ListConfig::value(vec![
+                omni_configurations::TaskDependencyConfiguration::OwnLiteral {
+                    task: "frontend::build".into(),
+                },
+            ]),
+            ..Default::default()
+        };
+    alias_reference.resolve_literal_task_keys(&p, |_| None);
+    assert_eq!(
+        alias_reference.dependencies.to_vec()[0].task(),
+        alias_key,
+        "the alias reference uses the allocated alias key"
+    );
+
+    let mut task_reference: omni_configurations::TaskConfiguration =
+        omni_configurations::TaskConfiguration {
+            dependencies: config_utils::ListConfig::value(vec![
+                omni_configurations::TaskDependencyConfiguration::OwnLiteral {
+                    task: raw_task_key.clone(),
+                },
+            ]),
+            ..Default::default()
+        };
+    task_reference.resolve_literal_task_keys(&p, |_| None);
+    assert_eq!(
+        task_reference.dependencies.to_vec()[0].task(),
+        raw_task_key,
+        "the task reference keeps the raw task key"
+    );
+}
+
+#[test]
+fn a_scoped_display_does_not_occupy_the_literal_alias_name() {
+    let p = compose(
+        &["a", "x"],
+        vec![
+            contribution("a", r#"{"a::b":{"exec":"scoped"}}"#),
+            contribution("x", r#"{"x::a\\:\\:b":{"exec":"literal-local"}}"#),
+        ],
+        vec![explicit(r#"{"name":"web"}"#)],
+    )
+    .unwrap();
+    let alias_key = omni_types::TaskReference::from_raw_components(
+        false,
+        None,
+        None,
+        "a::b".to_owned(),
+    )
+    .unwrap()
+    .format();
+    assert_eq!(
+        p.aliases.resolve(&alias_key),
+        Some("x::a\\:\\:b"),
+        "a scoped task displaying `a::b` does not claim the literal alias"
+    );
+}

@@ -50,20 +50,6 @@ pub(crate) fn generate_automatic_aliases(
     project: &str,
     tasks: &mut TaskMap,
 ) -> Result<(), TaskAliasError> {
-    let scoped_displays = tasks
-        .as_map()
-        .keys()
-        .filter(|key| crate::scoped_task_key_parts(key).is_some())
-        .map(|key| crate::display_task_key(key))
-        .collect::<std::collections::BTreeSet<_>>();
-    let mut occupied: HashSet<String> = HashSet::new();
-    for name in tasks.as_map().keys() {
-        occupied.insert(crate::layer::display_task_key_with(
-            name,
-            &scoped_displays,
-        ));
-    }
-
     let mut candidates: maps::Map<String, Vec<String>> = maps::Map::default();
     for (name, task) in tasks.as_map() {
         let TaskLayer::Normal(declarations) = task else {
@@ -89,20 +75,23 @@ pub(crate) fn generate_automatic_aliases(
 
     let mut automatic = maps::Map::default();
     for (alias, mut candidates) in candidates {
-        if occupied.contains(&alias) {
+        let alias_key = TaskReference::from_raw_components(
+            false,
+            None,
+            None,
+            alias.clone(),
+        )
+        .map(|reference| crate::layer::canonical_task_key(&reference))
+        .unwrap_or_else(|_| alias.clone());
+        // Only an explicit task or alias with the same canonical unqualified
+        // key occupies the name. A scoped task that merely displays the same
+        // spelling does not claim the literal namespace.
+        if tasks.as_map().contains_key(&alias_key) {
             continue;
         }
         match candidates.len() {
             0 => {}
             1 => {
-                let alias_key = TaskReference::from_raw_components(
-                    false,
-                    None,
-                    None,
-                    alias.clone(),
-                )
-                .map(|reference| crate::layer::canonical_task_key(&reference))
-                .unwrap_or_else(|_| alias.clone());
                 automatic.insert(
                     alias_key,
                     TaskLayer::Alias(TaskAliasLayer {

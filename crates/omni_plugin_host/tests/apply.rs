@@ -1200,3 +1200,110 @@ tasks:
     .unwrap();
     assert_eq!(report.layers.len(), 1, "{report:?}");
 }
+
+#[tokio::test]
+async fn an_applied_replace_that_removes_an_enabled_plugin_task_composes() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let project = root.join("packages/web");
+    write(
+        root,
+        "configs/apply.omni.yaml",
+        r#"
+tasks:
+  replace:
+    lint:
+      description: kept
+"#,
+    );
+    let report = apply_files(
+        &RealSys,
+        root,
+        &project,
+        &inferred(&["build", "lint"]),
+        &[selection(root, &["./configs/apply.omni.yaml"])],
+    )
+    .await
+    .unwrap();
+    let composed = omni_plugin_host::ComposedContribution::new(
+        omni_plugin::ProjectRootId::try_from("packages/web".to_string())
+            .unwrap(),
+        vec![omni_plugin_host::ActivationContribution {
+            activation: "frontend".into(),
+            canonical_name: "@omni/javascript".into(),
+            contribution: serde_json::from_value(serde_json::json!({
+                "name":"web",
+                "tasks":{
+                    "build":{
+                        "exec":{"kind":"shell","shell":"a"},
+                        "cache":{"enabled":true}
+                    },
+                    "lint":{"exec":{"kind":"shell","shell":"b"}}
+                }
+            }))
+            .unwrap(),
+        }],
+    )
+    .with_applied(BTreeMap::from([("frontend".into(), report.layers)]));
+    let p = omni_plugin_host::compose_project(
+        &composed,
+        &OmniPath::new("packages/web"),
+        Vec::new(),
+    )
+    .unwrap()
+    .layer
+    .finalize_composed()
+    .unwrap();
+    assert!(!p.config.tasks.as_map().contains_key("frontend::build"));
+    assert!(p.config.tasks.as_map().contains_key("frontend::lint"));
+}
+
+#[tokio::test]
+async fn escaped_literal_refs_in_applied_files_scope_to_the_activation() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let project = root.join("packages/web");
+    write(
+        root,
+        "configs/apply.omni.yaml",
+        r#"
+tasks:
+  build:
+    dependencies: ["build\\:\\:debug"]
+    with: ["build\\:\\:debug"]
+"#,
+    );
+    let report = apply_files(
+        &RealSys,
+        root,
+        &project,
+        &inferred(&["build", "build::debug"]),
+        &[selection(root, &["./configs/apply.omni.yaml"])],
+    )
+    .await
+    .unwrap();
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    let mut layer = report.layers[0].layer().clone();
+    let task = layer
+        .tasks
+        .as_value_mut()
+        .unwrap()
+        .as_map_mut()
+        .values_mut()
+        .next()
+        .unwrap();
+    let declaration = task.declarations_mut().into_iter().next().unwrap();
+    for list in [&declaration.dependencies, &declaration.with] {
+        let reference = list.as_value().unwrap().as_vec()[0].clone();
+        assert!(
+            matches!(
+                &reference,
+                omni_configurations::TaskDependencyConfiguration::ScopedOwn {
+                    plugin,
+                    task,
+                } if plugin == "frontend" && task == "build::debug"
+            ),
+            "{reference:?}"
+        );
+    }
+}

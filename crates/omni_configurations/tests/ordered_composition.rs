@@ -1072,3 +1072,28 @@ fn an_applied_task_declaration_is_attributed_over_a_replayed_plugin_value() {
         "the applied declaration, not the replayed plugin value, decided"
     );
 }
+
+#[test]
+fn a_replayed_plugin_task_value_beats_an_activation_default() {
+    let mut a = contribution(
+        "a",
+        r#"{"name":"web","tasks":{"t":{"exec":"x","cache":{"enabled":false}}}}"#,
+    );
+    a.enabled.push(EnabledDecl {
+        scope: EnabledScope::Task("t".into()),
+        value: true,
+        origin: Arc::new(Origin::new(
+            DeclarationSource::ActivationDefaults { id: id("a") },
+            OmniPath::new("a"),
+        )),
+    });
+    let finalized = compose(&["a"], vec![a], vec![]);
+    assert_eq!(
+        finalized.task_cache_enabled["t"].source,
+        CacheEnabledSource::Plugin
+    );
+    assert!(
+        !finalized.task_cache_enabled["t"].value,
+        "the replayed plugin value must beat the activation default"
+    );
+}

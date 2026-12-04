@@ -352,6 +352,10 @@ fn filter_task_refs(
                 if let omni_configurations::TaskDependencyConfiguration::ExplicitProject {
                     project,
                     task,
+                }
+                | omni_configurations::TaskDependencyConfiguration::ExplicitProjectLiteral {
+                    project,
+                    task,
                 } = &*reference
                 {
                     let project = project.clone();
@@ -367,8 +371,14 @@ fn filter_task_refs(
                 let upstream = match &*reference {
                     omni_configurations::TaskDependencyConfiguration::Own {
                         ..
+                    }
+                    | omni_configurations::TaskDependencyConfiguration::OwnLiteral {
+                        ..
                     } => false,
                     omni_configurations::TaskDependencyConfiguration::Upstream {
+                        ..
+                    }
+                    | omni_configurations::TaskDependencyConfiguration::UpstreamLiteral {
                         ..
                     } => true,
                     _ => return true,

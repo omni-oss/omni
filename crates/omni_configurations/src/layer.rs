@@ -2124,19 +2124,29 @@ impl LoadedLayer {
             )?;
             let task_display_keys = display_keys_for_tasks(&tasks);
             scoped_displays = scoped_display_keys(&tasks);
+            let mut used_keys: std::collections::HashSet<String> =
+                task_display_keys.values().cloned().collect();
+            let alias_display_keys = display_keys_for_aliases(
+                &aliases,
+                &scoped_displays,
+                &mut used_keys,
+            );
             task_identity = task_display_keys.clone();
-            for (alias, _) in aliases.iter() {
-                task_identity.insert(
-                    alias.to_owned(),
-                    display_task_key_with(alias, &scoped_displays),
-                );
-            }
+            task_identity.extend(alias_display_keys.clone());
             aliases = TaskAliases::new(
                 aliases
                     .iter()
                     .map(|(alias, canonical)| {
                         (
-                            display_task_key_with(alias, &scoped_displays),
+                            alias_display_keys
+                                .get(alias)
+                                .cloned()
+                                .unwrap_or_else(|| {
+                                    display_task_key_with(
+                                        alias,
+                                        &scoped_displays,
+                                    )
+                                }),
                             task_display_keys
                                 .get(canonical)
                                 .cloned()
@@ -2253,8 +2263,22 @@ impl LoadedLayer {
                             side.applied_project.cloned()
                         }
                     };
+                    let replayed_plugin = match &task_enabled {
+                        Tracked::Value(declared)
+                            if declared
+                                .origin
+                                .source
+                                .contributor_id()
+                                .is_some() =>
+                        {
+                            Some(declared.clone())
+                        }
+                        Tracked::Value(_)
+                        | Tracked::Absent
+                        | Tracked::Cleared => None,
+                    };
                     let plugin = resolve_plugin_tier(
-                        side.plugin_task.cloned(),
+                        side.plugin_task.cloned().or(replayed_plugin),
                         side.plugin_project.cloned(),
                     );
                     let defaults = side.defaults_task.or(side.defaults_project);
@@ -2349,7 +2373,10 @@ impl LoadedLayer {
                 };
                 task_cache.insert(
                     display_name.clone(),
-                    finalize_task_cache(cache.unwrap_or_default()),
+                    finalize_task_cache(
+                        cache.unwrap_or_default(),
+                        inferred_task,
+                    ),
                 );
                 task_meta
                     .insert(display_name.clone(), meta.unwrap_or_default());
@@ -2560,19 +2587,51 @@ fn display_keys_for_tasks(
     let mut used = std::collections::HashSet::new();
     let mut keys = std::collections::BTreeMap::new();
     for key in tasks.as_map().keys() {
-        let mut display = display_task_key_with(key, &scoped_displays);
-        while used.contains(&display) {
-            display = TaskReference::from_raw_components(
-                false,
-                None,
-                None,
-                display.clone(),
-            )
-            .map(|reference| reference.format())
-            .unwrap_or(display);
-        }
-        used.insert(display.clone());
-        keys.insert(key.clone(), display);
+        keys.insert(
+            key.clone(),
+            allocate_display(key, &scoped_displays, &mut used),
+        );
+    }
+    keys
+}
+
+/// Allocate one unique public key, re-escaping while another identity already
+/// owns the candidate. The first candidate preserves the raw or canonical
+/// spelling, so only real collisions change it.
+fn allocate_display(
+    key: &str,
+    scoped_displays: &std::collections::BTreeSet<String>,
+    used: &mut std::collections::HashSet<String>,
+) -> String {
+    let mut display = display_task_key_with(key, scoped_displays);
+    while used.contains(&display) {
+        display = TaskReference::from_raw_components(
+            false,
+            None,
+            None,
+            display.clone(),
+        )
+        .map(|reference| reference.format())
+        .unwrap_or(display);
+    }
+    used.insert(display.clone());
+    display
+}
+
+/// Allocate alias keys in the same namespace as task keys, after every task
+/// key is reserved. A literal alias keeps its raw spelling unless a task or a
+/// scoped display already owns it.
+fn display_keys_for_aliases(
+    aliases: &TaskAliases,
+    scoped_displays: &std::collections::BTreeSet<String>,
+    used: &mut std::collections::HashSet<String>,
+) -> std::collections::BTreeMap<String, String> {
+    let mut keys = std::collections::BTreeMap::new();
+    for (alias, _) in aliases.iter() {
+        keys.insert(
+            alias.to_owned(),
+            allocate_display(alias, scoped_displays, used),
+        );
     }
     keys
 }
@@ -2615,14 +2674,23 @@ fn finalize_tasks(tasks: TaskMap) -> crate::TaskConfigurationMap {
     finalize_tasks_with(tasks, |_, layer| layer.finalize())
 }
 
-fn finalize_task_cache(cache: CacheLayer) -> crate::CacheConfiguration {
+fn finalize_task_cache(
+    cache: CacheLayer,
+    dedupe_env: bool,
+) -> crate::CacheConfiguration {
     let mut cache = cache.finalize();
-    let mut seen = std::collections::HashSet::new();
-    cache
-        .key
-        .env
-        .as_vec_mut()
-        .retain(|name| seen.insert(name.as_ref().clone()));
+    if dedupe_env {
+        // A plugin-inferred task may receive a baseline env entry directly above
+        // the same name the plugin already supplies. Collapse that
+        // composition-introduced repeat; explicit-only tasks keep their
+        // ordered input unchanged.
+        let mut seen = std::collections::HashSet::new();
+        cache
+            .key
+            .env
+            .as_vec_mut()
+            .retain(|name| seen.insert(name.as_ref().clone()));
+    }
     cache
 }
 

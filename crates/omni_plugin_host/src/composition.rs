@@ -243,7 +243,7 @@ fn plugin_overrides(
     let mut contributions = Vec::with_capacity(composed.contributions.len());
     let mut order = Vec::with_capacity(composed.contributions.len());
     for contribution in &composed.contributions {
-        let lowered = lower_activation(contribution, root_dir)?;
+        let mut lowered = lower_activation(contribution, root_dir)?;
         let mut layer = lowered.layer;
         let mut dependencies = match &contribution.contribution.dependencies {
             Presence::Absent => None,
@@ -287,6 +287,33 @@ fn plugin_overrides(
             }
             None => Presence::Absent,
         };
+        // Match the main composition path: an applied layer may remove a task
+        // the plugin emitted, so drop declarations that no longer name a
+        // surviving contributor task before ordered composition validates them.
+        let declared: std::collections::HashSet<String> = layer
+            .tasks
+            .as_value()
+            .map(|tasks| {
+                tasks
+                    .as_map()
+                    .iter()
+                    .filter(|(_, task)| {
+                        matches!(
+                            task,
+                            TaskLayer::Normal(declarations)
+                                if declarations.has_contributor_origin()
+                        )
+                    })
+                    .map(|(name, _)| name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        lowered
+            .enabled
+            .retain(|declaration| match &declaration.scope {
+                EnabledScope::Project => true,
+                EnabledScope::Task(task) => declared.contains(task),
+            });
         order.push(contributor_id(&contribution.activation));
         contributions.push(Contribution {
             id: contributor_id(&contribution.activation),
