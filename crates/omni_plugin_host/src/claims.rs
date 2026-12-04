@@ -263,6 +263,23 @@ impl ClaimStage {
             .map_err(|_| {
                 QueryError::missing_limit(omni_plugin::LimitId::MaxPageBytes)
             })?;
+        let max_queries = self
+            .limits
+            .require(omni_plugin::LimitId::MaxQueriesPerCall)
+            .map_err(|_| {
+                QueryError::missing_limit(
+                    omni_plugin::LimitId::MaxQueriesPerCall,
+                )
+            })?;
+        if request.queries.len() as u64 > max_queries {
+            return Err(QueryError::limit_exceeded(
+                omni_plugin::LimitViolation {
+                    limit: omni_plugin::LimitId::MaxQueriesPerCall,
+                    configured: max_queries,
+                    observed: request.queries.len() as u64,
+                },
+            ));
+        }
 
         let mut filtered = Vec::with_capacity(request.queries.len());
         let mut presented = Vec::with_capacity(request.queries.len());
