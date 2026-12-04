@@ -155,12 +155,14 @@ fn claim_names(
         .collect()
 }
 
-/// Build the semantic prior-contribution identity. Order is resolved by
-/// `(activation, slot)`, never by batch completion.
+/// Build the semantic prior-contribution identity in the resolved view order.
+///
+/// §7.3 makes the ordered producer view part of inference identity: two
+/// activation-list orders with the same producer set are different views.
 pub fn producer_contribution_identity(
     contributions: &[ProducerContribution],
 ) -> Vec<ProducerContributionIdentity> {
-    let mut out: Vec<ProducerContributionIdentity> = contributions
+    contributions
         .iter()
         .map(|contribution| ProducerContributionIdentity {
             slot: contribution.slot.clone(),
@@ -168,13 +170,7 @@ pub fn producer_contribution_identity(
             project: serde_json::to_value(&contribution.project)
                 .expect("project contribution serializes"),
         })
-        .collect();
-    out.sort_by(|a, b| {
-        a.activation
-            .cmp(&b.activation)
-            .then_with(|| a.slot.cmp(&b.slot))
-    });
-    out
+        .collect()
 }
 
 /// Convenience: the effective package-system intersection for a slot.

@@ -220,6 +220,7 @@ pub fn overflow(detail: LimitExceededDetail) -> StageError {
     StageError::LimitExceeded {
         split_eligible: is_split_eligible(&detail),
         detail,
+        root: None,
     }
 }
 

@@ -343,15 +343,22 @@ fn grant_set_and_producer_content_are_part_of_cache_identity() {
     let first = InferenceCacheIdentity {
         grants: grants.clone(),
         claim_view: "view-1".into(),
-        producer_contributions: producer_contribution_identity(&[one]),
+        producer_contributions: producer_contribution_identity(
+            std::slice::from_ref(&one),
+        ),
     };
     let second = InferenceCacheIdentity {
         grants,
         claim_view: "view-1".into(),
-        producer_contributions: producer_contribution_identity(&[two]),
+        producer_contributions: producer_contribution_identity(
+            std::slice::from_ref(&two),
+        ),
     };
     assert_ne!(first.fingerprint(), second.fingerprint());
     assert_eq!(first.fingerprint(), first.fingerprint());
+    let ordered = producer_contribution_identity(&[one.clone(), two.clone()]);
+    let reordered = producer_contribution_identity(&[two, one]);
+    assert_ne!(ordered, reordered, "producer view order is identity");
     let third = InferenceCacheIdentity {
         grants: first.grants.clone(),
         claim_view: "view-2".into(),

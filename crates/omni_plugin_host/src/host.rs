@@ -140,25 +140,6 @@ impl Host {
         cancellation: Arc<dyn Cancellation>,
     ) -> Result<Self, HostError> {
         let mut metrics = HostMetrics::default();
-        let Some(graph) = registry.build_graph()? else {
-            return Ok(Self {
-                graph: ActivationGraph::empty(),
-                negotiated: None,
-                scheduled: BTreeSet::new(),
-                config,
-                committed: CommittedGraph::default(),
-                dispositions: Dispositions::default(),
-                budget: Arc::new(Mutex::new(BudgetLedger::new(
-                    BudgetConfig::default(),
-                ))),
-                cancellation,
-                metrics,
-                catalog: StaticCatalog::default(),
-                final_projects: StaticFinalProjects::default(),
-                explicit_roots: BTreeSet::new(),
-                inference_identities: BTreeMap::new(),
-            });
-        };
         // The contract limits are authoritative when configured; the
         // `BudgetConfig` values are the composition-root fallback.
         if let Some(value) = config.limits.get(LimitId::MaxHookAttempts) {
@@ -167,6 +148,25 @@ impl Host {
         if let Some(value) = config.limits.get(LimitId::MaxSplitDepth) {
             config.budgets.max_split_depth = value as u32;
         }
+        let Some(graph) = registry.build_graph()? else {
+            return Ok(Self {
+                graph: ActivationGraph::empty(),
+                negotiated: None,
+                scheduled: BTreeSet::new(),
+                budget: Arc::new(Mutex::new(BudgetLedger::new(
+                    config.budgets.clone(),
+                ))),
+                config,
+                committed: CommittedGraph::default(),
+                dispositions: Dispositions::default(),
+                cancellation,
+                metrics,
+                catalog: StaticCatalog::default(),
+                final_projects: StaticFinalProjects::default(),
+                explicit_roots: BTreeSet::new(),
+                inference_identities: BTreeMap::new(),
+            });
+        };
         metrics.graph_builds += 1;
         validate_hook_sets(&graph)?;
         let negotiation = negotiate_graph(&graph, &config.support)?;
@@ -881,61 +881,6 @@ impl Host {
                     &activation.effective_id,
                     batch.len() as u64,
                 )?;
-                let max_transport = self
-                    .config
-                    .limits
-                    .require(LimitId::MaxOutputBytes)
-                    .map_err(|_| StageError::MissingLimit {
-                        limit: LimitId::MaxOutputBytes,
-                    })?;
-                let estimated = batch
-                    .iter()
-                    .map(|root| {
-                        let root_bytes = by_root
-                            .get(root)
-                            .map(|assigned| {
-                                estimated_root_bytes(
-                                    assigned,
-                                    &stage,
-                                    &activation.effective_id,
-                                )
-                            })
-                            .unwrap_or(0);
-                        let prior_bytes = prior_by_root
-                            .get(root)
-                            .map(|prior| {
-                                serde_json::to_vec(prior)
-                                    .map(|bytes| bytes.len())
-                                    .unwrap_or(usize::MAX)
-                            })
-                            .unwrap_or(0);
-                        root_bytes.saturating_add(prior_bytes)
-                    })
-                    .sum::<usize>()
-                    .saturating_add(handles.len().saturating_mul(32));
-                if estimated as u64 > max_transport {
-                    let error = crate::budget::overflow(
-                        omni_plugin::LimitExceededDetail {
-                            limit: LimitId::MaxOutputBytes,
-                            scope: omni_plugin::LimitScope::Transport,
-                            unit: omni_plugin::LimitUnit::Bytes,
-                            configured: max_transport,
-                            observed: estimated as u64,
-                            attempt: None,
-                        },
-                    );
-                    if batch.len() > 1
-                        && depth < self.config.budgets.max_split_depth
-                    {
-                        let mid = batch.len() / 2;
-                        let mut first = batch;
-                        let second = first.split_off(mid);
-                        queue.push_back((first, depth + 1));
-                        queue.push_back((second, depth + 1));
-                        continue;
-                    }
-                    return Err(error);
-                }
                 let inference_roots: Vec<InferenceRoot> = batch
                     .iter()
                     .filter_map(|root| by_root.get(root))
@@ -1005,6 +950,41 @@ impl Host {
                         });
                     }
                 };
+                let max_transport = self
+                    .config
+                    .limits
+                    .require(LimitId::MaxOutputBytes)
+                    .map_err(|_| StageError::MissingLimit {
+                        limit: LimitId::MaxOutputBytes,
+                    })?;
+                let output_bytes = serde_json::to_vec(&response)
+                    .map(|bytes| bytes.len() as u64)
+                    .unwrap_or(u64::MAX);
+                if output_bytes > max_transport {
+                    let detail = omni_plugin::LimitExceededDetail {
+                        limit: LimitId::MaxOutputBytes,
+                        scope: omni_plugin::LimitScope::Transport,
+                        unit: omni_plugin::LimitUnit::Bytes,
+                        configured: max_transport,
+                        observed: output_bytes,
+                        attempt: None,
+                    };
+                    if batch.len() > 1
+                        && depth < self.config.budgets.max_split_depth
+                    {
+                        let mid = batch.len() / 2;
+                        let mut first = batch;
+                        let second = first.split_off(mid);
+                        queue.push_back((first, depth + 1));
+                        queue.push_back((second, depth + 1));
+                        continue;
+                    }
+                    return Err(StageError::LimitExceeded {
+                        detail,
+                        split_eligible: false,
+                        root: (batch.len() == 1).then(|| batch[0].clone()),
+                    });
+                }
                 let reported: Vec<ProjectRootId> = response
                     .results
                     .iter()
@@ -1461,6 +1441,8 @@ impl Host {
                 &bindings,
                 &raw_rows,
             );
+            auth.view_subjects
+                .retain(|(_, _, _, root)| activation_subjects.contains(root));
             let claims_stage = ClaimStage {
                 activation: activation.effective_id.clone(),
                 stage: QueryStage::Observation,
@@ -1662,7 +1644,7 @@ async fn dispatch_filter_batches(
         }
     });
     futures::stream::iter(futures)
-        .buffer_unordered(concurrency.max(1))
+        .buffered(concurrency.max(1))
         .collect()
         .await
 }

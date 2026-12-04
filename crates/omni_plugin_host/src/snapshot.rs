@@ -202,6 +202,7 @@ pub fn validate_state_update(
                 StageError::LimitExceeded {
                     detail: violation.to_error_detail(),
                     split_eligible: false,
+                    root: None,
                 }
             }
         })?;

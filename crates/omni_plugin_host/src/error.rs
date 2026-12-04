@@ -105,6 +105,8 @@ pub enum StageError {
         detail: LimitExceededDetail,
         /// Only an attributable aggregate transport overflow may split.
         split_eligible: bool,
+        /// Present when one assigned root owns the failure.
+        root: Option<ProjectRootId>,
     },
     #[error("the command attempt budget is exhausted")]
     AttemptsExhausted,

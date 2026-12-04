@@ -104,6 +104,7 @@ async fn shuffled_filter_scheduling_is_identical() {
         .expect("filter stage");
     assert_eq!(a, b);
     assert!(a.declined["@t/a"].contains(&root("b")));
+    assert_eq!(first.committed(), second.committed());
 }
 
 #[tokio::test]

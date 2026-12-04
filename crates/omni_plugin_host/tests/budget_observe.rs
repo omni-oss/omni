@@ -91,25 +91,41 @@ fn guest_error(
 async fn host_transport_overflow_splits_and_charges_every_attempt() {
     let calls = Arc::new(AtomicUsize::new(0));
     let calls_handler = calls.clone();
+    let message = "x".repeat(100);
     let registration = infer_activation(
         "@t/a",
         Arc::new(move |req| {
             calls_handler.fetch_add(req.roots.len(), Ordering::SeqCst);
-            accept_all_empty(req)
+            let results = req
+                .roots
+                .iter()
+                .map(|root| omni_plugin::InferProjectsResult {
+                    root: root.root.clone(),
+                    outcome: omni_plugin::InferenceOutcome::Accepted {
+                        project: Box::new(
+                            omni_plugin::ProjectContribution::default(),
+                        ),
+                    },
+                    state: omni_plugin::StateUpdate::Keep {},
+                    claims: Vec::new(),
+                    notices: vec![notice("bulk", &message)],
+                })
+                .collect();
+            Ok(omni_plugin::InferProjectsResponse { results })
         }),
     );
     let mut config = host_config();
-    config.limits.set(LimitId::MaxOutputBytes, 64).unwrap();
+    config.limits.set(LimitId::MaxOutputBytes, 300).unwrap();
     let mut host = host_with(vec![registration], config);
     let outcome = host
         .run_inference_stage(&root_assignments(&["a", "b", "c", "d"]))
         .await
         .expect("split succeeds");
     assert_eq!(outcome.accepted["@t/a"].len(), 4);
-    // Two oversized 2-root attempts are split before dispatch; the four
-    // singleton dispatches then succeed.
+    // Two 2-root dispatches each see 2 roots, and the four singleton retries
+    // each see 1 root: 8 root invocations, 6 physical attempts.
     assert_eq!(host.budget().lock().unwrap().attempts(), 6);
-    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    assert_eq!(calls.load(Ordering::SeqCst), 8);
 }
 
 #[tokio::test]
@@ -121,29 +137,66 @@ async fn oversized_singleton_and_max_depth_are_terminal() {
         .set(LimitId::MaxOutputBytes, 1)
         .unwrap();
     let mut host = host_with(vec![registration.clone()], singleton_config);
-    assert!(matches!(
-        host.run_inference_stage(&root_assignments(&["a"])).await,
-        Err(StageError::LimitExceeded {
-            split_eligible: true,
+    let error = host
+        .run_inference_stage(&root_assignments(&["a"]))
+        .await
+        .expect_err("singleton overflow");
+    match error {
+        StageError::LimitExceeded {
+            split_eligible,
+            root,
             ..
-        })
-    ));
+        } => {
+            assert!(!split_eligible);
+            assert_eq!(root, Some(root_of("a")));
+        }
+        other => panic!("wrong error: {other:?}"),
+    }
     assert_eq!(host.budget().lock().unwrap().attempts(), 1);
     assert!(host.committed().state.roots.is_empty());
 
     let mut depth_config = host_config();
     depth_config
         .limits
-        .set(LimitId::MaxOutputBytes, 64)
+        .set(LimitId::MaxOutputBytes, 300)
         .unwrap();
     depth_config.budgets.max_split_depth = 0;
+    let message = "x".repeat(100);
+    let registration = infer_activation(
+        "@t/a",
+        Arc::new(move |req| {
+            let results = req
+                .roots
+                .iter()
+                .map(|root| omni_plugin::InferProjectsResult {
+                    root: root.root.clone(),
+                    outcome: omni_plugin::InferenceOutcome::Accepted {
+                        project: Box::new(
+                            omni_plugin::ProjectContribution::default(),
+                        ),
+                    },
+                    state: omni_plugin::StateUpdate::Keep {},
+                    claims: Vec::new(),
+                    notices: vec![notice("bulk", &message)],
+                })
+                .collect();
+            Ok(omni_plugin::InferProjectsResponse { results })
+        }),
+    );
     let mut host = host_with(vec![registration], depth_config);
     assert!(matches!(
         host.run_inference_stage(&root_assignments(&["a", "b"]))
             .await,
-        Err(StageError::LimitExceeded { .. })
+        Err(StageError::LimitExceeded {
+            split_eligible: false,
+            ..
+        })
     ));
     assert_eq!(host.budget().lock().unwrap().attempts(), 1);
+}
+
+fn root_of(value: &str) -> omni_plugin::ProjectRootId {
+    omni_plugin::ProjectRootId::try_from(value.to_owned()).unwrap()
 }
 
 #[tokio::test]

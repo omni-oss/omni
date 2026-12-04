@@ -289,6 +289,13 @@ impl FinalProjectQueries for NarrowedFinalProjects<'_> {
         &self,
         request: FinalProjectQueryRequest,
     ) -> Result<FinalProjectQueryResponse, ProjectDiscoveryError> {
+        for query in &request.queries {
+            if let Some(root) = &query.root
+                && !self.allowed.contains(root)
+            {
+                return Err(claim_access_denied(root));
+            }
+        }
         let narrowed = StaticFinalProjects {
             projects: self
                 .inner
@@ -299,6 +306,18 @@ impl FinalProjectQueries for NarrowedFinalProjects<'_> {
                 .collect(),
         };
         narrowed.final_projects(request).await
+    }
+}
+
+fn claim_access_denied(root: &ProjectRootId) -> ProjectDiscoveryError {
+    ProjectDiscoveryError {
+        kind: omni_plugin::ErrorKind::ClaimAccessDenied,
+        message: format!("root `{root}` is outside the observation view"),
+        root: Some(root.clone()),
+        path: None,
+        detail: None,
+        format: None,
+        version: None,
     }
 }
 
@@ -360,4 +379,89 @@ pub fn markers_for(
         .and_then(|roots| roots.iter().find(|entry| &entry.root == root))
         .map(|entry| entry.markers.clone())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::budget::{BudgetConfig, BudgetLedger};
+
+    #[tokio::test]
+    async fn stage_budget_enforces_limit_host_and_plugin_ceilings() {
+        let ledger = Arc::new(Mutex::new(BudgetLedger::new(
+            BudgetConfig::new(5, 4, 4, 0),
+        )));
+        let limits = BTreeMap::from([(LimitId::MaxPageSize, 2)]);
+        let budget = StageBudget::from_shared(ledger.clone(), "a", limits);
+        assert_eq!(budget.remaining(LimitId::MaxPageSize).await.unwrap(), 2);
+        budget.check(LimitId::MaxPageSize, 2).await.unwrap();
+        assert_eq!(budget.remaining(LimitId::MaxPageSize).await.unwrap(), 0);
+        assert!(matches!(
+            budget.check(LimitId::MaxPageSize, 1).await,
+            Err(BudgetError::Exceeded(_))
+        ));
+        assert!(matches!(
+            budget.remaining(LimitId::MaxPathBytes).await,
+            Err(BudgetError::MissingLimit(LimitId::MaxPathBytes))
+        ));
+    }
+
+    #[tokio::test]
+    async fn stage_budget_reports_host_exhaustion_before_the_limit() {
+        let ledger = Arc::new(Mutex::new(BudgetLedger::new(
+            BudgetConfig::new(1, 10, 4, 0),
+        )));
+        let limits = BTreeMap::from([(LimitId::MaxPageSize, 10)]);
+        let budget = StageBudget::from_shared(ledger, "a", limits);
+        assert!(matches!(
+            budget.check(LimitId::MaxPageSize, 2).await,
+            Err(BudgetError::Exceeded(_))
+        ));
+    }
+}
+
+#[cfg(test)]
+mod narrowed_tests {
+    use super::*;
+
+    fn project(name: &str) -> FinalProject {
+        FinalProject {
+            name: name.into(),
+            description: None,
+            meta: None,
+            env: None,
+            cache: None,
+            dependencies: Vec::new(),
+            output_logs: None,
+            tasks: BTreeMap::new(),
+        }
+    }
+
+    fn root(value: &str) -> ProjectRootId {
+        ProjectRootId::try_from(value.to_owned()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn narrowed_final_projects_deny_an_explicit_outside_subject() {
+        let inner = StaticFinalProjects {
+            projects: BTreeMap::from([(root("apps/a"), project("a"))]),
+        };
+        let service = NarrowedFinalProjects {
+            inner: &inner,
+            allowed: BTreeSet::from([root("apps/a")]),
+        };
+        let denied = service
+            .final_projects(FinalProjectQueryRequest {
+                queries: vec![omni_plugin::PageQuery {
+                    root: Some(root("apps/b")),
+                    page: omni_plugin::Page {
+                        limit: 1,
+                        cursor: None,
+                    },
+                }],
+            })
+            .await
+            .expect_err("explicit subject outside the view is denied");
+        assert_eq!(denied.kind, omni_plugin::ErrorKind::ClaimAccessDenied);
+    }
 }
