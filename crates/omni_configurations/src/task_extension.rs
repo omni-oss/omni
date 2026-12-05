@@ -36,6 +36,10 @@ impl<T: Merge + Clone + std::fmt::Debug> ExtensionGraphNode
         &self.name
     }
 
+    fn display_id(&self) -> String {
+        crate::display_task_key(&self.name)
+    }
+
     fn set_id(&mut self, id: &Self::Id) {
         self.name = id.clone();
     }

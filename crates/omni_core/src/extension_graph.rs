@@ -19,6 +19,13 @@ pub trait ExtensionGraphNode: Clone + Merge + Debug {
 
     fn id(&self) -> &Self::Id;
 
+    /// A user-facing name for this node. The default keeps the previous
+    /// `Debug` rendering for node types that already use display values as
+    /// their ids; node types with internal ids override it.
+    fn display_id(&self) -> String {
+        format!("{:?}", self.id())
+    }
+
     #[inline(always)]
     /// Implement this method if merge for this is skipped
     fn set_id(&mut self, id: &Self::Id) {
@@ -338,9 +345,9 @@ impl<T: Merge + ExtensionGraphNode> ExtensionGraph<T> {
             .find(|(_, a, b)| component[a.index()] == component[b.index()])
             .expect("a precedence cycle contains a listed-order edge");
         let conflict = ConflictingOrder {
-            node: format!("{:?}", self.di_graph[owner].id()),
-            first: format!("{:?}", self.di_graph[precedence[first]].id()),
-            second: format!("{:?}", self.di_graph[precedence[second]].id()),
+            node: self.di_graph[owner].display_id(),
+            first: self.di_graph[precedence[first]].display_id(),
+            second: self.di_graph[precedence[second]].display_id(),
         };
         // Keep the public, exhaustive Rust kind enum unchanged. The report
         // still exposes the more specific diagnostic code.

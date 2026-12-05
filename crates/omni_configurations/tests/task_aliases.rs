@@ -336,3 +336,17 @@ fn alias_and_extension_errors_use_public_escaped_task_keys() {
     assert!(extension.contains(r"b\#c"), "{extension}");
     assert!(extension.contains(r"missing\:\:task"), "{extension}");
 }
+
+#[test]
+fn extends_order_conflicts_use_public_escaped_task_keys() {
+    let error = compose(vec![project(json!({
+        "a": { "extends": ["b\\#c", "c"] },
+        "b\\#c": { "extends": "c" },
+        "c": { "exec": "echo" }
+    }))])
+    .unwrap_err()
+    .to_string();
+    assert!(!error.contains('\0'), "{error}");
+    assert!(error.contains(r"b\#c"), "{error}");
+    assert!(!error.contains(r"\\#c"), "{error}");
+}

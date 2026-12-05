@@ -530,3 +530,28 @@ fn a_scoped_display_does_not_occupy_the_literal_alias_name() {
         "a scoped task displaying `a::b` does not claim the literal alias"
     );
 }
+
+#[test]
+fn an_ambiguous_automatic_alias_uses_public_escaped_spellings() {
+    let error = compose(
+        &["a", "b"],
+        vec![
+            contribution("a", r#"{"a::build\\#x":{"exec":"x"}}"#),
+            contribution("b", r#"{"b::build\\#x":{"exec":"x"}}"#),
+        ],
+        vec![explicit(r#"{"name":"web"}"#)],
+    )
+    .unwrap_err();
+    let FinalizeError::TaskAlias(error) = error else {
+        panic!("expected an alias error");
+    };
+    assert_eq!(
+        error.kind(),
+        omni_configurations::TaskAliasErrorKind::AmbiguousAutomaticAlias
+    );
+    let message = error.to_string();
+    assert!(!message.contains('\0'), "{message}");
+    assert!(message.contains(r"build\#x"), "{message}");
+    assert!(message.contains(r"a::build\#x, b::build\#x"), "{message}");
+    assert!(!message.contains(r"\\#x"), "{message}");
+}

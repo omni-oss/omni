@@ -103,8 +103,8 @@ pub(crate) fn generate_automatic_aliases(
             _ => {
                 return Err(TaskAliasErrorInner::AmbiguousAutomaticAlias {
                     project: project.to_owned(),
-                    name: alias,
-                    candidates,
+                    name: crate::layer::escape_task_name(&alias),
+                    candidates: candidates.join(", "),
                 }
                 .into());
             }
@@ -302,7 +302,7 @@ pub(crate) enum TaskAliasErrorInner {
     /// Two activations inferred the same local task name and no explicit
     /// declaration occupies the automatic alias.
     #[error(
-        "automatic alias '{name}' in project '{project}' is ambiguous: {candidates:?}; declare an explicit alias to choose one"
+        "automatic alias '{name}' in project '{project}' is ambiguous: {candidates}; declare an explicit alias to choose one"
     )]
     #[diagnostic(
         code = "task_alias.ambiguous_automatic_alias",
@@ -314,6 +314,6 @@ pub(crate) enum TaskAliasErrorInner {
         #[diagnostic(detail)]
         name: String,
         #[diagnostic(detail)]
-        candidates: Vec<String>,
+        candidates: String,
     },
 }
