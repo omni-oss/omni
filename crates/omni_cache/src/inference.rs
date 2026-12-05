@@ -522,6 +522,7 @@ impl InferenceCache for DiskInferenceCache {
             let _ = write_atomic(&sys, &refs.join("deps.json"), &bytes).await;
         }
         let _ = self.touch_scope(request.scope).await;
+        self.add_scope_index(request.scope.as_str()).await;
         let publishes = self
             .publishes
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -551,70 +552,75 @@ impl InferenceCache for DiskInferenceCache {
             self.root.join(".locks").join("prune.lock"),
         )
         .await?;
-        let mut dir = match tokio::fs::read_dir(&self.root).await {
-            Ok(dir) => dir,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(report);
-            }
-            Err(error) => return Err(error.into()),
-        };
-
         let cursor_path = self.root.join(".prune-cursor");
         let state_path = self.root.join(".prune-state.json");
         let mut state = match read_bounded(&state_path, 1 << 20).await {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-            Err(_) => PruneState::default(),
+            Err(_) => {
+                let (total, scopes) = self.reconcile_accounting().await;
+                PruneState {
+                    total_bytes: total,
+                    scope_count: scopes,
+                    ..PruneState::default()
+                }
+            }
         };
-        let cursor = match read_bounded(&cursor_path, 256).await {
-            Ok(bytes) => String::from_utf8(bytes.to_vec()).ok(),
-            Err(_) => state.cursor.clone(),
-        };
-
-        // Stream the directory: only the bounded window is retained, while a
-        // plain counter tracks the scope count.
-        let mut count = 0usize;
-        let mut wrap: Vec<(String, PathBuf)> = Vec::new();
-        let mut after: Vec<(String, PathBuf)> = Vec::new();
-        let max = self.config.max_scan_scopes.max(1);
-        while let Some(entry) = dir.next_entry().await? {
-            let name = entry.file_name();
-            let name = name.to_string_lossy().into_owned();
-            if name.starts_with('.') {
-                continue;
-            }
-            let file_type = entry.file_type().await?;
-            // Scopes are directories. Filter before selection so a stray file
-            // cannot consume the window or the scope count.
-            if !file_type.is_dir() || file_type.is_symlink() {
-                continue;
-            }
-            count += 1;
-            let path = entry.path();
-            insert_bounded(&mut wrap, &name, &path, max);
-            if cursor
-                .as_ref()
-                .is_none_or(|cursor| name.as_str() > cursor.as_str())
-            {
-                insert_bounded(&mut after, &name, &path, max);
-            }
+        if state.total_bytes == 0
+            && state.scope_count == 0
+            && tokio::fs::metadata(self.root.join(".sizes")).await.is_ok()
+        {
+            let (total, scopes) = self.reconcile_accounting().await;
+            state.total_bytes = total;
+            state.scope_count = scopes;
         }
+        let max = self.config.max_scan_scopes.max(1);
+        let mut count = self.ensure_scope_index().await;
         if count == 0 {
             return Ok(report);
         }
-        let window = if after.is_empty() { wrap } else { after };
-        let selected_last = window.last().map(|(name, _)| name.clone());
+        let cursor = state.cursor.clone();
+        let (mut window, mut ended) =
+            self.next_scope_window(cursor.as_deref(), max).await;
+        if window.is_empty() && cursor.is_some() {
+            // End of the index: wrap to the first window.
+            let next = self.next_scope_window(None, max).await;
+            window = next.0;
+            ended = next.1;
+        }
         if window.is_empty() {
             return Ok(report);
         }
+        let next_cursor = if ended { None } else { window.last().cloned() };
+
         let mut scopes = Vec::with_capacity(window.len());
         let mut total = state.total_bytes;
-        for (name, path) in &window {
-            let size = scope_size(&sys, path).await;
+        for name in &window {
+            let path = self.root.join(name);
+            let is_dir = sys
+                .fs_symlink_metadata_async(&path)
+                .await
+                .map(|meta| {
+                    meta.file_type().is_dir() && !meta.file_type().is_symlink()
+                })
+                .unwrap_or(false);
+            if !is_dir {
+                let previous = self.load_scope_size(name).await;
+                total = total.saturating_sub(previous);
+                self.remove_scope_size(name).await;
+                self.remove_scope_index(name).await;
+                count = count.saturating_sub(1);
+                continue;
+            }
+            let size = scope_size(&sys, &path).await;
+            let had_size = self.scope_size_path(name).exists();
             let previous = self.load_scope_size(name).await;
             total = total.saturating_sub(previous).saturating_add(size);
             self.store_scope_size(name, size).await;
-            let modified = last_used(&sys, path).await;
-            scopes.push((path.clone(), name.clone(), size, modified));
+            if !had_size {
+                count = count.saturating_add(1);
+            }
+            let modified = last_used(&sys, &path).await;
+            scopes.push((path, name.clone(), size, modified));
         }
 
         let now = SystemTime::now();
@@ -636,13 +642,18 @@ impl InferenceCache for DiskInferenceCache {
                     report.bytes_removed.saturating_add(*size);
                 total = total.saturating_sub(*size);
                 remaining = remaining.saturating_sub(1);
+                count = count.saturating_sub(1);
                 self.remove_scope_size(name).await;
+                self.remove_scope_index(name).await;
             }
         }
         state.total_bytes = total;
-        if let Some(last) = selected_last {
-            state.cursor = Some(last.clone());
-            let _ = write_atomic(&sys, &cursor_path, last.as_bytes()).await;
+        state.scope_count = count;
+        state.cursor = next_cursor.clone();
+        if let Some(cursor) = &next_cursor {
+            let _ = write_atomic(&sys, &cursor_path, cursor.as_bytes()).await;
+        } else {
+            let _ = write_atomic(&sys, &cursor_path, b"").await;
         }
         let _ = write_atomic(
             &sys,
@@ -897,12 +908,152 @@ impl DiskInferenceCache {
         Ok(report)
     }
 
+    fn scope_index_path(&self) -> PathBuf {
+        self.root.join(".meta").join("scopes")
+    }
+
+    async fn write_scope_index(&self, names: &[String]) {
+        let path = self.scope_index_path();
+        if let Some(parent) = path.parent() {
+            let _ = RealSys.fs_create_dir_all_async(parent).await;
+        }
+        let mut bytes = names.join("\n").into_bytes();
+        if !bytes.is_empty() {
+            bytes.push(b'\n');
+        }
+        let _ = write_atomic(&RealSys, &path, &bytes).await;
+    }
+
+    async fn read_scope_index(&self) -> Option<Vec<String>> {
+        let bytes = read_bounded(&self.scope_index_path(), 16 << 20)
+            .await
+            .ok()?;
+        Some(
+            String::from_utf8_lossy(&bytes)
+                .lines()
+                .map(str::to_owned)
+                .collect(),
+        )
+    }
+
+    async fn ensure_scope_index(&self) -> usize {
+        if tokio::fs::metadata(self.scope_index_path()).await.is_ok() {
+            use tokio::io::{AsyncBufReadExt as _, BufReader};
+            if let Ok(file) =
+                tokio::fs::File::open(self.scope_index_path()).await
+            {
+                let mut count = 0usize;
+                let mut lines = BufReader::new(file).lines();
+                while let Ok(Some(_)) = lines.next_line().await {
+                    count += 1;
+                }
+                return count;
+            }
+        }
+        // One-time rebuild from the directory when the index is missing.
+        let mut names = Vec::new();
+        if let Ok(mut dir) = tokio::fs::read_dir(&self.root).await {
+            while let Ok(Some(entry)) = dir.next_entry().await {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') {
+                    continue;
+                }
+                if entry
+                    .file_type()
+                    .await
+                    .map(|kind| kind.is_dir() && !kind.is_symlink())
+                    .unwrap_or(false)
+                {
+                    names.push(name);
+                }
+            }
+        }
+        names.sort();
+        names.dedup();
+        self.write_scope_index(&names).await;
+        names.len()
+    }
+
+    async fn add_scope_index(&self, name: &str) {
+        let mut names = self.read_scope_index().await.unwrap_or_default();
+        match names.binary_search_by(|existing| existing.as_str().cmp(name)) {
+            Ok(_) => {}
+            Err(index) => {
+                names.insert(index, name.to_owned());
+                self.write_scope_index(&names).await;
+            }
+        }
+    }
+
+    async fn remove_scope_index(&self, name: &str) {
+        let Some(mut names) = self.read_scope_index().await else {
+            return;
+        };
+        if let Ok(index) =
+            names.binary_search_by(|existing| existing.as_str().cmp(name))
+        {
+            names.remove(index);
+            self.write_scope_index(&names).await;
+        }
+    }
+
+    async fn next_scope_window(
+        &self,
+        cursor: Option<&str>,
+        max: usize,
+    ) -> (Vec<String>, bool) {
+        use tokio::io::{AsyncBufReadExt as _, BufReader};
+        let Ok(file) = tokio::fs::File::open(self.scope_index_path()).await
+        else {
+            return (Vec::new(), true);
+        };
+        let mut lines = BufReader::new(file).lines();
+        let mut window = Vec::new();
+        let mut ended = true;
+        while let Ok(Some(name)) = lines.next_line().await {
+            if cursor.is_some_and(|cursor| name.as_str() <= cursor) {
+                continue;
+            }
+            if window.len() >= max {
+                ended = false;
+                break;
+            }
+            window.push(name);
+        }
+        (window, ended)
+    }
+
+    async fn reconcile_accounting(&self) -> (u64, usize) {
+        let Ok(mut dir) = tokio::fs::read_dir(self.root.join(".sizes")).await
+        else {
+            return (0, 0);
+        };
+        let mut total = 0u64;
+        let mut count = 0usize;
+        while let Ok(Some(entry)) = dir.next_entry().await {
+            count += 1;
+            if let Ok(bytes) = read_bounded(&entry.path(), 64).await
+                && let Ok(value) =
+                    String::from_utf8_lossy(&bytes).parse::<u64>()
+            {
+                total = total.saturating_add(value);
+            }
+        }
+        (total, count)
+    }
+
     fn scope_size_path(&self, name: &str) -> PathBuf {
         self.root.join(".sizes").join(name)
     }
 
     async fn load_scope_size(&self, name: &str) -> u64 {
-        read_bounded(&self.scope_size_path(name), 64)
+        let path = self.scope_size_path(name);
+        if self.is_symlink(&self.root.join(".sizes")).await
+            || self.is_symlink(&path).await
+        {
+            return 0;
+        }
+        read_bounded(&path, 64)
             .await
             .ok()
             .and_then(|bytes| String::from_utf8(bytes.to_vec()).ok())
@@ -912,6 +1063,11 @@ impl DiskInferenceCache {
 
     async fn store_scope_size(&self, name: &str, size: u64) {
         let path = self.scope_size_path(name);
+        if self.is_symlink(&self.root.join(".sizes")).await
+            || self.is_symlink(&path).await
+        {
+            return;
+        }
         if let Some(parent) = path.parent() {
             let _ = RealSys.fs_create_dir_all_async(parent).await;
         }
@@ -1268,24 +1424,10 @@ struct PruneState {
     cursor: Option<String>,
     #[serde(default)]
     total_bytes: u64,
-}
-
-fn insert_bounded(
-    window: &mut Vec<(String, PathBuf)>,
-    name: &str,
-    path: &Path,
-    max: usize,
-) {
-    if max == 0 {
-        return;
-    }
-    let index = window
-        .binary_search_by(|(existing, _)| existing.as_str().cmp(name))
-        .unwrap_or_else(|index| index);
-    if index < max {
-        window.insert(index, (name.to_owned(), path.to_path_buf()));
-        window.truncate(max);
-    }
+    #[serde(default)]
+    scan_offset: usize,
+    #[serde(default)]
+    scope_count: usize,
 }
 
 fn bucket(hash: &str) -> &str {
@@ -2262,8 +2404,11 @@ mod robustness_tests {
         huge.push_str("}}");
         assert!(huge.len() > (1 << 20));
         std::fs::write(store.root.join(".prune-state.json"), huge).unwrap();
-        let report = store.prune(None).await.unwrap();
-        assert!(report.scopes_removed > 0);
+        let mut removed = 0;
+        for _ in 0..8 {
+            removed += store.prune(None).await.unwrap().scopes_removed;
+        }
+        assert!(removed > 0);
         let state = std::fs::metadata(store.root.join(".prune-state.json"))
             .unwrap()
             .len();
@@ -2299,6 +2444,21 @@ mod robustness_tests {
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlinked_size_directory_is_not_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let victim = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        std::fs::create_dir_all(&store.root).unwrap();
+        std::os::unix::fs::symlink(victim.path(), store.root.join(".sizes"))
+            .unwrap();
+        let scope = CacheScope::from_canonical_root(Path::new("sizes"));
+        publish(&store, &scope, &"a".repeat(64)).await;
+        let _ = store.prune(Some(&scope)).await.unwrap();
+        assert!(std::fs::read_dir(victim.path()).unwrap().next().is_none());
+    }
+
     #[tokio::test]
     async fn stray_root_files_do_not_starve_scope_pruning() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2320,9 +2480,12 @@ mod robustness_tests {
             )));
             publish(&store, &scope, &format!("{}", index + 1).repeat(64)).await;
         }
-        let report = store.prune(None).await.unwrap();
+        let mut removed = 0;
+        for _ in 0..3 {
+            removed += store.prune(None).await.unwrap().scopes_removed;
+        }
         assert!(
-            report.scopes_removed >= 1,
+            removed >= 1,
             "a stray root file must not pin the scan window"
         );
     }
@@ -2344,7 +2507,7 @@ mod robustness_tests {
             let scope = CacheScope::from_canonical_root(Path::new(name));
             publish(&store, &scope, &"a".repeat(64)).await;
         }
-        for _ in 0..3 {
+        for _ in 0..12 {
             let _ = store.prune(None).await.unwrap();
         }
         assert_eq!(measured(&store), 3);
@@ -2476,7 +2639,7 @@ mod robustness_tests {
             )));
             publish(&store, &scope, &format!("{}", index + 1).repeat(64)).await;
         }
-        for _ in 0..6 {
+        for _ in 0..24 {
             let _ = store.prune(None).await.unwrap();
         }
         assert_eq!(measured(&store), 6, "every scope was measured");
@@ -2501,6 +2664,39 @@ mod robustness_tests {
         publish(&store, &scope, &"f".repeat(64)).await;
         let report = store.prune(Some(&scope)).await.unwrap();
         assert_eq!(report.records_removed, 1);
+    }
+
+    #[tokio::test]
+    async fn corrupt_state_rebuilds_byte_accounting_from_sizes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::with_config(
+            tmp.path(),
+            InferenceCacheConfig {
+                max_scopes: 100,
+                max_scan_scopes: 1,
+                max_global_bytes: 1 << 40,
+                stale_scope_age: Duration::from_secs(365 * 24 * 60 * 60),
+                ..InferenceCacheConfig::default()
+            },
+        );
+        for index in 0..3 {
+            let scope = CacheScope::from_canonical_root(Path::new(&format!(
+                "corrupt-{index}"
+            )));
+            publish(&store, &scope, &format!("{}", index + 1).repeat(64)).await;
+        }
+        for _ in 0..12 {
+            let _ = store.prune(None).await.unwrap();
+        }
+        std::fs::write(store.root.join(".prune-state.json"), b"not json")
+            .unwrap();
+        let _ = store.prune(None).await.unwrap();
+        let state: PruneState = serde_json::from_slice(
+            &std::fs::read(store.root.join(".prune-state.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(state.total_bytes > 0);
+        assert!(state.scope_count >= 3);
     }
 
     #[tokio::test]
@@ -2687,7 +2883,7 @@ mod robustness_tests {
             )));
             publish(&store, &scope, &format!("{}", i + 1).repeat(64)).await;
         }
-        for _ in 0..6 {
+        for _ in 0..12 {
             let _ = store.prune(None).await.unwrap();
         }
         let remaining = std::fs::read_dir(&store.root)

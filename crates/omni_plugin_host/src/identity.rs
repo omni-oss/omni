@@ -201,6 +201,9 @@ pub const CLAIM_COMPATIBILITY_VERSION: u32 = 1;
 /// Hook schema identity.
 pub const HOOK_SCHEMA_VERSION: u32 = 1;
 
+static BUILD_IDENTITY_AVAILABLE: std::sync::OnceLock<bool> =
+    std::sync::OnceLock::new();
+
 /// Host build identity. The executable hash is always included, not only for
 /// dirty trees: a dependency-only rebuild can change the binary without
 /// rerunning this crate's build script, so `GIT_CLEAN` and the commit are not
@@ -219,13 +222,28 @@ fn build_discriminator() -> &'static str {
         std::sync::OnceLock::new();
     DISCRIMINATOR.get_or_init(|| {
         let Ok(executable) = std::env::current_exe() else {
+            BUILD_IDENTITY_AVAILABLE.get_or_init(|| false);
             return fallback_discriminator();
         };
         match std::fs::read(executable) {
-            Ok(bytes) => hashed_discriminator(&bytes),
-            Err(_) => fallback_discriminator(),
+            Ok(bytes) => {
+                BUILD_IDENTITY_AVAILABLE.get_or_init(|| true);
+                hashed_discriminator(&bytes)
+            }
+            Err(_) => {
+                BUILD_IDENTITY_AVAILABLE.get_or_init(|| false);
+                fallback_discriminator()
+            }
         }
     })
+}
+
+/// Whether the running binary can supply a real build identity. When false,
+/// the host must not read or write disk inference records: the fallback value
+/// is process-unique but is not a guarantee against identity reuse.
+pub fn host_build_identity_available() -> bool {
+    let _ = build_discriminator();
+    *BUILD_IDENTITY_AVAILABLE.get_or_init(|| true)
 }
 
 /// If the running binary cannot be read, disable reuse by giving this process
@@ -612,6 +630,9 @@ mod tests {
         let id = host_build_id();
         assert!(id.contains('.'), "{id}");
         assert_eq!(id, host_build_id());
+        // With no executable identity the fallback must not repeat across
+        // processes even with the same timestamp/PID inputs.
+        assert_ne!(fallback_discriminator(), fallback_discriminator());
     }
 
     #[test]

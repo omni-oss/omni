@@ -1794,7 +1794,9 @@ impl Host {
         if self.cancellation.is_cancelled() {
             return Err(StageError::Cancelled);
         }
-        if !runtime.inputs.is_available() {
+        if !runtime.inputs.is_available()
+            || !crate::identity::host_build_identity_available()
+        {
             return Ok(Vec::new());
         }
         runtime.inputs.begin_invocation(activation, hook, root);
@@ -1922,7 +1924,9 @@ impl Host {
         let Some(runtime) = &self.inference else {
             return Ok(());
         };
-        if !runtime.inputs.is_available() {
+        if !runtime.inputs.is_available()
+            || !crate::identity::host_build_identity_available()
+        {
             return Ok(());
         }
         let size = serde_json::to_vec(&record)
