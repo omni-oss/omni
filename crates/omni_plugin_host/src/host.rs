@@ -3496,24 +3496,24 @@ mod identity_gate_tests {
     #[tokio::test]
     async fn real_unreadable_executable_skips_lookup_staging_and_publication() {
         use std::os::unix::fs::PermissionsExt;
-        let exe = std::env::current_exe().expect("current exe");
         let child =
             std::env::var_os("OMNI_IDENTITY_UNREADABLE_CHILD").is_some();
         if !child {
-            let original =
-                std::fs::metadata(&exe).expect("metadata").permissions();
+            let exe = std::env::current_exe().expect("current exe");
+            let dir = tempfile::tempdir().expect("tempdir");
+            let isolated = dir.path().join("identity-probe");
+            std::fs::copy(&exe, &isolated).expect("copy executable");
             std::fs::set_permissions(
-                &exe,
+                &isolated,
                 std::fs::Permissions::from_mode(0o100),
             )
-            .expect("chmod");
-            if std::fs::read(&exe).is_ok() {
+            .expect("chmod copy");
+            if std::fs::read(&isolated).is_ok() {
                 // Running as root ignores mode bits; the failure cannot be
                 // caused in this environment.
-                std::fs::set_permissions(&exe, original).expect("restore");
                 return;
             }
-            let status = std::process::Command::new(&exe)
+            let status = std::process::Command::new(&isolated)
                 .args([
                     "--exact",
                     "host::identity_gate_tests::real_unreadable_executable_skips_lookup_staging_and_publication",
@@ -3522,13 +3522,16 @@ mod identity_gate_tests {
                 .env("OMNI_IDENTITY_UNREADABLE_CHILD", "1")
                 .status()
                 .expect("spawn unreadable child");
-            std::fs::set_permissions(&exe, original).expect("restore");
             assert!(status.success(), "fresh unreadable process failed");
             return;
         }
 
-        // Fresh child process: current_exe is execute-only, so the real
-        // identity read fails and no cached result exists yet.
+        // Fresh child process: current_exe is an execute-only copy, so the
+        // real identity read fails and no cached result exists yet.
+        assert!(
+            !crate::identity::host_build_identity_available(),
+            "failed read must initialize availability false"
+        );
         let cache = Arc::new(CountingCache::default());
         let runtime = InferenceRuntime {
             cache: cache.clone(),
