@@ -1013,16 +1013,20 @@ impl DiskInferenceCache {
         let _ = write_atomic(&RealSys, &path, b"").await;
     }
 
-    async fn merge_deferred_index(&self, names: &mut Vec<String>) -> bool {
+    async fn merge_deferred_index(
+        &self,
+        names: &mut Vec<String>,
+    ) -> Vec<PathBuf> {
         if self.is_symlink(&self.root.join(".meta")).await
             || self.is_symlink(&self.deferred_index_path()).await
         {
-            return false;
+            return Vec::new();
         }
         let Ok(mut dir) = tokio::fs::read_dir(self.deferred_index_path()).await
         else {
-            return false;
+            return Vec::new();
         };
+        let mut consumed = Vec::new();
         let mut changed = false;
         while let Ok(Some(entry)) = dir.next_entry().await {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -1034,20 +1038,20 @@ impl DiskInferenceCache {
                 names.push(name);
                 changed = true;
             }
-            let _ = tokio::fs::remove_file(entry.path()).await;
+            consumed.push(entry.path());
         }
         if changed {
             names.sort();
             names.dedup();
         }
-        changed
+        consumed
     }
 
-    async fn write_scope_index(&self, names: &[String]) {
+    async fn write_scope_index(&self, names: &[String]) -> bool {
         let meta = self.root.join(".meta");
         let path = self.scope_index_path();
         if self.is_symlink(&meta).await || self.is_symlink(&path).await {
-            return;
+            return false;
         }
         let mut names: Vec<String> =
             names.iter().filter(|name| is_hash(name)).cloned().collect();
@@ -1059,10 +1063,12 @@ impl DiskInferenceCache {
             bytes.extend_from_slice(names.join("\n").as_bytes());
             bytes.push(b'\n');
         }
-        let _ = write_atomic(&RealSys, &path, &bytes).await;
+        if write_atomic(&RealSys, &path, &bytes).await.is_err() {
+            return false;
+        }
         // The index changed; a byte offset into the old file is invalid.
         let Some(_guard) = self.accounting_guard().await else {
-            return;
+            return false;
         };
         let state_path = self.root.join(".prune-state.json");
         let mut state = self.accounting_state().await;
@@ -1073,6 +1079,7 @@ impl DiskInferenceCache {
         if let Ok(bytes) = serde_json::to_vec(&state) {
             let _ = write_atomic(&RealSys, &state_path, &bytes).await;
         }
+        true
     }
 
     async fn read_scope_index(&self) -> Option<Vec<String>> {
@@ -1105,18 +1112,30 @@ impl DiskInferenceCache {
     }
 
     async fn ensure_scope_index(&self) -> usize {
-        // A valid header/name count is authoritative; an empty but valid
-        // index is not rebuilt repeatedly.
-        if let Some(mut names) = self.read_scope_index().await {
-            if self.deferred_has_entries().await
-                && let Some(_guard) = self.index_guard().await
-            {
-                let changed = self.merge_deferred_index(&mut names).await;
-                if changed {
-                    self.write_scope_index(&names).await;
-                    self.set_scope_count(names.len()).await;
+        if self.deferred_has_entries().await {
+            let Some(_guard) = self.index_guard().await else {
+                return self
+                    .read_scope_index()
+                    .await
+                    .map(|n| n.len())
+                    .unwrap_or(0);
+            };
+            // Re-read under the lock so a concurrent publisher's scope is not
+            // overwritten by a stale copy.
+            let mut names = match self.read_scope_index().await {
+                Some(names) => names,
+                None => self.rebuild_scope_index_locked().await,
+            };
+            let consumed = self.merge_deferred_index(&mut names).await;
+            if self.write_scope_index(&names).await {
+                self.set_scope_count(names.len()).await;
+                for path in consumed {
+                    let _ = RealSys.fs_remove_file_async(path).await;
                 }
             }
+            return names.len();
+        }
+        if let Some(names) = self.read_scope_index().await {
             return names.len();
         }
         let Some(_guard) = self.index_guard().await else {
@@ -1126,9 +1145,13 @@ impl DiskInferenceCache {
             Some(names) => names,
             None => self.rebuild_scope_index_locked().await,
         };
-        let _ = self.merge_deferred_index(&mut names).await;
-        self.write_scope_index(&names).await;
-        self.set_scope_count(names.len()).await;
+        let consumed = self.merge_deferred_index(&mut names).await;
+        if self.write_scope_index(&names).await {
+            self.set_scope_count(names.len()).await;
+            for path in consumed {
+                let _ = RealSys.fs_remove_file_async(path).await;
+            }
+        }
         let sizes_root = self.root.join(".sizes");
         if !self.is_symlink(&sizes_root).await
             && let Ok(mut sizes) = tokio::fs::read_dir(&sizes_root).await
@@ -1294,11 +1317,15 @@ impl DiskInferenceCache {
             return None;
         }
         let _ = RealSys.fs_create_dir_all_async(&dir).await;
-        omni_utils::lock::LockGuard::acquire_exclusive(
-            dir.join("accounting.lock"),
+        tokio::time::timeout(
+            Duration::from_millis(250),
+            omni_utils::lock::LockGuard::acquire_exclusive(
+                dir.join("accounting.lock"),
+            ),
         )
         .await
         .ok()
+        .and_then(Result::ok)
     }
 
     fn accounting_pending_path(&self) -> PathBuf {
@@ -3513,8 +3540,12 @@ mod robustness_tests {
         }
         let index =
             std::fs::read_to_string(store.root.join(".meta/scopes")).unwrap();
-        let first = index.lines().find(|line| is_hash(line)).unwrap();
-        let offset = first.len() as u64 + 1;
+        let lines: Vec<&str> = index.lines().collect();
+        let header = lines[0];
+        let first = lines[1];
+        let second = lines[2];
+        // Start exactly at the second scope's hash.
+        let offset = (header.len() + 1 + first.len() + 1) as u64;
         std::fs::write(store.root.join(".prune-cursor"), offset.to_string())
             .unwrap();
         std::fs::write(
@@ -3531,7 +3562,7 @@ mod robustness_tests {
                 })
                 .collect();
         assert!(!measured.contains(&first.to_owned()));
-        assert!(!measured.is_empty());
+        assert!(measured.contains(&second.to_owned()));
     }
 
     #[tokio::test]
