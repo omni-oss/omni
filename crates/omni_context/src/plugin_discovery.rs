@@ -230,10 +230,23 @@ impl PluginDiscoveryRuntime {
                 // Marker hits are part of selection; observe them so a
                 // deletion/change after discovery rejects the pass.
                 let cancellation = omni_input_view::Cancellation::new();
+                let canonical_root = root_dir
+                    .canonicalize()
+                    .unwrap_or_else(|_| root_dir.to_path_buf());
                 for candidate in &roots.roots {
                     for hit in &candidate.markers {
+                        // `hit.file` is the concrete marker file; `hit.marker`
+                        // is only its declared name.
+                        let relative = hit
+                            .file
+                            .strip_prefix(root_dir)
+                            .or_else(|_| hit.file.strip_prefix(&canonical_root))
+                            .map(|path| path.to_path_buf())
+                            .unwrap_or_else(|_| hit.file.clone());
+                        let relative =
+                            relative.to_string_lossy().replace('\\', "/");
                         if let Ok(path) =
-                            omni_path_utils::WorkspacePath::parse(&hit.marker)
+                            omni_path_utils::WorkspacePath::parse(&relative)
                         {
                             let _ = view.view().read(&path, &cancellation);
                         }
@@ -1026,6 +1039,56 @@ mod tests {
         .unwrap();
         let reloaded = context.reload().unwrap();
         reloaded.load_project_configurations().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn changed_marker_file_rejects_the_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("workspace.omni.yaml"),
+            "projects:\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
+        let marker = tmp.path().join("solo/package.json");
+        std::fs::write(&marker, "{}").unwrap();
+
+        let mut registry = omni_plugin::ModuleRegistry::new();
+        registry
+            .register_project_discovery(
+                manifest("@omni/javascript", "package.json", "npm"),
+                ProjectDiscoveryHandlers {
+                    infer_projects: Some(Arc::new(Infer {
+                        mutate: Mutex::new(Some(marker)),
+                    })),
+                    ..ProjectDiscoveryHandlers::default()
+                },
+            )
+            .unwrap();
+        let registered = registry.project_discovery().expect("registered");
+        let mut host_registry = HostRegistry::new();
+        host_registry.register(ActivationRegistration::new(registered));
+        let inputs = Arc::new(
+            crate::input_view_service::InputViewEvidence::open(tmp.path())
+                .expect("input view"),
+        );
+        let runtime = Arc::new(
+            PluginDiscoveryRuntime::new(host_registry, config())
+                .with_input_view(inputs),
+        );
+        let context = crate::Context::new(
+            RealSys,
+            "dev",
+            tmp.path(),
+            false,
+            ".omni",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_plugin_discovery(runtime);
+        let error = context.load_project_configurations().await.unwrap_err();
+        assert_eq!(error.kind(), crate::ContextErrorKind::InputsChanged);
     }
 
     #[tokio::test]

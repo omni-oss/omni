@@ -178,16 +178,28 @@ mod tests {
         let real = tmp.path().join("entry");
         std::fs::create_dir_all(&stale).expect("mk");
         std::fs::create_dir_all(&real).expect("mk");
-        reclaim_stale_staging_dirs(&sys, tmp.path(), Duration::from_secs(3600))
-            .await;
+        reclaim_stale_staging_dirs(
+            &sys,
+            tmp.path(),
+            Duration::from_secs(3600),
+            usize::MAX,
+        )
+        .await;
         assert!(stale.exists(), "fresh staging dir survives");
-        reclaim_stale_staging_dirs(&sys, tmp.path(), Duration::ZERO).await;
+        reclaim_stale_staging_dirs(
+            &sys,
+            tmp.path(),
+            Duration::ZERO,
+            usize::MAX,
+        )
+        .await;
         assert!(!stale.exists());
         assert!(real.exists());
         reclaim_stale_staging_dirs(
             &sys,
             &tmp.path().join("missing"),
             Duration::ZERO,
+            usize::MAX,
         )
         .await;
     }

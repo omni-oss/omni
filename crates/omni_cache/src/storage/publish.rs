@@ -117,6 +117,7 @@ pub async fn reclaim_stale_staging_dirs(
     sys: &RealSys,
     parent: &Path,
     max_age: Duration,
+    max_entries: usize,
 ) {
     let now = SystemTime::now();
     let entries = match sys.fs_read_dir_async(parent).await {
@@ -124,7 +125,7 @@ pub async fn reclaim_stale_staging_dirs(
         Err(_) => return,
     };
 
-    for entry in entries {
+    for entry in entries.into_iter().take(max_entries) {
         if !entry.file_name().is_some_and(|name| {
             name.to_string_lossy().starts_with(STAGING_PREFIX)
         }) {

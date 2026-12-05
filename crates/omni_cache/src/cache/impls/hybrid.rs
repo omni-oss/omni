@@ -1129,6 +1129,7 @@ impl HybridTaskExecutionCacheStore {
                     &self.sys,
                     &project.join("output"),
                     max_age,
+                    usize::MAX,
                 )
                 .await;
             }

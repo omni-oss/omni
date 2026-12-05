@@ -1807,6 +1807,8 @@ impl Host {
             );
             return Ok(Vec::new());
         }
+        let attempted_bytes =
+            std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let candidates = match runtime
             .cache
             .lookup(omni_cache::inference::LookupRequest {
@@ -1817,6 +1819,7 @@ impl Host {
                 max_candidates: runtime.max_candidates,
                 max_body_bytes: runtime.max_body_bytes,
                 max_total_bytes: runtime.max_total_bytes.min(remaining),
+                attempted_bytes: std::sync::Arc::clone(&attempted_bytes),
             })
             .await
         {
@@ -1832,10 +1835,15 @@ impl Host {
         if self.cancellation.is_cancelled() {
             return Err(StageError::Cancelled);
         }
-        let bytes: u64 = candidates
+        let returned: u64 = candidates
             .iter()
             .map(|candidate| candidate.body.len() as u64 + 256)
             .sum();
+        let attempted =
+            attempted_bytes.load(std::sync::atomic::Ordering::Relaxed);
+        // Stores report bodies they attempted to read (including corrupt or
+        // rejected ones); fall back to returned bytes for other stores.
+        let bytes = attempted.max(returned);
         self.cache_lookup_bytes = self.cache_lookup_bytes.saturating_add(bytes);
         if self.cache_lookup_bytes > runtime.max_command_lookup_bytes {
             self.cache_warn(
@@ -1882,7 +1890,12 @@ impl Host {
             .validate_evidence(activation, hook, root, &record.evidence)
             .await
         {
-            Ok(EvidenceValidation::Unchanged) => Ok(true),
+            Ok(EvidenceValidation::Unchanged) => {
+                if self.cancellation.is_cancelled() {
+                    return Err(StageError::Cancelled);
+                }
+                Ok(true)
+            }
             Ok(EvidenceValidation::Changed { .. }) => Ok(false),
             Err(InputValidationError::Cancelled) => Err(StageError::Cancelled),
             Err(InputValidationError::Budget(_)) => {

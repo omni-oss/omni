@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use omni_cache::inference::{
-    CacheScope, InferenceCache, MemoryInferenceCache, PublishRequest,
+    CacheScope, DiskInferenceCache, InferenceCache, MemoryInferenceCache,
+    PublishRequest,
 };
 use omni_plugin::{
     InferProjectsResponse, InferProjectsResult, InferenceOutcome, InputPath,
@@ -227,6 +228,91 @@ async fn warm_rerun_reuses_the_record_and_mixed_batches_run_only_misses() {
     assert_eq!(calls.load(Ordering::SeqCst), 1, "only b runs live");
     assert_eq!(second.accepted["@t/infer"].len(), 2);
     assert_eq!(warm.provisional_records().len(), 1, "only b is republished");
+}
+
+#[tokio::test]
+async fn attempted_corrupt_reads_consume_the_multi_root_lookup_allowance() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache: Arc<dyn InferenceCache> =
+        Arc::new(DiskInferenceCache::new(tmp.path()));
+    let inputs = FakeInputs::valid();
+    let scope = CacheScope::from_canonical_root(std::path::Path::new("/w"));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let call_count = calls.clone();
+    let handler: Arc<InferFn> =
+        Arc::new(move |req: &omni_plugin::InferProjectsRequest| {
+            call_count.fetch_add(req.roots.len(), Ordering::SeqCst);
+            Ok(InferProjectsResponse {
+                results: req
+                    .roots
+                    .iter()
+                    .map(|root| InferProjectsResult {
+                        root: root.root.clone(),
+                        outcome: InferenceOutcome::Accepted {
+                            project: Box::new(ProjectContribution::default()),
+                        },
+                        state: omni_plugin::StateUpdate::Keep {},
+                        claims: Vec::new(),
+                        notices: Vec::new(),
+                    })
+                    .collect(),
+            })
+        });
+    let mut registry = HostRegistry::new();
+    registry.register(cached_activation(handler));
+    let mut cold =
+        Host::start(&registry, host_config(), Arc::new(NeverCancelled))
+            .expect("starts")
+            .with_inference(runtime(
+                cache.clone(),
+                inputs.clone(),
+                scope.clone(),
+            ));
+    cold.run_inference_stage(&assignments(&["a", "b"]))
+        .await
+        .expect("cold");
+    let records = cold.provisional_records().to_vec();
+    let record_a = records
+        .iter()
+        .find(|record| record.root.as_ref() == Some(&root_id("a")))
+        .expect("root a record");
+    for record in &records {
+        publish_record(cache.as_ref(), &scope, record).await;
+    }
+    let body_len = record_a.encode().unwrap().len() as u64;
+    // Corrupt root a's body so the store reads and discards it while still
+    // counting the attempted bytes.
+    let records_dir = tmp
+        .path()
+        .join(".inference/v1")
+        .join(scope.as_str())
+        .join("records");
+    'corrupt: for bucket in std::fs::read_dir(&records_dir).unwrap() {
+        for entry in std::fs::read_dir(bucket.unwrap().path()).unwrap() {
+            let entry = entry.unwrap().path();
+            let header = std::fs::read(entry.join("header.json")).unwrap();
+            if String::from_utf8_lossy(&header).contains(&record_a.identity) {
+                std::fs::write(entry.join("record.json"), b"corrupt").unwrap();
+                break 'corrupt;
+            }
+        }
+    }
+
+    let mut warm_runtime = runtime(cache, inputs, scope);
+    warm_runtime.max_command_lookup_bytes = body_len;
+    calls.store(0, Ordering::SeqCst);
+    let mut warm =
+        Host::start(&registry, host_config(), Arc::new(NeverCancelled))
+            .expect("starts")
+            .with_inference(warm_runtime);
+    warm.run_inference_stage(&assignments(&["a", "b"]))
+        .await
+        .expect("stage");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "a's corrupt read exhausted the command allowance, so b also ran live"
+    );
 }
 
 #[tokio::test]
