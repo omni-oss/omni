@@ -828,18 +828,45 @@ impl DiskInferenceCache {
             Err(error) => return Err(error.into()),
         };
         let mut total = scope_size(&sys, &scope_dir).await;
-        // Count every record so the cap decision spans the whole scope, while
-        // only sizing/retaining up to the prune budget.
+        // Count records across all buckets without metadata walks; the
+        // metadata/sizing window itself is bounded and rotates by cursor.
         let mut total_records = 0usize;
+        for bucket in &buckets {
+            if let Ok(entries) = sys.fs_read_dir_async(bucket).await {
+                total_records += entries
+                    .iter()
+                    .filter(|entry| {
+                        entry
+                            .file_name()
+                            .map(|name| is_hash(&name.to_string_lossy()))
+                            .unwrap_or(false)
+                    })
+                    .count();
+            }
+        }
+        let bucket_cursor_path = scope_dir.join(".bucket-cursor");
+        let cursor = read_bounded(&bucket_cursor_path, 64)
+            .await
+            .ok()
+            .and_then(|bytes| {
+                String::from_utf8_lossy(&bytes).trim().parse().ok()
+            })
+            .unwrap_or(0usize)
+            % buckets.len().max(1);
         let bucket_budget =
             buckets.len().min(self.config.max_prune_entries.max(1));
+        let next_bucket_cursor = if cursor + bucket_budget >= buckets.len() {
+            0
+        } else {
+            cursor + bucket_budget
+        };
         let count_limit = self
             .config
             .max_records
             .saturating_add(self.config.max_prune_entries)
             .saturating_add(bucket_budget);
         let mut examined_entries = 0usize;
-        for bucket in buckets.drain(..).take(bucket_budget) {
+        for bucket in buckets.drain(..).skip(cursor).take(bucket_budget) {
             if total_records > count_limit || examined_entries > count_limit {
                 break;
             }
@@ -878,10 +905,6 @@ impl DiskInferenceCache {
                 if symlink {
                     continue;
                 }
-                total_records += 1;
-                if total_records > count_limit {
-                    break;
-                }
                 if budget == 0 {
                     continue;
                 }
@@ -891,6 +914,12 @@ impl DiskInferenceCache {
                 records.push((entry, size, modified));
             }
         }
+        let _ = write_atomic(
+            &RealSys,
+            &bucket_cursor_path,
+            next_bucket_cursor.to_string().as_bytes(),
+        )
+        .await;
         records.sort_by_key(|(_, _, modified)| *modified);
         let now = SystemTime::now();
         let mut keep = total_records;
@@ -939,15 +968,19 @@ impl DiskInferenceCache {
     }
 
     async fn scope_count_bounded(&self) -> Option<usize> {
+        use tokio::io::{AsyncBufReadExt as _, BufReader};
         let path = self.scope_index_path();
-        let len = tokio::fs::metadata(&path).await.ok()?.len();
-        if len <= 256 * 1024 {
-            return self.read_scope_index().await.map(|names| names.len());
+        let file = tokio::fs::File::open(&path).await.ok()?;
+        let mut lines = BufReader::new(file).lines();
+        let header = lines.next_line().await.ok()??;
+        let header = header.strip_prefix('#')?.parse::<usize>().ok()?;
+        let mut count = 0usize;
+        while let Ok(Some(name)) = lines.next_line().await {
+            if is_hash(&name) {
+                count += 1;
+            }
         }
-        // Large index: use the committed header, clamped to the maximum
-        // possible 64-hex lines for the file size.
-        let header = self.scope_index_header_count().await?;
-        Some(header.min((len / 65) as usize + 1))
+        (count == header).then_some(count)
     }
 
     async fn scope_index_header_count(&self) -> Option<usize> {
@@ -3970,6 +4003,48 @@ mod robustness_tests {
         let report = store.prune(None).await.unwrap();
         assert_eq!(report.scopes_removed, 0);
         assert!(store.scope_dir(&scope).exists());
+    }
+
+    #[tokio::test]
+    async fn record_cap_scans_across_more_buckets_than_the_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::with_config(
+            tmp.path(),
+            InferenceCacheConfig {
+                max_records: 2,
+                max_prune_entries: 2,
+                max_scope_bytes: 1 << 30,
+                ..InferenceCacheConfig::default()
+            },
+        );
+        let scope = scope(tmp.path());
+        for index in 0..3 {
+            publish(
+                &store,
+                &scope,
+                &format!("{index:02}")
+                    .chars()
+                    .chain("a".repeat(62).chars())
+                    .collect::<String>(),
+            )
+            .await;
+        }
+        let report = store.prune(Some(&scope)).await.unwrap();
+        assert_eq!(report.records_removed, 1);
+    }
+
+    #[tokio::test]
+    async fn large_index_header_mismatch_is_detected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        std::fs::create_dir_all(store.root.join(".meta")).unwrap();
+        let mut index = String::from("#1\n");
+        for i in 0..5000 {
+            index.push_str(&format!("{i:064x}\n"));
+        }
+        assert!(index.len() > 256 * 1024);
+        std::fs::write(store.root.join(".meta/scopes"), index).unwrap();
+        assert!(store.scope_count_bounded().await.is_none());
     }
 
     #[tokio::test]

@@ -1236,6 +1236,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn marker_removed_between_discovery_and_capture_is_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
+        let marker = tmp.path().join("solo/package.json");
+        std::fs::write(&marker, "{}").unwrap();
+
+        let mut registry = omni_plugin::ModuleRegistry::new();
+        registry
+            .register_project_discovery(
+                manifest("@omni/javascript", "package.json", "npm"),
+                ProjectDiscoveryHandlers {
+                    infer_projects: Some(Arc::new(Infer::default())),
+                    ..ProjectDiscoveryHandlers::default()
+                },
+            )
+            .unwrap();
+        let mut host_registry = HostRegistry::new();
+        host_registry.register(ActivationRegistration::new(
+            registry.project_discovery().expect("registered"),
+        ));
+        let inputs = Arc::new(
+            crate::input_view_service::InputViewEvidence::open(tmp.path())
+                .expect("input view"),
+        );
+        let runtime = Arc::new(
+            PluginDiscoveryRuntime::new(host_registry, config())
+                .with_input_view(inputs),
+        );
+        let root = omni_path_utils::ProjectRootId::new(
+            omni_path_utils::WorkspacePath::parse("solo").unwrap(),
+        );
+        let roots = RootIndex {
+            roots: vec![crate::project_discovery::RootCandidate {
+                root,
+                root_dir: tmp.path().join("solo"),
+                explicit_file: None,
+                markers: vec![crate::project_discovery::MarkerHit {
+                    activation: "@omni/javascript".into(),
+                    marker: "package.json".into(),
+                    kind: omni_plugin_configurations::MarkerKind::Project,
+                    file: marker.clone(),
+                }],
+                kind: RootKind::InferredOnly,
+                eligible_activations: BTreeSet::from([
+                    "@omni/javascript".to_owned()
+                ]),
+            }],
+            unindexed_explicit_files: Vec::new(),
+        };
+        std::fs::remove_file(&marker).unwrap();
+        let bootstrap = runtime.begin_load();
+        let error = runtime
+            .inferred_projects(tmp.path(), &roots, &bootstrap, &BTreeMap::new())
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error}").contains("disappeared during discovery"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
     async fn removed_marker_file_rejects_the_pass() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
