@@ -1162,6 +1162,18 @@ pub(crate) enum ContextErrorInner {
     )]
     PluginDiscovery(String),
 
+    /// Captured discovery inputs changed during a pass.
+    #[error("inputs changed during the discovery pass ({} listed, {remainder} more)", changes.len())]
+    #[diagnostic(
+        code = "workspace.inputs_changed",
+        hint = "retry the command; the pass was rejected rather than accepting an inconsistent graph"
+    )]
+    InputsChanged {
+        #[diagnostic(detail)]
+        changes: Vec<PathBuf>,
+        remainder: u64,
+    },
+
     /// The cache directory configuration is invalid or unsafe.
     #[error("{0}")]
     #[diagnostic(

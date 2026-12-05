@@ -14,7 +14,8 @@ use omni_configurations::FinalizedProject;
 use omni_plugin::WorkspacePath;
 use omni_plugin_configurations::PluginHook;
 use omni_plugin_host::{
-    AssignedRoot, Assignments, Host, HostConfig, HostRegistry, InferenceRuntime,
+    ActivationDefaults, AssignedRoot, Assignments, Host, HostConfig,
+    HostRegistry, InferenceRuntime,
 };
 use omni_types::OmniPath;
 
@@ -26,6 +27,14 @@ pub struct PluginDiscoveryRuntime {
     pub registry: HostRegistry,
     pub config: HostConfig,
     pub inference: Option<InferenceRuntime>,
+    /// Maximum fresh passes after a detected concurrent input change. Default
+    /// zero: a detected change rejects the pass.
+    pub max_restarts: usize,
+    input_root: Option<std::path::PathBuf>,
+    /// Workspace-selected activation defaults, keyed by effective id.
+    pub defaults: BTreeMap<String, ActivationDefaults>,
+    /// Workspace-selected apply layers, keyed by effective id.
+    pub applied: BTreeMap<String, Vec<omni_configurations::LoadedLayer>>,
     inputs: Option<Arc<crate::input_view_service::InputViewEvidence>>,
 }
 
@@ -35,15 +44,41 @@ impl PluginDiscoveryRuntime {
             registry,
             config,
             inference: None,
+            max_restarts: 0,
+            input_root: None,
+            defaults: BTreeMap::new(),
+            applied: BTreeMap::new(),
             inputs: None,
         }
+    }
+
+    pub fn with_defaults(
+        mut self,
+        defaults: BTreeMap<String, ActivationDefaults>,
+    ) -> Self {
+        self.defaults = defaults;
+        self
+    }
+
+    pub fn with_applied(
+        mut self,
+        applied: BTreeMap<String, Vec<omni_configurations::LoadedLayer>>,
+    ) -> Self {
+        self.applied = applied;
+        self
     }
 
     pub fn with_input_view(
         mut self,
         inputs: Arc<crate::input_view_service::InputViewEvidence>,
     ) -> Self {
+        self.input_root = Some(inputs.root().to_path_buf());
         self.inputs = Some(inputs);
+        self
+    }
+
+    pub fn with_max_restarts(mut self, max_restarts: usize) -> Self {
+        self.max_restarts = max_restarts;
         self
     }
 
@@ -77,6 +112,41 @@ impl PluginDiscoveryRuntime {
         &self,
         root_dir: &Path,
         roots: &RootIndex,
+    ) -> Result<Vec<FinalizedProject>, ContextError> {
+        let mut attempt = 0usize;
+        loop {
+            let inputs = match &self.input_root {
+                Some(root) => Some(Arc::new(
+                    crate::input_view_service::InputViewEvidence::open(root)
+                        .map_err(|error| {
+                            plugin_error_text(error.to_string())
+                        })?,
+                )),
+                None => self.inputs.clone(),
+            };
+            match self
+                .inferred_projects_once(root_dir, roots, inputs.as_ref())
+                .await
+            {
+                Ok(projects) => return Ok(projects),
+                Err(error)
+                    if error.kind()
+                        == crate::ContextErrorKind::InputsChanged
+                        && attempt < self.max_restarts =>
+                {
+                    attempt += 1;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    #[allow(clippy::result_large_err)]
+    async fn inferred_projects_once(
+        &self,
+        root_dir: &Path,
+        roots: &RootIndex,
+        inputs: Option<&Arc<crate::input_view_service::InputViewEvidence>>,
     ) -> Result<Vec<FinalizedProject>, ContextError> {
         let infer_capable: BTreeSet<String> = self
             .registry
@@ -117,7 +187,7 @@ impl PluginDiscoveryRuntime {
                 );
             }
         }
-        if let Some(inputs) = &self.inputs {
+        if let Some(inputs) = inputs {
             capture_bootstrap(root_dir, roots, inputs)?;
         }
         let mut host = Host::start(
@@ -126,13 +196,14 @@ impl PluginDiscoveryRuntime {
             Arc::new(omni_plugin::NeverCancelled),
         )
         .map_err(plugin_error)?;
-        if let Some(inputs) = &self.inputs {
+        if let Some(inputs) = inputs {
             host = host.with_tracked_inputs(inputs.clone());
         }
         if let Some(inference) = &self.inference {
             let mut inference = inference.clone();
-            if let Some(inputs) = &self.inputs {
-                inference.inputs = inputs.clone();
+            if let Some(inputs) = inputs {
+                inference.inputs = Arc::clone(inputs)
+                    as Arc<dyn omni_plugin_host::InferenceInputs>;
             }
             host = host.with_inference(inference);
         }
@@ -180,7 +251,7 @@ impl PluginDiscoveryRuntime {
             };
             projects.push(project);
         }
-        if let Some(inputs) = &self.inputs {
+        if let Some(inputs) = inputs {
             match inputs
                 .view()
                 .revalidate(&omni_input_view::Cancellation::new())
@@ -191,10 +262,20 @@ impl PluginDiscoveryRuntime {
                     remainder,
                 }) => {
                     host.discard_inference_cache();
-                    return Err(plugin_error_text(format!(
-                        "inputs changed during the pass ({} listed, {remainder} more)",
-                        changes.len()
-                    )));
+                    return Err(
+                        crate::context::ContextErrorInner::InputsChanged {
+                            changes: changes
+                                .into_iter()
+                                .map(|change| {
+                                    std::path::PathBuf::from(
+                                        change.path.as_str(),
+                                    )
+                                })
+                                .collect(),
+                            remainder,
+                        }
+                        .into(),
+                    );
                 }
                 Err(error) => {
                     host.discard_inference_cache();

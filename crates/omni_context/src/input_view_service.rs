@@ -35,6 +35,7 @@ impl InputAuthorizer for AllowAllInputs {
 type EvidenceKey = (String, CachedHook, Option<ProjectRootId>);
 
 pub struct InputViewEvidence {
+    root: std::path::PathBuf,
     view: Arc<InputView>,
     evidence: Mutex<BTreeMap<EvidenceKey, EvidenceRecord>>,
     current: Mutex<Option<(String, CachedHook)>>,
@@ -52,6 +53,7 @@ impl InputViewEvidence {
             },
         )?;
         Ok(Self {
+            root: root.to_path_buf(),
             view: Arc::new(view),
             evidence: Mutex::new(BTreeMap::new()),
             current: Mutex::new(None),
@@ -60,6 +62,10 @@ impl InputViewEvidence {
 
     pub fn view(&self) -> &InputView {
         &self.view
+    }
+
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
     }
 
     #[allow(clippy::result_large_err)]
