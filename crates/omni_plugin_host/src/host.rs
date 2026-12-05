@@ -168,6 +168,8 @@ pub struct Host {
     publish_generation: u64,
     pass_accepted: bool,
     host_id: u64,
+    #[cfg(test)]
+    identity_override: Option<bool>,
 }
 
 impl Host {
@@ -218,6 +220,8 @@ impl Host {
                 publish_generation: 0,
                 pass_accepted: false,
                 host_id: next_host_id(),
+                #[cfg(test)]
+                identity_override: None,
             });
         };
         metrics.graph_builds += 1;
@@ -254,6 +258,8 @@ impl Host {
             publish_generation: 0,
             pass_accepted: false,
             host_id: next_host_id(),
+            #[cfg(test)]
+            identity_override: None,
         })
     }
 
@@ -362,9 +368,7 @@ impl Host {
         let Some(runtime) = self.inference.clone() else {
             return Ok(());
         };
-        if !runtime.inputs.is_available()
-            || !crate::identity::host_build_identity_available()
-        {
+        if !runtime.inputs.is_available() || !self.identity_available() {
             return Ok(());
         }
         for record in token.records {
@@ -424,6 +428,20 @@ impl Host {
         inputs: Arc<dyn omni_plugin::TrackedInputs>,
     ) -> Self {
         self.tracked_inputs = Some(inputs);
+        self
+    }
+
+    fn identity_available(&self) -> bool {
+        #[cfg(test)]
+        if let Some(value) = self.identity_override {
+            return value;
+        }
+        crate::identity::host_build_identity_available()
+    }
+
+    #[cfg(test)]
+    fn with_identity_available_for_test(mut self, value: bool) -> Self {
+        self.identity_override = Some(value);
         self
     }
 
@@ -1796,9 +1814,7 @@ impl Host {
         if self.cancellation.is_cancelled() {
             return Err(StageError::Cancelled);
         }
-        if !runtime.inputs.is_available()
-            || !crate::identity::host_build_identity_available()
-        {
+        if !runtime.inputs.is_available() || !self.identity_available() {
             return Ok(Vec::new());
         }
         runtime.inputs.begin_invocation(activation, hook, root);
@@ -1926,9 +1942,7 @@ impl Host {
         let Some(runtime) = &self.inference else {
             return Ok(());
         };
-        if !runtime.inputs.is_available()
-            || !crate::identity::host_build_identity_available()
-        {
+        if !runtime.inputs.is_available() || !self.identity_available() {
             return Ok(());
         }
         let size = serde_json::to_vec(&record)
@@ -3394,4 +3408,160 @@ fn validate_inspection(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod identity_gate_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use async_trait::async_trait;
+    use omni_cache::inference::{
+        CacheCandidate, CacheIoError, CacheScope, InferenceCache,
+        LookupRequest, PruneReport, PublishRequest,
+    };
+    use omni_plugin::{NeverCancelled, ProjectRootId, StateUpdate};
+
+    use super::*;
+    use crate::inference_cache::{
+        CachedOutcome, EvidenceRecord, EvidenceValidation, InferenceInputs,
+        InferenceRecord, InferenceRuntime, InputValidationError,
+    };
+
+    #[derive(Default)]
+    struct CountingCache {
+        lookups: AtomicUsize,
+        publishes: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl InferenceCache for CountingCache {
+        async fn lookup(
+            &self,
+            _request: LookupRequest<'_>,
+        ) -> Result<Vec<CacheCandidate>, CacheIoError> {
+            self.lookups.fetch_add(1, Ordering::SeqCst);
+            Ok(Vec::new())
+        }
+
+        async fn publish(
+            &self,
+            _request: PublishRequest<'_>,
+        ) -> Result<(), CacheIoError> {
+            self.publishes.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        async fn prune(
+            &self,
+            _scope: Option<&CacheScope>,
+        ) -> Result<PruneReport, CacheIoError> {
+            Ok(PruneReport::default())
+        }
+
+        async fn touch(&self, _scope: &CacheScope) -> Result<(), CacheIoError> {
+            Ok(())
+        }
+    }
+
+    struct Inputs;
+
+    #[async_trait]
+    impl InferenceInputs for Inputs {
+        fn begin_invocation(
+            &self,
+            _activation: &str,
+            _hook: CachedHook,
+            _root: Option<&ProjectRootId>,
+        ) {
+        }
+
+        fn evidence_for(
+            &self,
+            _activation: &str,
+            _hook: CachedHook,
+            _root: Option<&ProjectRootId>,
+        ) -> EvidenceRecord {
+            EvidenceRecord::default()
+        }
+
+        async fn validate_evidence(
+            &self,
+            _activation: &str,
+            _hook: CachedHook,
+            _root: Option<&ProjectRootId>,
+            _evidence: &EvidenceRecord,
+        ) -> Result<EvidenceValidation, InputValidationError> {
+            Ok(EvidenceValidation::Unchanged)
+        }
+
+        async fn track_validated(
+            &self,
+            _activation: &str,
+            _hook: CachedHook,
+            _root: Option<&ProjectRootId>,
+            _evidence: &EvidenceRecord,
+        ) -> Result<(), InputValidationError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn unavailable_identity_skips_lookup_staging_and_publication() {
+        let cache = Arc::new(CountingCache::default());
+        let runtime = InferenceRuntime {
+            cache: cache.clone(),
+            inputs: Arc::new(Inputs),
+            scope: CacheScope::from_canonical_root(std::path::Path::new("/w")),
+            max_candidates: 4,
+            max_body_bytes: 1 << 20,
+            max_total_bytes: 4 << 20,
+            max_command_lookup_bytes: 64 << 20,
+            max_provisional_records: 8,
+            max_provisional_bytes: 1 << 20,
+        };
+        let mut host = Host::start(
+            &HostRegistry::new(),
+            HostConfig::default(),
+            Arc::new(NeverCancelled),
+        )
+        .expect("starts")
+        .with_identity_available_for_test(false)
+        .with_inference(runtime.clone());
+        let records = host
+            .cached_records(
+                &runtime,
+                "identity",
+                CachedHook::OnWorkspace,
+                "a",
+                None,
+            )
+            .await
+            .expect("lookup gate");
+        assert!(records.is_empty());
+        assert_eq!(cache.lookups.load(Ordering::SeqCst), 0);
+
+        let record = InferenceRecord {
+            format: crate::inference_cache::INFERENCE_RECORD_FORMAT_VERSION,
+            hook: CachedHook::OnWorkspace,
+            activation: "a".into(),
+            root: None,
+            identity: "identity".into(),
+            outcome: CachedOutcome::OnWorkspace {},
+            state: StateUpdate::Keep {},
+            claims: Vec::new(),
+            notices: Vec::new(),
+            dependencies: Vec::new(),
+            extra_inputs: Vec::new(),
+            evidence: EvidenceRecord::default(),
+        };
+        host.cache_record(record).expect("staging gate");
+        assert!(host.provisional_records().is_empty());
+
+        let token = host.accept_pass();
+        host.publish_inference_cache(token)
+            .await
+            .expect("publication gate");
+        assert_eq!(cache.publishes.load(Ordering::SeqCst), 0);
+    }
 }
