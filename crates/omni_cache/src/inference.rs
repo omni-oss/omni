@@ -1287,29 +1287,30 @@ impl DiskInferenceCache {
         self.root.join(".meta").join("accounting.pending")
     }
 
-    async fn recover_accounting(&self) {
+    async fn recover_accounting(&self) -> bool {
         let path = self.accounting_pending_path();
         if self.is_symlink(&self.root.join(".meta")).await
             || self.is_symlink(&path).await
         {
-            return;
+            return false;
         }
         let bytes = match read_bounded(&path, 4096).await {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return,
-            Err(_) => {
-                let _ = RealSys.fs_remove_file_async(&path).await;
-                return;
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return true;
             }
+            // Keep an unreadable journal: a new update must not overwrite it.
+            Err(_) => return false,
         };
         let Ok(pending) = serde_json::from_slice::<PendingAccounting>(&bytes)
         else {
+            // A malformed marker cannot be replayed; drop it.
             let _ = RealSys.fs_remove_file_async(&path).await;
-            return;
+            return true;
         };
         if !is_hash(&pending.name) {
             let _ = RealSys.fs_remove_file_async(&path).await;
-            return;
+            return true;
         }
         let measurement_ok = match pending.size {
             Some(size) => self.store_scope_size(&pending.name, size).await,
@@ -1329,6 +1330,9 @@ impl DiskInferenceCache {
         };
         if measurement_ok && state_ok {
             let _ = RealSys.fs_remove_file_async(&path).await;
+            true
+        } else {
+            false
         }
     }
 
@@ -1377,7 +1381,9 @@ impl DiskInferenceCache {
         let Some(_guard) = self.accounting_guard().await else {
             return 0;
         };
-        self.recover_accounting().await;
+        if !self.recover_accounting().await {
+            return self.accounting_state().await.total_bytes;
+        }
         if self.is_symlink(&self.root.join(".meta")).await
             || self.is_symlink(&self.accounting_pending_path()).await
         {
@@ -1428,7 +1434,9 @@ impl DiskInferenceCache {
         let Some(_guard) = self.accounting_guard().await else {
             return 0;
         };
-        self.recover_accounting().await;
+        if !self.recover_accounting().await {
+            return self.accounting_state().await.total_bytes;
+        }
         if self.is_symlink(&self.root.join(".meta")).await
             || self.is_symlink(&self.accounting_pending_path()).await
         {
@@ -1541,8 +1549,11 @@ impl DiskInferenceCache {
         {
             return false;
         }
-        let _ = RealSys.fs_remove_file_async(path).await;
-        true
+        match RealSys.fs_remove_file_async(path).await {
+            Ok(()) => true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+            Err(_) => false,
+        }
     }
 
     async fn persist_scope_size(&self, scope: &CacheScope) {
@@ -3366,7 +3377,7 @@ mod robustness_tests {
             .unwrap(),
         )
         .unwrap();
-        store.recover_accounting().await;
+        let _ = store.recover_accounting().await;
         assert!(victim.path().join("keep").exists());
     }
 
@@ -3573,6 +3584,64 @@ mod robustness_tests {
     }
 
     #[tokio::test]
+    async fn failed_size_removal_keeps_the_journal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let scope = CacheScope::from_canonical_root(Path::new("remove-fail"));
+        publish(&store, &scope, &"a".repeat(64)).await;
+        let size_path = store.root.join(".sizes").join(scope.as_str());
+        let _ = std::fs::remove_file(&size_path);
+        std::fs::create_dir_all(&size_path).unwrap();
+        std::fs::write(size_path.join("keep"), b"x").unwrap();
+        let _ = store.forget_scope_size(scope.as_str()).await;
+        assert!(
+            store.root.join(".meta/accounting.pending").exists(),
+            "journal is retained when size removal fails"
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_replay_blocks_new_accounting_updates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let blocked = CacheScope::from_canonical_root(Path::new("blocked"));
+        let other = CacheScope::from_canonical_root(Path::new("other"));
+        let size_path = store.root.join(".sizes").join(blocked.as_str());
+        std::fs::create_dir_all(&size_path).unwrap();
+        std::fs::write(size_path.join("keep"), b"x").unwrap();
+        std::fs::create_dir_all(store.root.join(".meta")).unwrap();
+        std::fs::write(
+            store.root.join(".meta/accounting.pending"),
+            serde_json::to_vec(&PendingAccounting {
+                name: blocked.as_str().to_owned(),
+                size: Some(10),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let _ = store.apply_scope_size(other.as_str(), 20).await;
+        let pending: PendingAccounting = serde_json::from_slice(
+            &std::fs::read(store.root.join(".meta/accounting.pending"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(pending.name, blocked.as_str());
+        assert!(!store.root.join(".sizes").join(other.as_str()).exists());
+    }
+
+    #[tokio::test]
+    async fn unreadable_journal_blocks_new_updates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let other = CacheScope::from_canonical_root(Path::new("other"));
+        std::fs::create_dir_all(store.root.join(".meta/accounting.pending"))
+            .unwrap();
+        let _ = store.apply_scope_size(other.as_str(), 20).await;
+        assert!(store.root.join(".meta/accounting.pending").is_dir());
+        assert!(!store.root.join(".sizes").join(other.as_str()).exists());
+    }
+
+    #[tokio::test]
     async fn pending_accounting_repairs_a_stale_aggregate() {
         let tmp = tempfile::tempdir().unwrap();
         let store = DiskInferenceCache::new(tmp.path());
@@ -3599,7 +3668,7 @@ mod robustness_tests {
             serde_json::to_vec(&pending).unwrap(),
         )
         .unwrap();
-        store.recover_accounting().await;
+        let _ = store.recover_accounting().await;
         let restored: PruneState =
             serde_json::from_slice(&std::fs::read(&state_path).unwrap())
                 .unwrap();
