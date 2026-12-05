@@ -195,7 +195,7 @@ mod tests {
         .await;
         assert!(!stale.exists());
         assert!(real.exists());
-        reclaim_stale_staging_dirs(
+        let _ = reclaim_stale_staging_dirs(
             &sys,
             &tmp.path().join("missing"),
             Duration::ZERO,

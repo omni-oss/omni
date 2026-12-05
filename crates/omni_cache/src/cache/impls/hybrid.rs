@@ -1125,7 +1125,7 @@ impl HybridTaskExecutionCacheStore {
                 };
 
             for project in projects {
-                reclaim_stale_staging_dirs(
+                let _ = reclaim_stale_staging_dirs(
                     &self.sys,
                     &project.join("output"),
                     max_age,

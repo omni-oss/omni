@@ -430,6 +430,7 @@ impl Host {
     ) -> Option<Arc<dyn crate::inference_cache::InferenceInputs>> {
         self.inference
             .as_ref()
+            .filter(|runtime| runtime.inputs.is_available())
             .map(|runtime| Arc::clone(&runtime.inputs))
             .or_else(|| self.input_attribution.clone())
     }

@@ -125,14 +125,21 @@ impl InputViewEvidence {
         evidence: &EvidenceRecord,
     ) -> bool {
         evidence.paths.iter().all(|entry| {
-            if let Some(input_path) = &entry.input_path
-                && let Ok(path) = InputPath::parse(input_path)
-            {
-                return self.authorized_path(activation, &path);
-            }
-            let Some(path) = input_path_for(root, &entry.path) else {
+            // Format-2 records always carry the typed path. Bind it to the
+            // observed workspace path so a planted record cannot authorize one
+            // file and revalidate another.
+            let Some(input_path) = &entry.input_path else {
                 return false;
             };
+            let Ok(path) = InputPath::parse(input_path) else {
+                return false;
+            };
+            let Some(expected) = resolve_input_path(root, &path) else {
+                return false;
+            };
+            if expected != entry.path {
+                return false;
+            }
             self.authorized_path(activation, &path)
         })
     }
@@ -172,13 +179,27 @@ impl InputViewEvidence {
             return;
         };
         drop(current);
+        let assigned = self
+            .assigned_roots
+            .lock()
+            .expect("input evidence poisoned")
+            .get(&(activation.clone(), hook))
+            .cloned()
+            .filter(|roots| !roots.is_empty());
+        let roots: Vec<ProjectRootId> = assigned
+            .map(|roots| roots.into_iter().collect())
+            .unwrap_or_else(|| vec![root.clone()]);
         let mut evidence =
             self.evidence.lock().expect("input evidence poisoned");
-        let entry = evidence
-            .entry((activation, hook, Some(root.clone())))
-            .or_default();
-        entry.push_input(path, input_path, observation);
-        entry.canonicalize();
+        // One batch read may feed several results; attribute it to every root
+        // in the batch so no result loses the dependency.
+        for root in roots {
+            let entry = evidence
+                .entry((activation.clone(), hook, Some(root)))
+                .or_default();
+            entry.push_input(path, input_path.clone(), observation.clone());
+            entry.canonicalize();
+        }
     }
 }
 
@@ -386,25 +407,23 @@ impl InferenceInputs for InputViewEvidence {
     }
 }
 
-/// Map a workspace-relative evidence path to the input path the activation
-/// declared, so the same include/exclude rules apply to cache hits.
-fn input_path_for(
+/// Resolve a typed input path for a record root to the workspace path the
+/// adapter observed.
+fn resolve_input_path(
     root: Option<&ProjectRootId>,
-    workspace: &str,
-) -> Option<InputPath> {
-    let candidate = match root {
-        Some(root) if !root.path().is_root() => {
-            let root = root.path().as_str();
-            if let Some(rest) = workspace.strip_prefix(&format!("{root}/")) {
-                format!("@project/{rest}")
+    path: &InputPath,
+) -> Option<String> {
+    match path.root() {
+        InputRoot::Workspace => Some(path.suffix().as_str().to_owned()),
+        InputRoot::Project => {
+            let root = root?;
+            if root.path().is_root() {
+                Some(path.suffix().as_str().to_owned())
             } else {
-                format!("@workspace/{workspace}")
+                Some(format!("{}/{}", root.path().as_str(), path.suffix()))
             }
         }
-        Some(_) => format!("@project/{workspace}"),
-        None => format!("@workspace/{workspace}"),
-    };
-    InputPath::parse(&candidate).ok()
+    }
 }
 
 fn to_input_evidence(
@@ -709,6 +728,77 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(found, ReadObservation::Found { .. }));
+    }
+
+    #[tokio::test]
+    async fn a_batch_read_is_attributed_to_every_assigned_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("p")).unwrap();
+        std::fs::write(tmp.path().join("p/f.txt"), b"one").unwrap();
+        let inputs = InputViewEvidence::open(tmp.path()).unwrap();
+        let p = root();
+        let q = ProjectRootId::try_from("q".to_owned()).unwrap();
+        inputs.begin_batch(
+            "a",
+            CachedHook::InferProjects,
+            &[p.clone(), q.clone()],
+        );
+        inputs
+            .read(ReadRequest {
+                root: p.clone(),
+                path: InputPath::parse("@project/f.txt").unwrap(),
+            })
+            .await
+            .unwrap();
+        assert!(
+            !inputs
+                .evidence_for("a", CachedHook::InferProjects, Some(&q))
+                .is_empty(),
+            "the batch result for q depends on the read attributed to p"
+        );
+    }
+
+    #[tokio::test]
+    async fn cached_evidence_must_bind_input_path_to_observed_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let inputs = InputViewEvidence::open(tmp.path()).unwrap();
+        inputs.set_scopes(scope("@project/allowed.txt"));
+        let root = root();
+        let mut mismatch = EvidenceRecord::default();
+        mismatch.push_input(
+            "p/other.txt",
+            Some("@project/allowed.txt".into()),
+            ObservationRecord::Missing,
+        );
+        assert!(matches!(
+            inputs
+                .validate_evidence(
+                    "a",
+                    CachedHook::InferProjects,
+                    Some(&root),
+                    &mismatch,
+                )
+                .await,
+            Err(InputValidationError::Limit(_))
+        ));
+        let mut matching = EvidenceRecord::default();
+        matching.push_input(
+            "p/allowed.txt",
+            Some("@project/allowed.txt".into()),
+            ObservationRecord::Missing,
+        );
+        assert!(matches!(
+            inputs
+                .validate_evidence(
+                    "a",
+                    CachedHook::InferProjects,
+                    Some(&root),
+                    &matching,
+                )
+                .await
+                .unwrap(),
+            EvidenceValidation::Unchanged
+        ));
     }
 
     #[tokio::test]

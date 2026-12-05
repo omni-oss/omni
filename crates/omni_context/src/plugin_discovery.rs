@@ -245,10 +245,23 @@ impl PluginDiscoveryRuntime {
                             .unwrap_or_else(|_| hit.file.clone());
                         let relative =
                             relative.to_string_lossy().replace('\\', "/");
-                        if let Ok(path) =
+                        let path =
                             omni_path_utils::WorkspacePath::parse(&relative)
-                        {
-                            let _ = view.view().read(&path, &cancellation);
+                                .map_err(|error| {
+                                    plugin_error_text(error.to_string())
+                                })?;
+                        match view.view().read(&path, &cancellation) {
+                            Ok(omni_input_view::Read::Found(_)) => {}
+                            Ok(omni_input_view::Read::Missing) => {
+                                return Err(plugin_error_text(format!(
+                                    "selected marker `{relative}` disappeared during discovery"
+                                )));
+                            }
+                            Err(error) => {
+                                return Err(plugin_error_text(format!(
+                                    "failed to observe marker `{relative}`: {error}"
+                                )));
+                            }
                         }
                     }
                 }
@@ -474,6 +487,7 @@ mod tests {
     #[derive(Default)]
     struct Infer {
         mutate: Mutex<Option<std::path::PathBuf>>,
+        remove: Mutex<Option<std::path::PathBuf>>,
     }
 
     #[async_trait]
@@ -483,6 +497,10 @@ mod tests {
             _ctx: &InferenceContext<'_>,
             req: InferProjectsRequest,
         ) -> Result<InferProjectsResponse, ProjectDiscoveryError> {
+            if let Some(path) = self.remove.lock().expect("remove lock").take()
+            {
+                let _ = std::fs::remove_file(path);
+            }
             if let Some(path) = self.mutate.lock().expect("mutate lock").take()
             {
                 let _ = std::fs::write(
@@ -1042,6 +1060,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn removed_marker_file_rejects_the_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("workspace.omni.yaml"),
+            "projects:\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
+        let marker = tmp.path().join("solo/package.json");
+        std::fs::write(&marker, "{}").unwrap();
+
+        let mut registry = omni_plugin::ModuleRegistry::new();
+        registry
+            .register_project_discovery(
+                manifest("@omni/javascript", "package.json", "npm"),
+                ProjectDiscoveryHandlers {
+                    infer_projects: Some(Arc::new(Infer {
+                        mutate: Mutex::new(None),
+                        remove: Mutex::new(Some(marker)),
+                    })),
+                    ..ProjectDiscoveryHandlers::default()
+                },
+            )
+            .unwrap();
+        let mut host_registry = HostRegistry::new();
+        host_registry.register(ActivationRegistration::new(
+            registry.project_discovery().expect("registered"),
+        ));
+        let inputs = Arc::new(
+            crate::input_view_service::InputViewEvidence::open(tmp.path())
+                .expect("input view"),
+        );
+        let runtime = Arc::new(
+            PluginDiscoveryRuntime::new(host_registry, config())
+                .with_input_view(inputs),
+        );
+        let context = crate::Context::new(
+            RealSys,
+            "dev",
+            tmp.path(),
+            false,
+            ".omni",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_plugin_discovery(runtime);
+        assert!(context.load_project_configurations().await.is_err());
+    }
+
+    #[tokio::test]
     async fn changed_marker_file_rejects_the_pass() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -1060,6 +1129,7 @@ mod tests {
                 ProjectDiscoveryHandlers {
                     infer_projects: Some(Arc::new(Infer {
                         mutate: Mutex::new(Some(marker)),
+                        remove: Mutex::new(None),
                     })),
                     ..ProjectDiscoveryHandlers::default()
                 },
@@ -1127,6 +1197,7 @@ mod tests {
                         mutate: Mutex::new(Some(
                             tmp.path().join("workspace.omni.yaml"),
                         )),
+                        remove: Mutex::new(None),
                     })),
                     ..ProjectDiscoveryHandlers::default()
                 },

@@ -241,11 +241,17 @@ fn dirty_build_discriminator() -> &'static str {
 /// If the running binary cannot be read, disable reuse by giving this process
 /// a unique identity rather than sharing one with a different build.
 fn fallback_discriminator() -> String {
-    format!(
-        "unavailable-{}-{}",
-        crate::build::BUILD_TIMESTAMP,
-        std::process::id()
-    )
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let mut hasher =
+        std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0),
+    );
+    hasher.write_u32(std::process::id());
+    format!("unavailable-{:016x}", hasher.finish())
 }
 
 fn hashed_discriminator(bytes: &[u8]) -> String {
@@ -372,7 +378,7 @@ impl HookIdentityInputs<'_> {
         encoder.str(self.activation);
         encoder.str(self.canonical_name);
         self.artifact.encode(&mut encoder);
-        encoder.json_normalized(self.options);
+        encoder.json(self.options);
         encoder.str(&self.protocol.to_string());
         encoder.str(&self.api.to_string());
         encoder.u64(self.features.len() as u64);
@@ -397,12 +403,12 @@ impl HookIdentityInputs<'_> {
         encoder.u64(self.budget.max_attempts);
         encoder.u64(self.budget.max_split_depth as u64);
         encoder.u64(self.budget.max_memory_bytes);
-        encoder.json_normalized(self.grants);
+        encoder.json(self.grants);
         encoder.str(self.authorization);
         encoder.str(self.claim_view);
         encoder.u64(self.producer_contributions.len() as u64);
         for contribution in self.producer_contributions {
-            encoder.json_normalized(contribution);
+            encoder.json(contribution);
         }
         let mut scopes: Vec<Vec<u8>> = self
             .input_scopes
@@ -416,7 +422,7 @@ impl HookIdentityInputs<'_> {
         for scope in scopes {
             encoder.bytes(&scope);
         }
-        encoder.json_normalized(self.state);
+        encoder.json(self.state);
         encoder.option_str(self.target.map(|root| root.as_str()));
         let mut markers: Vec<&str> =
             self.markers.iter().map(|marker| marker.as_str()).collect();
@@ -473,39 +479,8 @@ impl CanonicalEncoder {
         self.bytes(&bytes);
     }
 
-    /// JSON with `-0.0` normalized to `0.0`, so logically equal option maps
-    /// share one identity.
-    fn json_normalized<T: Serialize>(&mut self, value: &T) {
-        let mut value = serde_json::to_value(value)
-            .expect("identity input is serializable");
-        normalize_json_value(&mut value);
-        self.json(&value);
-    }
-
     fn finish(self) -> String {
         blake3::hash(&self.bytes).to_hex().to_string()
-    }
-}
-
-fn normalize_json_value(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Number(number)
-            if number.is_f64() && number.as_f64() == Some(0.0) =>
-        {
-            *number =
-                serde_json::Number::from_f64(0.0).expect("zero is finite");
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                normalize_json_value(item);
-            }
-        }
-        serde_json::Value::Object(map) => {
-            for item in map.values_mut() {
-                normalize_json_value(item);
-            }
-        }
-        _ => {}
     }
 }
 
@@ -650,12 +625,12 @@ mod tests {
     }
 
     #[test]
-    fn negative_zero_options_have_one_identity() {
+    fn signed_zero_options_have_distinct_identities() {
         let mut positive = Fixture::new();
         positive.options.insert("n".into(), serde_json::json!(0.0));
         let mut negative = Fixture::new();
         negative.options.insert("n".into(), serde_json::json!(-0.0));
-        assert_eq!(fp(&positive), fp(&negative));
+        assert_ne!(fp(&positive), fp(&negative));
     }
 
     #[test]
@@ -769,7 +744,7 @@ mod tests {
             fixture
                 .inputs("infer-projects", &protocol, &api, &[])
                 .fingerprint_with_build("test-build"),
-            "137ef32208dad8e8ebb414671ad8a3713d14cbf1d8f7e2de9922b1f6a91583de"
+            "8c4e4819ed17d35662f8593b2bf9af99ddbcb0b155ee10c426cebf1a8203dd0f"
         );
     }
 
