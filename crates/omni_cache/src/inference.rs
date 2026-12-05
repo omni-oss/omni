@@ -2271,7 +2271,11 @@ fn is_write_atomic_temp(name: &str) -> bool {
 /// this validation, so they cannot disagree about what a valid index is.
 fn parse_scope_index(bytes: &[u8]) -> Option<Vec<String>> {
     let text = std::str::from_utf8(bytes).ok()?;
-    let mut lines = text.lines();
+    // Use explicit `\n` splitting instead of `str::lines()`: `lines()` accepts
+    // CRLF and silently strips the `\r`, while `next_scope_window` does not.
+    // Both readers must agree on the exact line bytes.
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    let mut lines = text.split('\n');
     let header = lines.next()?.strip_prefix('#')?.parse::<usize>().ok()?;
     let mut names = Vec::new();
     for line in lines {
@@ -3914,6 +3918,34 @@ mod robustness_tests {
             let _ = store.prune(None).await.unwrap();
         }
         assert_eq!(measured(&store), 3);
+    }
+
+    #[tokio::test]
+    async fn crlf_index_is_rejected_and_rebuilt_instead_of_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let scope = CacheScope::from_canonical_root(Path::new("crlf"));
+        publish(&store, &scope, &"a".repeat(64)).await;
+
+        let names = store.read_scope_index().await.unwrap();
+        let mut bytes = format!("#{}\r\n", names.len()).into_bytes();
+        for name in &names {
+            bytes.extend_from_slice(name.as_bytes());
+            bytes.extend_from_slice(b"\r\n");
+        }
+        std::fs::write(store.root.join(".meta/scopes"), bytes).unwrap();
+        assert!(store.read_scope_index().await.is_none());
+        assert!(store.scope_count_bounded().await.is_none());
+
+        let _ = store.prune(None).await.unwrap();
+        let index =
+            std::fs::read_to_string(store.root.join(".meta/scopes")).unwrap();
+        assert!(!index.contains('\r'), "the index was rebuilt with LF lines");
+        assert!(index.lines().any(|line| line == scope.as_str()));
+        assert!(
+            store.root.join(".sizes").join(scope.as_str()).exists(),
+            "the scope was measured instead of skipped"
+        );
     }
 
     #[tokio::test]
