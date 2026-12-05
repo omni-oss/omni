@@ -1478,6 +1478,10 @@ impl CacheLayer {
                 if path.is_rooted(Root::Project) {
                     path.resolve_in_place(bases);
                 }
+                // Resolved project roots bring native separators on Windows.
+                // Globs are persisted and compared across platforms, so keep
+                // the pattern in `/` form.
+                path.normalize_glob_separators();
             }
         }
     }

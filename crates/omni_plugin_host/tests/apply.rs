@@ -142,7 +142,7 @@ tasks:
     assert_eq!(
         paths,
         vec![
-            format!("{}", project.join("src/**").display()),
+            format!("{}/src/**", project.to_string_lossy().replace('\\', "/")),
             "@workspace/shared/**".to_string(),
         ]
     );
