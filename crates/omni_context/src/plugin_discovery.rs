@@ -112,6 +112,10 @@ impl PluginDiscoveryRuntime {
         &self,
         root_dir: &Path,
         roots: &RootIndex,
+        explicit_layers: &BTreeMap<
+            omni_path_utils::ProjectRootId,
+            Vec<omni_configurations::LoadedLayer>,
+        >,
     ) -> Result<Vec<FinalizedProject>, ContextError> {
         let mut attempt = 0usize;
         loop {
@@ -125,7 +129,12 @@ impl PluginDiscoveryRuntime {
                 None => self.inputs.clone(),
             };
             match self
-                .inferred_projects_once(root_dir, roots, inputs.as_ref())
+                .inferred_projects_once(
+                    root_dir,
+                    roots,
+                    explicit_layers,
+                    inputs.as_ref(),
+                )
                 .await
             {
                 Ok(projects) => return Ok(projects),
@@ -146,6 +155,10 @@ impl PluginDiscoveryRuntime {
         &self,
         root_dir: &Path,
         roots: &RootIndex,
+        explicit_layers: &BTreeMap<
+            omni_path_utils::ProjectRootId,
+            Vec<omni_configurations::LoadedLayer>,
+        >,
         inputs: Option<&Arc<crate::input_view_service::InputViewEvidence>>,
     ) -> Result<Vec<FinalizedProject>, ContextError> {
         let infer_capable: BTreeSet<String> = self
@@ -164,7 +177,7 @@ impl PluginDiscoveryRuntime {
         let mut assignments: Assignments = BTreeMap::new();
         let mut explicit_roots = BTreeSet::new();
         for candidate in roots.roots.iter().filter(|candidate| {
-            matches!(candidate.kind, RootKind::InferredOnly)
+            matches!(candidate.kind, RootKind::InferredOnly | RootKind::Extend)
                 && !candidate.eligible_activations.is_empty()
         }) {
             if candidate.explicit_file.is_some() {
@@ -221,20 +234,22 @@ impl PluginDiscoveryRuntime {
 
         let mut projects = Vec::new();
         for candidate in roots.roots.iter().filter(|candidate| {
-            matches!(candidate.kind, RootKind::InferredOnly)
+            matches!(candidate.kind, RootKind::InferredOnly | RootKind::Extend)
         }) {
-            if candidate.explicit_file.is_some() {
-                continue;
-            }
-            let composed =
-                host.composed_contribution(&plugin_root(&candidate.root)?);
+            let composed = host
+                .composed_contribution(&plugin_root(&candidate.root)?)
+                .with_defaults(self.defaults.clone())
+                .with_applied(self.applied.clone());
             if composed.contributions.is_empty() {
                 continue;
             }
             let project = match omni_plugin_host::compose_project(
                 &composed,
                 &OmniPath::new(root_dir.join(candidate.root.path().as_str())),
-                Vec::new(),
+                explicit_layers
+                    .get(&candidate.root)
+                    .cloned()
+                    .unwrap_or_default(),
             )
             .map_err(|error| error.to_string())
             .and_then(|composed| {
@@ -396,7 +411,7 @@ mod tests {
                         outcome: InferenceOutcome::Accepted {
                             project: Box::new(
                                 serde_json::from_value(json!({
-                                    "name": "app",
+                                    "name": root.root.path().as_str(),
                                     "tasks": {
                                         "build": {
                                             "exec": {"kind": "shell", "shell": "echo hi"}
@@ -473,11 +488,18 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("workspace.omni.yaml"),
-            "projects:\n  - app/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+            "projects:\n  - app/**\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
         )
         .unwrap();
         std::fs::create_dir_all(tmp.path().join("app")).unwrap();
         std::fs::write(tmp.path().join("app/package.json"), "{}").unwrap();
+        std::fs::write(
+            tmp.path().join("app/project.omni.yaml"),
+            "name: app\ntasks:\n  lint:\n    exec: echo lint\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
+        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
 
         let manifest: PluginManifest = serde_json::from_value(json!({
             "name": "@omni/javascript",

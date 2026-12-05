@@ -642,32 +642,64 @@ impl<TSys: ContextSys> Context<TSys> {
             &self.sys,
         )?;
 
-        let LoadedProjects {
-            mut projects,
-            extension_graph,
-        } = ProjectConfigLoader::<TSys>::new(&self.sys, self.root_dir())
-            .load_project_configs(&discovered_paths)
-            .await?;
+        let loaded =
+            ProjectConfigLoader::<TSys>::new(&self.sys, self.root_dir())
+                .load_project_configs(&discovered_paths)
+                .await?;
 
         crate::project_discovery::validate_inference_allowlists(
-            &projects,
+            &loaded.projects,
             &discovered_paths,
             &enabled_activations,
         )?;
-        let root_index = classify_roots(raw, &projects, &self.sys)?;
+        let root_index = classify_roots(raw, &loaded.projects, &self.sys)?;
+        let mut explicit_layers = std::collections::BTreeMap::new();
+        for candidate in &root_index.roots {
+            if candidate.kind != crate::project_discovery::RootKind::Extend {
+                continue;
+            }
+            let Some(file) = &candidate.explicit_file else {
+                continue;
+            };
+            let layers = loaded
+                .raw_layers(file)
+                .map_err(|error| {
+                    crate::context::ContextErrorInner::Internal(format!(
+                        "failed to read explicit layers for {}: {error}",
+                        file.display()
+                    ))
+                })?
+                .into_iter()
+                .cloned()
+                .collect();
+            explicit_layers.insert(candidate.root.clone(), layers);
+        }
+        let LoadedProjects {
+            mut projects,
+            extension_graph,
+        } = loaded;
         let mut virtual_roots = Vec::new();
         if let Some(runtime) = &self.plugin_discovery {
             let inferred = runtime
-                .inferred_projects(self.root_dir(), &root_index)
+                .inferred_projects(
+                    self.root_dir(),
+                    &root_index,
+                    &explicit_layers,
+                )
                 .await?;
             for project in inferred {
-                if projects.iter().any(|existing| existing.dir == project.dir) {
-                    continue;
+                let virtual_root = project.file.is_none();
+                if let Some(existing) = projects
+                    .iter_mut()
+                    .find(|existing| existing.dir == project.dir)
+                {
+                    *existing = project;
+                } else {
+                    if virtual_root && let Ok(root) = project.dir.path() {
+                        virtual_roots.push(root.to_path_buf());
+                    }
+                    projects.push(project);
                 }
-                if let Ok(root) = project.dir.path() {
-                    virtual_roots.push(root.to_path_buf());
-                }
-                projects.push(project);
             }
         }
 
