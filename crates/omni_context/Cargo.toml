@@ -77,6 +77,7 @@ tempfile = { workspace = true }
 tokio = { workspace = true }
 criterion = { workspace = true }
 omni_test_utils = { workspace = true }
+omni_test_capabilities = { workspace = true }
 
 [build-dependencies]
 shadow-rs = { workspace = true, features = ["default"] }

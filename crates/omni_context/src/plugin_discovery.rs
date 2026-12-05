@@ -171,6 +171,17 @@ impl PluginDiscoveryRuntime {
         self.inference = Some(inference);
         self
     }
+
+    /// Test-only: mark a context root without constructing an input view, so
+    /// the containment-unsupported fallback can be exercised on every host.
+    #[cfg(test)]
+    pub(crate) fn with_input_root_for_test(
+        mut self,
+        root: std::path::PathBuf,
+    ) -> Self {
+        self.input_root = Some(root);
+        self
+    }
 }
 
 impl fmt::Debug for PluginDiscoveryRuntime {
@@ -221,10 +232,31 @@ impl PluginDiscoveryRuntime {
         let inputs = match &self.input_root {
             Some(root) => {
                 let view =
-                    crate::input_view_service::InputViewEvidence::open(root)
-                        .map_err(|error| {
-                            plugin_error_text(error.to_string())
-                        })?;
+                    match crate::input_view_service::InputViewEvidence::open(
+                        root,
+                    ) {
+                        Ok(view) => view,
+                        Err(
+                            omni_input_view::InputError::ContainmentUnsupported,
+                        ) => {
+                            // Containment is not verified on this platform
+                            // (macOS today). Run the pass live rather than
+                            // failing, and do not read or publish inference
+                            // records without a captured view.
+                            return self
+                                .inferred_projects_once(
+                                    root_dir,
+                                    roots,
+                                    explicit_layers,
+                                    None,
+                                    false,
+                                )
+                                .await;
+                        }
+                        Err(error) => {
+                            return Err(plugin_error_text(error.to_string()));
+                        }
+                    };
                 view.set_scopes(self.input_scopes.clone());
                 self.replay_bootstrap(bootstrap, &view)?;
                 // Marker hits are part of selection; observe them so a
@@ -325,6 +357,7 @@ impl PluginDiscoveryRuntime {
             roots,
             explicit_layers,
             inputs.as_ref(),
+            true,
         )
         .await
     }
@@ -339,6 +372,7 @@ impl PluginDiscoveryRuntime {
             Vec<omni_configurations::LoadedLayer>,
         >,
         inputs: Option<&Arc<crate::input_view_service::InputViewEvidence>>,
+        allow_inference: bool,
     ) -> Result<Vec<FinalizedProject>, ContextError> {
         let infer_capable: BTreeSet<String> = self
             .registry
@@ -408,7 +442,7 @@ impl PluginDiscoveryRuntime {
             host = host.with_input_attribution(Arc::clone(inputs)
                 as Arc<dyn omni_plugin_host::InferenceInputs>);
         }
-        if let Some(inference) = &self.inference {
+        if allow_inference && let Some(inference) = &self.inference {
             // A cache hit must be validated against captured inputs. Refuse to
             // read or publish records without a view rather than publishing
             // from an ungated pass.
@@ -992,10 +1026,12 @@ mod tests {
                 registry.project_discovery().expect("registered"),
             ));
         }
-        let inputs = Arc::new(
-            crate::input_view_service::InputViewEvidence::open(tmp.path())
-                .expect("input view"),
-        );
+        let Some(inputs) =
+            crate::input_view_service::test_input_evidence(tmp.path())
+        else {
+            return;
+        };
+        let inputs = Arc::new(inputs);
         let runtime = Arc::new(
             PluginDiscoveryRuntime::new(host_registry, config())
                 .with_input_view(inputs),
@@ -1055,10 +1091,12 @@ mod tests {
         host_registry.register(ActivationRegistration::new(
             registry.project_discovery().expect("registered"),
         ));
-        let inputs = Arc::new(
-            crate::input_view_service::InputViewEvidence::open(tmp.path())
-                .expect("input view"),
-        );
+        let Some(inputs) =
+            crate::input_view_service::test_input_evidence(tmp.path())
+        else {
+            return;
+        };
+        let inputs = Arc::new(inputs);
         let runtime = Arc::new(
             PluginDiscoveryRuntime::new(host_registry, config())
                 .with_input_view(inputs),
@@ -1171,10 +1209,12 @@ mod tests {
         host_registry.register(ActivationRegistration::new(
             registry.project_discovery().expect("registered"),
         ));
-        let inputs = Arc::new(
-            crate::input_view_service::InputViewEvidence::open(tmp.path())
-                .expect("input view"),
-        );
+        let Some(inputs) =
+            crate::input_view_service::test_input_evidence(tmp.path())
+        else {
+            return;
+        };
+        let inputs = Arc::new(inputs);
         let runtime = Arc::new(
             PluginDiscoveryRuntime::new(host_registry, config())
                 .with_input_view(inputs),
@@ -1216,10 +1256,12 @@ mod tests {
             "name: app\ntasks:\n  build:\n    exec: echo hi\n",
         )
         .unwrap();
-        let inputs = Arc::new(
-            crate::input_view_service::InputViewEvidence::open(other.path())
-                .expect("input view"),
-        );
+        let Some(inputs) =
+            crate::input_view_service::test_input_evidence(other.path())
+        else {
+            return;
+        };
+        let inputs = Arc::new(inputs);
         let runtime = Arc::new(
             PluginDiscoveryRuntime::new(HostRegistry::new(), config())
                 .with_input_view(inputs),
@@ -1270,10 +1312,12 @@ mod tests {
         host_registry.register(ActivationRegistration::new(
             registry.project_discovery().expect("registered"),
         ));
-        let inputs = Arc::new(
-            crate::input_view_service::InputViewEvidence::open(tmp.path())
-                .expect("input view"),
-        );
+        let Some(inputs) =
+            crate::input_view_service::test_input_evidence(tmp.path())
+        else {
+            return;
+        };
+        let inputs = Arc::new(inputs);
         let runtime = Arc::new(
             PluginDiscoveryRuntime::new(host_registry, config())
                 .with_input_view(inputs),
@@ -1303,6 +1347,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn containment_unsupported_runs_live_without_inference() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let runtime =
+            PluginDiscoveryRuntime::new(HostRegistry::new(), config())
+                .with_input_root_for_test(root)
+                .with_inference(InferenceRuntime {
+                    cache: Arc::new(
+                        omni_cache::inference::MemoryInferenceCache::default(),
+                    ),
+                    inputs: Arc::new(
+                        omni_plugin_host::UnavailableInferenceInputs,
+                    ),
+                    scope:
+                        omni_cache::inference::CacheScope::from_canonical_root(
+                            tmp.path(),
+                        ),
+                    max_candidates: 4,
+                    max_body_bytes: 1 << 20,
+                    max_total_bytes: 4 << 20,
+                    max_command_lookup_bytes: 64 << 20,
+                    max_provisional_records: 8,
+                    max_provisional_bytes: 1 << 20,
+                });
+        let roots = RootIndex {
+            roots: Vec::new(),
+            unindexed_explicit_files: Vec::new(),
+        };
+        let _unsupported =
+            crate::input_view_service::TestContainmentUnsupported::new();
+        let bootstrap = runtime.begin_load();
+        let result = runtime
+            .inferred_projects(tmp.path(), &roots, &bootstrap, &BTreeMap::new())
+            .await;
+        assert!(
+            result.is_ok(),
+            "an unsupported containment platform must run live: {result:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn undeclared_marker_hits_are_not_assigned_to_handlers() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
@@ -1328,10 +1413,12 @@ mod tests {
         host_registry.register(ActivationRegistration::new(
             registry.project_discovery().expect("registered"),
         ));
-        let inputs = Arc::new(
-            crate::input_view_service::InputViewEvidence::open(tmp.path())
-                .expect("input view"),
-        );
+        let Some(inputs) =
+            crate::input_view_service::test_input_evidence(tmp.path())
+        else {
+            return;
+        };
+        let inputs = Arc::new(inputs);
         let runtime = Arc::new(
             PluginDiscoveryRuntime::new(host_registry, config())
                 .with_input_view(inputs),
@@ -1398,10 +1485,12 @@ mod tests {
         host_registry.register(ActivationRegistration::new(
             registry.project_discovery().expect("registered"),
         ));
-        let inputs = Arc::new(
-            crate::input_view_service::InputViewEvidence::open(tmp.path())
-                .expect("input view"),
-        );
+        let Some(inputs) =
+            crate::input_view_service::test_input_evidence(tmp.path())
+        else {
+            return;
+        };
+        let inputs = Arc::new(inputs);
         let runtime = Arc::new(
             PluginDiscoveryRuntime::new(host_registry, config())
                 .with_input_view(inputs),
@@ -1468,10 +1557,12 @@ mod tests {
         host_registry.register(ActivationRegistration::new(
             registry.project_discovery().expect("registered"),
         ));
-        let inputs = Arc::new(
-            crate::input_view_service::InputViewEvidence::open(tmp.path())
-                .expect("input view"),
-        );
+        let Some(inputs) =
+            crate::input_view_service::test_input_evidence(tmp.path())
+        else {
+            return;
+        };
+        let inputs = Arc::new(inputs);
         let runtime = Arc::new(
             PluginDiscoveryRuntime::new(host_registry, config())
                 .with_input_view(inputs),
@@ -1518,10 +1609,12 @@ mod tests {
         let registered = registry.project_discovery().expect("registered");
         let mut host_registry = HostRegistry::new();
         host_registry.register(ActivationRegistration::new(registered));
-        let inputs = Arc::new(
-            crate::input_view_service::InputViewEvidence::open(tmp.path())
-                .expect("input view"),
-        );
+        let Some(inputs) =
+            crate::input_view_service::test_input_evidence(tmp.path())
+        else {
+            return;
+        };
+        let inputs = Arc::new(inputs);
         let runtime = Arc::new(
             PluginDiscoveryRuntime::new(host_registry, config())
                 .with_input_view(inputs),
@@ -1586,10 +1679,12 @@ mod tests {
         let registered = registry.project_discovery().expect("registered");
         let mut host_registry = HostRegistry::new();
         host_registry.register(ActivationRegistration::new(registered));
-        let inputs = Arc::new(
-            crate::input_view_service::InputViewEvidence::open(tmp.path())
-                .expect("input view"),
-        );
+        let Some(inputs) =
+            crate::input_view_service::test_input_evidence(tmp.path())
+        else {
+            return;
+        };
+        let inputs = Arc::new(inputs);
         let runtime = Arc::new(
             PluginDiscoveryRuntime::new(host_registry, config())
                 .with_input_view(inputs),

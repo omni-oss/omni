@@ -34,6 +34,36 @@ impl InputAuthorizer for AllowAllInputs {
 
 type EvidenceKey = (String, CachedHook, Option<ProjectRootId>);
 
+#[cfg(test)]
+thread_local! {
+    static TEST_CONTAINMENT_UNSUPPORTED: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_containment_unsupported(value: bool) {
+    TEST_CONTAINMENT_UNSUPPORTED.with(|cell| cell.set(value));
+}
+
+/// Forces `ContainmentUnsupported` until dropped, including on panic.
+#[cfg(test)]
+pub(crate) struct TestContainmentUnsupported;
+
+#[cfg(test)]
+impl TestContainmentUnsupported {
+    pub(crate) fn new() -> Self {
+        set_test_containment_unsupported(true);
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestContainmentUnsupported {
+    fn drop(&mut self) {
+        set_test_containment_unsupported(false);
+    }
+}
+
 pub struct InputViewEvidence {
     root: std::path::PathBuf,
     view: Arc<InputView>,
@@ -49,6 +79,10 @@ pub struct InputViewEvidence {
 impl InputViewEvidence {
     #[allow(clippy::result_large_err)]
     pub fn open(root: &std::path::Path) -> Result<Self, InputError> {
+        #[cfg(test)]
+        if TEST_CONTAINMENT_UNSUPPORTED.with(|cell| cell.get()) {
+            return Err(InputError::ContainmentUnsupported);
+        }
         let view = InputView::open(
             root,
             InputViewOptions {
@@ -551,6 +585,27 @@ fn discovery_error(message: String) -> ProjectDiscoveryError {
     }
 }
 
+/// Opens a test input view, skipping the test on platforms without verified
+/// containment (macOS today). Uses the same capability name as F10's tests so
+/// a lane that must prove containment can require it.
+#[cfg(test)]
+pub(crate) fn test_input_evidence(
+    root: &std::path::Path,
+) -> Option<InputViewEvidence> {
+    match InputViewEvidence::open(root) {
+        Ok(inputs) => Some(inputs),
+        Err(InputError::ContainmentUnsupported) => {
+            let _ = omni_test_capabilities::gate(
+                "openat2",
+                false,
+                "containment is unsupported on this target",
+            );
+            None
+        }
+        Err(error) => panic!("input view: {error}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -563,11 +618,20 @@ mod tests {
         ProjectRootId::try_from("p".to_owned()).unwrap()
     }
 
+    #[test]
+    fn test_input_evidence_skips_unsupported_containment() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _unsupported = TestContainmentUnsupported::new();
+        assert!(test_input_evidence(tmp.path()).is_none());
+    }
+
     #[tokio::test]
     async fn read_evidence_round_trips_and_detects_content_change() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("a.txt"), b"one").unwrap();
-        let inputs = InputViewEvidence::open(tmp.path()).unwrap();
+        let Some(inputs) = test_input_evidence(tmp.path()) else {
+            return;
+        };
         let root = root();
         inputs.begin_invocation("a", CachedHook::InferProjects, Some(&root));
         let request = ReadRequest {
@@ -624,7 +688,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("allowed.txt"), b"one").unwrap();
         std::fs::write(tmp.path().join("other.txt"), b"two").unwrap();
-        let inputs = InputViewEvidence::open(tmp.path()).unwrap();
+        let Some(inputs) = test_input_evidence(tmp.path()) else {
+            return;
+        };
         inputs.set_scopes(scope("@project/allowed.txt"));
         let root = root();
         inputs.begin_invocation("a", CachedHook::InferProjects, Some(&root));
@@ -652,7 +718,9 @@ mod tests {
     async fn reads_are_denied_for_a_root_other_than_the_assigned_one() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("a.txt"), b"one").unwrap();
-        let inputs = InputViewEvidence::open(tmp.path()).unwrap();
+        let Some(inputs) = test_input_evidence(tmp.path()) else {
+            return;
+        };
         let assigned = root();
         inputs.begin_invocation(
             "a",
@@ -679,7 +747,9 @@ mod tests {
             std::fs::write(tmp.path().join(root).join("f.txt"), b"one")
                 .unwrap();
         }
-        let inputs = InputViewEvidence::open(tmp.path()).unwrap();
+        let Some(inputs) = test_input_evidence(tmp.path()) else {
+            return;
+        };
         inputs.set_scopes(scope("@project/**"));
         let p = root();
         let q = ProjectRootId::try_from("q".to_owned()).unwrap();
@@ -709,7 +779,9 @@ mod tests {
             std::fs::write(tmp.path().join(root).join("f.txt"), b"one")
                 .unwrap();
         }
-        let inputs = InputViewEvidence::open(tmp.path()).unwrap();
+        let Some(inputs) = test_input_evidence(tmp.path()) else {
+            return;
+        };
         inputs.set_scopes(scope("@project/**"));
         let p = root();
         let q = ProjectRootId::try_from("q".to_owned()).unwrap();
@@ -738,7 +810,9 @@ mod tests {
     async fn project_inputs_at_the_workspace_root_resolve_without_a_dot() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("package.json"), b"{}").unwrap();
-        let inputs = InputViewEvidence::open(tmp.path()).unwrap();
+        let Some(inputs) = test_input_evidence(tmp.path()) else {
+            return;
+        };
         let root = ProjectRootId::try_from(".".to_owned()).unwrap();
         inputs.begin_invocation("a", CachedHook::InferProjects, Some(&root));
         let found = inputs
@@ -756,7 +830,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("p")).unwrap();
         std::fs::write(tmp.path().join("p/f.txt"), b"one").unwrap();
-        let inputs = InputViewEvidence::open(tmp.path()).unwrap();
+        let Some(inputs) = test_input_evidence(tmp.path()) else {
+            return;
+        };
         inputs.set_scopes(scope("@project/**"));
         let p = root();
         let q = ProjectRootId::try_from("q".to_owned()).unwrap();
@@ -795,7 +871,9 @@ mod tests {
     #[tokio::test]
     async fn cached_evidence_must_bind_input_path_to_observed_path() {
         let tmp = tempfile::tempdir().unwrap();
-        let inputs = InputViewEvidence::open(tmp.path()).unwrap();
+        let Some(inputs) = test_input_evidence(tmp.path()) else {
+            return;
+        };
         inputs.set_scopes(scope("@project/allowed.txt"));
         let root = root();
         let mut mismatch = EvidenceRecord::default();
@@ -838,7 +916,9 @@ mod tests {
     #[tokio::test]
     async fn cached_evidence_outside_the_declared_scope_is_rejected() {
         let tmp = tempfile::tempdir().unwrap();
-        let inputs = InputViewEvidence::open(tmp.path()).unwrap();
+        let Some(inputs) = test_input_evidence(tmp.path()) else {
+            return;
+        };
         inputs.set_scopes(scope("@project/allowed.txt"));
         let root = root();
         let mut evidence = EvidenceRecord::default();
@@ -870,7 +950,9 @@ mod tests {
     #[test]
     fn scoped_reads_fail_closed_without_an_invocation() {
         let tmp = tempfile::tempdir().unwrap();
-        let inputs = InputViewEvidence::open(tmp.path()).unwrap();
+        let Some(inputs) = test_input_evidence(tmp.path()) else {
+            return;
+        };
         inputs.set_scopes(scope("@project/allowed.txt"));
         assert!(!inputs.authorized(
             &InputPath::parse("@project/allowed.txt").unwrap(),
@@ -887,7 +969,9 @@ mod tests {
     fn tracked_bootstrap_bytes_detect_edits() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("workspace.omni.yaml"), b"one").unwrap();
-        let inputs = InputViewEvidence::open(tmp.path()).unwrap();
+        let Some(inputs) = test_input_evidence(tmp.path()) else {
+            return;
+        };
         inputs
             .view()
             .track_loaded_file(
