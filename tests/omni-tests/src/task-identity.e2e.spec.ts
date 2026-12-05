@@ -254,8 +254,7 @@ describe("+run @e2e (base behavior of an ordinary task is pinned)", () => {
 const find = (items: ResultItem[], project: string, task: string) =>
     items.find(
         (i) =>
-            i.task.project_name === project &&
-            i.task.task_name === esc(task),
+            i.task.project_name === project && i.task.task_name === esc(task),
     );
 
 function behaviors(names: Names, test: typeof it): void {
