@@ -1207,14 +1207,23 @@ impl DiskInferenceCache {
         {
             return;
         }
-        let Ok(bytes) = read_bounded(&path, 4096).await else {
-            return;
+        let bytes = match read_bounded(&path, 4096).await {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+            Err(_) => {
+                let _ = RealSys.fs_remove_file_async(&path).await;
+                return;
+            }
         };
         let Ok(pending) = serde_json::from_slice::<PendingAccounting>(&bytes)
         else {
             let _ = RealSys.fs_remove_file_async(&path).await;
             return;
         };
+        if !is_hash(&pending.name) {
+            let _ = RealSys.fs_remove_file_async(&path).await;
+            return;
+        }
         match pending.size {
             Some(size) => self.store_scope_size(&pending.name, size).await,
             None => self.remove_scope_size(&pending.name).await,
@@ -1261,6 +1270,11 @@ impl DiskInferenceCache {
             return 0;
         };
         self.recover_accounting().await;
+        if self.is_symlink(&self.root.join(".meta")).await
+            || self.is_symlink(&self.accounting_pending_path()).await
+        {
+            return 0;
+        }
         let pending = PendingAccounting {
             name: name.to_owned(),
             size: Some(size),
@@ -1292,6 +1306,11 @@ impl DiskInferenceCache {
             return 0;
         };
         self.recover_accounting().await;
+        if self.is_symlink(&self.root.join(".meta")).await
+            || self.is_symlink(&self.accounting_pending_path()).await
+        {
+            return 0;
+        }
         let pending = PendingAccounting {
             name: name.to_owned(),
             size: None,
@@ -3121,6 +3140,27 @@ mod robustness_tests {
             })
             .sum();
         assert_eq!(state.total_bytes, sizes);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pending_accounting_rejects_paths_outside_the_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let victim = tempfile::tempdir().unwrap();
+        std::fs::write(victim.path().join("keep"), b"x").unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        std::fs::create_dir_all(store.root.join(".meta")).unwrap();
+        std::fs::write(
+            store.root.join(".meta/accounting.pending"),
+            serde_json::to_vec(&PendingAccounting {
+                name: victim.path().join("keep").to_string_lossy().into_owned(),
+                size: None,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        store.recover_accounting().await;
+        assert!(victim.path().join("keep").exists());
     }
 
     #[tokio::test]

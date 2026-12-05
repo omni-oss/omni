@@ -757,6 +757,7 @@ mod tests {
         std::fs::create_dir_all(tmp.path().join("p")).unwrap();
         std::fs::write(tmp.path().join("p/f.txt"), b"one").unwrap();
         let inputs = InputViewEvidence::open(tmp.path()).unwrap();
+        inputs.set_scopes(scope("@project/**"));
         let p = root();
         let q = ProjectRootId::try_from("q".to_owned()).unwrap();
         inputs.begin_batch(

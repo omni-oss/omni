@@ -246,6 +246,25 @@ impl PluginDiscoveryRuntime {
                     })
                     .map(|registration| registration.effective_id())
                     .collect();
+                let declared_markers: BTreeMap<&str, BTreeSet<&str>> = self
+                    .registry
+                    .registrations()
+                    .iter()
+                    .filter_map(|registration| {
+                        registration.module().discovery.as_ref().map(
+                            |discovery| {
+                                (
+                                    registration.effective_id(),
+                                    discovery
+                                        .markers
+                                        .iter()
+                                        .map(String::as_str)
+                                        .collect(),
+                                )
+                            },
+                        )
+                    })
+                    .collect();
                 for candidate in roots.roots.iter().filter(|candidate| {
                     matches!(
                         candidate.kind,
@@ -256,7 +275,17 @@ impl PluginDiscoveryRuntime {
                         },
                     )
                 }) {
-                    for hit in &candidate.markers {
+                    for hit in candidate.markers.iter().filter(|hit| {
+                        infer_capable.contains(hit.activation.as_str())
+                            && candidate
+                                .eligible_activations
+                                .contains(&hit.activation)
+                            && declared_markers
+                                .get(hit.activation.as_str())
+                                .is_some_and(|markers| {
+                                    markers.contains(hit.marker.as_str())
+                                })
+                    }) {
                         // `hit.file` is the concrete marker file; `hit.marker`
                         // is only its declared name.
                         let relative = hit
@@ -854,6 +883,68 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(plain, with_empty);
+    }
+
+    #[tokio::test]
+    async fn eager_markers_skip_activations_excluded_by_the_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("workspace.omni.yaml"),
+            "projects:\n  - app/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n  - source: builtin\n    name: \"@omni/rust\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(tmp.path().join("app")).unwrap();
+        std::fs::write(
+            tmp.path().join("app/project.omni.yaml"),
+            "name: app\ninference:\n  plugins: [\"@omni/javascript\"]\ntasks:\n  build:\n    exec: echo hi\n",
+        )
+        .unwrap();
+        std::fs::write(tmp.path().join("app/package.json"), "{}").unwrap();
+        std::fs::write(
+            tmp.path().join("app/pnpm-lock.yaml"),
+            vec![b'x'; 9 * 1024 * 1024],
+        )
+        .unwrap();
+
+        let mut host_registry = HostRegistry::new();
+        for (name, marker, system) in [
+            ("@omni/javascript", "package.json", "npm"),
+            ("@omni/rust", "pnpm-lock.yaml", "cargo"),
+        ] {
+            let mut registry = omni_plugin::ModuleRegistry::new();
+            registry
+                .register_project_discovery(
+                    manifest(name, marker, system),
+                    ProjectDiscoveryHandlers {
+                        infer_projects: Some(Arc::new(Infer::default())),
+                        ..ProjectDiscoveryHandlers::default()
+                    },
+                )
+                .unwrap();
+            host_registry.register(ActivationRegistration::new(
+                registry.project_discovery().expect("registered"),
+            ));
+        }
+        let inputs = Arc::new(
+            crate::input_view_service::InputViewEvidence::open(tmp.path())
+                .expect("input view"),
+        );
+        let runtime = Arc::new(
+            PluginDiscoveryRuntime::new(host_registry, config())
+                .with_input_view(inputs),
+        );
+        let context = crate::Context::new(
+            RealSys,
+            "dev",
+            tmp.path(),
+            false,
+            ".omni",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_plugin_discovery(runtime);
+        context.load_project_configurations().await.unwrap();
     }
 
     #[tokio::test]
