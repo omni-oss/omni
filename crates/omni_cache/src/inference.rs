@@ -581,7 +581,10 @@ impl InferenceCache for DiskInferenceCache {
             Err(_) => state.cursor.clone(),
         };
         let max = self.config.max_scan_scopes.max(1);
-        let mut count = self.ensure_scope_index().await;
+        let mut count = state.scope_count;
+        if !self.scope_index_nonempty().await || count == 0 {
+            count = self.ensure_scope_index().await;
+        }
         if count == 0 {
             return Ok(report);
         }
@@ -820,6 +823,7 @@ impl DiskInferenceCache {
             .config
             .max_records
             .saturating_add(self.config.max_prune_entries);
+        let mut examined_entries = 0usize;
         for bucket in buckets.drain(..) {
             if total_records > count_limit {
                 break;
@@ -842,6 +846,10 @@ impl DiskInferenceCache {
                 let Some(name) = name else { continue };
                 if name.starts_with('.') {
                     continue;
+                }
+                examined_entries += 1;
+                if examined_entries > count_limit {
+                    break;
                 }
                 let symlink = sys
                     .fs_symlink_metadata_async(&entry)
@@ -954,6 +962,38 @@ impl DiskInferenceCache {
         )
     }
 
+    async fn scope_index_nonempty(&self) -> bool {
+        use tokio::io::{AsyncBufReadExt as _, BufReader};
+        if self.is_symlink(&self.root.join(".meta")).await
+            || self.is_symlink(&self.scope_index_path()).await
+        {
+            return false;
+        }
+        let Ok(file) = tokio::fs::File::open(self.scope_index_path()).await
+        else {
+            return false;
+        };
+        let mut lines = BufReader::new(file).lines();
+        while let Ok(Some(name)) = lines.next_line().await {
+            if is_hash(&name) {
+                return true;
+            }
+        }
+        false
+    }
+
+    async fn set_scope_count(&self, count: usize) {
+        let Some(_guard) = self.accounting_guard().await else {
+            return;
+        };
+        let state_path = self.root.join(".prune-state.json");
+        let mut state = self.accounting_state().await;
+        state.scope_count = count;
+        if let Ok(bytes) = serde_json::to_vec(&state) {
+            let _ = write_atomic(&RealSys, &state_path, &bytes).await;
+        }
+    }
+
     async fn ensure_scope_index(&self) -> usize {
         use tokio::io::{AsyncBufReadExt as _, BufReader};
         let count_lines = |file: tokio::fs::File| async move {
@@ -1008,6 +1048,7 @@ impl DiskInferenceCache {
         names.sort();
         names.dedup();
         self.write_scope_index(&names).await;
+        self.set_scope_count(names.len()).await;
         if let Ok(mut sizes) =
             tokio::fs::read_dir(self.root.join(".sizes")).await
         {
@@ -1034,6 +1075,7 @@ impl DiskInferenceCache {
             Err(index) => {
                 names.insert(index, name.to_owned());
                 self.write_scope_index(&names).await;
+                self.set_scope_count(names.len()).await;
             }
         }
     }
@@ -1050,6 +1092,7 @@ impl DiskInferenceCache {
         {
             names.remove(index);
             self.write_scope_index(&names).await;
+            self.set_scope_count(names.len()).await;
         }
     }
 
@@ -1280,34 +1323,75 @@ impl DiskInferenceCache {
             return (true, None);
         }
 
-        let mut buckets: Vec<String> = Vec::new();
+        if *budget == 0 {
+            // No enumeration when there is no work left; resume later.
+            return (false, cursor.clone());
+        }
+
+        let mut buckets: Vec<String>;
+        let mut truncated = false;
         if let Ok(bytes) = read_bounded(&refs.join("deps.json"), 1 << 20).await
             && let Ok(hashes) = serde_json::from_slice::<Vec<String>>(&bytes)
         {
-            buckets = hashes.into_iter().filter(|hash| is_hash(hash)).collect();
-        } else if let Ok(entries) = sys.fs_read_dir_async(&deps).await {
-            buckets = entries
-                .into_iter()
-                .filter_map(|entry| {
-                    entry
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
+            let mut hashes: Vec<String> =
+                hashes.into_iter().filter(|hash| is_hash(hash)).collect();
+            hashes.sort();
+            hashes.dedup();
+            let start = cursor
+                .as_ref()
+                .map(|cursor| {
+                    hashes.partition_point(|name| {
+                        name.as_str() <= cursor.as_str()
+                    })
                 })
-                .filter(|name| is_hash(name))
-                .collect();
+                .unwrap_or(0);
+            buckets = hashes[start..].to_vec();
+            if buckets.len() > *budget {
+                buckets.truncate(*budget);
+                truncated = true;
+            }
+        } else {
+            // Legacy record: stream the deps directory, examining at most
+            // 16x the remaining budget, keeping the lexicographically first
+            // buckets so the persisted cursor advances.
+            let Ok(mut dir) = tokio::fs::read_dir(&deps).await else {
+                let _ = sys.fs_remove_dir_all_async(&refs).await;
+                return (true, None);
+            };
+            let scan_limit = budget.saturating_mul(16).max(1);
+            let mut examined = 0usize;
+            let mut found = Vec::new();
+            while let Ok(Some(entry)) = dir.next_entry().await {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !is_hash(&name) {
+                    continue;
+                }
+                if cursor
+                    .as_ref()
+                    .is_some_and(|cursor| name.as_str() <= cursor.as_str())
+                {
+                    continue;
+                }
+                found.push(name);
+                examined += 1;
+                if examined >= scan_limit {
+                    truncated = true;
+                    break;
+                }
+            }
+            found.sort();
+            found.dedup();
+            if found.len() > *budget {
+                found.truncate(*budget);
+                truncated = true;
+            }
+            buckets = found;
         }
-        buckets.sort();
-        buckets.dedup();
 
-        let start = cursor
-            .as_ref()
-            .map(|cursor| {
-                buckets.partition_point(|name| name.as_str() <= cursor.as_str())
-            })
-            .unwrap_or(0);
-        let mut processed = start;
+        let mut processed = 0usize;
         while processed < buckets.len() {
             if *budget == 0 {
+                truncated = true;
                 break;
             }
             let hash = buckets[processed].clone();
@@ -1324,7 +1408,7 @@ impl DiskInferenceCache {
                 let _ = sys.fs_remove_file_async(bucket.join(id)).await;
             }
         }
-        let complete = processed >= buckets.len();
+        let complete = !truncated && processed >= buckets.len();
         if complete {
             let _ = sys.fs_remove_dir_all_async(&refs).await;
             (true, None)
@@ -2934,6 +3018,44 @@ mod robustness_tests {
         }
         let report = store.prune(Some(&scope)).await.unwrap();
         assert_eq!(report.records_removed, 8);
+    }
+
+    #[tokio::test]
+    async fn legacy_cleanup_removes_at_most_the_budget_in_one_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let scope = scope(tmp.path());
+        let id = "d".repeat(64);
+        let refs = store.scope_dir(&scope).join("refs").join(&id);
+        std::fs::create_dir_all(&refs).unwrap();
+        let mut hashes: Vec<String> = (0..5)
+            .map(|index| format!("{index:02}{}", "e".repeat(62)))
+            .collect();
+        hashes.sort();
+        for hash in &hashes {
+            let deps = store.scope_dir(&scope).join("deps").join(hash);
+            std::fs::create_dir_all(&deps).unwrap();
+            std::fs::write(deps.join(&id), b"").unwrap();
+        }
+        let mut budget = 1usize;
+        let mut cursor = None;
+        let (complete, next) = store
+            .remove_record_refs(&scope, &id, &mut budget, &mut cursor)
+            .await;
+        assert!(!complete);
+        assert!(next.is_some());
+        let remaining = hashes
+            .iter()
+            .filter(|hash| {
+                store
+                    .scope_dir(&scope)
+                    .join("deps")
+                    .join(hash)
+                    .join(&id)
+                    .exists()
+            })
+            .count();
+        assert_eq!(remaining, 4, "exactly one posting was removed");
     }
 
     #[tokio::test]
