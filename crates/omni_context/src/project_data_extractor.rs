@@ -15,7 +15,7 @@ use omni_configurations::{
 use omni_core::{ExtensionGraph, ExtensionGraphError, Project, Task};
 use omni_glob_config::MergeGlobConfig;
 use omni_path_utils::{ProjectRootId, WorkspacePath};
-use omni_task_context::{CacheInfo, EnvLayers};
+use omni_task_context::{CacheInfo, CacheInfoMeta, EnvLayers};
 use omni_task_output_logs::OutputLogsConfiguration;
 use omni_types::{
     OmniPath, OmniPathError, TaskMap, task_label_from_canonical_task,
@@ -389,39 +389,44 @@ impl<'a, TSys: EnvCacheSys> ProjectDataExtractor<'a, TSys> {
                     project_name,
                     name,
                     CacheInfo {
-                        cache_enabled: enabled.value,
-                        cache_enabled_source: enabled.source,
-                        cache_remote: cache.remote.unwrap_or(true),
-                        key_defaults: use_defaults,
-                        key_env_keys: cache.key.env.to_vec_to_inner(),
-                        key_input_files,
-                        cache_output_files: cache
-                            .output
-                            .files
-                            .clone()
-                            .normalize(),
-                        cache_logs: cache.output.logs,
-                        args: task
-                            .args()
-                            .map(|args| {
-                                args.iter()
-                                    .map(|(k, v)| {
-                                        (k.clone(), v.clone().into_json())
-                                    })
-                                    .collect::<Map<_, _>>()
-                            })
-                            .unwrap_or_default(),
-                        env: EnvLayers {
-                            workspace: self
-                                .workspace_configuration
-                                .env
-                                .vars
-                                .clone(),
-                            project: project_config.env.vars.to_map_to_inner(),
-                            task: task
-                                .env()
-                                .map(|e| e.vars.to_map_to_inner())
+                        meta: CacheInfoMeta {
+                            cache_enabled: enabled.value,
+                            cache_enabled_source: enabled.source,
+                            cache_remote: cache.remote.unwrap_or(true),
+                            key_defaults: use_defaults,
+                            key_env_keys: cache.key.env.to_vec_to_inner(),
+                            key_input_files,
+                            cache_output_files: cache
+                                .output
+                                .files
+                                .clone()
+                                .normalize(),
+                            cache_logs: cache.output.logs,
+                            args: task
+                                .args()
+                                .map(|args| {
+                                    args.iter()
+                                        .map(|(k, v)| {
+                                            (k.clone(), v.clone().into_json())
+                                        })
+                                        .collect::<Map<_, _>>()
+                                })
                                 .unwrap_or_default(),
+                            env: EnvLayers {
+                                workspace: self
+                                    .workspace_configuration
+                                    .env
+                                    .vars
+                                    .clone(),
+                                project: project_config
+                                    .env
+                                    .vars
+                                    .to_map_to_inner(),
+                                task: task
+                                    .env()
+                                    .map(|e| e.vars.to_map_to_inner())
+                                    .unwrap_or_default(),
+                            },
                         },
                         origin: finalized
                             .task_origins

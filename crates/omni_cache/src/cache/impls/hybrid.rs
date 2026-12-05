@@ -2673,6 +2673,7 @@ pub(crate) enum LocalTaskExecutionCacheStoreErrorInner {
 
 #[cfg(test)]
 mod tests {
+    use omni_task_context::CacheInfoMeta;
     use std::io::Cursor;
 
     use super::*;
@@ -7964,16 +7965,18 @@ mod tests {
             Self {
                 projects: vec![app, tool],
                 info: omni_task_context::CacheInfo {
-                    cache_enabled: true,
-                    cache_enabled_source: Default::default(),
-                    cache_remote: true,
-                    key_defaults: false,
-                    key_env_keys: vec![],
-                    key_input_files: Default::default(),
-                    cache_output_files: Default::default(),
-                    cache_logs: false,
-                    args: Default::default(),
-                    env: Default::default(),
+                    meta: CacheInfoMeta {
+                        cache_enabled: true,
+                        cache_enabled_source: Default::default(),
+                        cache_remote: true,
+                        key_defaults: false,
+                        key_env_keys: vec![],
+                        key_input_files: Default::default(),
+                        cache_output_files: Default::default(),
+                        cache_logs: false,
+                        args: Default::default(),
+                        env: Default::default(),
+                    },
                     origin: Default::default(),
                 },
             }

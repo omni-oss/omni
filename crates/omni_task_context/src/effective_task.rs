@@ -130,6 +130,7 @@ fn rule(path: &OmniPath) -> Option<PathRule> {
 
 #[cfg(test)]
 mod tests {
+    use crate::CacheInfoMeta;
     use std::path::PathBuf;
 
     use omni_command_config::CommandConfig;
@@ -168,16 +169,18 @@ mod tests {
 
     fn info() -> CacheInfo {
         CacheInfo {
-            cache_enabled: true,
-            cache_enabled_source: Default::default(),
-            cache_remote: true,
-            key_defaults: true,
-            key_env_keys: vec![],
-            key_input_files: Default::default(),
-            cache_output_files: Default::default(),
-            cache_logs: false,
-            args: Default::default(),
-            env: Default::default(),
+            meta: CacheInfoMeta {
+                cache_enabled: true,
+                cache_enabled_source: Default::default(),
+                cache_remote: true,
+                key_defaults: true,
+                key_env_keys: vec![],
+                key_input_files: Default::default(),
+                cache_output_files: Default::default(),
+                cache_logs: false,
+                args: Default::default(),
+                env: Default::default(),
+            },
             origin: omni_types::TaskOrigin::Explicit,
         }
     }
@@ -457,8 +460,11 @@ mod tests {
             build(
                 &node(),
                 Some(&CacheInfo {
-                    key_defaults: false,
-                    ..info()
+                    meta: CacheInfoMeta {
+                        key_defaults: false,
+                        ..info().meta
+                    },
+                    origin: omni_types::TaskOrigin::Explicit,
                 }),
                 None
             )

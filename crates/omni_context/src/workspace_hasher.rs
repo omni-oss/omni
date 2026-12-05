@@ -247,7 +247,7 @@ mod tests {
     use omni_command_config::CommandConfig;
     use omni_config_types::TeraExprBoolean;
     use omni_core::{Project, Task, TaskDependency};
-    use omni_task_context::CacheInfo;
+    use omni_task_context::{CacheInfo, CacheInfoMeta};
     use omni_types::TaskMap;
     use system_traits::impls::RealSys;
 
@@ -273,16 +273,18 @@ mod tests {
 
     fn info() -> CacheInfo {
         CacheInfo {
-            cache_enabled: true,
-            cache_enabled_source: Default::default(),
-            cache_remote: true,
-            key_defaults: false,
-            key_env_keys: vec![],
-            key_input_files: Default::default(),
-            cache_output_files: Default::default(),
-            cache_logs: false,
-            args: Default::default(),
-            env: Default::default(),
+            meta: CacheInfoMeta {
+                cache_enabled: true,
+                cache_enabled_source: Default::default(),
+                cache_remote: true,
+                key_defaults: false,
+                key_env_keys: vec![],
+                key_input_files: Default::default(),
+                cache_output_files: Default::default(),
+                cache_logs: false,
+                args: Default::default(),
+                env: Default::default(),
+            },
             origin: Default::default(),
         }
     }
