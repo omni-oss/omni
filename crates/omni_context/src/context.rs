@@ -24,7 +24,8 @@ use crate::{
     },
     project_config_entry::{ProjectConfigEntry, is_discovered},
     project_config_loader::{
-        LoadedProjects, ProjectConfigLoader, ProjectConfigLoaderError,
+        CaptureRead, ConfigReadCapture, LoadedProjects, ProjectConfigLoader,
+        ProjectConfigLoaderError,
     },
     project_data_extractor::{ProjectDataExtractor, ProjectDataExtractorError},
     project_discovery::{
@@ -48,6 +49,8 @@ pub struct Context<TSys: ContextSys = RealSysSync> {
     override_env_files: Option<Vec<PathBuf>>,
     inherit_env_vars: bool,
     workspace: WorkspaceConfiguration,
+    /// The workspace configuration file and the exact bytes parsed from it.
+    workspace_source: (PathBuf, Vec<u8>),
     remote_cache: Option<RemoteCacheConfiguration>,
     root_dir: PathBuf,
     working_dir: Option<PathBuf>,
@@ -68,6 +71,9 @@ pub struct Context<TSys: ContextSys = RealSysSync> {
 }
 
 pub type UnloadedContext<TSys = RealSysSync> = Context<TSys>;
+
+type CapturedWorkspaceSource =
+    std::sync::Arc<std::sync::Mutex<Option<(PathBuf, Vec<u8>)>>>;
 
 #[derive(Clone, Copy, Debug)]
 enum LoadEnvironment {
@@ -225,7 +231,8 @@ impl<TSys: ContextSys> Context<TSys> {
         let (cache_dir, cache_source) =
             cache_resolution.resolve(&root_dir, &sys)?;
 
-        let workspace = get_workspace_configuration(&env, &root_dir, &sys)?;
+        let (workspace, workspace_source) =
+            get_workspace_configuration(&env, &root_dir, &sys)?;
         let omni_dir = root_dir.join(OMNI_DIR);
         let remote_cache = get_remote_cache_configuration(&cache_dir, &sys)?;
         let context = Self {
@@ -233,6 +240,7 @@ impl<TSys: ContextSys> Context<TSys> {
             inherit_env_vars,
             override_env_files,
             workspace,
+            workspace_source,
             remote_cache,
             root_dir,
             working_dir,
@@ -625,6 +633,10 @@ impl<TSys: ContextSys> Context<TSys> {
     ) -> Result<LoadedProjectConfigs, ContextError> {
         let discovered_paths = project_paths.explicit_files().to_vec();
         let marker_hits = project_paths.marker_hits().to_vec();
+        let bootstrap = self
+            .plugin_discovery
+            .as_ref()
+            .map(|runtime| runtime.begin_load());
 
         crate::project_discovery::validate_project_roots(
             &discovered_paths,
@@ -642,26 +654,25 @@ impl<TSys: ContextSys> Context<TSys> {
             &self.sys,
         )?;
 
-        if let Some(runtime) = &self.plugin_discovery {
-            for name in [
-                "workspace.omni.yaml",
-                "workspace.omni.yml",
-                "workspace.omni.json",
-                "workspace.omni.toml",
-            ] {
-                let path = self.root_dir.join(name);
-                if let Ok(bytes) = self.sys.fs_read_async(&path).await {
-                    runtime.capture_loaded_file(&path, &bytes);
-                }
-            }
+        if let (Some(runtime), Some(bootstrap)) =
+            (&self.plugin_discovery, &bootstrap)
+        {
+            runtime.capture_loaded_file(
+                bootstrap,
+                &self.workspace_source.0,
+                &self.workspace_source.1,
+            );
         }
         let capture_runtime = self.plugin_discovery.clone();
+        let capture_bootstrap = bootstrap.clone();
         let mut loader =
             ProjectConfigLoader::<TSys>::new(&self.sys, self.root_dir());
-        if let Some(runtime) = capture_runtime {
+        if let (Some(runtime), Some(bootstrap)) =
+            (capture_runtime, capture_bootstrap)
+        {
             loader = loader.with_capture(std::sync::Arc::new(
                 move |path: &std::path::Path, bytes: &[u8]| {
-                    runtime.capture_loaded_file(path, bytes);
+                    runtime.capture_loaded_file(&bootstrap, path, bytes);
                 },
             ));
         }
@@ -699,11 +710,14 @@ impl<TSys: ContextSys> Context<TSys> {
             extension_graph,
         } = loaded;
         let mut virtual_roots = Vec::new();
-        if let Some(runtime) = &self.plugin_discovery {
+        if let (Some(runtime), Some(bootstrap)) =
+            (&self.plugin_discovery, &bootstrap)
+        {
             let inferred = runtime
                 .inferred_projects(
                     self.root_dir(),
                     &root_index,
+                    bootstrap,
                     &explicit_layers,
                 )
                 .await?;
@@ -713,6 +727,12 @@ impl<TSys: ContextSys> Context<TSys> {
                     .iter_mut()
                     .find(|existing| existing.dir == project.dir)
                 {
+                    // A fileless inferred result must not replace an explicit
+                    // project (for example a file-backed extendee at the same
+                    // directory) and lose its discovered identity.
+                    if existing.file.is_some() && project.file.is_none() {
+                        continue;
+                    }
                     *existing = project;
                 } else {
                     if virtual_root && let Ok(root) = project.dir.path() {
@@ -998,7 +1018,7 @@ fn get_workspace_configuration(
     env: &str,
     root_dir: &Path,
     sys: &impl ContextSys,
-) -> Result<WorkspaceConfiguration, ContextError> {
+) -> Result<(WorkspaceConfiguration, (PathBuf, Vec<u8>)), ContextError> {
     let workspace_files = constants::SUPPORTED_EXTENSIONS
         .iter()
         .map(|ext| constants::WORKSPACE_OMNI.replace("{ext}", ext));
@@ -1016,13 +1036,32 @@ fn get_workspace_configuration(
     let ws_path =
         ws_path.ok_or(ContextErrorInner::FailedToFindWorkspaceConfiguration)?;
 
-    let mut w =
-        WorkspaceConfiguration::load(ws_path.as_path(), sys).map_err(|e| {
+    let captured: CapturedWorkspaceSource =
+        std::sync::Arc::new(std::sync::Mutex::new(None));
+    let selected = ws_path.clone();
+    let captured_for_read = std::sync::Arc::clone(&captured);
+    let capture: std::sync::Arc<ConfigReadCapture> =
+        std::sync::Arc::new(move |path, bytes| {
+            if path == selected {
+                *captured_for_read
+                    .lock()
+                    .expect("workspace capture poisoned") =
+                    Some((path.to_path_buf(), bytes.to_vec()));
+            }
+        });
+    let reader = CaptureRead::new(sys, Some(capture.as_ref()));
+    let mut w = WorkspaceConfiguration::load(ws_path.as_path(), &reader)
+        .map_err(|e| {
             ContextErrorInner::FailedToLoadWorkspaceConfiguration(
                 ws_path.clone(),
                 e,
             )
         })?;
+    let source = captured
+        .lock()
+        .expect("workspace capture poisoned")
+        .take()
+        .expect("workspace configuration was read through the capture");
 
     w.env.files.iter_mut().for_each(|x| {
         let string = x.to_string_lossy();
@@ -1035,7 +1074,7 @@ fn get_workspace_configuration(
         .fs_read_limits()
         .map_err(ContextErrorInner::Containment)?;
 
-    Ok(w)
+    Ok((w, source))
 }
 
 // Resolve the existing prefix even before setup creates the cache directory.

@@ -180,6 +180,9 @@ impl ImpactRelation {
                 out.insert(root);
             }
         }
+        // With incomplete excluded evidence even the retained edges may be
+        // missing, so any selected root may depend on an excluded one.
+        out.extend(query.selected.iter().cloned());
         Ok(out)
     }
 }

@@ -18,7 +18,7 @@ use omni_core::{ExtensionGraph, ExtensionGraphError};
 use omni_types::{OmniPath, Root};
 use path_clean::clean;
 use strum::{EnumDiscriminants, IntoDiscriminant as _};
-use system_traits::BaseFsReadAsync;
+use system_traits::{BaseFsRead, BaseFsReadAsync};
 use thiserror::Error;
 use tracing::Level;
 
@@ -29,6 +29,25 @@ pub type ConfigReadCapture = dyn Fn(&Path, &[u8]) + Send + Sync + 'static;
 pub struct CaptureRead<'a, TSys: ContextSys> {
     inner: &'a TSys,
     capture: Option<&'a ConfigReadCapture>,
+}
+
+impl<'a, TSys: ContextSys> CaptureRead<'a, TSys> {
+    pub(crate) fn new(
+        inner: &'a TSys,
+        capture: Option<&'a ConfigReadCapture>,
+    ) -> Self {
+        Self { inner, capture }
+    }
+}
+
+impl<TSys: ContextSys> BaseFsRead for CaptureRead<'_, TSys> {
+    fn base_fs_read(&self, path: &Path) -> io::Result<Cow<'static, [u8]>> {
+        let bytes = self.inner.fs_read(path)?;
+        if let Some(capture) = self.capture {
+            capture(path, &bytes);
+        }
+        Ok(bytes)
+    }
 }
 
 #[async_trait]
@@ -97,10 +116,8 @@ impl<'a, TSys: ContextSys> ProjectConfigLoader<'a, TSys> {
 
             let start_time = std::time::SystemTime::now();
 
-            let capture_read = CaptureRead {
-                inner: self.sys,
-                capture: self.capture.as_deref(),
-            };
+            let capture_read =
+                CaptureRead::new(self.sys, self.capture.as_deref());
             let mut layer =
                 ProjectLayer::load(&conf.path as &Path, &capture_read)
                     .await

@@ -78,7 +78,7 @@ struct Meter {
     total_dir_entries: usize,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct State {
     captured: HashMap<WorkspacePath, Arc<[u8]>>,
     evidence: Evidence,
@@ -183,11 +183,16 @@ impl InputView {
         &self,
         evidence: &Evidence,
     ) -> Result<(), InputError> {
+        // Stage the import: a bound failure part-way through must leave no
+        // observations from the rejected record in the pass view.
+        let mut state = self.lock();
+        let mut staged = state.clone();
         for (path, entry) in &evidence.paths {
             for observation in &entry.observations {
-                self.track_observation(path.clone(), observation.clone())?;
+                self.record_locked(&mut staged, path, observation.clone())?;
             }
         }
+        *state = staged;
         Ok(())
     }
 

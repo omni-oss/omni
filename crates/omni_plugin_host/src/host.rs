@@ -158,6 +158,7 @@ pub struct Host {
     inference_identities: BTreeMap<(String, ProjectRootId), String>,
     inference_ran: bool,
     inference: Option<crate::inference_cache::InferenceRuntime>,
+    input_attribution: Option<Arc<dyn crate::inference_cache::InferenceInputs>>,
     tracked_inputs: Option<Arc<dyn omni_plugin::TrackedInputs>>,
     filter_extra_inputs: BTreeMap<(String, ProjectRootId), Vec<InputPath>>,
     provisional: Vec<crate::inference_cache::InferenceRecord>,
@@ -207,6 +208,7 @@ impl Host {
                 inference_identities: BTreeMap::new(),
                 inference_ran: false,
                 inference: None,
+                input_attribution: None,
                 tracked_inputs: None,
                 filter_extra_inputs: BTreeMap::new(),
                 provisional: Vec::new(),
@@ -242,6 +244,7 @@ impl Host {
             inference_identities: BTreeMap::new(),
             inference_ran: false,
             inference: None,
+            input_attribution: None,
             tracked_inputs: None,
             filter_extra_inputs: BTreeMap::new(),
             provisional: Vec::new(),
@@ -298,6 +301,16 @@ impl Host {
         runtime: crate::inference_cache::InferenceRuntime,
     ) -> Self {
         self.inference = Some(runtime);
+        self
+    }
+
+    /// Attribute hook reads to the dispatched activation/root batch even when
+    /// no inference cache runtime is configured.
+    pub fn with_input_attribution(
+        mut self,
+        inputs: Arc<dyn crate::inference_cache::InferenceInputs>,
+    ) -> Self {
+        self.input_attribution = Some(inputs);
         self
     }
 
@@ -410,6 +423,15 @@ impl Host {
     ) -> Self {
         self.tracked_inputs = Some(inputs);
         self
+    }
+
+    fn input_attribution(
+        &self,
+    ) -> Option<Arc<dyn crate::inference_cache::InferenceInputs>> {
+        self.inference
+            .as_ref()
+            .map(|runtime| Arc::clone(&runtime.inputs))
+            .or_else(|| self.input_attribution.clone())
     }
 
     pub fn cache_warnings(&self) -> &[crate::inference_cache::CacheWarning] {
@@ -868,6 +890,7 @@ impl Host {
         if self.is_idle() {
             return Ok(FilterStageOutcome::default());
         }
+        let assignments = &normalize_assignments(assignments);
         let stage = self.committed.snapshot();
         let mut state = FilterStageState::default();
         let runtime = self.inference.clone();
@@ -1069,7 +1092,14 @@ impl Host {
             }
             let activation_id = activation.effective_id.clone();
             let limits = self.config.limits.clone();
+            let staging = self.inference.as_ref().map(|runtime| {
+                (
+                    runtime.max_provisional_records,
+                    runtime.max_provisional_bytes,
+                )
+            });
             let mut live_records = Vec::new();
+            let mut staged_bytes = 0u64;
             let mut validate =
                 |batch: Vec<ProjectRootId>,
                  response: omni_plugin::FilterCandidatesResponse|
@@ -1126,15 +1156,27 @@ impl Host {
                                 evidence,
                             });
                         state.apply_result(&activation_id, result, &limits)?;
-                        if let Some(record) = record {
-                            live_records.push(record);
+                        if let Some(record) = record
+                            && let Some((max_records, max_bytes)) = staging
+                        {
+                            let size = serde_json::to_vec(&record)
+                                .map(|bytes| bytes.len() as u64)
+                                .unwrap_or(u64::MAX);
+                            if live_records.len() < max_records
+                                && staged_bytes.saturating_add(size)
+                                    <= max_bytes
+                            {
+                                staged_bytes =
+                                    staged_bytes.saturating_add(size);
+                                live_records.push(record);
+                            }
                         }
                     }
                     Ok(())
                 };
-            if let Some(runtime) = &runtime {
+            if let Some(inputs) = self.input_attribution() {
                 for (batch, _) in &requests {
-                    runtime.inputs.begin_batch(
+                    inputs.begin_batch(
                         &activation.effective_id,
                         CachedHook::FilterCandidates,
                         batch,
@@ -1224,6 +1266,7 @@ impl Host {
         }
 
         let assigned_roots = assignment_roots(assignments);
+        let assignments = &normalize_assignments(assignments);
         let participants: Vec<Activation> =
             self.graph.inference_order().into_iter().cloned().collect();
         for activation in &participants {
@@ -1505,8 +1548,8 @@ impl Host {
                     &activation.effective_id,
                     batch.len() as u64,
                 )?;
-                if let Some(runtime) = &runtime {
-                    runtime.inputs.begin_batch(
+                if let Some(inputs) = self.input_attribution() {
+                    inputs.begin_batch(
                         &activation.effective_id,
                         CachedHook::InferProjects,
                         &batch,
@@ -1718,6 +1761,16 @@ impl Host {
             return Ok(Vec::new());
         }
         runtime.inputs.begin_invocation(activation, hook, root);
+        let remaining = runtime
+            .max_command_lookup_bytes
+            .saturating_sub(self.cache_lookup_bytes);
+        if remaining == 0 {
+            self.cache_warn(
+                "plugin_host.inference_cache_lookup_budget_exhausted",
+                "the command inference-cache lookup byte cap was reached",
+            );
+            return Ok(Vec::new());
+        }
         let candidates = match runtime
             .cache
             .lookup(omni_cache::inference::LookupRequest {
@@ -1727,7 +1780,7 @@ impl Host {
                 lookup_hash: identity,
                 max_candidates: runtime.max_candidates,
                 max_body_bytes: runtime.max_body_bytes,
-                max_total_bytes: runtime.max_total_bytes,
+                max_total_bytes: runtime.max_total_bytes.min(remaining),
             })
             .await
         {
@@ -1740,6 +1793,9 @@ impl Host {
                 return Ok(Vec::new());
             }
         };
+        if self.cancellation.is_cancelled() {
+            return Err(StageError::Cancelled);
+        }
         let bytes: u64 = candidates
             .iter()
             .map(|candidate| candidate.body.len() as u64 + 256)
@@ -1768,7 +1824,14 @@ impl Host {
             {
                 continue;
             }
-            self.charge_host_work(1 + record.evidence.paths.len() as u64)?;
+            let charge =
+                self.charge_host_work(1 + record.evidence.paths.len() as u64);
+            if let Err(error) = charge {
+                if records.is_empty() {
+                    return Err(error);
+                }
+                break;
+            }
             match runtime
                 .inputs
                 .validate_evidence(activation, hook, root, &record.evidence)
@@ -1777,15 +1840,21 @@ impl Host {
                 Ok(EvidenceValidation::Unchanged) => records.push(record),
                 Ok(EvidenceValidation::Changed { .. }) => {}
                 Err(InputValidationError::Cancelled) => {
-                    return Err(StageError::Cancelled);
+                    if records.is_empty() {
+                        return Err(StageError::Cancelled);
+                    }
+                    break;
                 }
                 Err(InputValidationError::Budget(_message)) => {
-                    return Err(StageError::BudgetExhausted {
-                        scope: "host",
-                        activation: None,
-                        configured: 0,
-                        observed: 0,
-                    });
+                    if records.is_empty() {
+                        return Err(StageError::BudgetExhausted {
+                            scope: "host",
+                            activation: None,
+                            configured: 0,
+                            observed: 0,
+                        });
+                    }
+                    break;
                 }
                 Err(_) => {}
             }
@@ -1812,10 +1881,22 @@ impl Host {
         {
             return Ok(());
         }
-        self.budget
+        if self
+            .budget
             .lock()
             .expect("budget ledger poisoned")
-            .retain_bytes(size)?;
+            .retain_bytes(size)
+            .is_err()
+        {
+            // Staging is optional: a result that no longer fits the memory
+            // budget is still valid and must not turn the committed stage
+            // into an error.
+            self.cache_warn(
+                "plugin_host.inference_cache_staging_skipped",
+                "an inference record was not staged: the memory budget is exhausted",
+            );
+            return Ok(());
+        }
         self.provisional_bytes = self.provisional_bytes.saturating_add(size);
         self.provisional.push(record);
         Ok(())
@@ -2060,14 +2141,21 @@ impl Host {
                 .into_iter()
                 .map(|root| (root.root.clone(), root))
                 .collect();
+            let staging = self.inference.as_ref().map(|runtime| {
+                (
+                    runtime.max_provisional_records,
+                    runtime.max_provisional_bytes,
+                )
+            });
             let mut live_records = Vec::new();
+            let mut staged_bytes = 0u64;
             for batch in batches {
                 self.charge_attempt(
                     &activation.effective_id,
                     batch.len() as u64,
                 )?;
-                if let Some(runtime) = &runtime {
-                    runtime.inputs.begin_batch(
+                if let Some(inputs) = self.input_attribution() {
+                    inputs.begin_batch(
                         &activation.effective_id,
                         CachedHook::ResolveDependencies,
                         &batch,
@@ -2185,8 +2273,18 @@ impl Host {
                         result,
                         &limits,
                     )?;
-                    if let Some(record) = record {
-                        live_records.push(record);
+                    if let Some(record) = record
+                        && let Some((max_records, max_bytes)) = staging
+                    {
+                        let size = serde_json::to_vec(&record)
+                            .map(|bytes| bytes.len() as u64)
+                            .unwrap_or(u64::MAX);
+                        if live_records.len() < max_records
+                            && staged_bytes.saturating_add(size) <= max_bytes
+                        {
+                            staged_bytes = staged_bytes.saturating_add(size);
+                            live_records.push(record);
+                        }
                     }
                 }
             }
@@ -2782,6 +2880,19 @@ impl Host {
             self.cache_warnings.clear();
         }
     }
+}
+
+/// Marker order is not semantically meaningful, but a plugin may observe it.
+/// Canonicalize before both keying and dispatch so the two always agree.
+fn normalize_assignments(assignments: &Assignments) -> Assignments {
+    let mut out = assignments.clone();
+    for roots in out.values_mut() {
+        for root in roots {
+            root.markers.sort();
+            root.markers.dedup();
+        }
+    }
+    out
 }
 
 fn hook_label(hook: PluginHook) -> &'static str {

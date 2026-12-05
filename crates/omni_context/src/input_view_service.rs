@@ -125,6 +125,11 @@ impl InputViewEvidence {
         evidence: &EvidenceRecord,
     ) -> bool {
         evidence.paths.iter().all(|entry| {
+            if let Some(input_path) = &entry.input_path
+                && let Ok(path) = InputPath::parse(input_path)
+            {
+                return self.authorized_path(activation, &path);
+            }
             let Some(path) = input_path_for(root, &entry.path) else {
                 return false;
             };
@@ -142,11 +147,11 @@ impl InputViewEvidence {
         let joined = match path.root() {
             InputRoot::Workspace => suffix.to_owned(),
             InputRoot::Project => {
-                let root = root.path().as_str();
-                if root.is_empty() {
+                let root = root.path();
+                if root.is_root() {
                     suffix.to_owned()
                 } else {
-                    format!("{root}/{suffix}")
+                    format!("{}/{suffix}", root.as_str())
                 }
             }
         };
@@ -159,6 +164,7 @@ impl InputViewEvidence {
         &self,
         root: &ProjectRootId,
         path: &str,
+        input_path: Option<String>,
         observation: ObservationRecord,
     ) {
         let current = self.current.lock().expect("input evidence poisoned");
@@ -171,7 +177,7 @@ impl InputViewEvidence {
         let entry = evidence
             .entry((activation, hook, Some(root.clone())))
             .or_default();
-        entry.push(path, observation);
+        entry.push_input(path, input_path, observation);
         entry.canonicalize();
     }
 }
@@ -195,6 +201,7 @@ impl TrackedInputs for InputViewEvidence {
                 self.record(
                     &request.root,
                     path.as_str(),
+                    Some(request.path.as_str()),
                     ObservationRecord::File {
                         len: bytes.len() as u64,
                         digest: digest_hex(&bytes),
@@ -212,6 +219,7 @@ impl TrackedInputs for InputViewEvidence {
                 self.record(
                     &request.root,
                     path.as_str(),
+                    Some(request.path.as_str()),
                     ObservationRecord::Missing,
                 );
                 Ok(ReadObservation::Missing {
@@ -242,6 +250,7 @@ impl TrackedInputs for InputViewEvidence {
                 self.record(
                     &request.root,
                     path.as_str(),
+                    Some(request.path.as_str()),
                     ObservationRecord::Missing,
                 );
                 Ok(false)
@@ -255,6 +264,7 @@ impl TrackedInputs for InputViewEvidence {
                 self.record(
                     &request.root,
                     path.as_str(),
+                    Some(request.path.as_str()),
                     ObservationRecord::Present { kind: kind.into() },
                 );
                 Ok(true)
@@ -383,7 +393,7 @@ fn input_path_for(
     workspace: &str,
 ) -> Option<InputPath> {
     let candidate = match root {
-        Some(root) => {
+        Some(root) if !root.path().is_root() => {
             let root = root.path().as_str();
             if let Some(rest) = workspace.strip_prefix(&format!("{root}/")) {
                 format!("@project/{rest}")
@@ -391,6 +401,7 @@ fn input_path_for(
                 format!("@workspace/{workspace}")
             }
         }
+        Some(_) => format!("@project/{workspace}"),
         None => format!("@workspace/{workspace}"),
     };
     InputPath::parse(&candidate).ok()
@@ -425,7 +436,16 @@ fn to_input_evidence(
             },
         };
         let entry = out.paths.entry(path).or_default();
-        entry.observations.push(observation);
+        if !entry.record(observation, usize::MAX) {
+            return Err(InputValidationError::Limit(
+                "evidence has too many observations for one path".into(),
+            ));
+        }
+        if entry.conflict {
+            return Err(InputValidationError::Limit(
+                "cached evidence contains contradictory observations".into(),
+            ));
+        }
     }
     Ok(out)
 }
@@ -672,6 +692,23 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn project_inputs_at_the_workspace_root_resolve_without_a_dot() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("package.json"), b"{}").unwrap();
+        let inputs = InputViewEvidence::open(tmp.path()).unwrap();
+        let root = ProjectRootId::try_from(".".to_owned()).unwrap();
+        inputs.begin_invocation("a", CachedHook::InferProjects, Some(&root));
+        let found = inputs
+            .read(ReadRequest {
+                root,
+                path: InputPath::parse("@project/package.json").unwrap(),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(found, ReadObservation::Found { .. }));
     }
 
     #[tokio::test]

@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::identity::host_build_id;
 
 /// Bump when the record/evidence encoding changes. A cache-only cold start.
-pub const INFERENCE_RECORD_FORMAT_VERSION: u32 = 1;
+pub const INFERENCE_RECORD_FORMAT_VERSION: u32 = 2;
 /// Evidence bounds (also enforced by the P08 adapter's input limits).
 pub const MAX_EVIDENCE_PATHS: usize = 4096;
 pub const MAX_EVIDENCE_PATH_BYTES: usize = 4096;
@@ -105,7 +105,12 @@ pub enum ObservationRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PathEvidenceRecord {
+    /// Workspace-relative path used to re-observe the file.
     pub path: String,
+    /// The typed input path the plugin read (`@project/...` or
+    /// `@workspace/...`). Optional for records written before format 2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_path: Option<String>,
     pub observation: ObservationRecord,
 }
 
@@ -126,8 +131,18 @@ impl EvidenceRecord {
         path: impl Into<String>,
         observation: ObservationRecord,
     ) {
+        self.push_input(path, None, observation);
+    }
+
+    pub fn push_input(
+        &mut self,
+        path: impl Into<String>,
+        input_path: Option<String>,
+        observation: ObservationRecord,
+    ) {
         self.paths.push(PathEvidenceRecord {
             path: path.into(),
+            input_path,
             observation,
         });
     }

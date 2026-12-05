@@ -22,6 +22,12 @@ use omni_types::OmniPath;
 use crate::ContextError;
 use crate::project_discovery::{RootIndex, RootKind};
 
+/// One load's captured bootstrap bytes (workspace config and explicit layers).
+#[derive(Clone, Default)]
+pub struct BootstrapCapture(
+    Arc<Mutex<BTreeMap<omni_path_utils::WorkspacePath, Vec<u8>>>>,
+);
+
 /// Composition-root wiring for plugin project discovery.
 pub struct PluginDiscoveryRuntime {
     pub registry: HostRegistry,
@@ -29,7 +35,6 @@ pub struct PluginDiscoveryRuntime {
     pub inference: Option<InferenceRuntime>,
     input_root: Option<std::path::PathBuf>,
     input_scopes: BTreeMap<String, Vec<omni_plugin::InputScope>>,
-    bootstrap: Mutex<BTreeMap<omni_path_utils::WorkspacePath, Vec<u8>>>,
     /// Workspace-selected activation defaults, keyed by effective id.
     pub defaults: BTreeMap<String, ActivationDefaults>,
     /// Workspace-selected apply layers, keyed by effective id.
@@ -45,7 +50,6 @@ impl PluginDiscoveryRuntime {
             inference: None,
             input_root: None,
             input_scopes: BTreeMap::new(),
-            bootstrap: Mutex::new(BTreeMap::new()),
             defaults: BTreeMap::new(),
             applied: BTreeMap::new(),
             inputs: None,
@@ -113,9 +117,19 @@ impl PluginDiscoveryRuntime {
         self
     }
 
-    /// Record bytes read by bootstrap/config loading, so every fresh pass view
-    /// validates them.
-    pub fn capture_loaded_file(&self, path: &Path, bytes: &[u8]) {
+    /// Start one load's bootstrap capture. Captures are scoped to the load,
+    /// so a reload after a rename does not keep the deleted path alive.
+    pub fn begin_load(&self) -> BootstrapCapture {
+        BootstrapCapture::default()
+    }
+
+    /// Record bytes read by bootstrap/config loading for this load.
+    pub fn capture_loaded_file(
+        &self,
+        capture: &BootstrapCapture,
+        path: &Path,
+        bytes: &[u8],
+    ) {
         let Some(root) = &self.input_root else {
             return;
         };
@@ -126,7 +140,8 @@ impl PluginDiscoveryRuntime {
         let Ok(path) = omni_path_utils::WorkspacePath::parse(&relative) else {
             return;
         };
-        self.bootstrap
+        capture
+            .0
             .lock()
             .expect("bootstrap capture poisoned")
             .insert(path, bytes.to_vec());
@@ -135,13 +150,11 @@ impl PluginDiscoveryRuntime {
     #[allow(clippy::result_large_err)]
     fn replay_bootstrap(
         &self,
+        capture: &BootstrapCapture,
         view: &crate::input_view_service::InputViewEvidence,
     ) -> Result<(), ContextError> {
-        for (path, bytes) in self
-            .bootstrap
-            .lock()
-            .expect("bootstrap capture poisoned")
-            .iter()
+        for (path, bytes) in
+            capture.0.lock().expect("bootstrap capture poisoned").iter()
         {
             view.view().track_loaded_file(path.clone(), bytes).map_err(
                 |error| {
@@ -184,11 +197,24 @@ impl PluginDiscoveryRuntime {
         &self,
         root_dir: &Path,
         roots: &RootIndex,
+        bootstrap: &BootstrapCapture,
         explicit_layers: &BTreeMap<
             omni_path_utils::ProjectRootId,
             Vec<omni_configurations::LoadedLayer>,
         >,
     ) -> Result<Vec<FinalizedProject>, ContextError> {
+        if let Some(input_root) = &self.input_root {
+            let root = root_dir
+                .canonicalize()
+                .unwrap_or_else(|_| root_dir.to_path_buf());
+            if *input_root != root {
+                return Err(plugin_error_text(format!(
+                    "the captured input view is for `{}`, not the context root `{}`",
+                    input_root.display(),
+                    root.display()
+                )));
+            }
+        }
         // A fresh view per pass: evidence from a rejected pass (or a previous
         // reload) must not leak into the next one. The declared scopes and the
         // loader-captured bootstrap bytes are re-applied.
@@ -200,7 +226,19 @@ impl PluginDiscoveryRuntime {
                             plugin_error_text(error.to_string())
                         })?;
                 view.set_scopes(self.input_scopes.clone());
-                self.replay_bootstrap(&view)?;
+                self.replay_bootstrap(bootstrap, &view)?;
+                // Marker hits are part of selection; observe them so a
+                // deletion/change after discovery rejects the pass.
+                let cancellation = omni_input_view::Cancellation::new();
+                for candidate in &roots.roots {
+                    for hit in &candidate.markers {
+                        if let Ok(path) =
+                            omni_path_utils::WorkspacePath::parse(&hit.marker)
+                        {
+                            let _ = view.view().read(&path, &cancellation);
+                        }
+                    }
+                }
                 Some(Arc::new(view))
             }
             None => self.inputs.clone(),
@@ -272,6 +310,8 @@ impl PluginDiscoveryRuntime {
         .map_err(plugin_error)?;
         if let Some(inputs) = inputs {
             host = host.with_tracked_inputs(inputs.clone());
+            host = host.with_input_attribution(Arc::clone(inputs)
+                as Arc<dyn omni_plugin_host::InferenceInputs>);
         }
         if let Some(inference) = &self.inference {
             // A cache hit must be validated against captured inputs. Refuse to
@@ -761,6 +801,102 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(plain, with_empty);
+    }
+
+    #[tokio::test]
+    async fn a_workspace_config_rename_is_accepted_on_reload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let yaml = tmp.path().join("workspace.omni.yaml");
+        let body = "projects:\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n";
+        std::fs::write(&yaml, body).unwrap();
+        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
+        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+
+        let mut registry = omni_plugin::ModuleRegistry::new();
+        registry
+            .register_project_discovery(
+                manifest("@omni/javascript", "package.json", "npm"),
+                ProjectDiscoveryHandlers {
+                    infer_projects: Some(Arc::new(Infer::default())),
+                    ..ProjectDiscoveryHandlers::default()
+                },
+            )
+            .unwrap();
+        let mut host_registry = HostRegistry::new();
+        host_registry.register(ActivationRegistration::new(
+            registry.project_discovery().expect("registered"),
+        ));
+        let inputs = Arc::new(
+            crate::input_view_service::InputViewEvidence::open(tmp.path())
+                .expect("input view"),
+        );
+        let runtime = Arc::new(
+            PluginDiscoveryRuntime::new(host_registry, config())
+                .with_input_view(inputs),
+        );
+        let context = crate::Context::new(
+            RealSys,
+            "dev",
+            tmp.path(),
+            false,
+            ".omni",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_plugin_discovery(runtime);
+        context.load_project_configurations().await.unwrap();
+
+        std::fs::rename(&yaml, tmp.path().join("workspace.omni.yml")).unwrap();
+        context
+            .reload()
+            .unwrap()
+            .load_project_configurations()
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_view_for_another_workspace_is_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("workspace.omni.yaml"),
+            "projects:\n  - app/**\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.path().join("app")).unwrap();
+        std::fs::write(
+            root.path().join("app/project.omni.yaml"),
+            "name: app\ntasks:\n  build:\n    exec: echo hi\n",
+        )
+        .unwrap();
+        let inputs = Arc::new(
+            crate::input_view_service::InputViewEvidence::open(other.path())
+                .expect("input view"),
+        );
+        let runtime = Arc::new(
+            PluginDiscoveryRuntime::new(HostRegistry::new(), config())
+                .with_input_view(inputs),
+        );
+        let error = crate::Context::new(
+            RealSys,
+            "dev",
+            root.path(),
+            false,
+            ".omni",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_plugin_discovery(runtime)
+        .load_project_configurations()
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{error}").contains("captured input view"),
+            "{error}"
+        );
     }
 
     #[tokio::test]

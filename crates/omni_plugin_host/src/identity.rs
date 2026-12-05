@@ -203,16 +203,23 @@ pub const HOOK_SCHEMA_VERSION: u32 = 1;
 
 /// Host build identity, supplied by `build.rs`.
 pub fn host_build_id() -> String {
-    format!(
-        "{}+{}{}",
-        crate::build::PKG_VERSION,
-        crate::build::COMMIT_HASH,
-        if crate::build::GIT_CLEAN {
-            ""
-        } else {
-            "-dirty"
-        }
-    )
+    if crate::build::GIT_CLEAN {
+        format!(
+            "{}+{}",
+            crate::build::PKG_VERSION,
+            crate::build::COMMIT_HASH
+        )
+    } else {
+        // Two dirty builds of the same commit can behave differently. The
+        // build timestamp is the per-build discriminator; clean release builds
+        // keep a stable identity.
+        format!(
+            "{}+{}-dirty.{}",
+            crate::build::PKG_VERSION,
+            crate::build::COMMIT_HASH,
+            crate::build::BUILD_TIMESTAMP
+        )
+    }
 }
 
 /// A verified artifact identity: the manifest and every module byte actually
@@ -335,7 +342,7 @@ impl HookIdentityInputs<'_> {
         encoder.str(self.activation);
         encoder.str(self.canonical_name);
         self.artifact.encode(&mut encoder);
-        encoder.json(self.options);
+        encoder.json_normalized(self.options);
         encoder.str(&self.protocol.to_string());
         encoder.str(&self.api.to_string());
         encoder.u64(self.features.len() as u64);
@@ -436,8 +443,39 @@ impl CanonicalEncoder {
         self.bytes(&bytes);
     }
 
+    /// JSON with `-0.0` normalized to `0.0`, so logically equal option maps
+    /// share one identity.
+    fn json_normalized<T: Serialize>(&mut self, value: &T) {
+        let mut value = serde_json::to_value(value)
+            .expect("identity input is serializable");
+        normalize_json_value(&mut value);
+        self.json(&value);
+    }
+
     fn finish(self) -> String {
         blake3::hash(&self.bytes).to_hex().to_string()
+    }
+}
+
+fn normalize_json_value(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Number(number)
+            if number.is_f64() && number.as_f64() == Some(0.0) =>
+        {
+            *number =
+                serde_json::Number::from_f64(0.0).expect("zero is finite");
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                normalize_json_value(item);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for item in map.values_mut() {
+                normalize_json_value(item);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -566,6 +604,15 @@ mod tests {
             other.authorization = "other-auth".into();
             fp(&other)
         });
+    }
+
+    #[test]
+    fn negative_zero_options_have_one_identity() {
+        let mut positive = Fixture::new();
+        positive.options.insert("n".into(), serde_json::json!(0.0));
+        let mut negative = Fixture::new();
+        negative.options.insert("n".into(), serde_json::json!(-0.0));
+        assert_eq!(fp(&positive), fp(&negative));
     }
 
     #[test]
