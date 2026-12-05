@@ -483,6 +483,12 @@ fn escape_into(
     *first = false;
 }
 
+/// Escape the project component of a label for display.
+pub(crate) fn escape_project_into(out: &mut String, project: &str) {
+    let mut first = true;
+    escape_into(out, project, &mut first, false);
+}
+
 /// Escape a `project#task` pair for display. Infallible; callers guarantee
 /// non-empty, NUL-free components (rejected at ingress).
 pub(crate) fn escape_label_into(out: &mut String, project: &str, task: &str) {

@@ -118,7 +118,7 @@ fn three_contributors_on_one_key_count_one_field() {
 }
 
 #[test]
-fn equal_values_and_additive_lists_raise_nothing() {
+fn equal_values_raise_nothing_and_whole_value_lists_are_overrides() {
     let equal = compose(
         "root",
         &["a", "b"],
@@ -135,16 +135,22 @@ fn equal_values_and_additive_lists_raise_nothing() {
         vec![
             contribution(
                 "a",
-                r#"{"dependencies":{"append":["x"]},"cache":{"key":{"env":{"append":["A"]}}}}"#,
+                r#"{"dependencies":["x"],"cache":{"key":{"env":["A"]}}}"#,
             ),
             contribution(
                 "b",
-                r#"{"dependencies":{"append":["y"]},"cache":{"key":{"env":{"append":["B"]}}}}"#,
+                r#"{"dependencies":["y"],"cache":{"key":{"env":["B"]}}}"#,
             ),
         ],
         vec![],
     );
-    assert_eq!(lists.override_notice(), None);
+    assert_eq!(
+        lists.override_notice(),
+        Some(PluginOverride {
+            fields: 2,
+            projects: 1
+        })
+    );
 }
 
 #[test]
@@ -269,7 +275,7 @@ fn counts_distinct_fields_and_projects_across_compositions() {
 
     let two_fields = [
         record("r", FieldPath::Description, OverrideTier::Emitted),
-        record("r", FieldPath::EnvVar("A".into()), OverrideTier::Emitted),
+        record("r", FieldPath::Env, OverrideTier::Emitted),
     ];
     assert_eq!(
         PluginOverride::from_overrides(&two_fields),

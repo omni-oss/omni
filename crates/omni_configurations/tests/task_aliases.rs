@@ -234,11 +234,11 @@ fn escaped_names_in_keys_and_targets_decode_to_raw_names() {
     }))])
     .unwrap();
     let tasks = p.config.tasks.as_map();
-    assert!(tasks.contains_key("build#all"));
+    assert!(tasks.contains_key(r"build\#all"));
     assert!(tasks.contains_key("lint:fix"));
-    assert!(tasks.contains_key("^up"));
-    assert!(tasks.contains_key("w\\x"));
-    assert_eq!(p.aliases.resolve("star"), Some("build#all"));
+    assert!(tasks.contains_key(r"\^up"));
+    assert!(tasks.contains_key(r"w\\x"));
+    assert_eq!(p.aliases.resolve("star"), Some(r"build\#all"));
     assert_eq!(p.aliases.resolve("fix"), Some("lint:fix"));
 }
 
@@ -246,7 +246,6 @@ fn escaped_names_in_keys_and_targets_decode_to_raw_names() {
 fn unsupported_reserved_syntax_is_reported_with_the_original_spelling() {
     for (key, needle) in [
         ("a#b", "a\\#b"),
-        ("native::build", "native\\:\\:build"),
         ("^up", "\\^up"),
         ("a\\q", "unsupported escape"),
     ] {
@@ -254,14 +253,6 @@ fn unsupported_reserved_syntax_is_reported_with_the_original_spelling() {
         assert!(err.contains(&format!("`{key}`")), "{err}");
         assert!(err.contains(needle), "{err}");
     }
-    let err = match compose(vec![project(json!({
-        "t": { "exec": "x" },
-        "a": { "alias": "native::t" }
-    }))]) {
-        Err(FinalizeError::TaskAlias(e)) => e.to_string(),
-        _ => panic!("expected an alias error"),
-    };
-    assert!(err.contains("native::t") && err.contains("\\:\\:"), "{err}");
     assert_eq!(
         alias_error(vec![project(json!({
             "t": { "exec": "x" }, "a": { "alias": "other#t" }
@@ -323,4 +314,39 @@ fn across_layers_the_ordered_rules_apply_to_the_canonical_key() {
     .unwrap();
     let t = p.config.tasks.as_map()["lint:fix"].clone();
     assert!(t.description.is_some(), "merged field by field");
+}
+
+#[test]
+fn alias_and_extension_errors_use_public_escaped_task_keys() {
+    let alias = compose(vec![project(json!({
+        "b\\#c": { "alias": "missing\\:\\:task" }
+    }))])
+    .unwrap_err()
+    .to_string();
+    assert!(!alias.contains('\0'), "{alias}");
+    assert!(alias.contains(r"b\#c"), "{alias}");
+    assert!(alias.contains(r"missing\:\:task"), "{alias}");
+
+    let extension = compose(vec![project(json!({
+        "b\\#c": { "extends": "missing\\:\\:task" }
+    }))])
+    .unwrap_err()
+    .to_string();
+    assert!(!extension.contains('\0'), "{extension}");
+    assert!(extension.contains(r"b\#c"), "{extension}");
+    assert!(extension.contains(r"missing\:\:task"), "{extension}");
+}
+
+#[test]
+fn extends_order_conflicts_use_public_escaped_task_keys() {
+    let error = compose(vec![project(json!({
+        "a": { "extends": ["b\\#c", "c"] },
+        "b\\#c": { "extends": "c" },
+        "c": { "exec": "echo" }
+    }))])
+    .unwrap_err()
+    .to_string();
+    assert!(!error.contains('\0'), "{error}");
+    assert!(error.contains(r"b\#c"), "{error}");
+    assert!(!error.contains(r"\\#c"), "{error}");
 }

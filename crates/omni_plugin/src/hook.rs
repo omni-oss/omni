@@ -575,6 +575,8 @@ pub enum OutputError {
         #[source]
         source: crate::path::PathError,
     },
+    #[error("invalid task reference `{reference}`: {message}")]
+    InvalidTaskReference { reference: String, message: String },
     #[error("invalid project root: {source}")]
     InvalidProjectRoot {
         #[source]

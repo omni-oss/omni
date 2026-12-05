@@ -252,9 +252,6 @@ pub struct TaskEnvConfiguration {
 }
 
 impl TaskConfiguration {
-    /// Lower this configuration into an executable [`Task`].
-    /// The caller resolves root references against the finalized runnable
-    /// projects, given the field (`dependencies` or `with`) and contributor.
     pub fn into_task<E>(
         self,
         mut resolve_root: impl FnMut(
@@ -409,6 +406,7 @@ mod tests {
                         task: "run".into(),
                         file: None,
                     },
+                    plugin: None,
                 },
             ]),
             ..Default::default()
@@ -434,6 +432,7 @@ mod tests {
                 task: "run".into(),
                 file: None,
             },
+            plugin: None,
         };
         let config = TaskConfiguration {
             dependencies: ListConfig::append(vec![reference("build")]),

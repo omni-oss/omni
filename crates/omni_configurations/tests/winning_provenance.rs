@@ -168,11 +168,11 @@ fn locations_cover_only_cache_enabled_and_never_values() {
         vec![
             contribution(
                 "frontend",
-                r#"{"description":"SENTINEL_A","dependencies":{"append":["x"]}}"#,
+                r#"{"description":"SENTINEL_A","dependencies":["x"]}"#,
             ),
             contribution(
                 "native",
-                r#"{"description":"SENTINEL_B","dependencies":{"append":["y"]}}"#,
+                r#"{"description":"SENTINEL_B","dependencies":["y"]}"#,
             ),
         ],
         vec![project()],

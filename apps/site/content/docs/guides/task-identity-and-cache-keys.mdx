@@ -27,8 +27,11 @@ output routing. They are now fully independent.
   in the CLI, `--result` JSON (`full_task_name`, `dependencies`), MCP output and
   notices now escapes `\`, `#`, a project name starting with `^`, and adjacent
   colons, with a backslash. Names without those characters render exactly as
-  before. The `project_name` and `task_name` fields are unchanged and always
-  identify the task.
+  before. `project_name` stays the raw project name, `task_name` is the
+  canonical escaped task key, and `full_task_name` is the pasteable
+  `project#task` label. Escaping is canonical: a literal task named
+  `frontend::build` is always rendered `frontend\:\:build`, even when no scoped
+  task exists; `frontend::build` always denotes the scoped form.
 
     | Project | Task    | Label       |
     | ------- | ------- | ----------- |

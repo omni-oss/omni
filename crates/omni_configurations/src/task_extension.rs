@@ -36,6 +36,10 @@ impl<T: Merge + Clone + std::fmt::Debug> ExtensionGraphNode
         &self.name
     }
 
+    fn display_id(&self) -> String {
+        crate::display_task_key(&self.name)
+    }
+
     fn set_id(&mut self, id: &Self::Id) {
         self.name = id.clone();
     }
@@ -62,8 +66,8 @@ fn resolve_nodes<T: Merge + Clone + std::fmt::Debug>(
         for extendee in &node.extends {
             if !task_names.contains(extendee) {
                 return Err(TaskExtensionErrorInner::UnknownExtendee {
-                    task: node.name.clone(),
-                    extendee: extendee.clone(),
+                    task: crate::display_task_key(&node.name),
+                    extendee: crate::display_task_key(extendee),
                 }
                 .into());
             }
@@ -135,7 +139,7 @@ fn decode_extends(
         .map(|spelling| {
             let decoded = decode_same_project_reference(&spelling).map_err(
                 |message| TaskExtensionErrorInner::InvalidExtendee {
-                    task: name.to_owned(),
+                    task: crate::display_task_key(name),
                     extendee: spelling.clone(),
                     message,
                 },
@@ -396,7 +400,7 @@ mod tests {
         // An explicit upstream self-dependency on the extended task survives.
         assert!(derived.dependencies.to_vec().iter().any(|d| matches!(
             d,
-            crate::TaskDependencyConfiguration::Upstream { task } if task == "a"
+            crate::TaskDependencyConfiguration::Upstream { task, .. } if task == "a"
         )));
     }
 }

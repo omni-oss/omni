@@ -208,7 +208,7 @@ where
                     .get(d.project(), d.task())
                     .is_some_and(|r| r.is_failure())
             })
-            .map(|d| d.label().into_string())
+            .map(|d| d.canonical_label().into_string())
     }
 
     /// The task's own retry settings with the run-level override on top.
@@ -815,7 +815,7 @@ fn skipped_output_dependencies<'a>(
             continue;
         }
         match results.get_ref(key) {
-            None => skipped.push(key.label().into_string()),
+            None => skipped.push(key.canonical_label().into_string()),
             Some(result) => {
                 if matches!(
                     result,
@@ -824,7 +824,7 @@ fn skipped_output_dependencies<'a>(
                         ..
                     }
                 ) {
-                    skipped.push(key.label().into_string());
+                    skipped.push(key.canonical_label().into_string());
                 }
                 pending.extend(
                     result.task().dependencies().iter().map(|d| d.as_ref()),

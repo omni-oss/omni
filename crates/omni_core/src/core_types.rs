@@ -33,7 +33,7 @@ impl Project {
     /// The canonical task name a public name (a task or an alias) refers to
     /// in this project. Exact task names win; an alias resolves through its
     /// index entry. `None` when the project has no such public name.
-    pub fn canonical_task_name<'a>(&'a self, name: &'a str) -> Option<&'a str> {
+    pub fn canonical_task_name<'a>(&'a self, name: &str) -> Option<&'a str> {
         if let Some((canonical, _)) = self.tasks.get_key_value(name) {
             return Some(canonical.as_str());
         }

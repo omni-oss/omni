@@ -670,6 +670,26 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_escaped_literal_exact_selector_matches_the_canonical_key() {
+        let selector = TaskSelector::parse_exact(r"build\#all").unwrap();
+        let filter = DefaultTaskFilter::new(
+            &[selector],
+            &[],
+            &[],
+            Path::new(""),
+            None,
+            |_| None,
+        )
+        .unwrap();
+        assert!(
+            filter
+                .should_include_task(&node("p", r"build\#all"))
+                .unwrap()
+        );
+        assert!(!filter.should_include_task(&node("p", "build#all")).unwrap());
+    }
+
     fn node(project: &str, task: &str) -> TaskExecutionNode {
         TaskExecutionNode::new(
             TaskKey::new(project, task),

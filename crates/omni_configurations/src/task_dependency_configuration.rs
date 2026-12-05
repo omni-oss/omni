@@ -32,6 +32,26 @@ pub enum TaskDependencyConfiguration {
         project_root: ProjectRootId,
         task: String,
         origin: TaskReferenceOrigin,
+        /// The activation that owns the target task. Plugin/host intermediate
+        /// data only; `None` for a handwritten root reference.
+        plugin: Option<String>,
+    },
+    /// A plugin-scoped own-task reference. The plugin is the activation the
+    /// reference was emitted by, never a public alias.
+    ScopedOwn {
+        plugin: String,
+        task: String,
+    },
+    /// A plugin-scoped upstream reference.
+    ScopedUpstream {
+        plugin: String,
+        task: String,
+    },
+    /// A plugin-scoped explicit-project reference.
+    ScopedExplicitProject {
+        project: String,
+        plugin: String,
+        task: String,
     },
 }
 
@@ -69,30 +89,45 @@ impl TaskDependencyConfiguration {
         reference: &TaskReference,
     ) -> Result<Self, ReferenceError> {
         reference.validate_for(ReferenceSurface::DependencyOrWith)?;
-        if reference.plugin().is_some() {
-            return Err(ReferenceError::NotAllowed {
-                surface: ReferenceSurface::DependencyOrWith,
-                reason: "be plugin-scoped yet; plugin scopes are not supported in this version (escape a literal `::` with `\\:\\:`)",
-            });
-        }
         let task = reference.task().to_string();
-        Ok(match (reference.upstream(), reference.project()) {
-            (true, _) => Self::Upstream { task },
-            (false, Some(project)) => Self::ExplicitProject {
+        let plugin = reference.plugin().map(str::to_string);
+        Ok(match (reference.upstream(), reference.project(), plugin) {
+            (true, _, Some(plugin)) => Self::ScopedUpstream { plugin, task },
+            (true, _, None) => Self::Upstream { task },
+            (false, Some(project), Some(plugin)) => {
+                Self::ScopedExplicitProject {
+                    project: project.to_string(),
+                    plugin,
+                    task,
+                }
+            }
+            (false, Some(project), None) => Self::ExplicitProject {
                 project: project.to_string(),
                 task,
             },
-            (false, None) => Self::Own { task },
+            (false, None, Some(plugin)) => Self::ScopedOwn { plugin, task },
+            (false, None, None) => Self::Own { task },
         })
     }
 
     fn to_reference(&self) -> Result<TaskReference, ReferenceError> {
-        let (upstream, project, task) = match self {
-            Self::Own { task } => (false, None, task),
+        let (upstream, project, plugin, task) = match self {
+            Self::Own { task } => (false, None, None, task),
             Self::ExplicitProject { project, task } => {
-                (false, Some(project), task)
+                (false, Some(project), None, task)
             }
-            Self::Upstream { task } => (true, None, task),
+            Self::Upstream { task } => (true, None, None, task),
+            Self::ScopedOwn { plugin, task } => {
+                (false, None, Some(plugin), task)
+            }
+            Self::ScopedUpstream { plugin, task } => {
+                (true, None, Some(plugin), task)
+            }
+            Self::ScopedExplicitProject {
+                project,
+                plugin,
+                task,
+            } => (false, Some(project), Some(plugin), task),
             Self::ProjectRoot { .. } => {
                 return Err(ReferenceError::NotAllowed {
                     surface: ReferenceSurface::DependencyOrWith,
@@ -103,9 +138,38 @@ impl TaskDependencyConfiguration {
         TaskReference::from_raw_components(
             upstream,
             project.cloned(),
-            None,
+            plugin.cloned(),
             task.clone(),
         )
+    }
+
+    /// The canonical task-map key a same-project reference lowers to. The
+    /// target project is resolved separately for an explicit-project
+    /// reference. Upstreamness selects the lookup role, not the key spelling.
+    fn task_key(&self) -> String {
+        let (plugin, task) = match self {
+            Self::Own { task } | Self::ExplicitProject { task, .. } => {
+                (None, task)
+            }
+            Self::Upstream { task } => (None, task),
+            Self::ScopedOwn { plugin, task } => (Some(plugin), task),
+            Self::ScopedUpstream { plugin, task } => (Some(plugin), task),
+            Self::ScopedExplicitProject { plugin, task, .. } => {
+                (Some(plugin), task)
+            }
+            Self::ProjectRoot { task, plugin, .. } => (plugin.as_ref(), task),
+        };
+        match plugin {
+            Some(plugin) => TaskReference::from_raw_components(
+                false,
+                None,
+                Some(plugin.clone()),
+                task.clone(),
+            )
+            .map(|reference| reference.format())
+            .unwrap_or_else(|_| task.clone()),
+            None => crate::layer::escape_task_name(task),
+        }
     }
 }
 
@@ -132,12 +196,35 @@ impl Merge for TaskDependencyConfiguration {
     }
 }
 
+/// The canonical task-map key for an activation-bound raw local name.
+///
+/// Public so the observe/reporting layer renders the same identity as the
+/// composed task map instead of concatenating raw components.
+pub fn task_key_for(plugin: Option<&str>, task: &str) -> String {
+    match plugin {
+        Some(plugin) => TaskReference::from_raw_components(
+            false,
+            None,
+            Some(plugin.to_owned()),
+            task.to_owned(),
+        )
+        .map(|reference| reference.format())
+        .unwrap_or_else(|_| task.to_owned()),
+        None => crate::layer::escape_task_name(task),
+    }
+}
+
 impl TaskDependencyConfiguration {
     pub fn task(&self) -> &str {
         match self {
             TaskDependencyConfiguration::Own { task }
             | TaskDependencyConfiguration::ExplicitProject { task, .. }
             | TaskDependencyConfiguration::ProjectRoot { task, .. }
+            | TaskDependencyConfiguration::ScopedOwn { task, .. }
+            | TaskDependencyConfiguration::ScopedUpstream { task, .. }
+            | TaskDependencyConfiguration::ScopedExplicitProject {
+                task, ..
+            }
             | TaskDependencyConfiguration::Upstream { task } => task,
         }
     }
@@ -146,10 +233,33 @@ impl TaskDependencyConfiguration {
         match self {
             TaskDependencyConfiguration::Own { .. }
             | TaskDependencyConfiguration::ProjectRoot { .. }
+            | TaskDependencyConfiguration::ScopedOwn { .. }
+            | TaskDependencyConfiguration::ScopedUpstream { .. }
             | TaskDependencyConfiguration::Upstream { .. } => None,
             TaskDependencyConfiguration::ExplicitProject {
                 project, ..
+            }
+            | TaskDependencyConfiguration::ScopedExplicitProject {
+                project,
+                ..
             } => Some(project),
+        }
+    }
+
+    pub fn plugin(&self) -> Option<&str> {
+        match self {
+            TaskDependencyConfiguration::ScopedOwn { plugin, .. }
+            | TaskDependencyConfiguration::ScopedUpstream { plugin, .. }
+            | TaskDependencyConfiguration::ScopedExplicitProject {
+                plugin,
+                ..
+            } => Some(plugin),
+            TaskDependencyConfiguration::ProjectRoot { plugin, .. } => {
+                plugin.as_deref()
+            }
+            TaskDependencyConfiguration::Own { .. }
+            | TaskDependencyConfiguration::ExplicitProject { .. }
+            | TaskDependencyConfiguration::Upstream { .. } => None,
         }
     }
 
@@ -161,19 +271,25 @@ impl TaskDependencyConfiguration {
             &TaskReferenceOrigin,
         ) -> Result<String, E>,
     ) -> Result<TaskDependency, E> {
+        let key = self.task_key();
         Ok(match self {
-            Self::Own { task } => TaskDependency::Own { task },
-            Self::ExplicitProject { project, task } => {
-                TaskDependency::ExplicitProject { project, task }
+            Self::Own { .. } | Self::ScopedOwn { .. } => {
+                TaskDependency::Own { task: key }
             }
-            Self::Upstream { task } => TaskDependency::Upstream { task },
+            Self::ExplicitProject { project, .. }
+            | Self::ScopedExplicitProject { project, .. } => {
+                TaskDependency::ExplicitProject { project, task: key }
+            }
+            Self::Upstream { .. } | Self::ScopedUpstream { .. } => {
+                TaskDependency::Upstream { task: key }
+            }
             Self::ProjectRoot {
                 project_root,
-                task,
                 origin,
+                ..
             } => {
-                let project = resolve_root(&project_root, &task, &origin)?;
-                TaskDependency::ExplicitProject { project, task }
+                let project = resolve_root(&project_root, &key, &origin)?;
+                TaskDependency::ExplicitProject { project, task: key }
             }
         })
     }
@@ -186,6 +302,9 @@ impl TaskDependencyConfiguration {
 struct TaskDependencyObject {
     /// The project that owns the task. Omit for a task in the same project.
     project: Option<String>,
+    /// The activation that owns the target task. Omit for an unqualified task
+    /// or alias.
+    plugin: Option<String>,
     /// The raw task name. Characters such as `#`, `::` and a leading `^` are
     /// literal here, not syntax.
     task: String,
@@ -224,7 +343,7 @@ impl<'de> Deserialize<'de> for TaskDependencyConfiguration {
                 let reference = TaskReference::from_raw_components(
                     false,
                     obj.project,
-                    None,
+                    obj.plugin,
                     obj.task,
                 )
                 .map_err(A::Error::custom)?;
@@ -246,6 +365,7 @@ impl Serialize for TaskDependencyConfiguration {
             project_root,
             task,
             origin,
+            plugin,
         } = self
         {
             // Inspection-only: the single key is not part of the authorable
@@ -253,6 +373,7 @@ impl Serialize for TaskDependencyConfiguration {
             return InternalProjectRootOutput {
                 internal_project_root: InternalProjectRootBody {
                     project_root: project_root.to_string(),
+                    plugin: plugin.as_deref(),
                     task,
                     origin: InternalOriginBody {
                         task: &origin.task,
@@ -277,6 +398,8 @@ struct InternalProjectRootOutput<'a> {
 #[derive(Serialize)]
 struct InternalProjectRootBody<'a> {
     project_root: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plugin: Option<&'a str>,
     task: &'a str,
     origin: InternalOriginBody<'a>,
 }
@@ -297,7 +420,7 @@ impl JsonSchema for TaskDependencyConfiguration {
         generator: &mut schemars::SchemaGenerator,
     ) -> schemars::Schema {
         schemars::json_schema!({
-            "description": "A task reference: a string (`task`, `project#task`, `^task`; escape `\\`, `#`, `:` and `^` with a backslash) or a `{ project?, task }` object whose values are literal.",
+            "description": "A task reference: a string (`task`, `project#task`, `plugin::task`, `^task`; escape `\\`, `#`, `:` and `^` with a backslash) or a `{ project?, plugin?, task }` object whose values are literal.",
             "anyOf": [
                 generator.subschema_for::<String>(),
                 generator.subschema_for::<TaskDependencyObject>(),
@@ -448,6 +571,7 @@ mod tests {
                 task: "run".into(),
                 file: None,
             },
+            plugin: None,
         };
         assert_eq!(
             reference.to_string(),
@@ -468,6 +592,7 @@ mod tests {
                 task: "run".into(),
                 file: Some("apps/web/project.omni.yaml".into()),
             },
+            plugin: None,
         };
         let json = serde_json::to_string(&reference).unwrap();
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -505,15 +630,74 @@ mod tests {
     }
 
     #[test]
-    fn plugin_scopes_are_rejected_until_supported() {
-        let err = parse(r#""native::build""#).unwrap_err();
-        assert!(err.contains("plugin"), "{err}");
+    fn plugin_scopes_parse_and_round_trip() {
+        let scoped = parse(r#""native::build""#).unwrap();
+        assert_eq!(
+            scoped,
+            TaskDependencyConfiguration::ScopedOwn {
+                plugin: "native".into(),
+                task: "build".into(),
+            }
+        );
+        assert_eq!(
+            serde_json::to_string(&scoped).unwrap(),
+            r#""native::build""#
+        );
+        let upstream = parse(r#""^native::build""#).unwrap();
+        assert_eq!(
+            upstream,
+            TaskDependencyConfiguration::ScopedUpstream {
+                plugin: "native".into(),
+                task: "build".into(),
+            }
+        );
+        let cross = parse(r#""common#native::build""#).unwrap();
+        assert_eq!(
+            cross,
+            TaskDependencyConfiguration::ScopedExplicitProject {
+                project: "common".into(),
+                plugin: "native".into(),
+                task: "build".into(),
+            }
+        );
+        assert_eq!(
+            serde_json::to_string(&cross).unwrap(),
+            r#""common#native::build""#
+        );
         // The escaped form is the literal task name.
         assert_eq!(
             parse(r#""native\\:\\:build""#).unwrap(),
             TaskDependencyConfiguration::Own {
                 task: "native::build".into()
             }
+        );
+    }
+
+    #[test]
+    fn object_plugin_field_is_raw_and_structured() {
+        let dc =
+            parse(r#"{"project":"common","plugin":"native","task":"build"}"#)
+                .unwrap();
+        assert_eq!(
+            dc,
+            TaskDependencyConfiguration::ScopedExplicitProject {
+                project: "common".into(),
+                plugin: "native".into(),
+                task: "build".into(),
+            }
+        );
+        let own =
+            parse(r#"{"plugin":"native","task":"build::debug"}"#).unwrap();
+        assert_eq!(
+            own,
+            TaskDependencyConfiguration::ScopedOwn {
+                plugin: "native".into(),
+                task: "build::debug".into(),
+            }
+        );
+        assert_eq!(
+            serde_json::to_string(&own).unwrap(),
+            r#""native::build\\:\\:debug""#
         );
     }
 

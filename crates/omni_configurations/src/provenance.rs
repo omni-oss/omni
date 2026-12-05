@@ -50,6 +50,17 @@ pub enum DeclarationSource {
     Contributor {
         id: ContributorId,
     },
+    /// A workspace-selected activation `defaults` baseline. Host-owned: it is
+    /// not a plugin contribution and not an authored file.
+    ActivationDefaults {
+        id: ContributorId,
+    },
+    /// An activation-bound declaration carried by a host-composed
+    /// contribution. The id names the real emitting activation, not the
+    /// synthetic contributor that carries the composed layer.
+    ComposedContributor {
+        id: ContributorId,
+    },
 }
 
 impl Default for DeclarationSource {
@@ -75,8 +86,25 @@ impl DeclarationSource {
     /// The declaring contributor, if the source is one.
     pub fn contributor_id(&self) -> Option<&ContributorId> {
         match self {
-            Self::Contributor { id } => Some(id),
-            Self::File { .. } | Self::Fileless { .. } => None,
+            Self::Contributor { id } | Self::ComposedContributor { id } => {
+                Some(id)
+            }
+            Self::File { .. }
+            | Self::Fileless { .. }
+            | Self::ActivationDefaults { .. } => None,
+        }
+    }
+
+    /// Whether this is an activation `defaults` baseline.
+    pub fn is_activation_defaults(&self) -> bool {
+        matches!(self, Self::ActivationDefaults { .. })
+    }
+
+    /// The activation a `defaults` baseline belongs to, if any.
+    pub fn activation_defaults_id(&self) -> Option<&ContributorId> {
+        match self {
+            Self::ActivationDefaults { id } => Some(id),
+            _ => None,
         }
     }
 
@@ -84,7 +112,10 @@ impl DeclarationSource {
     pub fn file_path(&self) -> Option<&Arc<OmniPath>> {
         match self {
             Self::File { path } => Some(path),
-            Self::Fileless { .. } | Self::Contributor { .. } => None,
+            Self::Fileless { .. }
+            | Self::Contributor { .. }
+            | Self::ActivationDefaults { .. }
+            | Self::ComposedContributor { .. } => None,
         }
     }
 }

@@ -137,15 +137,26 @@ fn first_uncached_dependency<'a>(
             DependencyOutcome::Status(CacheStatus::Demoted {
                 root_cause,
                 ..
-            }) => return Some((direct.to_string(), root_cause.clone())),
+            }) => {
+                return Some((
+                    direct.canonical_label().into_string(),
+                    root_cause.clone(),
+                ));
+            }
             DependencyOutcome::Status(_) => {
-                return Some((direct.to_string(), name.to_string()));
+                return Some((
+                    direct.canonical_label().into_string(),
+                    name.canonical_label().into_string(),
+                ));
             }
             DependencyOutcome::Transparent(deps) => {
                 stack.extend(deps.iter().rev().map(|d| (direct, d.as_ref())));
             }
             DependencyOutcome::Unreusable => {
-                return Some((direct.to_string(), name.to_string()));
+                return Some((
+                    direct.canonical_label().into_string(),
+                    name.canonical_label().into_string(),
+                ));
             }
             DependencyOutcome::Unknown => {}
         }
@@ -331,10 +342,10 @@ mod tests {
     #[test]
     fn formerly_colliding_pairs_demote_independently() {
         let ab = TaskKey::new("a#b", "c");
-        let a = TaskKey::new("a", "b#c");
+        let a = TaskKey::new("a", r"b\#c");
         let mut statuses = TaskMap::new();
         statuses.insert("a#b", "c", CacheStatus::Eligible);
-        statuses.insert("a", "b#c", CacheStatus::Persistent);
+        statuses.insert("a", r"b\#c", CacheStatus::Persistent);
         let lookup = |k: TaskKeyRef<'_>| match statuses.get_ref(k) {
             Some(s) => DependencyOutcome::Status(s),
             None => DependencyOutcome::Unknown,

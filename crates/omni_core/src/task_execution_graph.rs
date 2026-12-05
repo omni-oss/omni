@@ -6,8 +6,12 @@ use std::{
 use omni_command_config::CommandConfig;
 use omni_config_types::TeraExprBoolean;
 use omni_retry_config::RetryConfiguration;
-use omni_types::task_label;
+use omni_types::task_label_from_canonical_task;
 pub use omni_types::{TaskKey, TaskKeyRef, TaskLabel, TaskMap};
+
+fn canonical_task_label(project: &str, task: &str) -> String {
+    task_label_from_canonical_task(project, task)
+}
 use petgraph::{
     Direction,
     algo::has_path_connecting,
@@ -87,7 +91,7 @@ impl From<TaskExecutionNode> for TaskExecutionNodeReport {
             dependencies: node
                 .dependencies
                 .iter()
-                .map(|d| d.label().into_string())
+                .map(|d| d.canonical_label().into_string())
                 .collect(),
             enabled: node.enabled,
             interactive: node.interactive,
@@ -129,7 +133,7 @@ impl TaskExecutionNode {
         retry: RetryConfiguration,
     ) -> Self {
         Self {
-            full_task_name: key.label().into_string(),
+            full_task_name: key.canonical_label().into_string(),
             key,
             task_exec,
             task_retry_exec,
@@ -263,7 +267,13 @@ impl From<TaskExecutionGraphReportRaw> for TaskExecutionGraphReport {
             .node_indices()
             .map(|i| {
                 let n = &di_graph[i];
-                (i, task_label(&n.project_name, &n.task_name))
+                (
+                    i,
+                    task_label_from_canonical_task(
+                        &n.project_name,
+                        &n.task_name,
+                    ),
+                )
             })
             .collect::<HashMap<_, _>>();
         for index in di_graph.node_indices() {
@@ -430,7 +440,7 @@ impl ResolvedReference<'_> {
 /// The canonical task a public `name` of `project` refers to.
 fn resolve_in<'a>(
     project: &'a Project,
-    name: &'a str,
+    name: &str,
 ) -> Option<ResolvedReference<'a>> {
     if let Some((canonical, _)) = project.tasks.get_key_value(name) {
         return Some(ResolvedReference {
@@ -459,7 +469,7 @@ fn resolve_in<'a>(
 fn collect_upstream<'a>(
     project_graph: &'a ProjectGraph,
     project: &'a Project,
-    task: &'a str,
+    task: &str,
     found: &mut Vec<ResolvedReference<'a>>,
     visited: &mut Option<HashSet<&'a str>>,
 ) -> Result<(), TaskExecutionGraphError> {
@@ -1376,8 +1386,8 @@ pub(crate) enum TaskExecutionGraphErrorInner {
     /// Tasks depend on each other in a cycle.
     #[error(
         "cycle detected from '{}' to '{}'",
-        task_label(.from_project, .from_task),
-        task_label(.to_project, .to_task)
+        canonical_task_label(.from_project, .from_task),
+        canonical_task_label(.to_project, .to_task)
     )]
     #[diagnostic(
         code = "task.cycle_detected",
@@ -1397,8 +1407,8 @@ pub(crate) enum TaskExecutionGraphErrorInner {
     /// A task depends on a persistent task, which cannot be a dependency.
     #[error(
         "can't depend on persistent task '{}' from '{}'",
-        task_label(.to_project, .to_task),
-        task_label(.from_project, .from_task)
+        canonical_task_label(.to_project, .to_task),
+        canonical_task_label(.from_project, .from_task)
     )]
     #[diagnostic(
         code = "task.persistent_dependency",
@@ -2677,7 +2687,9 @@ mod tests {
             ..create_project("a#b")
         };
         let a = Project {
-            tasks: TasksBuilder::new().task("b#c", "echo a-bc", |b| b).build(),
+            tasks: TasksBuilder::new()
+                .task(r"b\#c", "echo a-bc", |b| b)
+                .build(),
             ..create_project("a")
         };
         let app = Project {
@@ -2686,7 +2698,7 @@ mod tests {
                     b.explicit_project_dependency("a#b", "c")
                 })
                 .task("y", "echo y", |b| {
-                    b.explicit_project_dependency("a", "b#c")
+                    b.explicit_project_dependency("a", r"b\#c")
                         .explicit_project_dependency("a#b", "c")
                 })
                 .build(),
@@ -2703,7 +2715,7 @@ mod tests {
 
         assert_eq!(graph.count(), 4);
         let ab = graph.get_task_by_name("a#b", "c").unwrap();
-        let a = graph.get_task_by_name("a", "b#c").unwrap();
+        let a = graph.get_task_by_name("a", r"b\#c").unwrap();
         assert_ne!(ab.key(), a.key());
         assert_eq!(ab.full_task_name(), r"a\#b#c");
         assert_eq!(a.full_task_name(), r"a#b\#c");
@@ -2714,7 +2726,7 @@ mod tests {
         let y = graph.get_task_by_name("app", "y").unwrap();
         assert_eq!(
             y.dependencies(),
-            &[TaskKey::new("a", "b#c"), TaskKey::new("a#b", "c")]
+            &[TaskKey::new("a", r"b\#c"), TaskKey::new("a#b", "c")]
         );
 
         let deps = graph.get_direct_dependencies_by_name("app", "x").unwrap();
@@ -2771,7 +2783,7 @@ mod tests {
         first.sort();
         assert_eq!(
             first,
-            vec![TaskKey::new("a", "b#c"), TaskKey::new("a#b", "c")]
+            vec![TaskKey::new("a", r"b\#c"), TaskKey::new("a#b", "c")]
         );
     }
 
@@ -2834,7 +2846,7 @@ mod tests {
 
         assert_eq!(report.count(), 4);
         let ab = report.get_task_by_name("a#b", "c").unwrap();
-        let a = report.get_task_by_name("a", "b#c").unwrap();
+        let a = report.get_task_by_name("a", r"b\#c").unwrap();
         assert_ne!(ab.full_task_name, a.full_task_name);
         assert!(report.get_task_by_name("a", "c").is_none());
         let y = report.get_task_by_name("app", "y").unwrap();
@@ -2856,7 +2868,7 @@ mod tests {
     #[test]
     fn cycle_error_uses_escaped_labels() {
         let err =
-            TaskExecutionGraphError::cycle_detected("a#b", "c", "a", "b#c");
+            TaskExecutionGraphError::cycle_detected("a#b", "c", "a", r"b\#c");
         assert_eq!(
             err.to_string(),
             r"cycle detected from 'a\#b#c' to 'a#b\#c'"
@@ -2873,7 +2885,7 @@ mod tests {
         };
         let client = Project {
             tasks: TasksBuilder::new()
-                .task("b#c", "echo client", |b| {
+                .task(r"b\#c", "echo client", |b| {
                     b.explicit_project_dependency("a#b", "c")
                 })
                 .build(),
@@ -3014,7 +3026,7 @@ mod alias_tests {
         g.get_direct_dependencies_ref_by_name(p, t)
             .unwrap()
             .into_iter()
-            .map(|(_, n)| n.key().label().into_string())
+            .map(|(_, n)| n.key().canonical_label().into_string())
             .collect()
     }
 
@@ -3541,7 +3553,7 @@ mod with_sibling_prerequisites_tests {
             .unwrap()
             .siblings()
             .iter()
-            .map(|k| k.label().into_string())
+            .map(|k| k.canonical_label().into_string())
             .collect()
     }
 
@@ -3635,7 +3647,7 @@ mod with_sibling_prerequisites_tests {
         )
         .unwrap()
         .iter()
-        .map(|k| k.label().into_string())
+        .map(|k| k.canonical_label().into_string())
         .collect::<Vec<_>>();
         let mut recorded = sibling_keys(&g, "app", "t");
         resolved.sort();
@@ -4289,5 +4301,56 @@ mod with_sibling_prerequisites_tests {
             .unwrap();
         let direct = direct.iter().map(|k| k.to_string()).collect::<Vec<_>>();
         assert_eq!(direct, vec!["core#build".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod canonical_upstream_tests {
+    use std::path::PathBuf;
+
+    use maps::OrderedMap;
+
+    use super::*;
+    use crate::TasksBuilder;
+
+    fn leaf(names: &[&str]) -> OrderedMap<String, crate::Task> {
+        names
+            .iter()
+            .fold(TasksBuilder::new(), |b, n| b.task(*n, "x", |b| b))
+            .build()
+    }
+
+    #[test]
+    fn an_upstream_literal_selects_the_escaped_task() {
+        let app = TasksBuilder::new()
+            .task("t", "x", |b| b.upstream_dependency(r"frontend\:\:build"))
+            .build();
+        let graph = ProjectGraph::from_projects(vec![
+            Project::new("app", PathBuf::new(), vec!["lib".into()], app),
+            Project::new(
+                "lib",
+                PathBuf::new(),
+                vec![],
+                leaf(&["frontend::build", r"frontend\:\:build"]),
+            ),
+        ])
+        .unwrap()
+        .get_task_execution_graph()
+        .unwrap();
+        let targets: Vec<_> = graph
+            .get_direct_dependencies_ref_by_name("app", "t")
+            .unwrap()
+            .into_iter()
+            .map(|(_, node)| {
+                (
+                    node.key().project().to_string(),
+                    node.key().task().to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            targets,
+            [("lib".to_string(), r"frontend\:\:build".to_string())]
+        );
     }
 }

@@ -84,6 +84,28 @@ pub fn compose_ordered(
     contributions: Vec<Contribution>,
     explicit: Vec<LoadedLayer>,
 ) -> Result<Composed, ComposeError> {
+    compose_ordered_impl(root, order, contributions, explicit, true)
+}
+
+/// Compose a host-built contributor whose layers were already validated at
+/// their own input boundary. Authored applied operations stay in the layer and
+/// must not be re-checked as raw plugin output.
+pub fn compose_ordered_composed(
+    root: OmniPath,
+    order: &[ContributorId],
+    contributions: Vec<Contribution>,
+    explicit: Vec<LoadedLayer>,
+) -> Result<Composed, ComposeError> {
+    compose_ordered_impl(root, order, contributions, explicit, false)
+}
+
+fn compose_ordered_impl(
+    root: OmniPath,
+    order: &[ContributorId],
+    contributions: Vec<Contribution>,
+    explicit: Vec<LoadedLayer>,
+    validate_contributors: bool,
+) -> Result<Composed, ComposeError> {
     let mut position: HashMap<&ContributorId, usize> = HashMap::new();
     for (index, id) in order.iter().enumerate() {
         if position.insert(id, index).is_some() {
@@ -123,7 +145,9 @@ pub fn compose_ordered(
         declared_tasks.extend(declared_task_names(layer));
     }
     for contribution in &contributions {
-        guard(contribution)?;
+        if validate_contributors {
+            guard(contribution)?;
+        }
         for decl in &contribution.enabled {
             if let DeclarationSource::Contributor { id } = &decl.origin.source
                 && id != &contribution.id
@@ -137,7 +161,7 @@ pub fn compose_ordered(
             {
                 return Err(ComposeError::UnknownTask {
                     contributor: contribution.id.as_str().to_owned(),
-                    task: task.clone(),
+                    task: crate::display_task_key(task),
                 });
             }
         }
@@ -218,10 +242,11 @@ impl Guard<'_> {
     ) -> Result<(), ComposeError> {
         match list {
             Presence::Absent => Ok(()),
-            Presence::Value(list) if list.is_append() => Ok(()),
-            Presence::Value(_) => {
-                self.forbid(field, "lists must use the `append` form")
-            }
+            Presence::Value(list) if list.is_value() => Ok(()),
+            Presence::Value(_) => self.forbid(
+                field,
+                "lists must use the resolved plain (whole-value) form",
+            ),
         }
     }
 
@@ -231,10 +256,12 @@ impl Guard<'_> {
         dict: &Presence<DictConfig<T>>,
     ) -> Result<(), ComposeError> {
         match dict {
-            Presence::Value(dict) if dict.is_replace() => {
-                self.forbid(field, "`replace` would erase other contributors")
-            }
-            _ => Ok(()),
+            Presence::Absent => Ok(()),
+            Presence::Value(dict) if dict.is_value() => Ok(()),
+            Presence::Value(_) => self.forbid(
+                field,
+                "dictionaries must use the resolved plain (whole-value) form",
+            ),
         }
     }
 
@@ -244,8 +271,11 @@ impl Guard<'_> {
         side: &MergeSingleOrMany<T>,
     ) -> Result<(), ComposeError> {
         match side {
-            MergeSingleOrMany::List(list) if list.is_append() => Ok(()),
-            _ => self.forbid(field, "patterns must use the `append` form"),
+            MergeSingleOrMany::List(list) if list.is_value() => Ok(()),
+            _ => self.forbid(
+                field,
+                "patterns must use the resolved plain (whole-value) form",
+            ),
         }
     }
 
@@ -256,12 +286,6 @@ impl Guard<'_> {
     ) -> Result<(), ComposeError> {
         match glob {
             Presence::Absent => Ok(()),
-            Presence::Value(MergeGlobLayer::Single(_)) => {
-                self.forbid(field, "a bare pattern must use the `append` form")
-            }
-            Presence::Value(MergeGlobLayer::Many(side)) => {
-                self.side(field, side)
-            }
             Presence::Value(MergeGlobLayer::IncludeAndExclude {
                 include,
                 exclude,
@@ -270,6 +294,12 @@ impl Guard<'_> {
                 .into_iter()
                 .chain(exclude.as_value())
                 .try_for_each(|side| self.side(field, side)),
+            Presence::Value(
+                MergeGlobLayer::Single(_) | MergeGlobLayer::Many(_),
+            ) => self.forbid(
+                field,
+                "patterns must use the resolved include/exclude form",
+            ),
         }
     }
 
@@ -281,12 +311,6 @@ impl Guard<'_> {
         let Some(cache) = cache.as_value() else {
             return Ok(());
         };
-        if cache.enabled.is_value() {
-            return self.forbid(
-                &format!("{scope}cache.enabled"),
-                "declare it as a typed `cache.enabled` declaration",
-            );
-        }
         if cache.remote.is_value() {
             return self.forbid(
                 &format!("{scope}cache.remote"),
@@ -375,9 +399,11 @@ impl Guard<'_> {
         field: &str,
         dict: &DictConfig<T>,
     ) -> Result<(), ComposeError> {
-        if dict.is_replace() {
-            return self
-                .forbid(field, "`replace` would erase other contributors");
+        if !dict.is_value() {
+            return self.forbid(
+                field,
+                "dictionaries must use the resolved plain (whole-value) form",
+            );
         }
         Ok(())
     }
@@ -417,6 +443,12 @@ fn guard(contribution: &Contribution) -> Result<(), ComposeError> {
                 .forbid("tasks", "`replace` would erase other contributors");
         }
         for (name, task) in tasks.as_map() {
+            if matches!(task, TaskLayer::Alias(_)) {
+                return g.forbid(
+                    &format!("tasks.{name}"),
+                    "contributors cannot declare aliases",
+                );
+            }
             for declaration in task.long_forms() {
                 g.task(name, declaration)?;
             }

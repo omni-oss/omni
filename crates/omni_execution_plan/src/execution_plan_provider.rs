@@ -414,10 +414,12 @@ impl<'a, TContext: Context> DefaultExecutionPlanProvider<'a, TContext> {
                                     && p.canonical_task_name(task).is_some())
                     }),
                     match project {
-                        Some(project) => omni_types::task_label(project, task),
-                        None => omni_types::TaskReference::own(task.clone())
-                            .map(|r| r.format())
-                            .unwrap_or_else(|_| task.clone()),
+                        Some(project) => {
+                            omni_types::task_label_from_canonical_task(
+                                project, task,
+                            )
+                        }
+                        None => task.clone(),
                     },
                 ),
                 _ => continue,
@@ -1138,7 +1140,12 @@ mod tests {
         let mut names: Vec<String> = plan
             .into_iter()
             .flatten()
-            .map(|n| omni_types::task_label(n.project_name(), n.task_name()))
+            .map(|n| {
+                omni_types::task_label_from_canonical_task(
+                    n.project_name(),
+                    n.task_name(),
+                )
+            })
             .collect();
         names.sort();
         Ok(names)
@@ -1398,7 +1405,7 @@ mod tests {
                 ignore_deps,
                 with_dependents,
             )?;
-        let label = |k: &TaskKey| k.label().into_string();
+        let label = |k: &TaskKey| k.canonical_label().into_string();
         let mut direct: Vec<String> =
             selection.direct.iter().map(label).collect();
         direct.sort();
@@ -1406,7 +1413,7 @@ mod tests {
             .plan
             .iter()
             .flatten()
-            .map(|n| n.key().label().into_string())
+            .map(|n| n.key().canonical_label().into_string())
             .collect();
         plan.sort();
         Ok((direct, plan))
@@ -1606,14 +1613,14 @@ mod tests {
                     true,
                 )
                 .unwrap();
-            let label = |k: &TaskKey| k.label().into_string();
+            let label = |k: &TaskKey| k.canonical_label().into_string();
             let direct: Vec<String> =
                 selection.direct.iter().map(label).collect();
             let mut plan: Vec<String> = selection
                 .plan
                 .iter()
                 .flatten()
-                .map(|n| n.key().label().into_string())
+                .map(|n| n.key().canonical_label().into_string())
                 .collect();
             plan.sort();
             assert_eq!(direct, ["web#build-native"], "{call:?}");
@@ -1670,7 +1677,7 @@ mod tests {
             TaskSelector::parse_exact("\\^up").unwrap(),
             TaskSelector::Reference {
                 project: None,
-                task: "^up".into()
+                task: r"\^up".into()
             }
         );
         for bad in ["^up", "native::build", "a#b#c", "bad\\q", ""] {
@@ -1745,7 +1752,7 @@ mod tests {
             let mut labels = node
                 .siblings()
                 .iter()
-                .map(|k| k.label().into_string())
+                .map(|k| k.canonical_label().into_string())
                 .collect::<Vec<_>>();
             labels.sort();
             labels
@@ -1815,7 +1822,7 @@ mod tests {
         let keys = plan
             .into_iter()
             .flatten()
-            .map(|n| n.key().label().into_string())
+            .map(|n| n.key().canonical_label().into_string())
             .collect::<Vec<_>>();
         assert_eq!(keys, ["b#u"]);
     }

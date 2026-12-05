@@ -239,21 +239,18 @@ fn deps(
 
 fn c04() -> Vec<Contribution> {
     vec![
-        contribution("frontend", r#"{"dependencies":{"append":["d"]}}"#),
-        contribution("native", r#"{"dependencies":{"append":["b","c"]}}"#),
+        contribution("frontend", r#"{"dependencies":["d"]}"#),
+        contribution("native", r#"{"dependencies":["b","c"]}"#),
     ]
 }
 
 #[test]
-fn c04_activation_local_results_concatenate_in_list_order() {
+fn c04_a_later_activations_whole_list_replaces_the_earlier_contribution() {
     assert_eq!(
         deps(&["frontend", "native"], c04(), vec![named()]),
-        ["d", "b", "c"]
+        ["b", "c"]
     );
-    assert_eq!(
-        deps(&["native", "frontend"], c04(), vec![named()]),
-        ["b", "c", "d"]
-    );
+    assert_eq!(deps(&["native", "frontend"], c04(), vec![named()]), ["d"]);
 }
 
 #[test]
@@ -270,10 +267,7 @@ fn key_env(p: &FinalizedProject) -> Vec<String> {
 }
 
 fn c17() -> Vec<Contribution> {
-    vec![contribution(
-        "p",
-        r#"{"cache":{"key":{"env":{"append":["A","A"]}}}}"#,
-    )]
+    vec![contribution("p", r#"{"cache":{"key":{"env":["A","A"]}}}"#)]
 }
 
 #[test]
@@ -295,7 +289,7 @@ fn c17_positional_explicit_operations_see_the_original_entries() {
 #[test]
 fn same_key_tasks_compose_like_ordinary_layers() {
     let docs = [
-        r#"{"tasks":{"t":{"exec":"a","description":"da","dependencies":{"append":["x"]}}}}"#,
+        r#"{"tasks":{"t":{"exec":"a","description":"da","dependencies":["x"]}}}"#,
         r#"{"tasks":{"t":{"exec":"b","description":"db"}}}"#,
         r#"{"tasks":{"t":{"exec":"short"}}}"#,
     ];
@@ -374,15 +368,19 @@ fn field_of(err: ComposeError) -> String {
 #[test]
 fn destructive_or_host_owned_forms_are_rejected_by_field() {
     let cases = [
-        (r#"{"dependencies":["x"]}"#, "dependencies"),
+        (r#"{"dependencies":{"append":["x"]}}"#, "dependencies"),
         (r#"{"dependencies":{"replace":["x"]}}"#, "dependencies"),
         (r#"{"dependencies":{"prepend":["x"]}}"#, "dependencies"),
         (r#"{"dependencies":{"merge":["x"]}}"#, "dependencies"),
         (r#"{"env":{"vars":{"replace":{"A":"1"}}}}"#, "env.vars"),
+        (r#"{"env":{"vars":{"merge":{"A":"1"}}}}"#, "env.vars"),
         (r#"{"meta":{"replace":{"a":1}}}"#, "meta"),
-        (r#"{"cache":{"enabled":true}}"#, "cache.enabled"),
+        (r#"{"meta":{"merge":{"a":1}}}"#, "meta"),
         (r#"{"cache":{"remote":false}}"#, "cache.remote"),
-        (r#"{"cache":{"key":{"env":["A"]}}}"#, "cache.key.env"),
+        (
+            r#"{"cache":{"key":{"env":{"append":["A"]}}}}"#,
+            "cache.key.env",
+        ),
         (r#"{"cache":{"key":{"files":"src/**"}}}"#, "cache.key.files"),
         (
             r#"{"cache":{"key":{"files":["src/**"]}}}"#,
@@ -390,6 +388,10 @@ fn destructive_or_host_owned_forms_are_rejected_by_field() {
         ),
         (
             r#"{"cache":{"key":{"files":{"include":"src/**"}}}}"#,
+            "cache.key.files",
+        ),
+        (
+            r#"{"cache":{"key":{"files":{"include":{"append":["src/**"]}}}}}"#,
             "cache.key.files",
         ),
         (
@@ -410,12 +412,12 @@ fn destructive_or_host_owned_forms_are_rejected_by_field() {
             "tasks.t.args",
         ),
         (
-            r#"{"tasks":{"t":{"exec":"x","dependencies":["u"]}}}"#,
-            "tasks.t.dependencies",
+            r#"{"tasks":{"t":{"exec":"x","args":{"merge":{}}}}}"#,
+            "tasks.t.args",
         ),
         (
-            r#"{"tasks":{"t":{"exec":"x","cache":{"enabled":true}}}}"#,
-            "tasks.t.cache.enabled",
+            r#"{"tasks":{"t":{"exec":"x","dependencies":{"append":["u"]}}}}"#,
+            "tasks.t.dependencies",
         ),
         (
             r#"{"tasks":{"t":{"exec":"x","cache":{"remote":true}}}}"#,
@@ -742,13 +744,13 @@ fn a_project_enabled_clear_leaves_an_applied_declaration_masking_plugins() {
 }
 
 #[test]
-fn additive_forms_are_accepted() {
+fn resolved_plain_forms_are_accepted() {
     let ok = contribution(
         "a",
-        r#"{"dependencies":{"append":["x"]},
+        r#"{"dependencies":["x"],
             "env":{"vars":{"A":"1"}},
-            "cache":{"key":{"env":{"append":["A"]},
-                            "files":{"include":{"append":["src/**"]}}}}}"#,
+            "cache":{"key":{"env":["A"],
+                            "files":{"include":["@workspace/src/**"]}}}}"#,
     );
     assert!(try_compose(&["a"], vec![ok], vec![named()]).is_ok());
 }
@@ -759,7 +761,7 @@ fn a_later_explicit_replace_cannot_hide_a_forbidden_form() {
         "app/project.yaml",
         r#"{"name":"web","dependencies":{"replace":[]}}"#,
     );
-    let bad = contribution("a", r#"{"dependencies":["x"]}"#);
+    let bad = contribution("a", r#"{"dependencies":{"append":["x"]}}"#);
     assert!(matches!(
         try_compose(&["a"], vec![bad], vec![cleared]).unwrap_err(),
         ComposeError::ForbiddenForm { .. }
@@ -878,7 +880,7 @@ fn an_applied_task_value_from_a_contributor_beats_an_explicit_project_value() {
 fn task_level_forms_are_guarded_too() {
     let cases = [
         (
-            r#"{"tasks":{"t":{"exec":"x","with":["u"]}}}"#,
+            r#"{"tasks":{"t":{"exec":"x","with":{"append":["u"]}}}}"#,
             "tasks.t.with",
         ),
         (
@@ -890,7 +892,7 @@ fn task_level_forms_are_guarded_too() {
             "tasks.t.meta",
         ),
         (
-            r#"{"tasks":{"t":{"exec":"x","cache":{"key":{"env":["A"]}}}}}"#,
+            r#"{"tasks":{"t":{"exec":"x","cache":{"key":{"env":{"append":["A"]}}}}}}"#,
             "tasks.t.cache.key.env",
         ),
         (
@@ -915,7 +917,7 @@ fn a_contribution_layer_that_was_already_composed_is_still_guarded() {
     );
     layer.merge(LoadedLayer::unattributed(
         serde_json::from_str::<ProjectLayer>(
-            r#"{"tasks":{"t":{"cache":{"enabled":true}}}}"#,
+            r#"{"tasks":{"t":{"cache":{"remote":true}}}}"#,
         )
         .unwrap(),
     ));
@@ -927,7 +929,7 @@ fn a_contribution_layer_that_was_already_composed_is_still_guarded() {
     };
     assert!(matches!(
         try_compose(&["a"], vec![contribution], vec![named()]).unwrap_err(),
-        ComposeError::ForbiddenForm { field, .. } if field == "tasks.t.cache.enabled"
+        ComposeError::ForbiddenForm { field, .. } if field == "tasks.t.cache.remote"
     ));
 }
 
@@ -1044,5 +1046,54 @@ fn an_unrelated_explicit_tasks_change_keeps_contributor_task_declarations() {
     assert_eq!(
         decided(&["a", "b"], plugin_decls("t"), vec![other]),
         (true, CacheEnabledSource::Plugin)
+    );
+}
+
+#[test]
+fn an_applied_task_declaration_is_attributed_over_a_replayed_plugin_value() {
+    let mut a = contribution(
+        "a",
+        r#"{"name":"web","tasks":{"t":{"exec":"x","cache":{"enabled":false}}}}"#,
+    );
+    a.enabled
+        .push(applied("apply.yaml", EnabledScope::Task("t".into()), true));
+    let finalized = compose(&["a"], vec![a], vec![]);
+    assert_eq!(
+        finalized.task_cache_enabled["t"].source,
+        CacheEnabledSource::TaskExplicit
+    );
+    assert!(finalized.task_cache_enabled["t"].value);
+    assert!(
+        finalized
+            .task_cache_enabled_applied
+            .get("t")
+            .copied()
+            .unwrap_or(false),
+        "the applied declaration, not the replayed plugin value, decided"
+    );
+}
+
+#[test]
+fn a_replayed_plugin_task_value_beats_an_activation_default() {
+    let mut a = contribution(
+        "a",
+        r#"{"name":"web","tasks":{"t":{"exec":"x","cache":{"enabled":false}}}}"#,
+    );
+    a.enabled.push(EnabledDecl {
+        scope: EnabledScope::Task("t".into()),
+        value: true,
+        origin: Arc::new(Origin::new(
+            DeclarationSource::ActivationDefaults { id: id("a") },
+            OmniPath::new("a"),
+        )),
+    });
+    let finalized = compose(&["a"], vec![a], vec![]);
+    assert_eq!(
+        finalized.task_cache_enabled["t"].source,
+        CacheEnabledSource::Plugin
+    );
+    assert!(
+        !finalized.task_cache_enabled["t"].value,
+        "the replayed plugin value must beat the activation default"
     );
 }

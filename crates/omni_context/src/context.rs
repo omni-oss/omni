@@ -1606,7 +1606,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            loaded.cache_enabled_file("a", "b#c"),
+            loaded.cache_enabled_file("a", r"b\#c"),
             Some(first.as_path())
         );
         assert_eq!(
@@ -1621,7 +1621,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            loaded.cache_enabled_file("a", "b#c"),
+            loaded.cache_enabled_file("a", r"b\#c"),
             Some(first.as_path())
         );
         assert_eq!(loaded.cache_enabled_file("a#b", "c"), None);

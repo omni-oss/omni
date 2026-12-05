@@ -6,7 +6,7 @@
 
 use std::{collections::HashMap, fmt, sync::Arc};
 
-use crate::task_reference::escape_label_into;
+use crate::task_reference::{escape_label_into, escape_project_into};
 
 /// The escaped, round-trippable `project#task` spelling of a pair. Distinct
 /// pairs render distinct labels, and `TaskReference::parse` of the label gives
@@ -18,6 +18,21 @@ use crate::task_reference::escape_label_into;
 pub fn task_label(project: &str, task: &str) -> String {
     let mut out = String::with_capacity(project.len() + task.len() + 1);
     escape_label_into(&mut out, project, task);
+    out
+}
+
+/// The `project#task` spelling for a project plus a task key that is already in
+/// canonical reference spelling. The project component is escaped; the task
+/// component is inserted verbatim so a canonical key is not escaped twice.
+pub fn task_label_from_canonical_task(
+    project: &str,
+    canonical_task: &str,
+) -> String {
+    let mut out =
+        String::with_capacity(project.len() + canonical_task.len() + 1);
+    escape_project_into(&mut out, project);
+    out.push('#');
+    out.push_str(canonical_task);
     out
 }
 
@@ -116,8 +131,17 @@ impl TaskKey {
         }
     }
 
+    /// Render a label for a raw `(project, task)` pair. The task component is
+    /// escaped. For a task component that is already canonical reference
+    /// spelling, use [`TaskKey::canonical_label`] instead.
     pub fn label(&self) -> TaskLabel {
         TaskLabel::new(&self.project, &self.task)
+    }
+
+    /// Label for a task component that is already in canonical reference
+    /// spelling. Only the project is escaped.
+    pub fn canonical_label(&self) -> TaskLabel {
+        TaskLabel(task_label_from_canonical_task(&self.project, &self.task))
     }
 }
 
@@ -139,14 +163,22 @@ impl<'a> TaskKeyRef<'a> {
         Self { project, task }
     }
 
+    /// Render a label for a raw `(project, task)` pair. For a canonical task
+    /// component, use [`TaskKeyRef::canonical_label`] instead.
+    pub fn label(&self) -> TaskLabel {
+        TaskLabel::new(self.project, self.task)
+    }
+
+    /// Label for a task component that is already in canonical reference
+    /// spelling. Only the project is escaped.
+    pub fn canonical_label(&self) -> TaskLabel {
+        TaskLabel(task_label_from_canonical_task(self.project, self.task))
+    }
+
     /// Only `debug_assert`s the names (see [`TaskKey::new`]); use
     /// [`TaskKey::try_new`] for untrusted names.
     pub fn to_owned_key(self) -> TaskKey {
         TaskKey::new(self.project, self.task)
-    }
-
-    pub fn label(&self) -> TaskLabel {
-        TaskLabel::new(self.project, self.task)
     }
 }
 
@@ -398,6 +430,22 @@ mod tests {
             let parsed = TaskReference::parse(&task_label(p, t)).unwrap();
             assert_eq!(parsed.project(), Some(p), "{p:?} {t:?}");
             assert_eq!(parsed.task(), t, "{p:?} {t:?}");
+        }
+    }
+
+    #[test]
+    fn canonical_task_keys_are_not_escaped_twice_in_labels() {
+        for (project, canonical, plugin, task) in [
+            ("p", r"b\#c", None, "b#c"),
+            ("a#b", r"b\#c", None, "b#c"),
+            ("p", "frontend::build", Some("frontend"), "build"),
+            ("p", r"frontend\:\:build", None, "frontend::build"),
+        ] {
+            let label = task_label_from_canonical_task(project, canonical);
+            let parsed = TaskReference::parse(&label).unwrap();
+            assert_eq!(parsed.project(), Some(project), "{label:?}");
+            assert_eq!(parsed.plugin(), plugin, "{label:?}");
+            assert_eq!(parsed.task(), task, "{label:?}");
         }
     }
 

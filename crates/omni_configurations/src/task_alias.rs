@@ -10,11 +10,12 @@ use std::collections::HashSet;
 use maps::{Map, OrderedMap};
 use omni_core::TaskAliases;
 use omni_types::{ReferenceSurface, TaskReference};
+use strum::{EnumDiscriminants, IntoDiscriminant as _};
 use thiserror::Error;
 
 omni_codes::prefixes!("task_alias");
 
-use crate::{TaskLayer, TaskMap};
+use crate::{TaskAliasLayer, TaskLayer, TaskMap};
 
 /// Decode a same-project reference operand (an `extends` entry or an alias
 /// target) to a raw task name.
@@ -36,10 +37,85 @@ pub(crate) fn decode_same_project_reference(
     reference
         .validate_for(ReferenceSurface::ExtendsOrAliasTarget)
         .map_err(|e| hint(&e))?;
-    if reference.plugin().is_some() {
-        return Err(hint(&"plugin scopes are not supported in this version"));
+    Ok(crate::layer::canonical_task_key(&reference))
+}
+
+/// Generate host-owned automatic aliases from surviving plugin declarations.
+///
+/// A local name gets an alias when exactly one activation inferred a task with
+/// that name and no explicit unqualified declaration occupies it. Competing
+/// inferred names are an error listing every qualified candidate; list order
+/// never chooses a winner. Base templates and aliases never produce an
+/// automatic alias.
+pub(crate) fn generate_automatic_aliases(
+    project: &str,
+    tasks: &mut TaskMap,
+) -> Result<(), TaskAliasError> {
+    let mut candidates: maps::Map<String, Vec<String>> = maps::Map::default();
+    for (name, task) in tasks.as_map() {
+        let TaskLayer::Normal(declarations) = task else {
+            continue;
+        };
+        if !declarations.has_contributor_origin() || declarations.base() {
+            continue;
+        }
+        let Some((plugin, local)) = parse_plugin_key(name) else {
+            continue;
+        };
+        let alias_name = local.to_owned();
+        let target = TaskReference::from_raw_components(
+            false,
+            None,
+            Some(plugin.to_owned()),
+            local.to_owned(),
+        )
+        .map(|reference| reference.format())
+        .unwrap_or_else(|_| name.to_owned());
+        candidates.entry(alias_name).or_default().push(target);
     }
-    Ok(reference.task().to_owned())
+
+    let mut automatic = maps::Map::default();
+    for (alias, mut candidates) in candidates {
+        let alias_key = TaskReference::from_raw_components(
+            false,
+            None,
+            None,
+            alias.clone(),
+        )
+        .map(|reference| crate::layer::canonical_task_key(&reference))
+        .unwrap_or_else(|_| alias.clone());
+        // Only an explicit task or alias with the same canonical unqualified
+        // key occupies the name. A scoped task that merely displays the same
+        // spelling does not claim the literal namespace.
+        if tasks.as_map().contains_key(&alias_key) {
+            continue;
+        }
+        match candidates.len() {
+            0 => {}
+            1 => {
+                automatic.insert(
+                    alias_key,
+                    TaskLayer::Alias(TaskAliasLayer {
+                        alias: candidates.remove(0),
+                    }),
+                );
+            }
+            _ => {
+                return Err(TaskAliasErrorInner::AmbiguousAutomaticAlias {
+                    project: project.to_owned(),
+                    name: crate::layer::escape_task_name(&alias),
+                    candidates: candidates.join(", "),
+                }
+                .into());
+            }
+        }
+    }
+    tasks.as_map_mut().extend(automatic);
+    Ok(())
+}
+
+fn parse_plugin_key(key: &str) -> Option<(&str, &str)> {
+    crate::layer::scoped_task_key_parts(key)
 }
 
 /// Remove every alias entry from `tasks` and return `(alias, target spelling)`
@@ -73,7 +149,7 @@ pub(crate) fn resolve_aliases(
             decode_same_project_reference(target).map_err(|message| {
                 TaskAliasErrorInner::InvalidTarget {
                     project: project.to_owned(),
-                    alias: alias.clone(),
+                    alias: crate::display_task_key(alias),
                     message,
                 }
             })?;
@@ -94,7 +170,11 @@ pub(crate) fn resolve_aliases(
                         chain.push(current);
                         return Err(TaskAliasErrorInner::Cycle {
                             project: project.to_owned(),
-                            chain: chain.join(" -> "),
+                            chain: chain
+                                .iter()
+                                .map(|name| crate::display_task_key(name))
+                                .collect::<Vec<_>>()
+                                .join(" -> "),
                         }
                         .into());
                     }
@@ -104,8 +184,8 @@ pub(crate) fn resolve_aliases(
                 None => {
                     return Err(TaskAliasErrorInner::MissingTarget {
                         project: project.to_owned(),
-                        alias: alias.clone(),
-                        target: current.to_owned(),
+                        alias: crate::display_task_key(alias),
+                        target: crate::display_task_key(current),
                     }
                     .into());
                 }
@@ -126,8 +206,8 @@ pub(crate) fn finish_aliases(
         if !runnable(target) {
             return Err(TaskAliasErrorInner::BaseTarget {
                 project: project.to_owned(),
-                alias: alias.clone(),
-                target: target.clone(),
+                alias: crate::display_task_key(alias),
+                target: crate::display_task_key(target),
             }
             .into());
         }
@@ -142,28 +222,8 @@ pub struct TaskAliasError(pub(crate) TaskAliasErrorInner);
 
 impl TaskAliasError {
     pub fn kind(&self) -> TaskAliasErrorKind {
-        match self.0 {
-            TaskAliasErrorInner::InvalidTarget { .. } => {
-                TaskAliasErrorKind::InvalidTarget
-            }
-            TaskAliasErrorInner::MissingTarget { .. } => {
-                TaskAliasErrorKind::MissingTarget
-            }
-            TaskAliasErrorInner::Cycle { .. } => TaskAliasErrorKind::Cycle,
-            TaskAliasErrorInner::BaseTarget { .. } => {
-                TaskAliasErrorKind::BaseTarget
-            }
-        }
+        self.0.discriminant()
     }
-}
-
-/// What kind of alias failure a [`TaskAliasError`] is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskAliasErrorKind {
-    InvalidTarget,
-    MissingTarget,
-    Cycle,
-    BaseTarget,
 }
 
 impl<T: Into<TaskAliasErrorInner>> From<T> for TaskAliasError {
@@ -172,7 +232,8 @@ impl<T: Into<TaskAliasErrorInner>> From<T> for TaskAliasError {
     }
 }
 
-#[derive(Error, Debug, omni_diagnostic::Diagnostic)]
+#[derive(Error, Debug, EnumDiscriminants, omni_diagnostic::Diagnostic)]
+#[strum_discriminants(name(TaskAliasErrorKind), vis(pub))]
 pub(crate) enum TaskAliasErrorInner {
     /// An alias target is not a valid same-project task name.
     #[error(
@@ -236,5 +297,23 @@ pub(crate) enum TaskAliasErrorInner {
         alias: String,
         #[diagnostic(detail)]
         target: String,
+    },
+
+    /// Two activations inferred the same local task name and no explicit
+    /// declaration occupies the automatic alias.
+    #[error(
+        "automatic alias '{name}' in project '{project}' is ambiguous: {candidates}; declare an explicit alias to choose one"
+    )]
+    #[diagnostic(
+        code = "task_alias.ambiguous_automatic_alias",
+        hint = "declare `{name}` as an explicit alias to one of the qualified tasks"
+    )]
+    AmbiguousAutomaticAlias {
+        #[diagnostic(detail)]
+        project: String,
+        #[diagnostic(detail)]
+        name: String,
+        #[diagnostic(detail)]
+        candidates: String,
     },
 }

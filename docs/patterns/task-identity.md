@@ -8,10 +8,14 @@ display spelling, never an identity.
   builds no key or label. Never use a `String` label as a map key, a set member
   or a dependency edge.
 - Render a label only where data leaves the process (CLI text, JSON, MCP,
-  notices, logs) with `omni_types::task_label` or `TaskKey::label()`. The label
-  is escaped with the task-reference grammar, so distinct pairs render distinct
-  labels. Do not write `format!("{}#{}", ...)` for a task label, and never
-  split a label on `#` to recover a project or task.
+  notices, logs). A raw `(project, task)` pair uses `omni_types::task_label` or
+  `TaskKey::label()`. A task component that is already canonical reference
+  spelling (keys from the composed project, planner or graph) uses
+  `TaskKey::canonical_label()` or `task_label_from_canonical_task()`, which
+  escape only the project and append the task component verbatim. `Display`
+  re-escapes the task component, so never use it on a canonical key. Do not
+  write `format!("{}#{}", ...)` for a task label, and never split a label on
+  `#` to recover a project or task.
 - Parse text only at ingress, with `TaskReference`: dependency text, declaration
   keys, `extends` operands and alias targets (decoded when the layer or the
   composed project is read), and live exact selectors

@@ -9,15 +9,17 @@ use merge::Merge as _;
 use omni_config_types::MergeSingleOrMany;
 use omni_configurations::{
     CacheEnabledSource, CacheScope, ContributorId, FinalizedProject,
-    LoadedLayer, MetaConfiguration, OverriddenDecl, ProjectConfiguration,
-    RedactPolicy, WorkspaceConfiguration,
+    LoadedLayer, MetaConfiguration, OverriddenDecl, RedactPolicy,
+    WorkspaceConfiguration,
 };
 use omni_core::{ExtensionGraph, ExtensionGraphError, Project, Task};
 use omni_glob_config::MergeGlobConfig;
 use omni_path_utils::{ProjectRootId, WorkspacePath};
 use omni_task_context::{CacheInfo, EnvLayers};
 use omni_task_output_logs::OutputLogsConfiguration;
-use omni_types::{OmniPath, OmniPathError, TaskMap, task_label};
+use omni_types::{
+    OmniPath, OmniPathError, TaskMap, task_label_from_canonical_task,
+};
 use serde::{Deserialize, Serialize};
 use strum::{EnumDiscriminants, IntoDiscriminant as _};
 use tracing::Level;
@@ -92,27 +94,30 @@ impl<'a> RunnableProjectRoots<'a> {
 }
 
 fn lower_tasks(
-    config: &ProjectConfiguration,
+    finalized: &FinalizedProject,
     roots: &RunnableProjectRoots<'_>,
 ) -> Result<OrderedMap<String, Task>, ProjectDataExtractorErrorInner> {
+    let config = &finalized.config;
     config
         .tasks
         .iter()
         .map(|(task_name, task)| {
-            let lowered = task.clone().into_task(
-                |field, root, target, origin| {
+            let lowered =
+                task.clone().into_task(|field, root, target, origin| {
                     roots.resolve(root, target).map_err(|reason| {
-                        ProjectDataExtractorErrorInner::InvalidTaskRootReference {
-                            field,
-                            location: task_label(&config.name, task_name),
-                            contributor: origin.to_string().into_boxed_str(),
-                            root: root.to_string(),
-                            task: target.to_owned(),
-                            reason,
-                        }
-                    })
-                },
-            )?;
+                    ProjectDataExtractorErrorInner::InvalidTaskRootReference {
+                        field,
+                        location: task_label_from_canonical_task(
+                            &config.name,
+                            task_name,
+                        ),
+                        contributor: origin.to_string().into_boxed_str(),
+                        root: root.to_string(),
+                        task: target.to_owned(),
+                        reason,
+                    }
+                })
+                })?;
             Ok((task_name.clone(), lowered))
         })
         .collect()
@@ -201,7 +206,7 @@ impl<'a, TSys: EnvCacheSys> ProjectDataExtractor<'a, TSys> {
             RunnableProjectRoots::new(self.root_dir, filtered.clone());
         let lowered_tasks = filtered
             .clone()
-            .map(|finalized| lower_tasks(&finalized.config, &project_roots))
+            .map(|finalized| lower_tasks(finalized, &project_roots))
             .collect::<Result<Vec<_>, _>>()?;
         let (ws_vars, ws_vars_os) = self.get_ws_vars_vars()?;
 
@@ -728,6 +733,7 @@ mod tests {
             project_root: project_root.clone(),
             task: task.into(),
             origin: origin.clone(),
+            plugin: None,
         };
         app.update_layer(|layer| {
             let TaskLayer::Normal(declarations) = &mut layer
@@ -1392,9 +1398,9 @@ mod tests {
             data.task_env_var_overrides.get(p, t).unwrap()["WHO"].clone()
         };
         assert_eq!(env("a#b", "c"), "ab-c");
-        assert_eq!(env("a", "b#c"), "a-bc");
+        assert_eq!(env("a", r"b\#c"), "a-bc");
         assert!(data.cache_infos.get("a#b", "c").unwrap().cache_enabled);
-        assert!(!data.cache_infos.get("a", "b#c").unwrap().cache_enabled);
+        assert!(!data.cache_infos.get("a", r"b\#c").unwrap().cache_enabled);
         assert!(data.cache_infos.get("a", "c").is_none());
         assert_eq!(data.cache_infos.len(), 2);
         assert_eq!(data.task_meta_configs.len(), 2);
@@ -1406,7 +1412,7 @@ mod tests {
                 .into_json()
         };
         assert_eq!(who("a#b", "c"), serde_json::json!("ab-c"));
-        assert_eq!(who("a", "b#c"), serde_json::json!("a-bc"));
+        assert_eq!(who("a", r"b\#c"), serde_json::json!("a-bc"));
     }
 
     /// RFC 0024 F03.4 slice 2: aliases travel with the project, never become

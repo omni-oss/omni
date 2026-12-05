@@ -94,9 +94,9 @@ fn c12_the_later_contributor_is_the_winner_and_the_earlier_is_overridden() {
     assert_eq!(description.overridden, ids(&["frontend"]));
     assert!(!description.masked_by_explicit);
     assert_eq!(description.root, OmniPath::new("root"));
-    let mode = find(&all, &FieldPath::EnvVar("MODE".into())).unwrap();
-    assert_eq!(mode.winner, id("native"));
-    assert!(find(&all, &FieldPath::EnvVar("A".into())).is_none());
+    let env = find(&all, &FieldPath::Env).unwrap();
+    assert_eq!(env.winner, id("native"));
+    assert_eq!(env.overridden, ids(&["frontend"]));
 }
 
 #[test]
@@ -125,8 +125,8 @@ fn an_explicit_value_masks_the_override_but_still_lists_it() {
     let description = find(&all, &FieldPath::Description).unwrap();
     assert!(description.masked_by_explicit);
     assert_eq!(description.overridden, ids(&["frontend"]));
-    let mode = find(&all, &FieldPath::EnvVar("MODE".into())).unwrap();
-    assert!(!mode.masked_by_explicit);
+    let env = find(&all, &FieldPath::Env).unwrap();
+    assert!(!env.masked_by_explicit);
 }
 
 #[test]
@@ -146,8 +146,8 @@ fn an_explicit_dictionary_replace_masks_every_key() {
         project(),
         vec![explicit(r#"{"name":"web","env":{"vars":{"replace":{}}}}"#)],
     );
-    let mode = find(&all, &FieldPath::EnvVar("MODE".into())).unwrap();
-    assert!(mode.masked_by_explicit);
+    let env = find(&all, &FieldPath::Env).unwrap();
+    assert!(env.masked_by_explicit);
 }
 
 #[test]
@@ -279,7 +279,11 @@ fn cache_key_defaults_are_tracked() {
         ],
         vec![],
     );
-    assert_eq!(all[0].field, FieldPath::CacheKeyDefaults);
+    assert!(
+        all.iter()
+            .any(|record| record.field == FieldPath::CacheKeyDefaults)
+    );
+    assert!(all.iter().any(|record| record.field == FieldPath::CacheKey));
 }
 
 fn tasked() -> LoadedLayer {
@@ -582,4 +586,281 @@ fn records_never_carry_values() {
     assert_eq!(all.len(), 2);
     let text = format!("{all:?}");
     assert!(!text.contains("SECRET"), "{text}");
+}
+
+#[test]
+fn whole_task_dependencies_and_with_fields_are_recorded_and_masked() {
+    let all = overrides(
+        &["a", "b"],
+        vec![
+            contribution(
+                "a",
+                r#"{"tasks":{"t":{"exec":"x","dependencies":["a1"],"with":["w1"]}}}"#,
+            ),
+            contribution(
+                "b",
+                r#"{"tasks":{"t":{"exec":"x","dependencies":["b1"],"with":["w2"]}}}"#,
+            ),
+        ],
+        vec![],
+    );
+    for field in [
+        FieldPath::TaskDependencies("t".into()),
+        FieldPath::TaskWith("t".into()),
+    ] {
+        let record = find(&all, &field).unwrap_or_else(|| panic!("{field:?}"));
+        assert_eq!(record.winner, id("b"), "{field:?}");
+        assert_eq!(record.overridden, ids(&["a"]), "{field:?}");
+    }
+
+    let masked = overrides(
+        &["a", "b"],
+        vec![
+            contribution(
+                "a",
+                r#"{"tasks":{"t":{"exec":"x","dependencies":["a1"]}}}"#,
+            ),
+            contribution(
+                "b",
+                r#"{"tasks":{"t":{"exec":"x","dependencies":["b1"]}}}"#,
+            ),
+        ],
+        vec![explicit(
+            r#"{"name":"w","tasks":{"t":{"dependencies":{"replace":[]}}}}"#,
+        )],
+    );
+    assert!(
+        find(&masked, &FieldPath::TaskDependencies("t".into()))
+            .unwrap()
+            .masked_by_explicit
+    );
+
+    let appended = overrides(
+        &["a", "b"],
+        vec![
+            contribution(
+                "a",
+                r#"{"tasks":{"t":{"exec":"x","dependencies":["a1"]}}}"#,
+            ),
+            contribution(
+                "b",
+                r#"{"tasks":{"t":{"exec":"x","dependencies":["b1"]}}}"#,
+            ),
+        ],
+        vec![explicit(
+            r#"{"name":"w","tasks":{"t":{"dependencies":{"append":["c"]}}}}"#,
+        )],
+    );
+    assert!(
+        !find(&appended, &FieldPath::TaskDependencies("t".into()))
+            .unwrap()
+            .masked_by_explicit,
+        "an append still lets the plugin whole value contribute"
+    );
+}
+
+#[test]
+fn a_partial_explicit_env_does_not_mask_the_whole_env_override() {
+    let all = overrides(
+        &["a", "b"],
+        vec![
+            contribution("a", r#"{"env":{"vars":{"A":"1","B":"1"}}}"#),
+            contribution("b", r#"{"env":{"vars":{"A":"2","B":"2"}}}"#),
+        ],
+        vec![explicit(r#"{"name":"w","env":{"vars":{"A":"9"}}}"#)],
+    );
+    let env = find(&all, &FieldPath::Env).unwrap();
+    assert!(
+        !env.masked_by_explicit,
+        "B still comes from the plugin composition"
+    );
+    let replaced = overrides(
+        &["a", "b"],
+        vec![
+            contribution("a", r#"{"env":{"vars":{"A":"1","B":"1"}}}"#),
+            contribution("b", r#"{"env":{"vars":{"A":"2","B":"2"}}}"#),
+        ],
+        vec![explicit(r#"{"name":"w","env":{"vars":{"replace":{}}}}"#)],
+    );
+    assert!(find(&replaced, &FieldPath::Env).unwrap().masked_by_explicit);
+}
+
+#[test]
+fn whole_name_dependencies_and_cache_objects_are_recorded() {
+    let all = overrides(
+        &["a", "b"],
+        vec![
+            contribution(
+                "a",
+                r#"{"name":"one","dependencies":["x"],
+                    "cache":{"key":{"env":["A"]},"output":{"logs":false}}}"#,
+            ),
+            contribution(
+                "b",
+                r#"{"name":"two","dependencies":["y"],
+                    "cache":{"key":{"env":["B"]},"output":{"logs":true}}}"#,
+            ),
+        ],
+        vec![],
+    );
+    for field in [
+        FieldPath::Name,
+        FieldPath::Dependencies,
+        FieldPath::CacheKey,
+        FieldPath::CacheOutput,
+    ] {
+        let record = find(&all, &field).unwrap_or_else(|| panic!("{field:?}"));
+        assert_eq!(record.winner, id("b"), "{field:?}");
+        assert_eq!(record.overridden, ids(&["a"]), "{field:?}");
+    }
+}
+
+#[test]
+fn a_partial_explicit_cache_object_does_not_mask_the_whole_key_or_output() {
+    let all = overrides(
+        &["a", "b"],
+        vec![
+            contribution(
+                "a",
+                r#"{"cache":{"key":{"env":["A"]},"output":{"logs":false}}}"#,
+            ),
+            contribution(
+                "b",
+                r#"{"cache":{"key":{"env":["B"]},"output":{"logs":true}}}"#,
+            ),
+        ],
+        vec![explicit(r#"{"name":"w","cache":{"key":{"env":["C"]}}}"#)],
+    );
+    assert!(!find(&all, &FieldPath::CacheKey).unwrap().masked_by_explicit);
+    assert!(
+        !find(&all, &FieldPath::CacheOutput)
+            .unwrap()
+            .masked_by_explicit
+    );
+}
+
+#[test]
+fn an_earlier_explicit_dependency_replacement_still_masks_a_later_append() {
+    let all = overrides(
+        &["a", "b"],
+        vec![
+            contribution("a", r#"{"dependencies":["x"]}"#),
+            contribution("b", r#"{"dependencies":["y"]}"#),
+        ],
+        vec![
+            explicit(r#"{"name":"w","dependencies":["z"]}"#),
+            explicit(r#"{"dependencies":{"append":["q"]}}"#),
+        ],
+    );
+    assert!(
+        find(&all, &FieldPath::Dependencies)
+            .unwrap()
+            .masked_by_explicit
+    );
+}
+
+fn contribution_with_task(
+    name: &str,
+    key: String,
+    dependencies: &str,
+) -> Contribution {
+    let mut contribution = contribution(name, "{}");
+    contribution.layer.tasks = config_utils::Presence::Value(
+        omni_configurations::TaskMap::value_with_profile(Default::default()),
+    );
+    contribution
+        .layer
+        .tasks
+        .as_value_mut()
+        .unwrap()
+        .as_map_mut()
+        .insert(
+            key,
+            serde_json::from_str::<omni_configurations::TaskLayer>(&format!(
+                r#"{{"dependencies":{dependencies}}}"#
+            ))
+            .unwrap(),
+        );
+    contribution
+}
+
+#[test]
+fn a_scoped_and_a_literal_task_are_not_grouped_as_overrides() {
+    let scoped = omni_configurations::scoped_task_key("frontend", "build");
+    let literal = omni_configurations::literal_task_key("frontend::build");
+    let all = overrides(
+        &["a", "b"],
+        vec![
+            contribution_with_task("a", scoped, r#"["one"]"#),
+            contribution_with_task("b", literal, r#"["two"]"#),
+        ],
+        vec![explicit(r#"{"name":"web"}"#)],
+    );
+    assert!(
+        !all.iter().any(|record| matches!(
+            record.field,
+            FieldPath::TaskDependencies(_)
+        )),
+        "different task identities must not produce an override: {all:?}"
+    );
+}
+
+#[test]
+fn a_literal_explicit_task_does_not_mask_a_scoped_override() {
+    let scoped = omni_configurations::scoped_task_key("frontend", "build");
+    let all = overrides(
+        &["a", "b"],
+        vec![
+            contribution_with_task("a", scoped.clone(), r#"["one"]"#),
+            contribution_with_task("b", scoped, r#"["two"]"#),
+        ],
+        vec![explicit(
+            r#"{"name":"web","tasks":{"frontend\\:\\:build":{"dependencies":["x"]}}}"#,
+        )],
+    );
+    let record =
+        find(&all, &FieldPath::TaskDependencies("frontend::build".into()))
+            .expect("the scoped tasks still override each other");
+    assert!(
+        !record.masked_by_explicit,
+        "the literal explicit task is a different identity"
+    );
+}
+
+fn contribution_with_enabled_task(
+    name: &str,
+    key: String,
+    value: bool,
+) -> Contribution {
+    let mut contribution = contribution_with_task(name, key.clone(), "[]");
+    contribution.enabled.push(EnabledDecl {
+        scope: EnabledScope::Task(key),
+        value,
+        origin: Arc::new(Origin::new(
+            DeclarationSource::contributor(id(name)),
+            OmniPath::new(name),
+        )),
+    });
+    contribution
+}
+
+#[test]
+fn scoped_and_literal_cache_enabled_declarations_are_not_grouped() {
+    let scoped = omni_configurations::scoped_task_key("frontend", "build");
+    let literal = omni_configurations::literal_task_key("frontend::build");
+    let all = overrides(
+        &["a", "b"],
+        vec![
+            contribution_with_enabled_task("a", scoped, true),
+            contribution_with_enabled_task("b", literal, false),
+        ],
+        vec![explicit(r#"{"name":"web"}"#)],
+    );
+    assert!(
+        !all.iter().any(|record| matches!(
+            record.field,
+            FieldPath::TaskCacheEnabled(_)
+        )),
+        "different task identities must not share a cache.enabled record: {all:?}"
+    );
 }

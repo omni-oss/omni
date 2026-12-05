@@ -51,9 +51,9 @@ impl fmt::Display for CacheContradiction {
         write!(
             f,
             "task '{}' sets cache.enabled to true ({}) but depends on '{}', whose cache.enabled is false ({}); a cached task cannot depend on an explicitly uncached one",
-            self.dependent,
+            self.dependent.canonical_label(),
             describe(self.dependent_source),
-            self.dependency,
+            self.dependency.canonical_label(),
             describe(self.dependency_source),
         )
     }
@@ -315,7 +315,7 @@ mod tests {
     #[test]
     fn formerly_colliding_pairs_are_judged_and_named_separately() {
         let ab = TaskKey::new("a#b", "c");
-        let a = TaskKey::new("a", "b#c");
+        let a = TaskKey::new("a", r"b\#c");
         let app = TaskKey::new("app", "x");
         let node = |key: &TaskKey, enabled, source, deps: &[&TaskKey]| {
             ContradictionNode {

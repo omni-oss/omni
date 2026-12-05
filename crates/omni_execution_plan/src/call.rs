@@ -91,7 +91,9 @@ impl TaskSelector {
         }
         Ok(Self::Reference {
             project: reference.project().map(str::to_owned),
-            task: reference.task().to_owned(),
+            task: TaskReference::own(reference.task().to_owned())
+                .map(|own| own.format())
+                .unwrap_or_else(|_| reference.task().to_owned()),
         })
     }
 }
@@ -109,9 +111,11 @@ impl std::fmt::Debug for TaskSelector {
         match self {
             Self::Exact(n) => write!(f, "exact:{n}"),
             Self::Reference { project, task } => match project {
-                Some(project) => {
-                    write!(f, "exact:{}", omni_types::task_label(project, task))
-                }
+                Some(project) => write!(
+                    f,
+                    "exact:{}",
+                    omni_types::task_label_from_canonical_task(project, task)
+                ),
                 None => write!(f, "exact:{task}"),
             },
             Self::Pattern(p) => write!(f, "{p}"),

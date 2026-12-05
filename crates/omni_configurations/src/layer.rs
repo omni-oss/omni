@@ -31,7 +31,7 @@ use omni_retry_config::RetryLayer;
 use omni_task_output_logs::{
     LogsDisplay, OutputLogsConfiguration, OutputLogsSplit,
 };
-use omni_types::{OmniPath, Root};
+use omni_types::{OmniPath, Root, TaskReference};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use system_traits::FsReadAsync;
@@ -612,6 +612,13 @@ impl TaskDeclarations {
         self.0.last().is_some_and(|d| d.task.base)
     }
 
+    /// Whether any declaration of this task came from an ordered contributor.
+    pub fn has_contributor_origin(&self) -> bool {
+        self.0.iter().any(|declaration| {
+            declaration.origin.source.contributor_id().is_some()
+        })
+    }
+
     pub(crate) fn extends(&self) -> Option<&SingleOrMany<String>> {
         self.0.iter().rev().find_map(|d| d.task.extends.as_value())
     }
@@ -826,6 +833,16 @@ pub struct TaskAliasLayer {
 }
 
 impl TaskLayer {
+    /// Build a normal task declaration from an already lowered layer. The
+    /// declaration is unattributed until a [`LoadedLayer`] composition gives
+    /// it an origin.
+    pub fn normal(task: TaskLongFormLayer) -> Self {
+        Self::Normal(TaskDeclarations::one(
+            Box::new(task),
+            Arc::new(Origin::unattributed()),
+        ))
+    }
+
     /// Every normal declaration of this task, in composition order.
     pub(crate) fn long_forms(&self) -> Vec<&TaskLongFormLayer> {
         match self {
@@ -839,7 +856,12 @@ impl TaskLayer {
     }
 
     /// Every normal declaration of this task, mutably.
-    pub(crate) fn long_forms_mut(&mut self) -> Vec<&mut TaskLongFormLayer> {
+    pub fn declarations_mut(&mut self) -> Vec<&mut TaskLongFormLayer> {
+        self.long_forms_mut()
+    }
+
+    /// Every normal declaration of this task, mutably.
+    fn long_forms_mut(&mut self) -> Vec<&mut TaskLongFormLayer> {
         match self {
             TaskLayer::Normal(declarations) => declarations
                 .iter_mut()
@@ -1279,9 +1301,85 @@ pub struct ProjectLayer {
     pub tasks: Presence<TaskMap>,
 }
 
+/// Internal prefix for an authored literal task name that looks qualified.
+///
+/// It keeps `frontend\:\:build` distinct from the scoped key for
+/// `frontend::build` without changing ordinary unqualified names.
+const LITERAL_TASK_PREFIX: &str = "\0L\0";
+const SCOPED_TASK_PREFIX: &str = "\0S\0";
+
+/// The internal key for a literal unqualified task name.
+pub fn literal_task_key(task: &str) -> String {
+    format!("{LITERAL_TASK_PREFIX}{task}")
+}
+
+/// Split an internal literal task key into its raw unqualified name.
+pub fn literal_task_key_parts(key: &str) -> Option<&str> {
+    key.strip_prefix(LITERAL_TASK_PREFIX)
+}
+
+/// The internal task-map key for an activation-scoped local name.
+///
+/// NUL cannot occur in a validated task name, so it is a collision-free
+/// separator between the activation and the raw local name. The key is
+/// converted to the canonical public spelling at finalization; keeping the
+/// internal form distinct lets a literal unqualified task name containing `::`
+/// coexist with an activation-scoped task.
+pub fn scoped_task_key(plugin: &str, task: &str) -> String {
+    format!("{SCOPED_TASK_PREFIX}{plugin}\0{task}")
+}
+
+/// Split an internal scoped task key into its activation and raw local name.
+pub fn scoped_task_key_parts(key: &str) -> Option<(&str, &str)> {
+    let rest = key.strip_prefix(SCOPED_TASK_PREFIX)?;
+    rest.split_once('\0')
+}
+
+/// Escape a raw task name into its canonical public spelling. Escaping is
+/// injective and always applied to literal names, so a literal spelling can
+/// never collide with a scoped `plugin::task` spelling.
+pub(crate) fn escape_task_name(task: &str) -> String {
+    TaskReference::from_raw_components(false, None, None, task.to_owned())
+        .map(|reference| reference.format())
+        .unwrap_or_else(|_| task.to_owned())
+}
+
+/// The canonical public spelling of a task-map key.
+pub fn display_task_key(key: &str) -> String {
+    if let Some(task) = literal_task_key_parts(key) {
+        return escape_task_name(task);
+    }
+    match scoped_task_key_parts(key) {
+        Some((plugin, task)) => TaskReference::from_raw_components(
+            false,
+            None,
+            Some(plugin.to_owned()),
+            task.to_owned(),
+        )
+        .map(|reference| reference.format())
+        .unwrap_or_else(|_| key.to_owned()),
+        None => key.to_owned(),
+    }
+}
+
+/// The canonical task-map key a same-project reference spells.
+///
+/// Unqualified names whose spelling needs escapes use the internal literal key;
+/// ordinary unqualified names keep their raw spelling. A scoped name uses the
+/// internal NUL-separated key so it never collides with a literal name.
+pub(crate) fn canonical_task_key(reference: &TaskReference) -> String {
+    match reference.plugin() {
+        Some(plugin) => scoped_task_key(plugin, reference.task()),
+        None if escape_task_name(reference.task()) != reference.task() => {
+            literal_task_key(reference.task())
+        }
+        None => reference.task().to_owned(),
+    }
+}
+
 /// The raw task name a declaration key spells.
 pub(crate) fn decode_declaration_key(key: &str) -> Result<String, String> {
-    use omni_types::{ReferenceError, ReferenceSurface, TaskReference};
+    use omni_types::{ReferenceSurface, TaskReference};
     // Empty and NUL names are rejected with their own diagnostic when the
     // workspace loads, which names the project.
     if key.is_empty() || key.contains('\0') {
@@ -1306,17 +1404,7 @@ pub(crate) fn decode_declaration_key(key: &str) -> Result<String, String> {
                 literal()
             )
         })?;
-    if reference.plugin().is_some() {
-        let e = ReferenceError::NotAllowed {
-            surface: ReferenceSurface::DeclarationKey,
-            reason: "be plugin-scoped yet; plugin scopes are not supported in this version",
-        };
-        return Err(format!(
-            "invalid task name `{key}`: {e}; write `{}` for a task literally named `{key}`",
-            literal()
-        ));
-    }
-    Ok(reference.task().to_owned())
+    Ok(canonical_task_key(&reference))
 }
 
 /// The authored `tasks` shape: task objects and alias objects by name, with
@@ -1516,6 +1604,21 @@ impl LoadedLayer {
     /// Invariant: `cache_enabled` always describes `layer`. The tracked value
     /// is dropped here and re-derived from the new layer on the next
     /// composition, so a previously composed layer cannot leave a stale value.
+    /// Attribute every task declaration to `source` without disturbing
+    /// declarations that already carry an authoring origin.
+    pub fn attribute_task_origins(
+        &mut self,
+        source: crate::DeclarationSource,
+        dir: OmniPath,
+    ) {
+        let origin = Arc::new(Origin::new(source, dir));
+        if let Some(tasks) = self.layer.tasks.as_value_mut() {
+            for task in tasks.as_map_mut().values_mut() {
+                task.attribute(&origin);
+            }
+        }
+    }
+
     pub fn with_layer(mut self, layer: ProjectLayer) -> Self {
         self.layer = layer;
         self.cache_enabled = Tracked::Absent;
@@ -1822,17 +1925,28 @@ pub enum FinalizeError {
 
 /// Side `cache.enabled` declarations folded into per-tier slots: the last
 /// declaration of a slot, in composition order, wins.
+#[derive(Clone, Copy)]
+enum SideTier {
+    Plugin,
+    Defaults,
+    Applied,
+}
+
 #[derive(Default)]
 struct SideSlots {
     plugin_project: Option<Declared<bool>>,
+    defaults_project: Option<Declared<bool>>,
     applied_project: Option<Declared<bool>>,
     plugin_tasks: std::collections::HashMap<String, Declared<bool>>,
+    defaults_tasks: std::collections::HashMap<String, Declared<bool>>,
     applied_tasks: std::collections::HashMap<String, Declared<bool>>,
 }
 
 struct TaskSideSlots<'a> {
     plugin_task: Option<&'a Declared<bool>>,
     plugin_project: Option<&'a Declared<bool>>,
+    defaults_task: Option<&'a Declared<bool>>,
+    defaults_project: Option<&'a Declared<bool>>,
     applied_task: Option<&'a Declared<bool>>,
     applied_project: Option<&'a Declared<bool>>,
 }
@@ -1841,6 +1955,8 @@ impl TaskSideSlots<'_> {
     fn is_empty(&self) -> bool {
         self.plugin_task.is_none()
             && self.plugin_project.is_none()
+            && self.defaults_task.is_none()
+            && self.defaults_project.is_none()
             && self.applied_task.is_none()
             && self.applied_project.is_none()
     }
@@ -1850,22 +1966,34 @@ impl SideSlots {
     fn fold(decls: Vec<EnabledDecl>) -> Self {
         let mut slots = Self::default();
         for decl in decls {
-            let plugin = decl.origin.source.contributor_id().is_some();
+            let tier = if decl.origin.source.contributor_id().is_some() {
+                SideTier::Plugin
+            } else if decl.origin.source.is_activation_defaults() {
+                SideTier::Defaults
+            } else {
+                SideTier::Applied
+            };
             let declared = Declared {
                 value: decl.value,
                 origin: decl.origin,
             };
-            match (decl.scope, plugin) {
-                (EnabledScope::Project, true) => {
+            match (decl.scope, tier) {
+                (EnabledScope::Project, SideTier::Plugin) => {
                     slots.plugin_project = Some(declared)
                 }
-                (EnabledScope::Project, false) => {
+                (EnabledScope::Project, SideTier::Defaults) => {
+                    slots.defaults_project = Some(declared)
+                }
+                (EnabledScope::Project, SideTier::Applied) => {
                     slots.applied_project = Some(declared)
                 }
-                (EnabledScope::Task(name), true) => {
+                (EnabledScope::Task(name), SideTier::Plugin) => {
                     slots.plugin_tasks.insert(name, declared);
                 }
-                (EnabledScope::Task(name), false) => {
+                (EnabledScope::Task(name), SideTier::Defaults) => {
+                    slots.defaults_tasks.insert(name, declared);
+                }
+                (EnabledScope::Task(name), SideTier::Applied) => {
                     slots.applied_tasks.insert(name, declared);
                 }
             }
@@ -1877,13 +2005,18 @@ impl SideSlots {
         TaskSideSlots {
             plugin_task: self.plugin_tasks.get(name),
             plugin_project: self.plugin_project.as_ref(),
+            defaults_task: self.defaults_tasks.get(name),
+            defaults_project: self.defaults_project.as_ref(),
             applied_task: self.applied_tasks.get(name),
             applied_project: self.applied_project.as_ref(),
         }
     }
 
     fn task_names(&self) -> impl Iterator<Item = &String> {
-        self.plugin_tasks.keys().chain(self.applied_tasks.keys())
+        self.plugin_tasks
+            .keys()
+            .chain(self.defaults_tasks.keys())
+            .chain(self.applied_tasks.keys())
     }
 }
 
@@ -1948,7 +2081,7 @@ impl LoadedLayer {
             .find(|name| !declared_tasks.contains(*name))
         {
             return Err(FinalizeError::OrphanCacheEnabled {
-                task: orphan.to_owned(),
+                task: display_task_key(orphan),
             });
         }
         let tasks = if layer.base {
@@ -1956,6 +2089,10 @@ impl LoadedLayer {
         } else if let Some(mut tasks) = resolved_tasks {
             let project_name =
                 layer.name.as_value().cloned().unwrap_or_default();
+            crate::task_alias::generate_automatic_aliases(
+                &project_name,
+                &mut tasks,
+            )?;
             let declared = crate::task_alias::take_aliases(&mut tasks);
             let task_names = tasks.keys().cloned().collect();
             let canonical = crate::task_alias::resolve_aliases(
@@ -1963,6 +2100,17 @@ impl LoadedLayer {
                 &declared,
                 &task_names,
             )?;
+            let inferred_tasks: std::collections::HashSet<String> = tasks
+                .iter()
+                .filter(|(_, task)| {
+                    matches!(
+                        task,
+                        TaskLayer::Normal(declarations)
+                            if declarations.has_contributor_origin()
+                    )
+                })
+                .map(|(name, _)| name.clone())
+                .collect();
             let resolved_extensions =
                 crate::task_extension::resolve_task_layer_extensions(
                     &mut tasks, &canonical,
@@ -1972,7 +2120,22 @@ impl LoadedLayer {
                 canonical,
                 |target| tasks.as_map().contains_key(target),
             )?;
-            finalize_tasks_with(tasks, |name, task| {
+            let task_display_keys = display_keys_for_tasks(&tasks);
+            aliases = TaskAliases::new(
+                aliases
+                    .iter()
+                    .map(|(alias, canonical)| {
+                        (
+                            display_task_key(alias),
+                            task_display_keys
+                                .get(canonical)
+                                .cloned()
+                                .unwrap_or_else(|| display_task_key(canonical)),
+                        )
+                    })
+                    .collect(),
+            );
+            finalize_tasks_with_keys(tasks, &task_display_keys, |name, task| {
                 // Seed the task cache from the project cache and fold every task
                 // declaration over it. Nullable leaves are restored from the
                 // project afterwards, so a task `null` never clears a project
@@ -1981,6 +2144,12 @@ impl LoadedLayer {
                 let mut cache = project_cache.clone().into_value();
                 let mut meta = layer.meta.as_value().cloned();
                 let mut task_enabled: Tracked<bool> = Tracked::Absent;
+                let inferred_task = inferred_tasks.contains(name);
+                let host_fallback = if inferred_task {
+                    crate::INFERRED_TASK_CACHE_ENABLED_FALLBACK
+                } else {
+                    CONFIGURED_TASK_CACHE_ENABLED_FALLBACK
+                };
                 let task = task.finalize_with(
                     resolved_extensions,
                     |patch, origin| {
@@ -2020,7 +2189,12 @@ impl LoadedLayer {
                     .or_else(|| project_declared.declared())
                     .map(|declared| {
                         let source = if task_enabled.declared().is_some() {
-                            CacheEnabledSource::TaskExplicit
+                            if declared.origin.source.contributor_id().is_some()
+                            {
+                                CacheEnabledSource::Plugin
+                            } else {
+                                CacheEnabledSource::TaskExplicit
+                            }
                         } else {
                             CacheEnabledSource::ProjectExplicit
                         };
@@ -2045,10 +2219,18 @@ impl LoadedLayer {
                     // (explicit) value, else the applied one; the plugin tier
                     // resolves task over project before it competes.
                     let task_auth = match &task_enabled {
-                        Tracked::Value(declared) => Some(declared.clone()),
-                        Tracked::Absent | Tracked::Cleared => {
-                            side.applied_task.cloned()
+                        Tracked::Value(declared)
+                            if declared
+                                .origin
+                                .source
+                                .contributor_id()
+                                .is_none() =>
+                        {
+                            Some(declared.clone())
                         }
+                        Tracked::Value(_)
+                        | Tracked::Absent
+                        | Tracked::Cleared => side.applied_task.cloned(),
                     };
                     let project_auth = match &project_declared {
                         Tracked::Value(declared) => Some(declared.clone()),
@@ -2056,10 +2238,25 @@ impl LoadedLayer {
                             side.applied_project.cloned()
                         }
                     };
+                    let replayed_plugin = match &task_enabled {
+                        Tracked::Value(declared)
+                            if declared
+                                .origin
+                                .source
+                                .contributor_id()
+                                .is_some() =>
+                        {
+                            Some(declared.clone())
+                        }
+                        Tracked::Value(_)
+                        | Tracked::Absent
+                        | Tracked::Cleared => None,
+                    };
                     let plugin = resolve_plugin_tier(
-                        side.plugin_task.cloned(),
+                        side.plugin_task.cloned().or(replayed_plugin),
                         side.plugin_project.cloned(),
                     );
+                    let defaults = side.defaults_task.or(side.defaults_project);
                     let resolved = CacheEnabled::resolve(
                         [
                             (
@@ -2074,8 +2271,12 @@ impl LoadedLayer {
                                 CacheEnabledSource::Plugin,
                                 plugin.as_ref().map(|(_, d)| d.value),
                             ),
+                            (
+                                CacheEnabledSource::ActivationDefaults,
+                                defaults.map(|d| d.value),
+                            ),
                         ],
-                        CONFIGURED_TASK_CACHE_ENABLED_FALLBACK,
+                        host_fallback,
                     );
                     let winner = match resolved.source {
                         CacheEnabledSource::TaskExplicit => {
@@ -2087,12 +2288,21 @@ impl LoadedLayer {
                         CacheEnabledSource::Plugin => {
                             plugin.map(|(scope, d)| (d, Some(scope)))
                         }
+                        CacheEnabledSource::ActivationDefaults => {
+                            defaults.cloned().map(|d| (d, None))
+                        }
                         _ => None,
                     };
                     let from_applied = match resolved.source {
-                        CacheEnabledSource::TaskExplicit => {
-                            !matches!(task_enabled, Tracked::Value(_))
-                        }
+                        CacheEnabledSource::TaskExplicit => !matches!(
+                            &task_enabled,
+                            Tracked::Value(declared)
+                                if declared
+                                    .origin
+                                    .source
+                                    .contributor_id()
+                                    .is_none()
+                        ),
                         CacheEnabledSource::ProjectExplicit => {
                             !matches!(project_declared, Tracked::Value(_))
                         }
@@ -2106,38 +2316,46 @@ impl LoadedLayer {
                         (resolved.source, declared, scope, from_applied)
                     })
                 };
+                let display_name = task_display_keys
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| display_task_key(name));
                 let enabled = match decided {
                     Some((source, declared, scope, from_applied)) => {
                         if from_applied {
                             task_cache_enabled_applied
-                                .insert(name.to_owned(), true);
+                                .insert(display_name.clone(), true);
                         }
                         if let Some(file) = declared.origin.source.file_path() {
                             task_cache_enabled_file
-                                .insert(name.to_owned(), Arc::clone(file));
+                                .insert(display_name.clone(), Arc::clone(file));
                         }
                         if let Some(scope) = scope {
                             task_cache_enabled_scope
-                                .insert(name.to_owned(), scope);
+                                .insert(display_name.clone(), scope);
                         }
                         task_cache_enabled_origin
-                            .insert(name.to_owned(), declared.origin);
+                            .insert(display_name.clone(), declared.origin);
                         CacheEnabled {
                             value: declared.value,
                             source,
                         }
                     }
                     None => CacheEnabled {
-                        value: CONFIGURED_TASK_CACHE_ENABLED_FALLBACK,
+                        value: host_fallback,
                         source: CacheEnabledSource::HostFallback,
                     },
                 };
                 task_cache.insert(
-                    name.to_owned(),
-                    cache.unwrap_or_default().finalize(),
+                    display_name.clone(),
+                    finalize_task_cache(
+                        cache.unwrap_or_default(),
+                        inferred_task,
+                    ),
                 );
-                task_meta.insert(name.to_owned(), meta.unwrap_or_default());
-                task_cache_enabled.insert(name.to_owned(), enabled);
+                task_meta
+                    .insert(display_name.clone(), meta.unwrap_or_default());
+                task_cache_enabled.insert(display_name, enabled);
                 Some(task)
             })
         } else {
@@ -2335,19 +2553,61 @@ impl TaskLayer {
     }
 }
 
+fn display_keys_for_tasks(
+    tasks: &TaskMap,
+) -> std::collections::BTreeMap<String, String> {
+    tasks
+        .as_map()
+        .keys()
+        .map(|key| (key.clone(), display_task_key(key)))
+        .collect()
+}
+
 fn finalize_tasks(tasks: TaskMap) -> crate::TaskConfigurationMap {
     finalize_tasks_with(tasks, |_, layer| layer.finalize())
 }
 
+fn finalize_task_cache(
+    cache: CacheLayer,
+    dedupe_env: bool,
+) -> crate::CacheConfiguration {
+    let mut cache = cache.finalize();
+    if dedupe_env {
+        // A plugin-inferred task may receive a baseline env entry directly above
+        // the same name the plugin already supplies. Collapse that
+        // composition-introduced repeat; explicit-only tasks keep their
+        // ordered input unchanged.
+        let mut seen = std::collections::HashSet::new();
+        cache
+            .key
+            .env
+            .as_vec_mut()
+            .retain(|name| seen.insert(name.as_ref().clone()));
+    }
+    cache
+}
+
 fn finalize_tasks_with(
     tasks: TaskMap,
+    task: impl FnMut(&str, TaskLayer) -> Option<TaskConfiguration>,
+) -> crate::TaskConfigurationMap {
+    let display_keys = display_keys_for_tasks(&tasks);
+    finalize_tasks_with_keys(tasks, &display_keys, task)
+}
+
+fn finalize_tasks_with_keys(
+    tasks: TaskMap,
+    display_keys: &std::collections::BTreeMap<String, String>,
     mut task: impl FnMut(&str, TaskLayer) -> Option<TaskConfiguration>,
 ) -> crate::TaskConfigurationMap {
     let mut finalize = |map: maps::Map<String, TaskLayer>| {
         map.into_iter()
             .filter_map(|(k, v)| {
                 let task = task(&k, v)?;
-                Some((k, task))
+                Some((
+                    display_keys.get(&k).cloned().unwrap_or_else(|| k.clone()),
+                    task,
+                ))
             })
             .collect()
     };
