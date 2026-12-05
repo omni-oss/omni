@@ -3508,11 +3508,21 @@ mod identity_gate_tests {
                 std::fs::Permissions::from_mode(0o100),
             )
             .expect("chmod copy");
-            if std::fs::read(&isolated).is_ok() {
-                // Running as root ignores mode bits; the failure cannot be
-                // caused in this environment.
+            let root = std::process::Command::new("id")
+                .arg("-u")
+                .output()
+                .map(|output| {
+                    String::from_utf8_lossy(&output.stdout).trim() == "0"
+                })
+                .unwrap_or(false);
+            if root {
+                // Root ignores mode bits; the failure cannot be caused.
                 return;
             }
+            assert!(
+                std::fs::read(&isolated).is_err(),
+                "unprivileged execute-only copy must not be readable"
+            );
             let status = std::process::Command::new(&isolated)
                 .args([
                     "--exact",
