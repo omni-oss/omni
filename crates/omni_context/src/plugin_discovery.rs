@@ -610,6 +610,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn zero_plugin_runtime_matches_the_no_plugin_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("workspace.omni.yaml"),
+            "projects:\n  - app/**\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(tmp.path().join("app")).unwrap();
+        std::fs::write(
+            tmp.path().join("app/project.omni.yaml"),
+            "name: app\ntasks:\n  build:\n    exec: echo hi\n",
+        )
+        .unwrap();
+        let make = || {
+            crate::Context::new(
+                RealSys,
+                "dev",
+                tmp.path(),
+                false,
+                ".omni",
+                None,
+                &TracingConfig::disabled(),
+            )
+            .unwrap()
+        };
+        let plain = make().load_project_configurations().await.unwrap();
+        let empty_runtime = Arc::new(PluginDiscoveryRuntime::new(
+            HostRegistry::new(),
+            config(),
+        ));
+        let with_empty = make()
+            .with_plugin_discovery(empty_runtime)
+            .load_project_configurations()
+            .await
+            .unwrap();
+        assert_eq!(plain, with_empty);
+    }
+
+    #[tokio::test]
     async fn changed_workspace_config_rejects_the_pass_by_default() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
