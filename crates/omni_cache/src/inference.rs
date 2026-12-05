@@ -1388,9 +1388,13 @@ impl DiskInferenceCache {
     }
 
     async fn remove_scope_size(&self, name: &str) {
-        let _ = RealSys
-            .fs_remove_file_async(self.scope_size_path(name))
-            .await;
+        let path = self.scope_size_path(name);
+        if self.is_symlink(&self.root.join(".sizes")).await
+            || self.is_symlink(&path).await
+        {
+            return;
+        }
+        let _ = RealSys.fs_remove_file_async(path).await;
     }
 
     async fn persist_scope_size(&self, scope: &CacheScope) {
@@ -1495,7 +1499,9 @@ impl DiskInferenceCache {
                     |bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok(),
                 );
             let mut hashes = match indexed {
-                Some(hashes) => hashes,
+                Some(hashes) => {
+                    hashes.into_iter().filter(|hash| is_hash(hash)).collect()
+                }
                 None => {
                     // One-time legacy index build: enumerate the directory
                     // once, then every later pass resumes from the cursor.
@@ -3352,6 +3358,40 @@ mod robustness_tests {
         }
         let report = store.prune(Some(&scope)).await.unwrap();
         assert_eq!(report.records_removed, 8);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cleanup_index_rejects_paths_outside_the_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let victim = tempfile::tempdir().unwrap();
+        std::fs::write(victim.path().join("keep"), b"x").unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let scope = scope(tmp.path());
+        let id = "a".repeat(64);
+        let refs = store.scope_dir(&scope).join("refs").join(&id);
+        std::fs::create_dir_all(&refs).unwrap();
+        let valid = "b".repeat(64);
+        let deps = store.scope_dir(&scope).join("deps").join(&valid);
+        std::fs::create_dir_all(&deps).unwrap();
+        std::fs::write(deps.join(&id), b"").unwrap();
+        std::fs::write(
+            refs.join("cleanup.index"),
+            serde_json::to_vec(&vec![
+                victim.path().join("keep").to_string_lossy().into_owned(),
+                valid.clone(),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        let mut budget = 16usize;
+        let mut cursor = None;
+        let (complete, _) = store
+            .remove_record_refs(&scope, &id, &mut budget, &mut cursor)
+            .await;
+        assert!(complete);
+        assert!(victim.path().join("keep").exists());
+        assert!(!deps.join(&id).exists());
     }
 
     #[tokio::test]
