@@ -581,11 +581,7 @@ impl InferenceCache for DiskInferenceCache {
         {
             let _ = self.ensure_scope_index().await;
         }
-        let mut count = self
-            .read_scope_index()
-            .await
-            .map(|names| names.len())
-            .unwrap_or(0);
+        let mut count = self.scope_count_bounded().await.unwrap_or(0);
         if count == 0 {
             count = self.ensure_scope_index().await;
         }
@@ -843,13 +839,15 @@ impl DiskInferenceCache {
         // Count every record so the cap decision spans the whole scope, while
         // only sizing/retaining up to the prune budget.
         let mut total_records = 0usize;
+        let bucket_budget =
+            buckets.len().min(self.config.max_prune_entries.max(1));
         let count_limit = self
             .config
             .max_records
             .saturating_add(self.config.max_prune_entries)
-            .saturating_add(buckets.len());
+            .saturating_add(bucket_budget);
         let mut examined_entries = 0usize;
-        for bucket in buckets.drain(..) {
+        for bucket in buckets.drain(..).take(bucket_budget) {
             if total_records > count_limit || examined_entries > count_limit {
                 break;
             }
@@ -946,6 +944,18 @@ impl DiskInferenceCache {
 
     async fn count_scope_index(&self) -> Option<usize> {
         self.scope_index_header_count().await
+    }
+
+    async fn scope_count_bounded(&self) -> Option<usize> {
+        let path = self.scope_index_path();
+        let len = tokio::fs::metadata(&path).await.ok()?.len();
+        if len <= 256 * 1024 {
+            return self.read_scope_index().await.map(|names| names.len());
+        }
+        // Large index: use the committed header, clamped to the maximum
+        // possible 64-hex lines for the file size.
+        let header = self.scope_index_header_count().await?;
+        Some(header.min((len / 65) as usize + 1))
     }
 
     async fn scope_index_header_count(&self) -> Option<usize> {
@@ -1083,30 +1093,27 @@ impl DiskInferenceCache {
     }
 
     async fn ensure_scope_index(&self) -> usize {
-        // A valid header/name count is authoritative; a mismatch rebuilds.
-        if let Some(names) = self.read_scope_index().await
-            && !names.is_empty()
-        {
+        // A valid header/name count is authoritative; an empty but valid
+        // index is not rebuilt repeatedly.
+        if let Some(mut names) = self.read_scope_index().await {
             if !self.is_symlink(&self.deferred_index_path()).await
                 && tokio::fs::metadata(self.deferred_index_path())
                     .await
                     .is_ok()
                 && let Some(_guard) = self.index_guard().await
             {
-                let mut names = names;
                 self.merge_deferred_index(&mut names).await;
                 self.write_scope_index(&names).await;
                 self.set_scope_count(names.len()).await;
-                return names.len();
             }
             return names.len();
         }
         let Some(_guard) = self.index_guard().await else {
             return 0;
         };
-        let (mut names, _) = match self.read_scope_index().await {
-            Some(names) if !names.is_empty() => (names, true),
-            _ => (self.rebuild_scope_index_locked().await, false),
+        let mut names = match self.read_scope_index().await {
+            Some(names) => names,
+            None => self.rebuild_scope_index_locked().await,
         };
         self.merge_deferred_index(&mut names).await;
         self.write_scope_index(&names).await;
@@ -3409,6 +3416,29 @@ mod robustness_tests {
             removed += store.prune(None).await.unwrap().scopes_removed;
         }
         assert!(removed >= 1, "the recovered index count enforced the cap");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn many_symlink_buckets_are_charged_and_bounded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let victim = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::with_config(
+            tmp.path(),
+            InferenceCacheConfig {
+                max_prune_entries: 2,
+                ..InferenceCacheConfig::default()
+            },
+        );
+        let scope = CacheScope::from_canonical_root(Path::new("buckets"));
+        publish(&store, &scope, &"a".repeat(64)).await;
+        let records = store.scope_dir(&scope).join("records");
+        for index in 0..64 {
+            let link = records.join(format!("{index:02}{}", "0".repeat(62)));
+            let _ = std::os::unix::fs::symlink(victim.path(), link);
+        }
+        let _ = store.prune(Some(&scope)).await.unwrap();
+        assert!(victim.path().is_dir());
     }
 
     #[tokio::test]
