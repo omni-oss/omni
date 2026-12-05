@@ -403,14 +403,24 @@ async fn a_hit_does_not_charge_candidates_it_never_applies() {
     let mut registry = HostRegistry::new();
     registry.register(cached_activation(handler));
     let mut config = host_config();
-    config.budgets = omni_plugin_host::BudgetConfig::new(4, 100_000, 64, 8);
+    config.budgets = omni_plugin_host::BudgetConfig::new(8, 100_000, 64, 8);
     let mut cold = Host::start(&registry, config, Arc::new(NeverCancelled))
         .expect("starts")
         .with_inference(runtime(cache.clone(), inputs.clone(), scope.clone()));
-    cold.run_inference_stage(&assignments(&["a"]))
+    cold.run_inference_stage(&assignments(&["a", "b"]))
         .await
         .expect("cold");
-    let record = cold.provisional_records()[0].clone();
+    let records = cold.provisional_records().to_vec();
+    let record = records
+        .iter()
+        .find(|record| record.root.as_ref() == Some(&root_id("a")))
+        .expect("root a record")
+        .clone();
+    let record_b = records
+        .iter()
+        .find(|record| record.root.as_ref() == Some(&root_id("b")))
+        .expect("root b record");
+    publish_record(cache.as_ref(), &scope, record_b).await;
     for extra in (0..8).rev() {
         let mut candidate = record.clone();
         for index in 0..=extra {
@@ -423,15 +433,19 @@ async fn a_hit_does_not_charge_candidates_it_never_applies() {
     }
 
     let mut config = host_config();
-    config.budgets = omni_plugin_host::BudgetConfig::new(4, 100_000, 64, 8);
+    config.budgets = omni_plugin_host::BudgetConfig::new(8, 100_000, 64, 8);
     calls.store(0, Ordering::SeqCst);
     let mut warm = Host::start(&registry, config, Arc::new(NeverCancelled))
         .expect("starts")
         .with_inference(runtime(cache, inputs, scope));
-    warm.run_inference_stage(&assignments(&["a"])).await.expect(
-        "the first applicable candidate must not be lost to later charges",
+    warm.run_inference_stage(&assignments(&["a", "b"]))
+        .await
+        .expect("the first hit must leave budget for the next budgeted root");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "both roots hit; the unused alternatives were not charged"
     );
-    assert_eq!(calls.load(Ordering::SeqCst), 0, "the root hit");
 }
 
 #[tokio::test]
