@@ -1292,7 +1292,12 @@ impl DiskInferenceCache {
         };
         let mut total = 0u64;
         let mut count = 0usize;
-        while let Ok(Some(entry)) = dir.next_entry().await {
+        loop {
+            let entry = match dir.next_entry().await {
+                Ok(Some(entry)) => entry,
+                Ok(None) => break,
+                Err(_) => return Err(()),
+            };
             let name = entry.file_name().to_string_lossy().into_owned();
             if !is_hash(&name) || self.is_symlink(&entry.path()).await {
                 continue;
@@ -3794,6 +3799,31 @@ mod robustness_tests {
             .sum();
         assert_eq!(state.total_bytes, sizes);
         assert!(sizes > 0);
+    }
+
+    #[tokio::test]
+    async fn size_directory_read_failure_retains_journal_and_retries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let scope = CacheScope::from_canonical_root(Path::new("dir-fail"));
+        std::fs::create_dir_all(store.scope_dir(&scope)).unwrap();
+        std::fs::create_dir_all(store.root.join(".meta")).unwrap();
+        std::fs::write(store.root.join(".sizes"), b"not a directory").unwrap();
+        std::fs::write(
+            store.root.join(".meta/accounting.pending"),
+            serde_json::to_vec(&PendingAccounting {
+                name: scope.as_str().to_owned(),
+                size: Some(7),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(!store.recover_accounting().await);
+        assert!(store.root.join(".meta/accounting.pending").exists());
+        std::fs::remove_file(store.root.join(".sizes")).unwrap();
+        std::fs::create_dir_all(store.root.join(".sizes")).unwrap();
+        assert!(store.recover_accounting().await);
+        assert!(!store.root.join(".meta/accounting.pending").exists());
     }
 
     #[tokio::test]
