@@ -2776,6 +2776,26 @@ mod robustness_tests {
             .unwrap_or(0)
     }
 
+    /// Sets a directory's modified time. Windows requires a directory handle
+    /// opened with backup semantics plus write access to its attributes; the
+    /// handle is dropped before the caller removes or renames the directory.
+    fn set_dir_modified(dir: &Path, modified: SystemTime) {
+        let mut options = std::fs::OpenOptions::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            options.write(true).custom_flags(0x0200_0000);
+            // FILE_FLAG_BACKUP_SEMANTICS
+        }
+        #[cfg(not(windows))]
+        options.read(true);
+        let handle = options.open(dir).expect("open directory handle");
+        handle
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .expect("set directory modified time");
+        drop(handle);
+    }
+
     fn header(lookup: &str, body: &[u8]) -> CacheHeader {
         CacheHeader {
             format: 1,
@@ -3022,10 +3042,7 @@ mod robustness_tests {
             .join(format!("{}.staging-crash", crate::storage::STAGING_PREFIX));
         tokio::fs::create_dir_all(&staging).await.unwrap();
         let old = std::time::SystemTime::now() - Duration::from_secs(7200);
-        std::fs::File::open(&staging)
-            .unwrap()
-            .set_times(std::fs::FileTimes::new().set_modified(old))
-            .unwrap();
+        set_dir_modified(&staging, old);
         let _ = store.prune(Some(&scope)).await.unwrap();
         assert!(!staging.exists());
     }
