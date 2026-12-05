@@ -39,6 +39,7 @@ pub struct InputViewEvidence {
     view: Arc<InputView>,
     evidence: Mutex<BTreeMap<EvidenceKey, EvidenceRecord>>,
     current: Mutex<Option<(String, CachedHook)>>,
+    scopes: Mutex<BTreeMap<String, Vec<omni_plugin::InputScope>>>,
 }
 
 impl InputViewEvidence {
@@ -57,6 +58,7 @@ impl InputViewEvidence {
             view: Arc::new(view),
             evidence: Mutex::new(BTreeMap::new()),
             current: Mutex::new(None),
+            scopes: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -66,6 +68,30 @@ impl InputViewEvidence {
 
     pub fn root(&self) -> &std::path::Path {
         &self.root
+    }
+
+    /// Install the declared input scopes per activation. An activation with no
+    /// entry is unrestricted; a declared entry is a closed allowlist.
+    pub fn set_scopes(
+        &self,
+        scopes: BTreeMap<String, Vec<omni_plugin::InputScope>>,
+    ) {
+        *self.scopes.lock().expect("input scopes poisoned") = scopes;
+    }
+
+    fn authorized(&self, path: &InputPath) -> bool {
+        let current = self.current.lock().expect("input scopes poisoned");
+        let Some((activation, _)) = current.as_ref() else {
+            return true;
+        };
+        let scopes = self.scopes.lock().expect("input scopes poisoned");
+        let Some(scopes) = scopes.get(activation) else {
+            return true;
+        };
+        scopes.iter().any(|scope| {
+            scope.include.iter().any(|pattern| pattern.contains(path))
+                && !scope.exclude.iter().any(|pattern| pattern.contains(path))
+        })
     }
 
     #[allow(clippy::result_large_err)]
@@ -118,6 +144,12 @@ impl TrackedInputs for InputViewEvidence {
         &self,
         request: ReadRequest,
     ) -> Result<ReadObservation, ProjectDiscoveryError> {
+        if !self.authorized(&request.path) {
+            return Err(discovery_error(format!(
+                "read of `{}` is outside the activation's input scopes",
+                request.path.as_str()
+            )));
+        }
         let path = self.root_path(&request.root, &request.path)?;
         let cancellation = Cancellation::new();
         match self.view.read(&path, &cancellation) {
@@ -159,6 +191,12 @@ impl TrackedInputs for InputViewEvidence {
         &self,
         request: ExistsRequest,
     ) -> Result<bool, ProjectDiscoveryError> {
+        if !self.authorized(&request.path) {
+            return Err(discovery_error(format!(
+                "read of `{}` is outside the activation's input scopes",
+                request.path.as_str()
+            )));
+        }
         let path = self.root_path(&request.root, &request.path)?;
         let cancellation = Cancellation::new();
         match self.view.exists(&path, &cancellation) {
