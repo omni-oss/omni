@@ -61,7 +61,7 @@ P08 can start after P07 (the rebased base already has P04.2/P04.5).
   final change. Restart policy, full bootstrap-layer capture, permission-scope
   authorizers and mutation/cache-hit tests remain.
 - **P08.3:** implemented: `TaskOrigin`/`TaskOriginRef`, the versioned
-  `omni.task-origin` key leaf, `CACHE_KEY_VERSION = 2`, origin propagation from
+  `omni.task-origin` key leaf, `CACHE_KEY_VERSION` stays 1 (pre-release epoch unchanged), origin propagation from
   finalized task provenance, re-pinned goldens and a release note.
 - **P08.4:** not implemented yet. The plan below is
   the reviewed design; the branch must not be described as completing P08 until
@@ -72,7 +72,7 @@ P08 can start after P07 (the rebased base already has P04.2/P04.5).
   final change. Restart policy, full bootstrap-layer capture, permission-scope
   authorizers and mutation/cache-hit tests remain.
 - **P08.3:** implemented: `TaskOrigin`/`TaskOriginRef`, the versioned
-  `omni.task-origin` key leaf, `CACHE_KEY_VERSION = 2`, origin propagation from
+  `omni.task-origin` key leaf, `CACHE_KEY_VERSION` stays 1 (pre-release epoch unchanged), origin propagation from
   finalized task provenance, re-pinned goldens and a release note.
 - **P08.4:** not implemented yet. The plan below is
   the reviewed design; the branch must not be described as completing P08 until
@@ -597,7 +597,7 @@ concurrent prune, crash recovery; task cache/remote untouched.
 | `.inference` grows unbounded | per-scope + global caps, stale-scope reclamation, refs/deps cleanup |
 | Restart multiplies budgets/reads | shared `BudgetLedger` + `InputBudget`; pinned test |
 | Task cache/remote accidentally changed | no task-cache storage edits; separate namespace; origin collector-only; golden/remote tests |
-| P08.3 cold start surprises | key bump + release note + full cache-keys rehearsal |
+| P08.3 pre-release key change | origin leaf + re-pinned goldens; `CACHE_KEY_VERSION` stays 1 |
 | Artifact bytes differ under same identity | private `from_captured`; no digest-only constructor |
 | Uncontained plugin reads | hook reads fail closed without F10 |
 | P08.1 built on an unmoved P04 base | rebased to `64b02a86`; P04 commits retained until #237 merges, then retarget to `main` |
@@ -618,7 +618,7 @@ concurrent prune, crash recovery; task cache/remote untouched.
 
 P07: remove the store from the composition root; `.inference` is dot-prefixed and
 deletable; task cache untouched. P08: revert wiring commits; zero-plugin behavior is
-parity-tested. P08.3: revert the binary; the key bump is a documented one-way cold start.
+parity-tested. P08.3: revert the binary; pre-release, `CACHE_KEY_VERSION` did not move.
 
 # Open questions / assumptions
 

@@ -38,7 +38,7 @@ use crate::{
 /// collection rule, what the execution info contributes) bumps this constant in
 /// the same change, besides any leaf version the change touches. Every bump is
 /// a cold start; see `docs/patterns/cache-keys.md`.
-pub const CACHE_KEY_VERSION: u32 = 2;
+pub const CACHE_KEY_VERSION: u32 = 1;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CollectConfig {
@@ -1479,7 +1479,7 @@ mod tests {
                 v1_leaf,
                 &[
                     task_origin_leaf_v1(info.origin),
-                    cache_key_version_leaf_v1(2),
+                    cache_key_version_leaf_v1(1),
                     effective_leaf_v1(info.effective_digest),
                 ],
             )
@@ -1591,7 +1591,7 @@ mod tests {
                 identity_leaf_v1("proj", "build").unwrap(),
                 &[
                     task_origin_leaf_v1(info.origin),
-                    cache_key_version_leaf_v1(2),
+                    cache_key_version_leaf_v1(1),
                     effective_leaf_v1(config.digest()),
                 ],
             )
@@ -1622,7 +1622,7 @@ mod tests {
         // which reproduces with the layers merged into one env field.
         assert_eq!(
             hex32(digests.collector),
-            "4d653596c4599abcb23a7a47a3eafc44d6108aa09cc1d15644ee2813571cb6b9",
+            "623dad9d1daf0698f59d67c9083eddf91b0cd531c63f474af4bc823c7033f8c0",
         );
     }
 
@@ -1658,7 +1658,7 @@ mod tests {
     /// the change that bumps the constant.
     #[test]
     fn the_cache_key_version_is_pinned() {
-        assert_eq!(CACHE_KEY_VERSION, 2);
+        assert_eq!(CACHE_KEY_VERSION, 1);
     }
 
     /// Two pairs with equal non-identity inputs shared a digest on the base
@@ -1743,7 +1743,7 @@ mod tests {
         // (RFC 0024 F06.3). Before F06.3: [226, 33, 98, 53, ..., 47, 76, 56].
         assert_eq!(
             format!("{sorted:?}"),
-            "[38, 38, 18, 33, 117, 150, 27, 7, 118, 131, 84, 22, 140, 132, 233, 160, 16, 131, 182, 51, 31, 159, 223, 173, 13, 180, 176, 69, 82, 159, 82, 230]"
+            "[8, 217, 174, 194, 56, 215, 202, 56, 57, 250, 84, 73, 212, 246, 21, 53, 135, 17, 218, 182, 211, 151, 253, 117, 172, 46, 187, 197, 101, 129, 219, 0]"
         );
     }
 
