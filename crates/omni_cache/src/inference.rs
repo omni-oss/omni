@@ -986,11 +986,11 @@ impl DiskInferenceCache {
         let mut count = 0usize;
         let mut first_line = true;
         let finish = |line: &[u8],
-                          len: usize,
-                          valid: bool,
-                          first: bool,
-                          header: &mut Option<usize>,
-                          count: &mut usize|
+                      len: usize,
+                      valid: bool,
+                      first: bool,
+                      header: &mut Option<usize>,
+                      count: &mut usize|
          -> bool {
             if !valid || len > 64 {
                 return false;
