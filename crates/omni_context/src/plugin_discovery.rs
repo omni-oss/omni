@@ -83,11 +83,6 @@ impl PluginDiscoveryRuntime {
             let Some(discovery) = &registration.module().discovery else {
                 continue;
             };
-            // No declared inputs means unrestricted; only a declaration
-            // installs a closed allowlist.
-            if discovery.inputs.is_empty() {
-                continue;
-            }
             let include: Result<Vec<_>, _> = discovery
                 .inputs
                 .include

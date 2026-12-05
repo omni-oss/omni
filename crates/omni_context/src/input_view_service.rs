@@ -1,6 +1,6 @@
 //! P08.2: an `InferenceInputs`/`TrackedInputs` adapter over F10's `InputView`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -38,7 +38,11 @@ pub struct InputViewEvidence {
     root: std::path::PathBuf,
     view: Arc<InputView>,
     evidence: Mutex<BTreeMap<EvidenceKey, EvidenceRecord>>,
-    current: Mutex<Option<(String, CachedHook, Option<ProjectRootId>)>>,
+    current: Mutex<Option<(String, CachedHook)>>,
+    /// Roots assigned to an activation/hook during this pass. A batch
+    /// invokes one hook for several roots, so this is a set, not the last root.
+    assigned_roots:
+        Mutex<BTreeMap<(String, CachedHook), BTreeSet<ProjectRootId>>>,
     scopes: Mutex<BTreeMap<String, Vec<omni_plugin::InputScope>>>,
 }
 
@@ -58,6 +62,7 @@ impl InputViewEvidence {
             view: Arc::new(view),
             evidence: Mutex::new(BTreeMap::new()),
             current: Mutex::new(None),
+            assigned_roots: Mutex::new(BTreeMap::new()),
             scopes: Mutex::new(BTreeMap::new()),
         })
     }
@@ -81,7 +86,7 @@ impl InputViewEvidence {
 
     fn authorized(&self, path: &InputPath, root: &ProjectRootId) -> bool {
         let current = self.current.lock().expect("input scopes poisoned");
-        let Some((activation, _, assigned_root)) = current.as_ref() else {
+        let Some((activation, hook)) = current.as_ref() else {
             // Without a known activation we cannot attribute a read. Fail
             // closed when scopes are declared rather than skip them.
             return self
@@ -90,11 +95,15 @@ impl InputViewEvidence {
                 .expect("input scopes poisoned")
                 .is_empty();
         };
-        if let Some(assigned_root) = assigned_root
-            && assigned_root != root
+        let assigned =
+            self.assigned_roots.lock().expect("input scopes poisoned");
+        if let Some(roots) = assigned.get(&(activation.clone(), *hook))
+            && !roots.is_empty()
+            && !roots.contains(root)
         {
             return false;
         }
+        drop(assigned);
         self.authorized_path(activation, path)
     }
 
@@ -153,7 +162,7 @@ impl InputViewEvidence {
         observation: ObservationRecord,
     ) {
         let current = self.current.lock().expect("input evidence poisoned");
-        let Some((activation, hook, _)) = current.clone() else {
+        let Some((activation, hook)) = current.clone() else {
             return;
         };
         drop(current);
@@ -264,8 +273,14 @@ impl InferenceInputs for InputViewEvidence {
         root: Option<&ProjectRootId>,
     ) {
         *self.current.lock().expect("input evidence poisoned") =
-            Some((activation.to_owned(), hook, root.cloned()));
+            Some((activation.to_owned(), hook));
         if let Some(root) = root {
+            self.assigned_roots
+                .lock()
+                .expect("input evidence poisoned")
+                .entry((activation.to_owned(), hook))
+                .or_default()
+                .insert(root.clone());
             self.evidence
                 .lock()
                 .expect("input evidence poisoned")
@@ -580,6 +595,32 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn every_root_in_one_batch_may_read_its_inputs() {
+        let tmp = tempfile::tempdir().unwrap();
+        for root in ["p", "q"] {
+            std::fs::create_dir_all(tmp.path().join(root)).unwrap();
+            std::fs::write(tmp.path().join(root).join("f.txt"), b"one")
+                .unwrap();
+        }
+        let inputs = InputViewEvidence::open(tmp.path()).unwrap();
+        let p = root();
+        let q = ProjectRootId::try_from("q".to_owned()).unwrap();
+        inputs.begin_invocation("a", CachedHook::InferProjects, Some(&p));
+        inputs.begin_invocation("a", CachedHook::InferProjects, Some(&q));
+        for root in [&p, &q] {
+            assert!(
+                inputs
+                    .read(ReadRequest {
+                        root: root.clone(),
+                        path: InputPath::parse("@project/f.txt").unwrap(),
+                    })
+                    .await
+                    .is_ok()
+            );
+        }
     }
 
     #[tokio::test]
