@@ -175,11 +175,7 @@ impl InputView {
         observation: Observation,
     ) -> Result<(), InputError> {
         let mut state = self.lock();
-        let entry = state.evidence.paths.entry(path).or_default();
-        if !entry.record(observation, self.limits.max_observations_per_path) {
-            return Err(InputError::Budget(BudgetKind::Observations));
-        }
-        Ok(())
+        self.record_locked(&mut state, &path, observation)
     }
 
     /// Merge already-validated evidence into the pass view.

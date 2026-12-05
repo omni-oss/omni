@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use omni_configurations::FinalizedProject;
 use omni_plugin::WorkspacePath;
@@ -27,10 +27,9 @@ pub struct PluginDiscoveryRuntime {
     pub registry: HostRegistry,
     pub config: HostConfig,
     pub inference: Option<InferenceRuntime>,
-    /// Maximum fresh passes after a detected concurrent input change. Default
-    /// zero: a detected change rejects the pass.
-    pub max_restarts: usize,
     input_root: Option<std::path::PathBuf>,
+    input_scopes: BTreeMap<String, Vec<omni_plugin::InputScope>>,
+    bootstrap: Mutex<Vec<(omni_path_utils::WorkspacePath, Vec<u8>)>>,
     /// Workspace-selected activation defaults, keyed by effective id.
     pub defaults: BTreeMap<String, ActivationDefaults>,
     /// Workspace-selected apply layers, keyed by effective id.
@@ -44,8 +43,9 @@ impl PluginDiscoveryRuntime {
             registry,
             config,
             inference: None,
-            max_restarts: 0,
             input_root: None,
+            input_scopes: BTreeMap::new(),
+            bootstrap: Mutex::new(Vec::new()),
             defaults: BTreeMap::new(),
             applied: BTreeMap::new(),
             inputs: None,
@@ -72,41 +72,78 @@ impl PluginDiscoveryRuntime {
         mut self,
         inputs: Arc<crate::input_view_service::InputViewEvidence>,
     ) -> Self {
-        self.input_root = Some(inputs.root().to_path_buf());
+        self.input_root = Some(
+            inputs
+                .root()
+                .canonicalize()
+                .unwrap_or_else(|_| inputs.root().to_path_buf()),
+        );
         let mut scopes = BTreeMap::new();
         for registration in self.registry.registrations() {
             let Some(discovery) = &registration.module().discovery else {
                 continue;
             };
-            let include: Vec<omni_plugin::PathPattern> = discovery
+            let include: Result<Vec<_>, _> = discovery
                 .inputs
                 .include
                 .iter()
-                .filter_map(|pattern| {
-                    omni_plugin::PathPattern::parse(pattern).ok()
-                })
+                .map(|pattern| omni_plugin::PathPattern::parse(pattern))
                 .collect();
-            let exclude: Vec<omni_plugin::PathPattern> = discovery
+            let exclude: Result<Vec<_>, _> = discovery
                 .inputs
                 .exclude
                 .iter()
-                .filter_map(|pattern| {
-                    omni_plugin::PathPattern::parse(pattern).ok()
-                })
+                .map(|pattern| omni_plugin::PathPattern::parse(pattern))
                 .collect();
-            scopes.insert(
-                registration.effective_id().to_owned(),
-                vec![omni_plugin::InputScope { include, exclude }],
-            );
+            let scope = match (include, exclude) {
+                (Ok(include), Ok(exclude)) => {
+                    omni_plugin::InputScope { include, exclude }
+                }
+                // A malformed declared scope fails closed.
+                _ => omni_plugin::InputScope {
+                    include: Vec::new(),
+                    exclude: Vec::new(),
+                },
+            };
+            scopes.insert(registration.effective_id().to_owned(), vec![scope]);
         }
-        inputs.set_scopes(scopes);
+        inputs.set_scopes(scopes.clone());
+        self.input_scopes = scopes;
         self.inputs = Some(inputs);
         self
     }
 
-    pub fn with_max_restarts(mut self, max_restarts: usize) -> Self {
-        self.max_restarts = max_restarts;
-        self
+    /// Record bytes read by bootstrap/config loading, so every fresh pass view
+    /// validates them.
+    pub fn capture_loaded_file(&self, path: &Path, bytes: &[u8]) {
+        let Some(root) = &self.input_root else {
+            return;
+        };
+        let Ok(relative) = path.strip_prefix(root) else {
+            return;
+        };
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        let Ok(path) = omni_path_utils::WorkspacePath::parse(&relative) else {
+            return;
+        };
+        self.bootstrap
+            .lock()
+            .expect("bootstrap capture poisoned")
+            .push((path, bytes.to_vec()));
+    }
+
+    fn replay_bootstrap(
+        &self,
+        view: &crate::input_view_service::InputViewEvidence,
+    ) {
+        for (path, bytes) in self
+            .bootstrap
+            .lock()
+            .expect("bootstrap capture poisoned")
+            .iter()
+        {
+            let _ = view.view().track_loaded_file(path.clone(), bytes);
+        }
     }
 
     pub fn with_inference(mut self, inference: InferenceRuntime) -> Self {
@@ -144,37 +181,26 @@ impl PluginDiscoveryRuntime {
             Vec<omni_configurations::LoadedLayer>,
         >,
     ) -> Result<Vec<FinalizedProject>, ContextError> {
-        let mut attempt = 0usize;
-        loop {
-            let inputs = match &self.input_root {
-                Some(root) => Some(Arc::new(
+        let inputs = match &self.input_root {
+            Some(root) => {
+                let view =
                     crate::input_view_service::InputViewEvidence::open(root)
                         .map_err(|error| {
                             plugin_error_text(error.to_string())
-                        })?,
-                )),
-                None => self.inputs.clone(),
-            };
-            match self
-                .inferred_projects_once(
-                    root_dir,
-                    roots,
-                    explicit_layers,
-                    inputs.as_ref(),
-                )
-                .await
-            {
-                Ok(projects) => return Ok(projects),
-                Err(error)
-                    if error.kind()
-                        == crate::ContextErrorKind::InputsChanged
-                        && attempt < self.max_restarts =>
-                {
-                    attempt += 1;
-                }
-                Err(error) => return Err(error),
+                        })?;
+                view.set_scopes(self.input_scopes.clone());
+                self.replay_bootstrap(&view);
+                Some(Arc::new(view))
             }
-        }
+            None => self.inputs.clone(),
+        };
+        self.inferred_projects_once(
+            root_dir,
+            roots,
+            explicit_layers,
+            inputs.as_ref(),
+        )
+        .await
     }
 
     #[allow(clippy::result_large_err)]
@@ -226,9 +252,6 @@ impl PluginDiscoveryRuntime {
                     },
                 );
             }
-        }
-        if let Some(inputs) = inputs {
-            capture_bootstrap(root_dir, roots, inputs)?;
         }
         let mut host = Host::start(
             &self.registry,
@@ -334,48 +357,6 @@ impl PluginDiscoveryRuntime {
 }
 
 #[allow(clippy::result_large_err)]
-fn capture_bootstrap(
-    root_dir: &Path,
-    roots: &RootIndex,
-    inputs: &crate::input_view_service::InputViewEvidence,
-) -> Result<(), ContextError> {
-    let mut paths = Vec::new();
-    for name in [
-        "workspace.omni.yaml",
-        "workspace.omni.yml",
-        "workspace.omni.json",
-        "workspace.omni.toml",
-    ] {
-        let path = root_dir.join(name);
-        if path.is_file() {
-            paths.push(path);
-        }
-    }
-    for candidate in &roots.roots {
-        if let Some(file) = &candidate.explicit_file {
-            paths.push(file.clone());
-        }
-    }
-    for path in paths {
-        let Ok(relative) = path.strip_prefix(root_dir) else {
-            continue;
-        };
-        let relative = relative.to_string_lossy().replace('\\', "/");
-        let Ok(workspace) = omni_path_utils::WorkspacePath::parse(&relative)
-        else {
-            continue;
-        };
-        if let Ok(bytes) = std::fs::read(&path) {
-            inputs
-                .view()
-                .track_loaded_file(workspace, &bytes)
-                .map_err(|error| plugin_error_text(error.to_string()))?;
-        }
-    }
-    Ok(())
-}
-
-#[allow(clippy::result_large_err)]
 fn plugin_error(error: impl std::fmt::Display) -> ContextError {
     plugin_error_text(error.to_string())
 }
@@ -400,7 +381,6 @@ fn plugin_error_text(message: String) -> ContextError {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::sync::Mutex;
 
     use async_trait::async_trait;
     use omni_plugin::{
@@ -698,8 +678,7 @@ mod tests {
         );
         let runtime = Arc::new(
             PluginDiscoveryRuntime::new(host_registry, config())
-                .with_input_view(inputs)
-                .with_max_restarts(0),
+                .with_input_view(inputs),
         );
         let context = crate::Context::new(
             RealSys,

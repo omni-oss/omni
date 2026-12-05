@@ -642,10 +642,30 @@ impl<TSys: ContextSys> Context<TSys> {
             &self.sys,
         )?;
 
-        let loaded =
-            ProjectConfigLoader::<TSys>::new(&self.sys, self.root_dir())
-                .load_project_configs(&discovered_paths)
-                .await?;
+        if let Some(runtime) = &self.plugin_discovery {
+            for name in [
+                "workspace.omni.yaml",
+                "workspace.omni.yml",
+                "workspace.omni.json",
+                "workspace.omni.toml",
+            ] {
+                let path = self.root_dir.join(name);
+                if let Ok(bytes) = self.sys.fs_read_async(&path).await {
+                    runtime.capture_loaded_file(&path, &bytes);
+                }
+            }
+        }
+        let capture_runtime = self.plugin_discovery.clone();
+        let mut loader =
+            ProjectConfigLoader::<TSys>::new(&self.sys, self.root_dir());
+        if let Some(runtime) = capture_runtime {
+            loader = loader.with_capture(std::sync::Arc::new(
+                move |path: &std::path::Path, bytes: &[u8]| {
+                    runtime.capture_loaded_file(path, bytes);
+                },
+            ));
+        }
+        let loaded = loader.load_project_configs(&discovered_paths).await?;
 
         crate::project_discovery::validate_inference_allowlists(
             &loaded.projects,

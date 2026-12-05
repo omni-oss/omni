@@ -381,9 +381,9 @@ fn input_error(error: InputError) -> ProjectDiscoveryError {
 fn input_validation_error(error: InputError) -> InputValidationError {
     match error {
         InputError::Cancelled => InputValidationError::Cancelled,
-        InputError::Budget(_) => {
-            InputValidationError::Budget(error.to_string())
-        }
+        // A per-record evidence bound is a reuse miss; a command budget
+        // exhaustion is signalled separately by the host ledger.
+        InputError::Budget(_) => InputValidationError::Limit(error.to_string()),
         other => InputValidationError::Unavailable(other.to_string()),
     }
 }
