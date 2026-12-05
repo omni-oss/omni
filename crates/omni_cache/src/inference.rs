@@ -967,15 +967,12 @@ impl DiskInferenceCache {
             return None;
         }
         let _ = RealSys.fs_create_dir_all_async(&dir).await;
-        tokio::time::timeout(
-            Duration::from_secs(2),
-            omni_utils::lock::LockGuard::acquire_exclusive(
-                dir.join("scope-index.lock"),
-            ),
+        omni_utils::lock::LockGuard::try_acquire_exclusive(
+            dir.join("scope-index.lock"),
         )
         .await
         .ok()
-        .and_then(Result::ok)
+        .flatten()
     }
 
     fn deferred_index_path(&self) -> PathBuf {
@@ -989,18 +986,11 @@ impl DiskInferenceCache {
         {
             return;
         }
-        let mut names: Vec<String> =
-            match read_bounded(&self.deferred_index_path(), 1 << 20).await {
-                Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-                Err(_) => Vec::new(),
-            };
-        names.push(name.to_owned());
-        names.sort();
-        names.dedup();
-        if let Ok(bytes) = serde_json::to_vec(&names) {
-            let _ = write_atomic(&RealSys, &self.deferred_index_path(), &bytes)
-                .await;
-        }
+        let _ = RealSys
+            .fs_create_dir_all_async(self.deferred_index_path())
+            .await;
+        let path = self.deferred_index_path().join(name);
+        let _ = write_atomic(&RealSys, &path, b"").await;
     }
 
     async fn merge_deferred_index(&self, names: &mut Vec<String>) {
@@ -1009,23 +999,26 @@ impl DiskInferenceCache {
         {
             return;
         }
-        let Ok(bytes) =
-            read_bounded(&self.deferred_index_path(), 1 << 20).await
+        let Ok(mut dir) = tokio::fs::read_dir(self.deferred_index_path()).await
         else {
             return;
         };
-        if let Ok(deferred) = serde_json::from_slice::<Vec<String>>(&bytes) {
-            for name in deferred {
-                if is_hash(&name) && names.binary_search(&name).is_err() {
-                    names.push(name);
-                }
+        let mut changed = false;
+        while let Ok(Some(entry)) = dir.next_entry().await {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !is_hash(&name) || self.is_symlink(&entry.path()).await {
+                continue;
             }
+            if names.binary_search(&name).is_err() {
+                names.push(name);
+                changed = true;
+            }
+            let _ = tokio::fs::remove_file(entry.path()).await;
+        }
+        if changed {
             names.sort();
             names.dedup();
         }
-        let _ = RealSys
-            .fs_remove_file_async(self.deferred_index_path())
-            .await;
     }
 
     async fn write_scope_index(&self, names: &[String]) {
@@ -1090,72 +1083,32 @@ impl DiskInferenceCache {
     }
 
     async fn ensure_scope_index(&self) -> usize {
-        use tokio::io::{AsyncBufReadExt as _, BufReader};
-        if !self.is_symlink(&self.deferred_index_path()).await
-            && tokio::fs::metadata(self.deferred_index_path())
-                .await
-                .is_ok()
-            && let Some(_guard) = self.index_guard().await
+        // A valid header/name count is authoritative; a mismatch rebuilds.
+        if let Some(names) = self.read_scope_index().await
+            && !names.is_empty()
         {
-            let mut names = match self.read_scope_index().await {
-                Some(names) => names,
-                None => self.rebuild_scope_index_locked().await,
-            };
-            self.merge_deferred_index(&mut names).await;
-            self.write_scope_index(&names).await;
-            self.set_scope_count(names.len()).await;
-        }
-        let count_lines = |file: tokio::fs::File| async move {
-            let mut count = 0usize;
-            let mut lines = BufReader::new(file).lines();
-            while let Ok(Some(name)) = lines.next_line().await {
-                if is_hash(&name) {
-                    count += 1;
-                }
+            if !self.is_symlink(&self.deferred_index_path()).await
+                && tokio::fs::metadata(self.deferred_index_path())
+                    .await
+                    .is_ok()
+                && let Some(_guard) = self.index_guard().await
+            {
+                let mut names = names;
+                self.merge_deferred_index(&mut names).await;
+                self.write_scope_index(&names).await;
+                self.set_scope_count(names.len()).await;
+                return names.len();
             }
-            count
-        };
-        if !self.is_symlink(&self.root.join(".meta")).await
-            && let Ok(file) =
-                tokio::fs::File::open(self.scope_index_path()).await
-        {
-            let count = count_lines(file).await;
-            if count > 0 {
-                return count;
-            }
+            return names.len();
         }
         let Some(_guard) = self.index_guard().await else {
             return 0;
         };
-        // Re-check under the lock before rebuilding.
-        if !self.is_symlink(&self.root.join(".meta")).await
-            && let Ok(file) =
-                tokio::fs::File::open(self.scope_index_path()).await
-        {
-            let count = count_lines(file).await;
-            if count > 0 {
-                return count;
-            }
-        }
-        let mut names = Vec::new();
-        if let Ok(mut dir) = tokio::fs::read_dir(&self.root).await {
-            while let Ok(Some(entry)) = dir.next_entry().await {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if !is_hash(&name) {
-                    continue;
-                }
-                if entry
-                    .file_type()
-                    .await
-                    .map(|kind| kind.is_dir() && !kind.is_symlink())
-                    .unwrap_or(false)
-                {
-                    names.push(name);
-                }
-            }
-        }
-        names.sort();
-        names.dedup();
+        let (mut names, _) = match self.read_scope_index().await {
+            Some(names) if !names.is_empty() => (names, true),
+            _ => (self.rebuild_scope_index_locked().await, false),
+        };
+        self.merge_deferred_index(&mut names).await;
         self.write_scope_index(&names).await;
         self.set_scope_count(names.len()).await;
         let sizes_root = self.root.join(".sizes");
@@ -1189,7 +1142,11 @@ impl DiskInferenceCache {
         };
         self.merge_deferred_index(&mut names).await;
         match names.binary_search_by(|existing| existing.as_str().cmp(name)) {
-            Ok(_) => {}
+            Ok(_) => {
+                // Deferred names merged above must still be persisted.
+                self.write_scope_index(&names).await;
+                self.set_scope_count(names.len()).await;
+            }
             Err(index) => {
                 names.insert(index, name.to_owned());
                 self.write_scope_index(&names).await;
@@ -3441,6 +3398,100 @@ mod robustness_tests {
             removed += store.prune(None).await.unwrap().scopes_removed;
         }
         assert!(removed >= 1, "the recovered index count enforced the cap");
+    }
+
+    #[tokio::test]
+    async fn header_mismatch_forces_index_rebuild() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = DiskInferenceCache::with_config(
+            tmp.path(),
+            InferenceCacheConfig {
+                max_scopes: 1,
+                max_scan_scopes: 8,
+                max_global_bytes: 1 << 30,
+                stale_scope_age: Duration::from_secs(365 * 24 * 60 * 60),
+                ..InferenceCacheConfig::default()
+            },
+        );
+        for index in 0..2 {
+            let scope = CacheScope::from_canonical_root(Path::new(&format!(
+                "header-{index}"
+            )));
+            publish(&store, &scope, &format!("{}", index + 1).repeat(64)).await;
+        }
+        let index =
+            std::fs::read_to_string(store.root.join(".meta/scopes")).unwrap();
+        let names: Vec<&str> =
+            index.lines().filter(|line| is_hash(line)).collect();
+        std::fs::write(
+            store.root.join(".meta/scopes"),
+            format!("#1\n{}\n{}\n", names[0], names[1]),
+        )
+        .unwrap();
+        store.config.max_scopes = 1;
+        let report = store.prune(None).await.unwrap();
+        assert!(
+            report.scopes_removed >= 1,
+            "mismatched header rebuilt the index and enforced the cap"
+        );
+    }
+
+    #[tokio::test]
+    async fn oversized_state_uses_the_cursor_offset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::with_config(
+            tmp.path(),
+            InferenceCacheConfig {
+                max_scopes: 100,
+                max_scan_scopes: 1,
+                ..InferenceCacheConfig::default()
+            },
+        );
+        for index in 0..3 {
+            let scope = CacheScope::from_canonical_root(Path::new(&format!(
+                "cursor-{index}"
+            )));
+            publish(&store, &scope, &format!("{}", index + 1).repeat(64)).await;
+        }
+        let index =
+            std::fs::read_to_string(store.root.join(".meta/scopes")).unwrap();
+        let first = index.lines().find(|line| is_hash(line)).unwrap();
+        let offset = first.len() as u64 + 1;
+        std::fs::write(store.root.join(".prune-cursor"), offset.to_string())
+            .unwrap();
+        std::fs::write(
+            store.root.join(".prune-state.json"),
+            vec![b'x'; 2 << 20],
+        )
+        .unwrap();
+        let _ = store.prune(None).await.unwrap();
+        let measured: Vec<String> =
+            std::fs::read_dir(store.root.join(".sizes"))
+                .unwrap()
+                .map(|entry| {
+                    entry.unwrap().file_name().to_string_lossy().into_owned()
+                })
+                .collect();
+        assert!(!measured.contains(&first.to_owned()));
+        assert!(!measured.is_empty());
+    }
+
+    #[tokio::test]
+    async fn deferred_names_merge_even_when_the_scope_is_already_indexed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let scope = CacheScope::from_canonical_root(Path::new("deferred"));
+        publish(&store, &scope, &"a".repeat(64)).await;
+        store.defer_scope_index(scope.as_str()).await;
+        store.defer_scope_index("b".repeat(64).as_str()).await;
+        store.add_scope_index(scope.as_str()).await;
+        let index =
+            std::fs::read_to_string(store.root.join(".meta/scopes")).unwrap();
+        assert_eq!(
+            index.lines().filter(|line| is_hash(line)).count(),
+            2,
+            "deferred names were persisted"
+        );
     }
 
     #[tokio::test]
