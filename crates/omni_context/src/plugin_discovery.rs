@@ -233,7 +233,29 @@ impl PluginDiscoveryRuntime {
                 let canonical_root = root_dir
                     .canonicalize()
                     .unwrap_or_else(|_| root_dir.to_path_buf());
-                for candidate in &roots.roots {
+                let infer_capable: BTreeSet<&str> = self
+                    .registry
+                    .registrations()
+                    .iter()
+                    .filter(|registration| {
+                        registration.handlers().infer_projects.is_some()
+                            && registration
+                                .module()
+                                .hooks
+                                .contains(&PluginHook::InferProjects)
+                    })
+                    .map(|registration| registration.effective_id())
+                    .collect();
+                for candidate in roots.roots.iter().filter(|candidate| {
+                    matches!(
+                        candidate.kind,
+                        RootKind::InferredOnly | RootKind::Extend
+                    ) && candidate.eligible_activations.iter().any(
+                        |activation| {
+                            infer_capable.contains(activation.as_str())
+                        },
+                    )
+                }) {
                     for hit in &candidate.markers {
                         // `hit.file` is the concrete marker file; `hit.marker`
                         // is only its declared name.
@@ -832,6 +854,56 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(plain, with_empty);
+    }
+
+    #[tokio::test]
+    async fn nonparticipating_roots_do_not_eagerly_read_large_markers() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("workspace.omni.yaml"),
+            "projects:\n  - app/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(tmp.path().join("app")).unwrap();
+        std::fs::write(
+            tmp.path().join("app/project.omni.yaml"),
+            "name: app\ninference: {mode: replace}\ntasks:\n  build:\n    exec: echo hi\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("app/pnpm-lock.yaml"),
+            vec![b'x'; 9 * 1024 * 1024],
+        )
+        .unwrap();
+
+        let mut registry = omni_plugin::ModuleRegistry::new();
+        registry
+            .register_project_discovery(
+                manifest("@omni/javascript", "pnpm-lock.yaml", "npm"),
+                ProjectDiscoveryHandlers {
+                    infer_projects: Some(Arc::new(Infer::default())),
+                    ..ProjectDiscoveryHandlers::default()
+                },
+            )
+            .unwrap();
+        let mut host_registry = HostRegistry::new();
+        host_registry.register(ActivationRegistration::new(
+            registry.project_discovery().expect("registered"),
+        ));
+        let runtime =
+            Arc::new(PluginDiscoveryRuntime::new(host_registry, config()));
+        let context = crate::Context::new(
+            RealSys,
+            "dev",
+            tmp.path(),
+            false,
+            ".omni",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_plugin_discovery(runtime);
+        context.load_project_configurations().await.unwrap();
     }
 
     #[tokio::test]

@@ -243,7 +243,7 @@ fn build_discriminator() -> &'static str {
 /// is process-unique but is not a guarantee against identity reuse.
 pub fn host_build_identity_available() -> bool {
     let _ = build_discriminator();
-    *BUILD_IDENTITY_AVAILABLE.get_or_init(|| true)
+    *BUILD_IDENTITY_AVAILABLE.get_or_init(|| false)
 }
 
 /// If the running binary cannot be read, disable reuse by giving this process

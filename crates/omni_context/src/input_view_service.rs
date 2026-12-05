@@ -134,7 +134,13 @@ impl InputViewEvidence {
             let Ok(path) = InputPath::parse(input_path) else {
                 return false;
             };
-            let Some(expected) = resolve_input_path(root, &path) else {
+            let authorizing = entry
+                .authorizing_root
+                .as_ref()
+                .and_then(|root| ProjectRootId::try_from(root.clone()).ok());
+            let Some(expected) =
+                resolve_input_path(authorizing.as_ref().or(root), &path)
+            else {
                 return false;
             };
             if expected != entry.path {
@@ -170,6 +176,7 @@ impl InputViewEvidence {
     fn record(
         &self,
         root: &ProjectRootId,
+        origin: &ProjectRootId,
         path: &str,
         input_path: Option<String>,
         observation: ObservationRecord,
@@ -217,10 +224,11 @@ impl InputViewEvidence {
                 },
                 None => None,
             };
+            let authorizing = Some(origin.as_str().to_owned());
             let entry = evidence
                 .entry((activation.clone(), hook, Some(root)))
                 .or_default();
-            entry.push_input(path, typed, observation.clone());
+            entry.push_input_for(path, typed, authorizing, observation.clone());
             entry.canonicalize();
         }
     }
@@ -244,6 +252,7 @@ impl TrackedInputs for InputViewEvidence {
             Ok(Read::Found(bytes)) => {
                 self.record(
                     &request.root,
+                    &request.root,
                     path.as_str(),
                     Some(request.path.as_str()),
                     ObservationRecord::File {
@@ -261,6 +270,7 @@ impl TrackedInputs for InputViewEvidence {
             }
             Ok(Read::Missing) => {
                 self.record(
+                    &request.root,
                     &request.root,
                     path.as_str(),
                     Some(request.path.as_str()),
@@ -293,6 +303,7 @@ impl TrackedInputs for InputViewEvidence {
             Ok(Exists::Missing) => {
                 self.record(
                     &request.root,
+                    &request.root,
                     path.as_str(),
                     Some(request.path.as_str()),
                     ObservationRecord::Missing,
@@ -306,6 +317,7 @@ impl TrackedInputs for InputViewEvidence {
                     Exists::Missing => unreachable!(),
                 };
                 self.record(
+                    &request.root,
                     &request.root,
                     path.as_str(),
                     Some(request.path.as_str()),
@@ -684,6 +696,7 @@ mod tests {
                 .unwrap();
         }
         let inputs = InputViewEvidence::open(tmp.path()).unwrap();
+        inputs.set_scopes(scope("@project/**"));
         let p = root();
         let q = ProjectRootId::try_from("q".to_owned()).unwrap();
         inputs.begin_batch(

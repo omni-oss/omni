@@ -362,7 +362,9 @@ impl Host {
         let Some(runtime) = self.inference.clone() else {
             return Ok(());
         };
-        if !runtime.inputs.is_available() {
+        if !runtime.inputs.is_available()
+            || !crate::identity::host_build_identity_available()
+        {
             return Ok(());
         }
         for record in token.records {

@@ -439,8 +439,9 @@ impl InferenceCache for DiskInferenceCache {
             ));
         }
         sys.fs_create_dir_all_async(&lock_dir).await?;
+        let stripe = u16::from_str_radix(&record_id[..2], 16).unwrap_or(0) % 64;
         let _record_guard = omni_utils::lock::LockGuard::acquire_exclusive(
-            lock_dir.join(format!("record-{record_id}.lock")),
+            lock_dir.join(format!("record-{stripe}.lock")),
         )
         .await?;
         if !self
@@ -573,12 +574,17 @@ impl InferenceCache for DiskInferenceCache {
             state.total_bytes = total;
             state.scope_count = scopes;
         }
+        let cursor = match read_bounded(&cursor_path, 256).await {
+            Ok(bytes) => String::from_utf8(bytes.to_vec())
+                .ok()
+                .filter(|value| !value.is_empty()),
+            Err(_) => state.cursor.clone(),
+        };
         let max = self.config.max_scan_scopes.max(1);
         let mut count = self.ensure_scope_index().await;
         if count == 0 {
             return Ok(report);
         }
-        let cursor = state.cursor.clone();
         let (mut window, mut ended) =
             self.next_scope_window(cursor.as_deref(), max).await;
         if window.is_empty() && cursor.is_some() {
@@ -612,13 +618,7 @@ impl InferenceCache for DiskInferenceCache {
                 continue;
             }
             let size = scope_size(&sys, &path).await;
-            let had_size = self.scope_size_path(name).exists();
-            let previous = self.load_scope_size(name).await;
-            total = total.saturating_sub(previous).saturating_add(size);
-            self.store_scope_size(name, size).await;
-            if !had_size {
-                count = count.saturating_add(1);
-            }
+            total = self.apply_scope_size(name, size).await;
             let modified = last_used(&sys, &path).await;
             scopes.push((path, name.clone(), size, modified));
         }
@@ -640,27 +640,18 @@ impl InferenceCache for DiskInferenceCache {
                 report.scopes_removed += 1;
                 report.bytes_removed =
                     report.bytes_removed.saturating_add(*size);
-                total = total.saturating_sub(*size);
+                total = self.forget_scope_size(name).await;
                 remaining = remaining.saturating_sub(1);
                 count = count.saturating_sub(1);
-                self.remove_scope_size(name).await;
                 self.remove_scope_index(name).await;
             }
         }
-        state.total_bytes = total;
-        state.scope_count = count;
-        state.cursor = next_cursor.clone();
+        self.save_sweep_state(next_cursor.as_deref(), count).await;
         if let Some(cursor) = &next_cursor {
             let _ = write_atomic(&sys, &cursor_path, cursor.as_bytes()).await;
         } else {
             let _ = write_atomic(&sys, &cursor_path, b"").await;
         }
-        let _ = write_atomic(
-            &sys,
-            &state_path,
-            &serde_json::to_vec(&state).unwrap_or_default(),
-        )
-        .await;
 
         // Enforce each remaining scope's own cap, bounded by max_scan_scopes.
         for (path, _, _, _) in scopes.iter().take(self.config.max_scan_scopes) {
@@ -727,11 +718,15 @@ impl DiskInferenceCache {
             || self.is_symlink(&bucket_dir).await
             || self.is_symlink(&bucket_dir.join(lookup)).await
         {
-            return Ok(());
+            return Err(CacheIoError::InvalidRequest(
+                "inference index path is a symlink".into(),
+            ));
         }
         let lock_dir = self.scope_dir(scope).join(".locks");
         if self.is_symlink(&lock_dir).await {
-            return Ok(());
+            return Err(CacheIoError::InvalidRequest(
+                "inference lock directory is a symlink".into(),
+            ));
         }
         tokio::fs::create_dir_all(&lock_dir).await?;
         let _bucket_guard = omni_utils::lock::LockGuard::acquire_exclusive(
@@ -912,11 +907,30 @@ impl DiskInferenceCache {
         self.root.join(".meta").join("scopes")
     }
 
-    async fn write_scope_index(&self, names: &[String]) {
-        let path = self.scope_index_path();
-        if let Some(parent) = path.parent() {
-            let _ = RealSys.fs_create_dir_all_async(parent).await;
+    async fn index_guard(&self) -> Option<omni_utils::lock::LockGuard> {
+        let dir = self.root.join(".locks");
+        if self.is_symlink(&dir).await {
+            return None;
         }
+        let _ = RealSys.fs_create_dir_all_async(&dir).await;
+        omni_utils::lock::LockGuard::acquire_exclusive(
+            dir.join("scope-index.lock"),
+        )
+        .await
+        .ok()
+    }
+
+    async fn write_scope_index(&self, names: &[String]) {
+        let meta = self.root.join(".meta");
+        let path = self.scope_index_path();
+        if self.is_symlink(&meta).await || self.is_symlink(&path).await {
+            return;
+        }
+        let mut names: Vec<String> =
+            names.iter().filter(|name| is_hash(name)).cloned().collect();
+        names.sort();
+        names.dedup();
+        let _ = RealSys.fs_create_dir_all_async(&meta).await;
         let mut bytes = names.join("\n").into_bytes();
         if !bytes.is_empty() {
             bytes.push(b'\n');
@@ -925,37 +939,60 @@ impl DiskInferenceCache {
     }
 
     async fn read_scope_index(&self) -> Option<Vec<String>> {
-        let bytes = read_bounded(&self.scope_index_path(), 16 << 20)
-            .await
-            .ok()?;
+        let meta = self.root.join(".meta");
+        let path = self.scope_index_path();
+        if self.is_symlink(&meta).await || self.is_symlink(&path).await {
+            return None;
+        }
+        let bytes = read_bounded(&path, 16 << 20).await.ok()?;
         Some(
             String::from_utf8_lossy(&bytes)
                 .lines()
+                .filter(|name| is_hash(name))
                 .map(str::to_owned)
                 .collect(),
         )
     }
 
     async fn ensure_scope_index(&self) -> usize {
-        if tokio::fs::metadata(self.scope_index_path()).await.is_ok() {
-            use tokio::io::{AsyncBufReadExt as _, BufReader};
-            if let Ok(file) =
-                tokio::fs::File::open(self.scope_index_path()).await
-            {
-                let mut count = 0usize;
-                let mut lines = BufReader::new(file).lines();
-                while let Ok(Some(_)) = lines.next_line().await {
+        use tokio::io::{AsyncBufReadExt as _, BufReader};
+        let count_lines = |file: tokio::fs::File| async move {
+            let mut count = 0usize;
+            let mut lines = BufReader::new(file).lines();
+            while let Ok(Some(name)) = lines.next_line().await {
+                if is_hash(&name) {
                     count += 1;
                 }
+            }
+            count
+        };
+        if !self.is_symlink(&self.root.join(".meta")).await
+            && let Ok(file) =
+                tokio::fs::File::open(self.scope_index_path()).await
+        {
+            let count = count_lines(file).await;
+            if count > 0 {
                 return count;
             }
         }
-        // One-time rebuild from the directory when the index is missing.
+        let Some(_guard) = self.index_guard().await else {
+            return 0;
+        };
+        // Re-check under the lock before rebuilding.
+        if !self.is_symlink(&self.root.join(".meta")).await
+            && let Ok(file) =
+                tokio::fs::File::open(self.scope_index_path()).await
+        {
+            let count = count_lines(file).await;
+            if count > 0 {
+                return count;
+            }
+        }
         let mut names = Vec::new();
         if let Ok(mut dir) = tokio::fs::read_dir(&self.root).await {
             while let Ok(Some(entry)) = dir.next_entry().await {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if name.starts_with('.') {
+                if !is_hash(&name) {
                     continue;
                 }
                 if entry
@@ -971,10 +1008,26 @@ impl DiskInferenceCache {
         names.sort();
         names.dedup();
         self.write_scope_index(&names).await;
+        if let Ok(mut sizes) =
+            tokio::fs::read_dir(self.root.join(".sizes")).await
+        {
+            while let Ok(Some(entry)) = sizes.next_entry().await {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !names.binary_search(&name).is_ok() {
+                    let _ = tokio::fs::remove_file(entry.path()).await;
+                }
+            }
+        }
         names.len()
     }
 
     async fn add_scope_index(&self, name: &str) {
+        if !is_hash(name) {
+            return;
+        }
+        let Some(_guard) = self.index_guard().await else {
+            return;
+        };
         let mut names = self.read_scope_index().await.unwrap_or_default();
         match names.binary_search_by(|existing| existing.as_str().cmp(name)) {
             Ok(_) => {}
@@ -986,6 +1039,9 @@ impl DiskInferenceCache {
     }
 
     async fn remove_scope_index(&self, name: &str) {
+        let Some(_guard) = self.index_guard().await else {
+            return;
+        };
         let Some(mut names) = self.read_scope_index().await else {
             return;
         };
@@ -1003,6 +1059,11 @@ impl DiskInferenceCache {
         max: usize,
     ) -> (Vec<String>, bool) {
         use tokio::io::{AsyncBufReadExt as _, BufReader};
+        if self.is_symlink(&self.root.join(".meta")).await
+            || self.is_symlink(&self.scope_index_path()).await
+        {
+            return (Vec::new(), true);
+        }
         let Ok(file) = tokio::fs::File::open(self.scope_index_path()).await
         else {
             return (Vec::new(), true);
@@ -1011,6 +1072,9 @@ impl DiskInferenceCache {
         let mut window = Vec::new();
         let mut ended = true;
         while let Ok(Some(name)) = lines.next_line().await {
+            if !is_hash(&name) {
+                continue;
+            }
             if cursor.is_some_and(|cursor| name.as_str() <= cursor) {
                 continue;
             }
@@ -1040,6 +1104,80 @@ impl DiskInferenceCache {
             }
         }
         (total, count)
+    }
+
+    async fn accounting_guard(&self) -> Option<omni_utils::lock::LockGuard> {
+        let dir = self.root.join(".locks");
+        if self.is_symlink(&dir).await {
+            return None;
+        }
+        let _ = RealSys.fs_create_dir_all_async(&dir).await;
+        omni_utils::lock::LockGuard::acquire_exclusive(
+            dir.join("accounting.lock"),
+        )
+        .await
+        .ok()
+    }
+
+    async fn accounting_state(&self) -> PruneState {
+        let state_path = self.root.join(".prune-state.json");
+        match read_bounded(&state_path, 1 << 20).await {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+            Err(_) => {
+                let (total, scopes) = self.reconcile_accounting().await;
+                PruneState {
+                    total_bytes: total,
+                    scope_count: scopes,
+                    ..PruneState::default()
+                }
+            }
+        }
+    }
+
+    async fn apply_scope_size(&self, name: &str, size: u64) -> u64 {
+        let Some(_guard) = self.accounting_guard().await else {
+            return 0;
+        };
+        let state_path = self.root.join(".prune-state.json");
+        let mut state = self.accounting_state().await;
+        let previous = self.load_scope_size(name).await;
+        self.store_scope_size(name, size).await;
+        state.total_bytes = state
+            .total_bytes
+            .saturating_sub(previous)
+            .saturating_add(size);
+        if let Ok(bytes) = serde_json::to_vec(&state) {
+            let _ = write_atomic(&RealSys, &state_path, &bytes).await;
+        }
+        state.total_bytes
+    }
+
+    async fn forget_scope_size(&self, name: &str) -> u64 {
+        let Some(_guard) = self.accounting_guard().await else {
+            return 0;
+        };
+        let state_path = self.root.join(".prune-state.json");
+        let mut state = self.accounting_state().await;
+        let previous = self.load_scope_size(name).await;
+        self.remove_scope_size(name).await;
+        state.total_bytes = state.total_bytes.saturating_sub(previous);
+        if let Ok(bytes) = serde_json::to_vec(&state) {
+            let _ = write_atomic(&RealSys, &state_path, &bytes).await;
+        }
+        state.total_bytes
+    }
+
+    async fn save_sweep_state(&self, cursor: Option<&str>, scope_count: usize) {
+        let Some(_guard) = self.accounting_guard().await else {
+            return;
+        };
+        let state_path = self.root.join(".prune-state.json");
+        let mut state = self.accounting_state().await;
+        state.cursor = cursor.map(str::to_owned);
+        state.scope_count = scope_count;
+        if let Ok(bytes) = serde_json::to_vec(&state) {
+            let _ = write_atomic(&RealSys, &state_path, &bytes).await;
+        }
     }
 
     fn scope_size_path(&self, name: &str) -> PathBuf {
@@ -1082,22 +1220,8 @@ impl DiskInferenceCache {
     }
 
     async fn persist_scope_size(&self, scope: &CacheScope) {
-        let path = self.root.join(".prune-state.json");
-        let mut state = match read_bounded(&path, 1 << 20).await {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-            Err(_) => PruneState::default(),
-        };
-        let name = scope.as_str();
         let size = scope_size(&RealSys, &self.scope_dir(scope)).await;
-        let previous = self.load_scope_size(name).await;
-        state.total_bytes = state
-            .total_bytes
-            .saturating_sub(previous)
-            .saturating_add(size);
-        self.store_scope_size(name, size).await;
-        if let Ok(bytes) = serde_json::to_vec(&state) {
-            let _ = write_atomic(&RealSys, &path, &bytes).await;
-        }
+        let _ = self.apply_scope_size(scope.as_str(), size).await;
     }
 
     async fn reclaim_staging(&self, scope: &CacheScope, mut budget: usize) {
@@ -2383,7 +2507,7 @@ mod robustness_tests {
         let store = DiskInferenceCache::with_config(
             tmp.path(),
             InferenceCacheConfig {
-                max_scopes: 1,
+                max_scopes: 100,
                 max_scan_scopes: 1,
                 ..InferenceCacheConfig::default()
             },
@@ -2394,6 +2518,10 @@ mod robustness_tests {
             )));
             publish(&store, &scope, &format!("{}", i + 1).repeat(64)).await;
         }
+        let index =
+            std::fs::read_to_string(store.root.join(".meta/scopes")).unwrap();
+        let first = index.lines().next().unwrap().to_owned();
+        std::fs::write(store.root.join(".prune-cursor"), &first).unwrap();
         let mut huge = String::from("{\"cursor\":null,\"sizes\":{");
         for i in 0..200_000 {
             if i > 0 {
@@ -2404,11 +2532,16 @@ mod robustness_tests {
         huge.push_str("}}");
         assert!(huge.len() > (1 << 20));
         std::fs::write(store.root.join(".prune-state.json"), huge).unwrap();
-        let mut removed = 0;
-        for _ in 0..8 {
-            removed += store.prune(None).await.unwrap().scopes_removed;
-        }
-        assert!(removed > 0);
+        let _ = store.prune(None).await.unwrap();
+        let measured_names: Vec<String> =
+            std::fs::read_dir(store.root.join(".sizes"))
+                .unwrap()
+                .map(|entry| {
+                    entry.unwrap().file_name().to_string_lossy().into_owned()
+                })
+                .collect();
+        assert!(!measured_names.contains(&first), "cursor was not resumed");
+        assert!(!measured_names.is_empty(), "a later scope was measured");
         let state = std::fs::metadata(store.root.join(".prune-state.json"))
             .unwrap()
             .len();
@@ -2544,6 +2677,70 @@ mod robustness_tests {
     }
 
     #[tokio::test]
+    async fn concurrent_publishes_do_not_lose_scope_index_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let mut tasks = Vec::new();
+        for index in 0..8 {
+            let store = store.clone();
+            tasks.push(tokio::spawn(async move {
+                let hash = format!("{index:02}")
+                    .chars()
+                    .chain("a".repeat(62).chars())
+                    .collect::<String>();
+                let scope = CacheScope::from_canonical_root(Path::new(
+                    &format!("scope-{index}"),
+                ));
+                let body = hash.as_bytes();
+                let header = header(&hash, body);
+                store
+                    .publish(PublishRequest {
+                        scope: &scope,
+                        lookup_hash: &hash,
+                        header: &header,
+                        body,
+                        evidence_paths: &[],
+                    })
+                    .await
+                    .unwrap();
+            }));
+        }
+        for task in tasks {
+            task.await.unwrap();
+        }
+        let index =
+            std::fs::read_to_string(store.root.join(".meta/scopes")).unwrap();
+        assert_eq!(index.lines().count(), 8);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn scope_index_paths_are_validated_and_meta_is_not_followed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let victim = tempfile::tempdir().unwrap();
+        std::fs::write(victim.path().join("keep"), b"x").unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        std::fs::create_dir_all(store.root.join(".meta")).unwrap();
+        std::fs::write(
+            store.root.join(".meta/scopes"),
+            format!("{}\n", victim.path().join("keep").display()),
+        )
+        .unwrap();
+        let _ = store.prune(None).await.unwrap();
+        assert!(victim.path().join("keep").exists());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let victim = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        std::fs::create_dir_all(&store.root).unwrap();
+        std::os::unix::fs::symlink(victim.path(), store.root.join(".meta"))
+            .unwrap();
+        let scope = CacheScope::from_canonical_root(Path::new("meta"));
+        publish(&store, &scope, &"a".repeat(64)).await;
+        assert!(std::fs::read_dir(victim.path()).unwrap().next().is_none());
+    }
+
+    #[tokio::test]
     async fn cleanup_ids_are_validated_before_deletion() {
         let tmp = tempfile::tempdir().unwrap();
         let victim = tempfile::tempdir().unwrap();
@@ -2551,17 +2748,29 @@ mod robustness_tests {
         std::fs::write(victim.path().join("keep"), b"x").unwrap();
         let store = DiskInferenceCache::new(tmp.path());
         let scope = scope(tmp.path());
+        let valid = "b".repeat(64);
+        let hash = "c".repeat(64);
+        let deps = store.scope_dir(&scope).join("deps").join(&hash);
+        std::fs::create_dir_all(&deps).unwrap();
+        std::fs::write(deps.join(&valid), b"").unwrap();
+        std::fs::create_dir_all(
+            store.scope_dir(&scope).join("refs").join(&valid),
+        )
+        .unwrap();
         std::fs::create_dir_all(store.scope_dir(&scope)).unwrap();
+        let pending: BTreeMap<String, Option<String>> = BTreeMap::from([
+            (victim.path().to_string_lossy().into_owned(), None),
+            (valid.clone(), None),
+        ]);
         std::fs::write(
             store.scope_dir(&scope).join(".cleanup"),
-            serde_json::to_vec(&vec![
-                victim.path().to_string_lossy().into_owned(),
-            ])
-            .unwrap(),
+            serde_json::to_vec(&pending).unwrap(),
         )
         .unwrap();
         let _ = store.prune(Some(&scope)).await.unwrap();
         assert!(victim.path().join("keep").exists());
+        assert!(!store.scope_dir(&scope).join("refs").join(&valid).exists());
+        assert!(!deps.join(&valid).exists());
     }
 
     #[cfg(unix)]
