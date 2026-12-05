@@ -29,7 +29,7 @@ pub struct PluginDiscoveryRuntime {
     pub inference: Option<InferenceRuntime>,
     input_root: Option<std::path::PathBuf>,
     input_scopes: BTreeMap<String, Vec<omni_plugin::InputScope>>,
-    bootstrap: Mutex<Vec<(omni_path_utils::WorkspacePath, Vec<u8>)>>,
+    bootstrap: Mutex<BTreeMap<omni_path_utils::WorkspacePath, Vec<u8>>>,
     /// Workspace-selected activation defaults, keyed by effective id.
     pub defaults: BTreeMap<String, ActivationDefaults>,
     /// Workspace-selected apply layers, keyed by effective id.
@@ -45,7 +45,7 @@ impl PluginDiscoveryRuntime {
             inference: None,
             input_root: None,
             input_scopes: BTreeMap::new(),
-            bootstrap: Mutex::new(Vec::new()),
+            bootstrap: Mutex::new(BTreeMap::new()),
             defaults: BTreeMap::new(),
             applied: BTreeMap::new(),
             inputs: None,
@@ -83,6 +83,11 @@ impl PluginDiscoveryRuntime {
             let Some(discovery) = &registration.module().discovery else {
                 continue;
             };
+            // No declared inputs means unrestricted; only a declaration
+            // installs a closed allowlist.
+            if discovery.inputs.is_empty() {
+                continue;
+            }
             let include: Result<Vec<_>, _> = discovery
                 .inputs
                 .include
@@ -129,21 +134,29 @@ impl PluginDiscoveryRuntime {
         self.bootstrap
             .lock()
             .expect("bootstrap capture poisoned")
-            .push((path, bytes.to_vec()));
+            .insert(path, bytes.to_vec());
     }
 
+    #[allow(clippy::result_large_err)]
     fn replay_bootstrap(
         &self,
         view: &crate::input_view_service::InputViewEvidence,
-    ) {
+    ) -> Result<(), ContextError> {
         for (path, bytes) in self
             .bootstrap
             .lock()
             .expect("bootstrap capture poisoned")
             .iter()
         {
-            let _ = view.view().track_loaded_file(path.clone(), bytes);
+            view.view().track_loaded_file(path.clone(), bytes).map_err(
+                |error| {
+                    plugin_error_text(format!(
+                        "failed to track bootstrap input `{path}`: {error}"
+                    ))
+                },
+            )?;
         }
+        Ok(())
     }
 
     pub fn with_inference(mut self, inference: InferenceRuntime) -> Self {
@@ -181,23 +194,21 @@ impl PluginDiscoveryRuntime {
             Vec<omni_configurations::LoadedLayer>,
         >,
     ) -> Result<Vec<FinalizedProject>, ContextError> {
-        let inputs = match (&self.inputs, &self.input_root) {
-            (Some(inputs), _) => {
-                inputs.set_scopes(self.input_scopes.clone());
-                self.replay_bootstrap(inputs);
-                Some(inputs.clone())
-            }
-            (None, Some(root)) => {
+        // A fresh view per pass: evidence from a rejected pass (or a previous
+        // reload) must not leak into the next one. The declared scopes and the
+        // loader-captured bootstrap bytes are re-applied.
+        let inputs = match &self.input_root {
+            Some(root) => {
                 let view =
                     crate::input_view_service::InputViewEvidence::open(root)
                         .map_err(|error| {
                             plugin_error_text(error.to_string())
                         })?;
                 view.set_scopes(self.input_scopes.clone());
-                self.replay_bootstrap(&view);
+                self.replay_bootstrap(&view)?;
                 Some(Arc::new(view))
             }
-            (None, None) => None,
+            None => self.inputs.clone(),
         };
         self.inferred_projects_once(
             root_dir,
@@ -611,7 +622,15 @@ mod tests {
                 .projects()
                 .iter()
                 .any(|project| project.name == "app"),
-            "into_loaded sees the inferred project after reload"
+            "into_loaded sees the explicit root after reload"
+        );
+        assert!(
+            loaded
+                .projects()
+                .iter()
+                .any(|project| project.name == "solo"
+                    && project.tasks.keys().any(|key| key.contains("build"))),
+            "into_loaded keeps the fileless inferred root after reload"
         );
     }
 
@@ -747,6 +766,64 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(plain, with_empty);
+    }
+
+    #[tokio::test]
+    async fn a_reload_after_a_real_change_is_accepted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_path = tmp.path().join("workspace.omni.yaml");
+        std::fs::write(
+            &config_path,
+            "projects:\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
+        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+
+        let mut registry = omni_plugin::ModuleRegistry::new();
+        registry
+            .register_project_discovery(
+                manifest("@omni/javascript", "package.json", "npm"),
+                ProjectDiscoveryHandlers {
+                    infer_projects: Some(Arc::new(Infer::default())),
+                    ..ProjectDiscoveryHandlers::default()
+                },
+            )
+            .unwrap();
+        let mut host_registry = HostRegistry::new();
+        host_registry.register(ActivationRegistration::new(
+            registry.project_discovery().expect("registered"),
+        ));
+        let inputs = Arc::new(
+            crate::input_view_service::InputViewEvidence::open(tmp.path())
+                .expect("input view"),
+        );
+        let runtime = Arc::new(
+            PluginDiscoveryRuntime::new(host_registry, config())
+                .with_input_view(inputs),
+        );
+        let context = crate::Context::new(
+            RealSys,
+            "dev",
+            tmp.path(),
+            false,
+            ".omni",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_plugin_discovery(runtime);
+        context.load_project_configurations().await.unwrap();
+
+        // A genuine edit between passes must be accepted by the next reload,
+        // not conflict with the previous pass's captured bytes.
+        std::fs::write(
+            &config_path,
+            "projects:\n  - solo/**\n# edited between passes\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+        )
+        .unwrap();
+        let reloaded = context.reload().unwrap();
+        reloaded.load_project_configurations().await.unwrap();
     }
 
     #[tokio::test]

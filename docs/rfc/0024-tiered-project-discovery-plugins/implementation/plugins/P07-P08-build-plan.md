@@ -62,8 +62,9 @@ P08 can start after P07 (the rebased base already has P04.2/P04.5).
 - **P08.2:** partial. F10 `observation`/`track_loaded_file`/`track_evidence`/
   `validate_evidence` APIs and an `InputViewEvidence` adapter exist; bootstrap
   bytes captured from the loader feed every pass view, declared input scopes
-  are enforced (malformed patterns fail closed), and the inferred pass rejects
-  on final change. Open: the bounded restart loop was removed rather than ship
+  are enforced for live reads and cache-hit evidence (malformed patterns and
+  unattributable reads fail closed), each pass gets a fresh view with the latest
+  bootstrap bytes, and the inferred pass rejects on final change. Open: the bounded restart loop was removed rather than ship
   unshared budgets, so there is no command-scoped `InputBudget` shared across
   attempts; cancellation is still `NeverCancelled`; structured
   `input_view.*` diagnostics are stringified into `workspace.plugin_discovery`;
@@ -78,7 +79,9 @@ P08 can start after P07 (the rebased base already has P04.2/P04.5).
   constant and in `docs/patterns/cache-keys.md`.
 - **P08.4:** partial. Publication requires a captured input view and happens
   only after final revalidation; a changed pass discards provisional records
-  and warnings and returns `InputsChanged` before merging projects. Open:
+  and warnings and returns `InputsChanged` before merging projects. Each pass
+  opens a fresh view over the latest captured bootstrap bytes, so a rejection
+  cannot poison a later `reload`. Open:
   publication still precedes later `Context` alias/edge/task validation, and
   accepted-pass cache warnings/notices are not surfaced (P12). There is no
   restart path, so the rejected-pass exhaustion tests do not apply.

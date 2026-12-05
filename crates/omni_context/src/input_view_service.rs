@@ -38,7 +38,7 @@ pub struct InputViewEvidence {
     root: std::path::PathBuf,
     view: Arc<InputView>,
     evidence: Mutex<BTreeMap<EvidenceKey, EvidenceRecord>>,
-    current: Mutex<Option<(String, CachedHook)>>,
+    current: Mutex<Option<(String, CachedHook, Option<ProjectRootId>)>>,
     scopes: Mutex<BTreeMap<String, Vec<omni_plugin::InputScope>>>,
 }
 
@@ -79,11 +79,26 @@ impl InputViewEvidence {
         *self.scopes.lock().expect("input scopes poisoned") = scopes;
     }
 
-    fn authorized(&self, path: &InputPath) -> bool {
+    fn authorized(&self, path: &InputPath, root: &ProjectRootId) -> bool {
         let current = self.current.lock().expect("input scopes poisoned");
-        let Some((activation, _)) = current.as_ref() else {
-            return true;
+        let Some((activation, _, assigned_root)) = current.as_ref() else {
+            // Without a known activation we cannot attribute a read. Fail
+            // closed when scopes are declared rather than skip them.
+            return self
+                .scopes
+                .lock()
+                .expect("input scopes poisoned")
+                .is_empty();
         };
+        if let Some(assigned_root) = assigned_root
+            && assigned_root != root
+        {
+            return false;
+        }
+        self.authorized_path(activation, path)
+    }
+
+    fn authorized_path(&self, activation: &str, path: &InputPath) -> bool {
         let scopes = self.scopes.lock().expect("input scopes poisoned");
         let Some(scopes) = scopes.get(activation) else {
             return true;
@@ -91,6 +106,20 @@ impl InputViewEvidence {
         scopes.iter().any(|scope| {
             scope.include.iter().any(|pattern| pattern.contains(path))
                 && !scope.exclude.iter().any(|pattern| pattern.contains(path))
+        })
+    }
+
+    fn authorized_evidence(
+        &self,
+        activation: &str,
+        root: Option<&ProjectRootId>,
+        evidence: &EvidenceRecord,
+    ) -> bool {
+        evidence.paths.iter().all(|entry| {
+            let Some(path) = input_path_for(root, &entry.path) else {
+                return false;
+            };
+            self.authorized_path(activation, &path)
         })
     }
 
@@ -124,7 +153,7 @@ impl InputViewEvidence {
         observation: ObservationRecord,
     ) {
         let current = self.current.lock().expect("input evidence poisoned");
-        let Some((activation, hook)) = current.clone() else {
+        let Some((activation, hook, _)) = current.clone() else {
             return;
         };
         drop(current);
@@ -144,7 +173,7 @@ impl TrackedInputs for InputViewEvidence {
         &self,
         request: ReadRequest,
     ) -> Result<ReadObservation, ProjectDiscoveryError> {
-        if !self.authorized(&request.path) {
+        if !self.authorized(&request.path, &request.root) {
             return Err(discovery_error(format!(
                 "read of `{}` is outside the activation's input scopes",
                 request.path.as_str()
@@ -191,7 +220,7 @@ impl TrackedInputs for InputViewEvidence {
         &self,
         request: ExistsRequest,
     ) -> Result<bool, ProjectDiscoveryError> {
-        if !self.authorized(&request.path) {
+        if !self.authorized(&request.path, &request.root) {
             return Err(discovery_error(format!(
                 "read of `{}` is outside the activation's input scopes",
                 request.path.as_str()
@@ -235,7 +264,7 @@ impl InferenceInputs for InputViewEvidence {
         root: Option<&ProjectRootId>,
     ) {
         *self.current.lock().expect("input evidence poisoned") =
-            Some((activation.to_owned(), hook));
+            Some((activation.to_owned(), hook, root.cloned()));
         if let Some(root) = root {
             self.evidence
                 .lock()
@@ -263,11 +292,17 @@ impl InferenceInputs for InputViewEvidence {
 
     async fn validate_evidence(
         &self,
-        _activation: &str,
+        activation: &str,
         _hook: CachedHook,
-        _root: Option<&ProjectRootId>,
+        root: Option<&ProjectRootId>,
         evidence: &EvidenceRecord,
     ) -> Result<EvidenceValidation, InputValidationError> {
+        if !self.authorized_evidence(activation, root, evidence) {
+            return Err(InputValidationError::Limit(
+                "cached evidence is outside the activation's input scopes"
+                    .into(),
+            ));
+        }
         let evidence = to_input_evidence(evidence)?;
         match self.view.validate_evidence(&evidence, &Cancellation::new()) {
             Ok(omni_input_view::Revalidation::Unchanged) => {
@@ -282,7 +317,8 @@ impl InferenceInputs for InputViewEvidence {
                 })
             }
             Err(InputError::Cancelled) => Err(InputValidationError::Cancelled),
-            Err(InputError::Budget(_)) => Err(InputValidationError::Budget(
+            // A per-record view bound is a reuse miss, not a stage failure.
+            Err(InputError::Budget(_)) => Err(InputValidationError::Limit(
                 "input view budget exhausted".into(),
             )),
             Err(error) => Err(input_validation_error(error)),
@@ -291,16 +327,42 @@ impl InferenceInputs for InputViewEvidence {
 
     async fn track_validated(
         &self,
-        _activation: &str,
+        activation: &str,
         _hook: CachedHook,
-        _root: Option<&ProjectRootId>,
+        root: Option<&ProjectRootId>,
         evidence: &EvidenceRecord,
     ) -> Result<(), InputValidationError> {
+        if !self.authorized_evidence(activation, root, evidence) {
+            return Err(InputValidationError::Limit(
+                "cached evidence is outside the activation's input scopes"
+                    .into(),
+            ));
+        }
         let evidence = to_input_evidence(evidence)?;
         self.view
             .track_evidence(&evidence)
             .map_err(input_validation_error)
     }
+}
+
+/// Map a workspace-relative evidence path to the input path the activation
+/// declared, so the same include/exclude rules apply to cache hits.
+fn input_path_for(
+    root: Option<&ProjectRootId>,
+    workspace: &str,
+) -> Option<InputPath> {
+    let candidate = match root {
+        Some(root) => {
+            let root = root.path().as_str();
+            if let Some(rest) = workspace.strip_prefix(&format!("{root}/")) {
+                format!("@project/{rest}")
+            } else {
+                format!("@workspace/{workspace}")
+            }
+        }
+        None => format!("@workspace/{workspace}"),
+    };
+    InputPath::parse(&candidate).ok()
 }
 
 fn to_input_evidence(
@@ -453,6 +515,118 @@ mod tests {
                 .await
                 .unwrap(),
             EvidenceValidation::Changed { .. }
+        ));
+    }
+
+    fn scope(include: &str) -> BTreeMap<String, Vec<omni_plugin::InputScope>> {
+        BTreeMap::from([(
+            "a".to_owned(),
+            vec![omni_plugin::InputScope {
+                include: vec![
+                    omni_plugin::PathPattern::parse(include).unwrap(),
+                ],
+                exclude: Vec::new(),
+            }],
+        )])
+    }
+
+    #[tokio::test]
+    async fn declared_scopes_deny_out_of_scope_reads() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("allowed.txt"), b"one").unwrap();
+        std::fs::write(tmp.path().join("other.txt"), b"two").unwrap();
+        let inputs = InputViewEvidence::open(tmp.path()).unwrap();
+        inputs.set_scopes(scope("@project/allowed.txt"));
+        let root = root();
+        inputs.begin_invocation("a", CachedHook::InferProjects, Some(&root));
+        assert!(
+            inputs
+                .read(ReadRequest {
+                    root: root.clone(),
+                    path: InputPath::parse("@project/allowed.txt").unwrap(),
+                })
+                .await
+                .is_ok()
+        );
+        assert!(
+            inputs
+                .read(ReadRequest {
+                    root: root.clone(),
+                    path: InputPath::parse("@project/other.txt").unwrap(),
+                })
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn reads_are_denied_for_a_root_other_than_the_assigned_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), b"one").unwrap();
+        let inputs = InputViewEvidence::open(tmp.path()).unwrap();
+        let assigned = root();
+        inputs.begin_invocation(
+            "a",
+            CachedHook::InferProjects,
+            Some(&assigned),
+        );
+        let other = ProjectRootId::try_from("q".to_owned()).unwrap();
+        assert!(
+            inputs
+                .read(ReadRequest {
+                    root: other,
+                    path: InputPath::parse("@project/a.txt").unwrap(),
+                })
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn cached_evidence_outside_the_declared_scope_is_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let inputs = InputViewEvidence::open(tmp.path()).unwrap();
+        inputs.set_scopes(scope("@project/allowed.txt"));
+        let root = root();
+        let mut evidence = EvidenceRecord::default();
+        evidence.push("p/secret.txt", ObservationRecord::Missing);
+        assert!(matches!(
+            inputs
+                .validate_evidence(
+                    "a",
+                    CachedHook::InferProjects,
+                    Some(&root),
+                    &evidence,
+                )
+                .await,
+            Err(InputValidationError::Limit(_))
+        ));
+        assert!(matches!(
+            inputs
+                .track_validated(
+                    "a",
+                    CachedHook::InferProjects,
+                    Some(&root),
+                    &evidence,
+                )
+                .await,
+            Err(InputValidationError::Limit(_))
+        ));
+    }
+
+    #[test]
+    fn scoped_reads_fail_closed_without_an_invocation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let inputs = InputViewEvidence::open(tmp.path()).unwrap();
+        inputs.set_scopes(scope("@project/allowed.txt"));
+        assert!(!inputs.authorized(
+            &InputPath::parse("@project/allowed.txt").unwrap(),
+            &root()
+        ));
+        inputs.begin_invocation("a", CachedHook::InferProjects, Some(&root()));
+        assert!(inputs.authorized(
+            &InputPath::parse("@project/allowed.txt").unwrap(),
+            &root()
         ));
     }
 
