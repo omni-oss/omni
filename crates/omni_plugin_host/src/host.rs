@@ -1134,13 +1134,11 @@ impl Host {
                 };
             if let Some(runtime) = &runtime {
                 for (batch, _) in &requests {
-                    for root in batch {
-                        runtime.inputs.begin_invocation(
-                            &activation.effective_id,
-                            CachedHook::FilterCandidates,
-                            Some(root),
-                        );
-                    }
+                    runtime.inputs.begin_batch(
+                        &activation.effective_id,
+                        CachedHook::FilterCandidates,
+                        batch,
+                    );
                 }
             }
             dispatch_filter_batches(
@@ -1508,13 +1506,11 @@ impl Host {
                     batch.len() as u64,
                 )?;
                 if let Some(runtime) = &runtime {
-                    for root in &batch {
-                        runtime.inputs.begin_invocation(
-                            &activation.effective_id,
-                            CachedHook::InferProjects,
-                            Some(root),
-                        );
-                    }
+                    runtime.inputs.begin_batch(
+                        &activation.effective_id,
+                        CachedHook::InferProjects,
+                        &batch,
+                    );
                 }
                 let inference_roots: Vec<InferenceRoot> = batch
                     .iter()
@@ -2071,13 +2067,11 @@ impl Host {
                     batch.len() as u64,
                 )?;
                 if let Some(runtime) = &runtime {
-                    for root in &batch {
-                        runtime.inputs.begin_invocation(
-                            &activation.effective_id,
-                            CachedHook::ResolveDependencies,
-                            Some(root),
-                        );
-                    }
+                    runtime.inputs.begin_batch(
+                        &activation.effective_id,
+                        CachedHook::ResolveDependencies,
+                        &batch,
+                    );
                 }
                 let request_roots: Vec<omni_plugin::ResolutionRoot> = batch
                     .iter()

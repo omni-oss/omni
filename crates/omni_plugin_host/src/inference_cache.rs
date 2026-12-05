@@ -358,6 +358,20 @@ pub trait InferenceInputs: Send + Sync {
         root: Option<&ProjectRootId>,
     );
 
+    /// Start one invocation whose assigned roots are exactly `roots`. The
+    /// default keeps the single-root API; adapters that enforce per-root reads
+    /// override this to replace, not accumulate, the assigned set.
+    fn begin_batch(
+        &self,
+        activation: &str,
+        hook: CachedHook,
+        roots: &[ProjectRootId],
+    ) {
+        for root in roots {
+            self.begin_invocation(activation, hook, Some(root));
+        }
+    }
+
     /// Evidence observed during the current invocation for this target.
     fn evidence_for(
         &self,

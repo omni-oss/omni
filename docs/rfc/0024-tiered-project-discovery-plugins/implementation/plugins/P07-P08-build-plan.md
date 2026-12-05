@@ -62,9 +62,11 @@ P08 can start after P07 (the rebased base already has P04.2/P04.5).
 - **P08.2:** partial. F10 `observation`/`track_loaded_file`/`track_evidence`/
   `validate_evidence` APIs and an `InputViewEvidence` adapter exist; bootstrap
   bytes captured from the loader feed every pass view, declared input scopes
-  are enforced for live reads and cache-hit evidence (malformed patterns and
-  unattributable reads fail closed), each pass gets a fresh view with the latest
-  bootstrap bytes, and the inferred pass rejects on final change. Open: the bounded restart loop was removed rather than ship
+  are enforced for live reads and cache-hit evidence; a batch may read only its
+  assigned roots, a declaration that omits `inputs` denies all reads, and
+  malformed patterns or unattributable reads fail closed. Each pass gets a fresh
+  view with the latest bootstrap bytes, and the inferred pass rejects on final
+  change. Open: the bounded restart loop was removed rather than ship
   unshared budgets, so there is no command-scoped `InputBudget` shared across
   attempts; cancellation is still `NeverCancelled`; structured
   `input_view.*` diagnostics are stringified into `workspace.plugin_discovery`;

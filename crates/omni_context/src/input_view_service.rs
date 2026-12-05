@@ -274,13 +274,12 @@ impl InferenceInputs for InputViewEvidence {
     ) {
         *self.current.lock().expect("input evidence poisoned") =
             Some((activation.to_owned(), hook));
+        let mut assigned =
+            self.assigned_roots.lock().expect("input evidence poisoned");
+        let roots = assigned.entry((activation.to_owned(), hook)).or_default();
+        roots.clear();
         if let Some(root) = root {
-            self.assigned_roots
-                .lock()
-                .expect("input evidence poisoned")
-                .entry((activation.to_owned(), hook))
-                .or_default()
-                .insert(root.clone());
+            roots.insert(root.clone());
             self.evidence
                 .lock()
                 .expect("input evidence poisoned")
@@ -289,6 +288,23 @@ impl InferenceInputs for InputViewEvidence {
                     EvidenceRecord::default(),
                 );
         }
+    }
+
+    fn begin_batch(
+        &self,
+        activation: &str,
+        hook: CachedHook,
+        roots: &[ProjectRootId],
+    ) {
+        *self.current.lock().expect("input evidence poisoned") =
+            Some((activation.to_owned(), hook));
+        self.assigned_roots
+            .lock()
+            .expect("input evidence poisoned")
+            .insert(
+                (activation.to_owned(), hook),
+                roots.iter().cloned().collect(),
+            );
     }
 
     fn evidence_for(
@@ -608,8 +624,11 @@ mod tests {
         let inputs = InputViewEvidence::open(tmp.path()).unwrap();
         let p = root();
         let q = ProjectRootId::try_from("q".to_owned()).unwrap();
-        inputs.begin_invocation("a", CachedHook::InferProjects, Some(&p));
-        inputs.begin_invocation("a", CachedHook::InferProjects, Some(&q));
+        inputs.begin_batch(
+            "a",
+            CachedHook::InferProjects,
+            &[p.clone(), q.clone()],
+        );
         for root in [&p, &q] {
             assert!(
                 inputs
@@ -621,6 +640,38 @@ mod tests {
                     .is_ok()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_previous_batch_root_is_not_authorized() {
+        let tmp = tempfile::tempdir().unwrap();
+        for root in ["p", "q"] {
+            std::fs::create_dir_all(tmp.path().join(root)).unwrap();
+            std::fs::write(tmp.path().join(root).join("f.txt"), b"one")
+                .unwrap();
+        }
+        let inputs = InputViewEvidence::open(tmp.path()).unwrap();
+        let p = root();
+        let q = ProjectRootId::try_from("q".to_owned()).unwrap();
+        inputs.begin_batch(
+            "a",
+            CachedHook::InferProjects,
+            &[p.clone(), q.clone()],
+        );
+        inputs.begin_batch(
+            "a",
+            CachedHook::InferProjects,
+            std::slice::from_ref(&p),
+        );
+        assert!(
+            inputs
+                .read(ReadRequest {
+                    root: q,
+                    path: InputPath::parse("@project/f.txt").unwrap(),
+                })
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

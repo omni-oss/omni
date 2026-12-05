@@ -1384,8 +1384,8 @@ mod tests {
 
     /// RFC 0024 F06.3 (decision D1): the cache key version leaf,
     /// `BLAKE3(b"omni.cache-key\0" || u32_le(version))`, inserted after the
-    /// identity leaf and before the effective-task leaf. Test-only oracle,
-    /// independent of the production leaf functions.
+    /// identity and origin leaves and before the effective-task leaf. Test-only
+    /// oracle, independent of the production leaf functions.
     fn cache_key_version_leaf_v1(version: u32) -> DefaultHash {
         omni_hasher::impls::hash_parts([
             b"omni.cache-key\0".as_slice(),
@@ -1427,8 +1427,8 @@ mod tests {
         legacy_key: DefaultHash,
         /// The identity-v1 key without the F06.3 trailing leaves.
         v1_key: DefaultHash,
-        /// The v1 key plus the cache key version leaf and the effective leaf
-        /// of the project's effective digest, from the test-only oracle.
+        /// The v1 key plus the origin, cache key version and effective leaves,
+        /// from the test-only oracle.
         final_key: DefaultHash,
     }
 
@@ -1550,15 +1550,15 @@ mod tests {
             "baccd2c423a6c8afbd93c453f56926ea0e49c3d837fe0909f9ecc24cd085e174"
         );
         assert_ne!(digests.v1_key, digests.legacy_key);
-        // The collector's key is the v1 key plus the two trailing leaves.
+        // The collector's key is the v1 key plus the three trailing leaves.
         assert_ne!(digests.collector, digests.v1_key);
         assert_eq!(digests.collector, digests.final_key);
     }
 
-    /// RFC 0024 F06.3 proof: the final key is the v1 key inputs plus the cache
-    /// key version leaf (D1) and the effective-task leaf, in that order,
-    /// inserted after the identity leaf. The fixture's effective digest is that
-    /// of the default config.
+    /// RFC 0024 F06.3 proof: the final key is the v1 key inputs plus the origin
+    /// leaf, the cache key version leaf (D1) and the effective-task leaf, in
+    /// that order, inserted after the identity leaf. The fixture's effective
+    /// digest is that of the default config.
     #[tokio::test]
     async fn the_final_key_carries_the_effective_task_leaf() {
         let temp = tempfile::tempdir().unwrap();
