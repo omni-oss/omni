@@ -3492,6 +3492,76 @@ mod identity_gate_tests {
         }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn real_unreadable_executable_skips_lookup_staging_and_publication() {
+        use std::os::unix::fs::PermissionsExt;
+        let exe = std::env::current_exe().expect("current exe");
+        let original = std::fs::metadata(&exe).expect("metadata").permissions();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o100))
+            .expect("chmod");
+        if std::fs::read(&exe).is_ok() {
+            // Running as root ignores mode bits; the failure cannot be caused.
+            std::fs::set_permissions(&exe, original).expect("restore");
+            return;
+        }
+        crate::identity::set_test_force_real_identity_read(true);
+        let cache = Arc::new(CountingCache::default());
+        let runtime = InferenceRuntime {
+            cache: cache.clone(),
+            inputs: Arc::new(Inputs),
+            scope: CacheScope::from_canonical_root(std::path::Path::new("/w")),
+            max_candidates: 4,
+            max_body_bytes: 1 << 20,
+            max_total_bytes: 4 << 20,
+            max_command_lookup_bytes: 64 << 20,
+            max_provisional_records: 8,
+            max_provisional_bytes: 1 << 20,
+        };
+        let mut host = Host::start(
+            &HostRegistry::new(),
+            HostConfig::default(),
+            Arc::new(NeverCancelled),
+        )
+        .expect("starts")
+        .with_inference(runtime.clone());
+        let records = host
+            .cached_records(
+                &runtime,
+                "identity",
+                CachedHook::OnWorkspace,
+                "a",
+                None,
+            )
+            .await
+            .expect("lookup gate");
+        assert!(records.is_empty());
+        assert_eq!(cache.lookups.load(Ordering::SeqCst), 0);
+        let record = InferenceRecord {
+            format: crate::inference_cache::INFERENCE_RECORD_FORMAT_VERSION,
+            hook: CachedHook::OnWorkspace,
+            activation: "a".into(),
+            root: None,
+            identity: "identity".into(),
+            outcome: CachedOutcome::OnWorkspace {},
+            state: StateUpdate::Keep {},
+            claims: Vec::new(),
+            notices: Vec::new(),
+            dependencies: Vec::new(),
+            extra_inputs: Vec::new(),
+            evidence: EvidenceRecord::default(),
+        };
+        host.cache_record(record).expect("staging gate");
+        assert!(host.provisional_records().is_empty());
+        let token = host.accept_pass();
+        host.publish_inference_cache(token)
+            .await
+            .expect("publication gate");
+        assert_eq!(cache.publishes.load(Ordering::SeqCst), 0);
+        crate::identity::set_test_force_real_identity_read(false);
+        std::fs::set_permissions(&exe, original).expect("restore");
+    }
+
     #[tokio::test]
     async fn unavailable_identity_skips_lookup_staging_and_publication() {
         crate::identity::set_test_identity_available(Some(false));

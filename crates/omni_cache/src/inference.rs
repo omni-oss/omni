@@ -3657,6 +3657,21 @@ mod robustness_tests {
         )
         .unwrap();
         assert_eq!(state.scan_offset, 0);
+        let _ = store.prune(None).await.unwrap();
+        let index =
+            std::fs::read_to_string(store.root.join(".meta/scopes")).unwrap();
+        let first = index.lines().find(|line| is_hash(line)).unwrap();
+        let measured: Vec<String> =
+            std::fs::read_dir(store.root.join(".sizes"))
+                .unwrap()
+                .map(|entry| {
+                    entry.unwrap().file_name().to_string_lossy().into_owned()
+                })
+                .collect();
+        assert!(
+            measured.contains(&first.to_owned()),
+            "the next sweep restarted at the first scope"
+        );
     }
 
     #[tokio::test]
