@@ -1,9 +1,10 @@
 use sys_traits::{
     BaseFsCreateDir as _, BaseFsRemoveDir as _, BaseFsRemoveDirAll as _,
     EnvCurrentDir as _, EnvSetCurrentDir as _, FsCopy as _,
-    FsCreateJunction as _, FsDirEntry as _, FsHardLink as _, FsMetadata as _,
-    FsRead as _, FsReadDir as _, FsReadLink as _, FsRemoveFile as _,
-    FsRename as _, FsSymlinkDir as _, FsSymlinkFile as _, FsWrite as _,
+    FsCreateDirAll as _, FsCreateJunction as _, FsDirEntry as _,
+    FsHardLink as _, FsMetadata as _, FsRead as _, FsReadDir as _,
+    FsReadLink as _, FsRemoveFile as _, FsRename as _, FsSymlinkDir as _,
+    FsSymlinkFile as _, FsWrite as _,
     impls::{InMemoryMetadata, InMemorySys},
 };
 
@@ -11,10 +12,11 @@ use crate::{
     BaseEnvSetCurrentDirAsync, BaseFsAppendAsync, BaseFsCanonicalizeAsync,
     BaseFsCopyAsync, BaseFsCreateDirAsync, BaseFsCreateJunctionAsync,
     BaseFsHardLinkAsync, BaseFsMetadataAsync, BaseFsReadAsync,
-    BaseFsReadDirAsync, BaseFsReadLinkAsync, BaseFsReflinkAsync,
-    BaseFsRemoveDirAllAsync, BaseFsRemoveDirAsync, BaseFsRemoveFileAsync,
-    BaseFsRenameAsync, BaseFsSymlinkDirAsync, BaseFsSymlinkFileAsync,
-    BaseFsWriteAsync, CreateDirOptions, EnvCurrentDirAsync,
+    BaseFsReadAtAsync, BaseFsReadDirAsync, BaseFsReadLinkAsync,
+    BaseFsReflinkAsync, BaseFsRemoveDirAllAsync, BaseFsRemoveDirAsync,
+    BaseFsRemoveFileAsync, BaseFsRenameAsync, BaseFsSymlinkDirAsync,
+    BaseFsSymlinkFileAsync, BaseFsWriteAsync, CreateDirOptions,
+    EnvCurrentDirAsync,
 };
 
 // ---------------------------------------------------------------------------
@@ -84,6 +86,24 @@ impl BaseFsReadAsync for InMemorySys {
         path: &std::path::Path,
     ) -> std::io::Result<std::borrow::Cow<'static, [u8]>> {
         Ok(self.fs_read(path)?)
+    }
+}
+
+#[async_trait::async_trait]
+impl BaseFsReadAtAsync for InMemorySys {
+    async fn base_fs_read_at_async(
+        &self,
+        path: &std::path::Path,
+        offset: u64,
+        max_len: u64,
+    ) -> std::io::Result<Vec<u8>> {
+        let bytes = self.fs_read(path)?;
+        let start = (offset as usize).min(bytes.len());
+        let end = start
+            .saturating_add(max_len as usize)
+            .saturating_add(1)
+            .min(bytes.len());
+        Ok(bytes[start..end].to_vec())
     }
 }
 
@@ -159,7 +179,26 @@ impl BaseFsCreateDirAsync for InMemorySys {
         path: &std::path::Path,
         options: &CreateDirOptions,
     ) -> std::io::Result<()> {
-        Ok(self.base_fs_create_dir(path, options)?)
+        if options.recursive {
+            let mut ancestors: Vec<&std::path::Path> =
+                path.ancestors().collect();
+            ancestors.reverse();
+            for ancestor in ancestors {
+                if ancestor.as_os_str().is_empty() {
+                    continue;
+                }
+                match self.base_fs_create_dir(ancestor, options) {
+                    Ok(()) => {}
+                    Err(error)
+                        if error.kind()
+                            == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(())
+        } else {
+            Ok(self.base_fs_create_dir(path, options)?)
+        }
     }
 }
 

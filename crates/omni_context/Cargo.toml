@@ -22,7 +22,7 @@ thiserror = { workspace = true }
 eyre = { workspace = true }
 tracing = { workspace = true }
 strum = { workspace = true }
-system_traits = { workspace = true }
+system_traits = { workspace = true, features = ["async"] }
 omni_configurations = { workspace = true }
 omni_scm = { workspace = true }
 directories = { workspace = true }
@@ -63,16 +63,21 @@ omni_remote_cache_client = { workspace = true }
 omni_execution_plan = { workspace = true }
 omni_setup = { workspace = true }
 omni_configuration_discovery = { workspace = true }
+omni_input_view = { workspace = true }
+omni_plugin = { workspace = true }
 omni_plugin_configurations = { workspace = true }
+omni_plugin_host = { workspace = true }
 omni_plugin_builtins = { workspace = true }
 serde_json = { workspace = true }
 target-lexicon = { workspace = true }
 
 [dev-dependencies]
+semver = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true }
 criterion = { workspace = true }
 omni_test_utils = { workspace = true }
+omni_test_capabilities = { workspace = true }
 
 [build-dependencies]
 shadow-rs = { workspace = true, features = ["default"] }

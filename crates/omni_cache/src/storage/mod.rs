@@ -25,6 +25,41 @@ pub use publish::{
 };
 pub use records::{read_bounded, write_atomic};
 
+/// The system surface shared by the on-disk storage primitives.
+///
+/// Keeping the primitives generic over this trait lets callers supply a real
+/// filesystem, an in-memory one, or a policy-enforcing wrapper without any of
+/// them depending on `tokio` directly.
+pub trait StorageSys:
+    system_traits::FsCreateDirAllAsync
+    + system_traits::FsMetadataAsync
+    + system_traits::FsReadAtAsync
+    + system_traits::FsReadDirAsync
+    + system_traits::FsRemoveDirAllAsync
+    + system_traits::FsRemoveDirAsync
+    + system_traits::FsRemoveFileAsync
+    + system_traits::FsRenameAsync
+    + system_traits::FsWriteAsync
+    + Send
+    + Sync
+{
+}
+
+impl<T> StorageSys for T where
+    T: system_traits::FsCreateDirAllAsync
+        + system_traits::FsMetadataAsync
+        + system_traits::FsReadAtAsync
+        + system_traits::FsReadDirAsync
+        + system_traits::FsRemoveDirAllAsync
+        + system_traits::FsRemoveDirAsync
+        + system_traits::FsRemoveFileAsync
+        + system_traits::FsRenameAsync
+        + system_traits::FsWriteAsync
+        + Send
+        + Sync
+{
+}
+
 /// Returns whether a directory entry name denotes internal scratch state
 /// (staging dirs or the lock folder) rather than a real record.
 pub fn is_internal_entry(name: &str) -> bool {
@@ -66,7 +101,8 @@ mod tests {
 
         async fn get(&self, key: u32) -> std::io::Result<String> {
             let bytes =
-                read_bounded(&self.dir(key).join("note.txt"), 1024).await?;
+                read_bounded(&RealSys, &self.dir(key).join("note.txt"), 1024)
+                    .await?;
             String::from_utf8(bytes)
                 .map_err(|e| std::io::Error::other(e.to_string()))
         }
@@ -132,10 +168,17 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let p = tmp.path().join("big");
         std::fs::write(&p, vec![0u8; 100]).expect("write");
-        let err = read_bounded(&p, 10).await.expect_err("too big");
+        let err = read_bounded(&RealSys, &p, 10).await.expect_err("too big");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
-        assert_eq!(read_bounded(&p, 100).await.expect("exact").len(), 100);
-        assert!(read_bounded(&tmp.path().join("none"), 10).await.is_err());
+        assert_eq!(
+            read_bounded(&RealSys, &p, 100).await.expect("exact").len(),
+            100
+        );
+        assert!(
+            read_bounded(&RealSys, &tmp.path().join("none"), 10)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -178,16 +221,28 @@ mod tests {
         let real = tmp.path().join("entry");
         std::fs::create_dir_all(&stale).expect("mk");
         std::fs::create_dir_all(&real).expect("mk");
-        reclaim_stale_staging_dirs(&sys, tmp.path(), Duration::from_secs(3600))
-            .await;
+        reclaim_stale_staging_dirs(
+            &sys,
+            tmp.path(),
+            Duration::from_secs(3600),
+            usize::MAX,
+        )
+        .await;
         assert!(stale.exists(), "fresh staging dir survives");
-        reclaim_stale_staging_dirs(&sys, tmp.path(), Duration::ZERO).await;
+        reclaim_stale_staging_dirs(
+            &sys,
+            tmp.path(),
+            Duration::ZERO,
+            usize::MAX,
+        )
+        .await;
         assert!(!stale.exists());
         assert!(real.exists());
-        reclaim_stale_staging_dirs(
+        let _ = reclaim_stale_staging_dirs(
             &sys,
             &tmp.path().join("missing"),
             Duration::ZERO,
+            usize::MAX,
         )
         .await;
     }

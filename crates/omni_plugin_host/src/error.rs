@@ -20,6 +20,8 @@ use omni_plugin::{
 
 use crate::activation::ActivationError;
 
+omni_codes::prefixes!("plugin_host");
+
 /// A failure while scheduling or validating one stage.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StageError {

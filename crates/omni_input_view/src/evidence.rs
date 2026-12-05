@@ -99,7 +99,7 @@ impl PathEvidence {
     /// Adds an observation. Identical ones collapse; a different one is kept
     /// and marks the path as conflicting unless it is compatible. Returns
     /// `false` when the per-path bound would be exceeded.
-    pub(crate) fn record(
+    pub fn record(
         &mut self,
         observation: Observation,
         max_observations: usize,

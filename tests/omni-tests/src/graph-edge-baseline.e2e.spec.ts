@@ -5,7 +5,8 @@
  * is behavior-preserving for graphs built from configuration.
  *
  * Re-pinned once, for the cache key version and effective-task leaves (RFC 0024
- * F06.3), then again for R09 object-only task declarations. The task shape and
+ * F06.3), then again for R09 object-only task declarations, then again for the
+ * task-origin leaf (RFC 0024 P08.3). The task shape and
  * the explicit upstream edge now hash from the object form rather than the
  * removed shorthand. The `pins the pre-alias digest` titles are kept to show
  * the alias rework itself was behavior-preserving.
@@ -55,50 +56,50 @@ const shapes: Array<{
     {
         label: "dependency `^x` then explicit `up#x`",
         def: { dependencies: ["^x", "up#x"] },
-        project: "9yHj7i8E61KQP3EQWAiBJzcc5DkXKJCm4jjMv4ZqpT9j",
-        workspace: "6TnpSTDxGcw4SASCL1oRye5Vx277qUoCmBiroHZ3HhWY",
+        project: "8JvYsgkkaLEXNpGtq35TibfwfU79bESyUQSoznaNkFWx",
+        workspace: "6iC9TnLoACLU2ctifyytWxg7KNnRJMcZARZYFRFfZhCR",
     },
     {
         label: "dependency explicit `up#x` then `^x`",
         def: { dependencies: ["up#x", "^x"] },
-        project: "53GAiiQMqUvqpw9WNB7C3gw2szUDWnPWfvqVRvbDwZG8",
-        workspace: "7WsW8mXA3Pu68HmmwGHc9fGF84VRfbdnZWdnrxQX53HC",
+        project: "6aDjhge4EowwJtuVHV4m2mq9kU8FKzyxCVjK4zhin1LS",
+        workspace: "6H8BvfisvvRehRrDZfEGMQL5X6t1YCrcCuRA3BAB54wv",
     },
     {
         label: "explicit-only duplicate dependency",
         def: { dependencies: ["up#x", "up#x"] },
-        project: "Gd1Ahzdj5imVyqye2Yq7haDQX96CpJTeyq1C4nFk5DVq",
-        workspace: "3XzDxWZCvQed6qzrKMiVQr3L9xgZJQySYkpRboomgGfs",
+        project: "EcjfyFHVCKh4UUBmX5JHCEkxn3NyDre3M7s3KcyVKzD7",
+        workspace: "6Zb5aGRM4VgJjP3vesSWx1Jgh5FVRxYpgPBnHJeDXzDG",
     },
     {
         label: "single explicit dependency",
         def: { dependencies: ["up#x"] },
-        project: "4L65yb7F5xWJdZDa1vNMPDcPwxtXMtDU9dByuRkq65fd",
-        workspace: "gq9kv8VqajfPicsdxgUMfFiXKqjavDdLYTfVdJxxzZN",
+        project: "9vREaZTnUQUR57VpYBCcqbU485uensEHdrRdYG5j5tox",
+        workspace: "Ab15uRqVJfH9YyLKqYCrQh38gb3f3wsCQdNPoT8WjqH1",
     },
     {
         label: "`with` explicit `up#x` and `^x`",
         def: { with: ["up#x", "^x"] },
-        project: "9ssx3zcUAQ8XgEUwN6fpXGecXTNAnV1f7CM29bvUWyXY",
-        workspace: "CHcZg28H3kBP4azPpEi9WRxHBuoRGnFwannybJ5krtxD",
+        project: "GBCJ6czWB3DB6pFNuMUBJ6mtB2WXvpxowwe6AoK3zmAA",
+        workspace: "9G85n7jHzoXaRzYbHJ3VNwy7Z3pAHnJJftzgNg2du5nF",
     },
     {
         label: "`with: up#x` plus dependency `^x`",
         def: { with: ["up#x"], dependencies: ["^x"] },
         project: null,
-        workspace: "GzPkdZe3gUoVPiKhefaCiSyEwCfnDxFbj9XrEKvfucp7",
+        workspace: "7XgdWuuYcg2TNWxwxLmtkScmZZkxk6wQ1yJKnZiNJurt",
     },
     {
         label: "`with: ^x` plus dependency `up#x`",
         def: { with: ["^x"], dependencies: ["up#x"] },
         project: null,
-        workspace: "9h9rSM1dSy4bh7tvErgMYS2Xw2CUHG4fAwrWfACAeNMt",
+        workspace: "6VzzSEdi7b4R4EC3uMNkiJx6nUVJYkAGTvNbodwvEUim",
     },
     {
         label: "`with: ^x` plus dependency `^x`",
         def: { with: ["^x"], dependencies: ["^x"] },
         project: null,
-        workspace: "5PsLqEhwp7mCwjs9VNzhmpzbJ11Q58nsgbkkGCPV52sH",
+        workspace: "A3bkjCy2pHScUzAWCPSmSu6ke4HryfMnu6aURi4VABdZ",
     },
 ];
 

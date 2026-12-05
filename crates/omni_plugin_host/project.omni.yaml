@@ -6,6 +6,8 @@ extends:
 dependencies:
   - config_utils
   - maps
+  - omni_cache
+  - omni_codes
   - omni_command_config
   - omni_config_types
   - omni_configurations

@@ -15,7 +15,7 @@ use omni_configurations::{
 use omni_core::{ExtensionGraph, ExtensionGraphError, Project, Task};
 use omni_glob_config::MergeGlobConfig;
 use omni_path_utils::{ProjectRootId, WorkspacePath};
-use omni_task_context::{CacheInfo, EnvLayers};
+use omni_task_context::{CacheInfo, CacheInfoMeta, EnvLayers};
 use omni_task_output_logs::OutputLogsConfiguration;
 use omni_types::{
     OmniPath, OmniPathError, TaskMap, task_label_from_canonical_task,
@@ -389,40 +389,50 @@ impl<'a, TSys: EnvCacheSys> ProjectDataExtractor<'a, TSys> {
                     project_name,
                     name,
                     CacheInfo {
-                        cache_enabled: enabled.value,
-                        cache_enabled_source: enabled.source,
-                        cache_remote: cache.remote.unwrap_or(true),
-                        key_defaults: use_defaults,
-                        key_env_keys: cache.key.env.to_vec_to_inner(),
-                        key_input_files,
-                        cache_output_files: cache
-                            .output
-                            .files
-                            .clone()
-                            .normalize(),
-                        cache_logs: cache.output.logs,
-                        args: task
-                            .args()
-                            .map(|args| {
-                                args.iter()
-                                    .map(|(k, v)| {
-                                        (k.clone(), v.clone().into_json())
-                                    })
-                                    .collect::<Map<_, _>>()
-                            })
-                            .unwrap_or_default(),
-                        env: EnvLayers {
-                            workspace: self
-                                .workspace_configuration
-                                .env
-                                .vars
-                                .clone(),
-                            project: project_config.env.vars.to_map_to_inner(),
-                            task: task
-                                .env()
-                                .map(|e| e.vars.to_map_to_inner())
+                        meta: CacheInfoMeta {
+                            cache_enabled: enabled.value,
+                            cache_enabled_source: enabled.source,
+                            cache_remote: cache.remote.unwrap_or(true),
+                            key_defaults: use_defaults,
+                            key_env_keys: cache.key.env.to_vec_to_inner(),
+                            key_input_files,
+                            cache_output_files: cache
+                                .output
+                                .files
+                                .clone()
+                                .normalize(),
+                            cache_logs: cache.output.logs,
+                            args: task
+                                .args()
+                                .map(|args| {
+                                    args.iter()
+                                        .map(|(k, v)| {
+                                            (k.clone(), v.clone().into_json())
+                                        })
+                                        .collect::<Map<_, _>>()
+                                })
                                 .unwrap_or_default(),
+                            env: EnvLayers {
+                                workspace: self
+                                    .workspace_configuration
+                                    .env
+                                    .vars
+                                    .clone(),
+                                project: project_config
+                                    .env
+                                    .vars
+                                    .to_map_to_inner(),
+                                task: task
+                                    .env()
+                                    .map(|e| e.vars.to_map_to_inner())
+                                    .unwrap_or_default(),
+                            },
                         },
+                        origin: finalized
+                            .task_origins
+                            .get(name)
+                            .cloned()
+                            .expect("every task has an origin"),
                     },
                 );
 
@@ -1742,6 +1752,7 @@ mod tests {
                 env_vars: &no_env,
                 dependency_digests: &[],
                 args: &info.args,
+                origin: info.origin.as_ref(),
                 effective_digest,
             };
             let collected = Collector::new(root, cache.path(), RealSys)
@@ -1859,13 +1870,13 @@ mod tests {
     // layers merged into the single env field.
     #[cfg(unix)]
     const CHAIN_DIGESTS: [(&str, &str); 2] = [
-        ("t", "Gf1zXEUfnGTFGvE9M1K6fXkYEuBWXXvwRPW1YwGnE749"),
-        ("n", "9noLmyciPdkxSAuNkhiWx8KHx8fVbLTH5r2GePusza9F"),
+        ("t", "H9NkH62LtJioY9Jmn97rYfbg6hHudEnVTG56gu9cWcnQ"),
+        ("n", "A3aBbyjq5HvPudwGSXFunwLJFXSx22rB2HfjEXPfFywa"),
     ];
     #[cfg(unix)]
     const DIAMOND_DIGESTS: [(&str, &str); 2] = [
-        ("t", "CbyWCFVZP7UEBtDba6xem58oDzgswenaBmDEqBXd9juo"),
-        ("n", "9noLmyciPdkxSAuNkhiWx8KHx8fVbLTH5r2GePusza9F"),
+        ("t", "53RKjc2iks1z62WSpXbmTHKEQATjXQmZ2ckQK1Bn2N2B"),
+        ("n", "A3aBbyjq5HvPudwGSXFunwLJFXSx22rB2HfjEXPfFywa"),
     ];
 
     // RFC 0024 F06.3 proof. The final key must follow the *effective* task:

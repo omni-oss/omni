@@ -222,6 +222,7 @@ where
                     input_env_keys: info.task.input_env_keys,
                     args: info.task.args,
                     effective_digest: info.task.effective_digest,
+                    origin: info.task.origin,
                 })
                 .collect::<Vec<_>>();
 
@@ -427,7 +428,7 @@ mod tests {
     use omni_config_types::TeraExprBoolean;
     use omni_configurations::CacheEnabledSource;
     use omni_core::TaskExecutionNode;
-    use omni_task_context::{CacheInfo, TaskContext};
+    use omni_task_context::{CacheInfo, CacheInfoMeta, TaskContext};
     use omni_types::{TaskKey, TaskMap};
 
     use super::{is_cache_eligible, local_only_closure, local_only_set};
@@ -456,16 +457,19 @@ mod tests {
 
     fn info(enabled: bool) -> CacheInfo {
         CacheInfo {
-            cache_enabled: enabled,
-            cache_enabled_source: Default::default(),
-            cache_remote: true,
-            key_defaults: true,
-            key_env_keys: vec![],
-            key_input_files: Default::default(),
-            cache_output_files: Default::default(),
-            cache_logs: false,
-            args: Default::default(),
-            env: Default::default(),
+            meta: CacheInfoMeta {
+                cache_enabled: enabled,
+                cache_enabled_source: Default::default(),
+                cache_remote: true,
+                key_defaults: true,
+                key_env_keys: vec![],
+                key_input_files: Default::default(),
+                cache_output_files: Default::default(),
+                cache_logs: false,
+                args: Default::default(),
+                env: Default::default(),
+            },
+            origin: Default::default(),
         }
     }
 
@@ -1044,8 +1048,11 @@ mod tests {
         let node = node(false);
         let key = |source| {
             let info = CacheInfo {
-                cache_enabled_source: source,
-                ..info(true)
+                meta: CacheInfoMeta {
+                    cache_enabled_source: source,
+                    ..info(true).meta
+                },
+                origin: omni_types::TaskOrigin::Explicit,
             };
             // Leak nothing: compare the derived execution info, not the context.
             let ctx = context(&node, info);
@@ -1062,12 +1069,18 @@ mod tests {
     fn eligibility_depends_on_the_value_not_its_origin() {
         for source in SOURCES {
             let on = CacheInfo {
-                cache_enabled_source: source,
-                ..info(true)
+                meta: CacheInfoMeta {
+                    cache_enabled_source: source,
+                    ..info(true).meta
+                },
+                origin: omni_types::TaskOrigin::Explicit,
             };
             let off = CacheInfo {
-                cache_enabled_source: source,
-                ..info(false)
+                meta: CacheInfoMeta {
+                    cache_enabled_source: source,
+                    ..info(false).meta
+                },
+                origin: omni_types::TaskOrigin::Explicit,
             };
             assert!(eligible(&node(false), Some(on)), "{source:?}");
             assert!(!eligible(&node(false), Some(off)), "{source:?}");
@@ -1181,8 +1194,11 @@ mod tests {
 
         fn eligible_info() -> CacheInfo {
             CacheInfo {
-                key_defaults: false,
-                ..info(true)
+                meta: CacheInfoMeta {
+                    key_defaults: false,
+                    ..info(true).meta
+                },
+                origin: omni_types::TaskOrigin::Explicit,
             }
         }
 
@@ -1422,8 +1438,11 @@ mod tests {
                 f.dry_run_digest(&context(&node, eligible_info())).await;
             for source in SOURCES {
                 let info = CacheInfo {
-                    cache_enabled_source: source,
-                    ..eligible_info()
+                    meta: CacheInfoMeta {
+                        cache_enabled_source: source,
+                        ..eligible_info().meta
+                    },
+                    origin: omni_types::TaskOrigin::Explicit,
                 };
                 assert_eq!(
                     f.dry_run_digest(&context(&node, info)).await,
@@ -1432,8 +1451,11 @@ mod tests {
                 );
             }
             let remote_off = CacheInfo {
-                cache_remote: false,
-                ..eligible_info()
+                meta: CacheInfoMeta {
+                    cache_remote: false,
+                    ..eligible_info().meta
+                },
+                origin: omni_types::TaskOrigin::Explicit,
             };
             assert_eq!(
                 f.dry_run_digest(&context(&node, remote_off)).await,

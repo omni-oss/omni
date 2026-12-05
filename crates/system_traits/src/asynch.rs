@@ -262,6 +262,37 @@ pub trait FsReadAsync: BaseFsReadAsync {
 
 impl<T: BaseFsReadAsync> FsReadAsync for T {}
 
+/// Reads at most `max_len + 1` bytes starting at `offset`.
+///
+/// Returning one byte past the limit lets callers distinguish "exactly
+/// `max_len` bytes" from "larger than `max_len`" without reading the whole
+/// file. Implementations must never allocate more than `max_len + 1` bytes.
+#[async_trait]
+pub trait BaseFsReadAtAsync {
+    #[doc(hidden)]
+    async fn base_fs_read_at_async(
+        &self,
+        path: &Path,
+        offset: u64,
+        max_len: u64,
+    ) -> io::Result<Vec<u8>>;
+}
+
+#[async_trait]
+pub trait FsReadAtAsync: BaseFsReadAtAsync {
+    async fn fs_read_at_async(
+        &self,
+        path: impl AsRef<Path> + Send,
+        offset: u64,
+        max_len: u64,
+    ) -> io::Result<Vec<u8>> {
+        self.base_fs_read_at_async(path.as_ref(), offset, max_len)
+            .await
+    }
+}
+
+impl<T: BaseFsReadAtAsync> FsReadAtAsync for T {}
+
 #[async_trait]
 pub trait EnvCurrentDirAsync {
     async fn env_current_dir_async(&self) -> io::Result<PathBuf>;

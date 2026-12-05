@@ -980,6 +980,7 @@ impl HybridTaskExecutionCacheStore {
                 input_env_keys: task.input_env_keys,
                 args: task.args,
                 effective_digest: task.effective_digest,
+                origin: task.origin,
             })
             .collect::<Vec<_>>();
 
@@ -1124,10 +1125,11 @@ impl HybridTaskExecutionCacheStore {
                 };
 
             for project in projects {
-                reclaim_stale_staging_dirs(
+                let _ = reclaim_stale_staging_dirs(
                     &self.sys,
                     &project.join("output"),
                     max_age,
+                    usize::MAX,
                 )
                 .await;
             }
@@ -2672,6 +2674,7 @@ pub(crate) enum LocalTaskExecutionCacheStoreErrorInner {
 
 #[cfg(test)]
 mod tests {
+    use omni_task_context::CacheInfoMeta;
     use std::io::Cursor;
 
     use super::*;
@@ -2808,6 +2811,7 @@ mod tests {
             &task.dependency_digests,
             &task.args,
             task.effective_digest,
+            omni_types::TaskOriginRef::Explicit,
         )
     }
 
@@ -7962,16 +7966,19 @@ mod tests {
             Self {
                 projects: vec![app, tool],
                 info: omni_task_context::CacheInfo {
-                    cache_enabled: true,
-                    cache_enabled_source: Default::default(),
-                    cache_remote: true,
-                    key_defaults: false,
-                    key_env_keys: vec![],
-                    key_input_files: Default::default(),
-                    cache_output_files: Default::default(),
-                    cache_logs: false,
-                    args: Default::default(),
-                    env: Default::default(),
+                    meta: CacheInfoMeta {
+                        cache_enabled: true,
+                        cache_enabled_source: Default::default(),
+                        cache_remote: true,
+                        key_defaults: false,
+                        key_env_keys: vec![],
+                        key_input_files: Default::default(),
+                        cache_output_files: Default::default(),
+                        cache_logs: false,
+                        args: Default::default(),
+                        env: Default::default(),
+                    },
+                    origin: Default::default(),
                 },
             }
         }

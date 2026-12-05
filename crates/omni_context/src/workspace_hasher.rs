@@ -45,6 +45,7 @@ impl<'a, TSys: CollectorSys + Clone> WorkspaceHasher<'a, TSys> {
             env_vars: Map<String, String>,
             input_env_keys: Vec<String>,
             effective_digest: DefaultHash,
+            origin: omni_types::TaskOrigin,
         }
 
         // The real task graph, so each task's effective digest is the one a
@@ -79,6 +80,7 @@ impl<'a, TSys: CollectorSys + Clone> WorkspaceHasher<'a, TSys> {
                     &task_graph,
                     extracted_data,
                 )?,
+                origin: omni_types::TaskOrigin::Explicit,
             });
         }
 
@@ -101,6 +103,7 @@ impl<'a, TSys: CollectorSys + Clone> WorkspaceHasher<'a, TSys> {
                 input_env_keys: &p.input_env_keys,
                 args: &args,
                 effective_digest: p.effective_digest,
+                origin: p.origin.as_ref(),
             })
             .collect::<Vec<_>>();
 
@@ -244,7 +247,7 @@ mod tests {
     use omni_command_config::CommandConfig;
     use omni_config_types::TeraExprBoolean;
     use omni_core::{Project, Task, TaskDependency};
-    use omni_task_context::CacheInfo;
+    use omni_task_context::{CacheInfo, CacheInfoMeta};
     use omni_types::TaskMap;
     use system_traits::impls::RealSys;
 
@@ -270,16 +273,19 @@ mod tests {
 
     fn info() -> CacheInfo {
         CacheInfo {
-            cache_enabled: true,
-            cache_enabled_source: Default::default(),
-            cache_remote: true,
-            key_defaults: false,
-            key_env_keys: vec![],
-            key_input_files: Default::default(),
-            cache_output_files: Default::default(),
-            cache_logs: false,
-            args: Default::default(),
-            env: Default::default(),
+            meta: CacheInfoMeta {
+                cache_enabled: true,
+                cache_enabled_source: Default::default(),
+                cache_remote: true,
+                key_defaults: false,
+                key_env_keys: vec![],
+                key_input_files: Default::default(),
+                cache_output_files: Default::default(),
+                cache_logs: false,
+                args: Default::default(),
+                env: Default::default(),
+            },
+            origin: Default::default(),
         }
     }
 

@@ -25,6 +25,7 @@ impl<'a> TaskExecutionInfoExt<'a> for TaskContext<'a> {
             task_name: self.node.task_name(),
             args: &self.args,
             effective_digest: self.effective_digest,
+            origin: ci.origin.as_ref(),
         })
     }
 }

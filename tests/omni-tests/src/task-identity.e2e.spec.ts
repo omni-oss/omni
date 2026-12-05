@@ -246,8 +246,10 @@ describe("+run @e2e (base behavior of an ordinary task is pinned)", () => {
         // Re-pinned for the cache key version and effective-task leaves (RFC 0024
         // F06.3). Before: aZRuysvFOqM9KaWhJwamH3krAObxWkX7VmAHMSE3JUw=. Re-pinned again
         // for the three unmerged env layers; the previous pin was
-        // mDVdQZlbaqn6fV42e/g0Y66xVjtvhIznpu6/cRh7xlU=.
-        expect(item.hash).toBe("q2MmOQcnAXKUPnt1Pjwp29cJOmiiQP4SVErgaZN7I3s=");
+        // mDVdQZlbaqn6fV42e/g0Y66xVjtvhIznpu6/cRh7xlU=. Re-pinned for the versioned
+        // `omni.task-origin` leaf (P08.3), which also covers explicit tasks; the
+        // previous pin was q2MmOQcnAXKUPnt1Pjwp29cJOmiiQP4SVErgaZN7I3s=.
+        expect(item.hash).toBe("iTBd73PwxD5kO92RAI471v11JokuODuHZHfeS4H8k2g=");
     });
 });
 

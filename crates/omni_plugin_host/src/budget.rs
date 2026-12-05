@@ -18,6 +18,8 @@ pub struct BudgetConfig {
     pub max_attempts: u64,
     /// Maximum split-tree depth for one batch.
     pub max_split_depth: u32,
+    /// Maximum resident bytes retained by host-owned cache/staging state.
+    pub max_memory_bytes: u64,
 }
 
 impl Default for BudgetConfig {
@@ -27,6 +29,7 @@ impl Default for BudgetConfig {
             plugin_units: 100_000,
             max_attempts: 256,
             max_split_depth: 8,
+            max_memory_bytes: 512 * 1024 * 1024,
         }
     }
 }
@@ -43,7 +46,14 @@ impl BudgetConfig {
             plugin_units,
             max_attempts,
             max_split_depth,
+            ..Self::default()
         }
+    }
+
+    /// Replace the resident-memory ceiling.
+    pub fn with_memory_bytes(mut self, max_memory_bytes: u64) -> Self {
+        self.max_memory_bytes = max_memory_bytes;
+        self
     }
 }
 
@@ -72,6 +82,7 @@ pub struct BudgetLedger {
     host_used: u64,
     per_plugin: BTreeMap<String, u64>,
     attempts: u64,
+    retained_bytes: u64,
 }
 
 impl BudgetLedger {
@@ -81,6 +92,7 @@ impl BudgetLedger {
             host_used: 0,
             per_plugin: BTreeMap::new(),
             attempts: 0,
+            retained_bytes: 0,
         }
     }
 
@@ -202,6 +214,48 @@ impl BudgetLedger {
         units: u64,
     ) -> Result<(), StageError> {
         self.charge_work(activation, units)
+    }
+
+    /// Charge host-only work such as cache reads, decoding and validation.
+    ///
+    /// This never spends a plugin's per-hook allowance: a cache hit did not run
+    /// the hook. It is still bounded by the command ceiling.
+    pub fn charge_host_work(&mut self, units: u64) -> Result<(), StageError> {
+        let observed = self.host_used.saturating_add(units);
+        self.host_used = observed;
+        if observed > self.config.host_units {
+            return Err(StageError::BudgetExhausted {
+                scope: "host",
+                activation: None,
+                configured: self.config.host_units,
+                observed,
+            });
+        }
+        Ok(())
+    }
+
+    /// Reserve resident bytes for retained cache/staging state.
+    pub fn retain_bytes(&mut self, bytes: u64) -> Result<(), StageError> {
+        let observed = self.retained_bytes.saturating_add(bytes);
+        if observed > self.config.max_memory_bytes {
+            return Err(StageError::BudgetExhausted {
+                scope: "memory",
+                activation: None,
+                configured: self.config.max_memory_bytes,
+                observed,
+            });
+        }
+        self.retained_bytes = observed;
+        Ok(())
+    }
+
+    /// Release a reservation made by [`Self::retain_bytes`].
+    pub fn release_bytes(&mut self, bytes: u64) {
+        self.retained_bytes = self.retained_bytes.saturating_sub(bytes);
+    }
+
+    pub fn retained_bytes(&self) -> u64 {
+        self.retained_bytes
     }
 }
 
@@ -374,5 +428,49 @@ mod tests {
         ledger.charge_failed_attempt("a", 2).unwrap();
         assert_eq!(ledger.attempts(), 1);
         assert_eq!(ledger.host_used(), 5);
+    }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+
+    #[test]
+    fn host_work_does_not_spend_a_plugin_allowance() {
+        let mut ledger = BudgetLedger::new(BudgetConfig::new(10, 2, 2, 1));
+        ledger.charge_host_work(5).unwrap();
+        assert_eq!(ledger.host_used(), 5);
+        assert_eq!(ledger.plugin_used("p"), 0);
+        assert!(matches!(
+            ledger.charge_host_work(6),
+            Err(StageError::BudgetExhausted { scope: "host", .. })
+        ));
+        // Attempted host work is recorded even when it exhausts.
+        assert_eq!(ledger.host_used(), 11);
+    }
+
+    #[test]
+    fn retained_memory_is_bounded_and_released() {
+        let mut ledger = BudgetLedger::new(
+            BudgetConfig::new(10, 10, 2, 1).with_memory_bytes(8),
+        );
+        ledger.retain_bytes(6).unwrap();
+        assert_eq!(ledger.retained_bytes(), 6);
+        assert!(matches!(
+            ledger.retain_bytes(3),
+            Err(StageError::BudgetExhausted {
+                scope: "memory",
+                ..
+            })
+        ));
+        assert_eq!(
+            ledger.retained_bytes(),
+            6,
+            "a rejected reservation changes nothing"
+        );
+        ledger.release_bytes(6);
+        assert_eq!(ledger.retained_bytes(), 0);
+        ledger.release_bytes(10);
+        assert_eq!(ledger.retained_bytes(), 0, "release saturates");
     }
 }

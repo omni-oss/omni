@@ -4,17 +4,13 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use system_traits::{
-    FsRemoveFileAsync as _, FsRenameAsync as _, FsWriteAsync as _,
-    impls::RealSys,
-};
-use tokio::io::AsyncReadExt as _;
+use crate::storage::StorageSys;
 
 /// Writes `bytes` to a sibling temp file and renames it over `path`, so a
 /// crash never leaves a torn file and readers see either the old or new
 /// content.
-pub async fn write_atomic(
-    sys: &RealSys,
+pub async fn write_atomic<S: StorageSys>(
+    sys: &S,
     path: &Path,
     bytes: &[u8],
 ) -> io::Result<()> {
@@ -40,19 +36,17 @@ pub async fn write_atomic(
 
 /// Reads a file, failing with [`io::ErrorKind::InvalidData`] when it is larger
 /// than `max_len` bytes, without reading more than `max_len + 1` bytes.
-pub async fn read_bounded(path: &Path, max_len: u64) -> io::Result<Vec<u8>> {
-    // `system_traits` has no streaming open, so this cannot take a `Sys` bound
-    // yet. It only ever reads a bounded prefix of a regular file.
-    let file = tokio::fs::File::open(path).await?;
-    let mut buf = Vec::new();
-    file.take(max_len.saturating_add(1))
-        .read_to_end(&mut buf)
-        .await?;
-    if buf.len() as u64 > max_len {
+pub async fn read_bounded<S: StorageSys>(
+    sys: &S,
+    path: &Path,
+    max_len: u64,
+) -> io::Result<Vec<u8>> {
+    let bytes = sys.fs_read_at_async(path, 0, max_len).await?;
+    if bytes.len() as u64 > max_len {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("{} exceeds {max_len} bytes", path.display()),
         ));
     }
-    Ok(buf)
+    Ok(bytes)
 }

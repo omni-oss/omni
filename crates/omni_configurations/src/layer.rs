@@ -31,7 +31,7 @@ use omni_retry_config::RetryLayer;
 use omni_task_output_logs::{
     LogsDisplay, OutputLogsConfiguration, OutputLogsSplit,
 };
-use omni_types::{OmniPath, Root, TaskReference};
+use omni_types::{OmniPath, Root, TaskOrigin, TaskReference};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use system_traits::FsReadAsync;
@@ -852,6 +852,22 @@ impl TaskLayer {
                 .map(|declaration| declaration.task.as_ref())
                 .collect(),
             TaskLayer::Alias(_) => Vec::new(),
+        }
+    }
+
+    /// The plugin activation that contributed this task, when one did.
+    pub fn contributor_origin(&self) -> Option<&str> {
+        match self {
+            Self::Normal(declarations) => {
+                declarations.0.iter().rev().find_map(|declaration| {
+                    declaration
+                        .origin
+                        .source
+                        .contributor_id()
+                        .map(|id| id.as_str())
+                })
+            }
+            Self::Alias(_) => None,
         }
     }
 
@@ -1801,6 +1817,9 @@ pub struct FinalizedProject {
     /// `base` projects: their aliases are only validated once composed into a
     /// concrete project. Aliases are not tasks and never appear in `config`.
     pub aliases: TaskAliases,
+    /// Each runnable task's origin, keyed by display name. `Explicit`
+    /// unless a plugin activation contributed the task (P08.3).
+    pub task_origins: maps::Map<String, TaskOrigin>,
 }
 
 /// One contributor whose `cache.enabled` value lost to a later one.
@@ -2054,6 +2073,7 @@ impl LoadedLayer {
         let mut task_cache_enabled_scope = maps::Map::default();
         let mut task_cache_enabled_applied = maps::Map::default();
         let mut task_meta = maps::Map::default();
+        let mut task_origins = maps::Map::default();
         let mut aliases = TaskAliases::default();
         let mut provenance_mismatch: Option<String> = None;
         log_task_directives(
@@ -2149,6 +2169,12 @@ impl LoadedLayer {
                     crate::INFERRED_TASK_CACHE_ENABLED_FALLBACK
                 } else {
                     CONFIGURED_TASK_CACHE_ENABLED_FALLBACK
+                };
+                let origin = match task.contributor_origin() {
+                    Some(activation) => TaskOrigin::Plugin {
+                        activation: activation.to_owned(),
+                    },
+                    None => TaskOrigin::Explicit,
                 };
                 let task = task.finalize_with(
                     resolved_extensions,
@@ -2320,6 +2346,7 @@ impl LoadedLayer {
                     .get(name)
                     .cloned()
                     .unwrap_or_else(|| display_task_key(name));
+                task_origins.insert(display_name.clone(), origin);
                 let enabled = match decided {
                     Some((source, declared, scope, from_applied)) => {
                         if from_applied {
@@ -2377,6 +2404,7 @@ impl LoadedLayer {
             task_cache_enabled_applied,
             task_meta,
             aliases,
+            task_origins,
         })
     }
 }

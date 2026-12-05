@@ -128,6 +128,14 @@ impl PendingCommit {
         Ok(())
     }
 
+    /// Add a notice, collapsing an identical notice already staged in this
+    /// pass. Cache hits and live results share this path.
+    pub fn push_notice(&mut self, notice: StoredNotice) {
+        if !self.notices.contains(&notice) {
+            self.notices.push(notice);
+        }
+    }
+
     pub fn record_contribution(
         &mut self,
         root: ProjectRootId,

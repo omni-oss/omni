@@ -13,6 +13,7 @@ use omni_plugin_host::{
     compose_activations, compose_project, resolve_root_dependencies,
 };
 use omni_types::OmniPath;
+use omni_types::TaskOrigin;
 use serde_json::{Value, json};
 
 fn activation(
@@ -65,6 +66,38 @@ fn two(frontend: Value, native: Value) -> ComposedContribution {
         activation("frontend", "@omni/javascript", frontend),
         activation("native", "@omni/rust", native),
     ])
+}
+
+#[test]
+fn finalized_tasks_carry_the_activation_origin() {
+    let frontend = json!({
+        "name": "web",
+        "tasks": {"build": {"exec": {"kind": "shell", "shell": "frontend"}}}
+    });
+    let native = json!({
+        "name": "web",
+        "tasks": {"build": {"exec": {"kind": "shell", "shell": "native"}}}
+    });
+    let p = compose_project(
+        &two(frontend, native),
+        &OmniPath::new("packages/web"),
+        vec![explicit(r#"{"name":"web","tasks":{"build":{"alias":"frontend::build"},"lint":{"exec":"echo lint"}}}"#)],
+    )
+    .unwrap();
+    let finalized = p.layer.finalize_composed().unwrap();
+    assert_eq!(
+        finalized.task_origins["frontend::build"],
+        TaskOrigin::Plugin {
+            activation: "frontend".into()
+        }
+    );
+    assert_eq!(
+        finalized.task_origins["native::build"],
+        TaskOrigin::Plugin {
+            activation: "native".into()
+        }
+    );
+    assert_eq!(finalized.task_origins["lint"], TaskOrigin::Explicit);
 }
 
 #[test]

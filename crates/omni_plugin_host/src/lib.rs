@@ -17,6 +17,8 @@
 
 #![allow(clippy::result_large_err)]
 
+mod build;
+
 pub mod activation;
 pub mod apply;
 pub mod budget;
@@ -27,6 +29,8 @@ pub mod dispositions;
 pub mod error;
 pub mod host;
 pub mod identity;
+pub mod impact;
+pub mod inference_cache;
 pub mod lowering;
 pub mod negotiation;
 pub mod registry;
@@ -60,12 +64,22 @@ pub use dispositions::Dispositions;
 pub use error::{HostError, StageError};
 pub use host::{
     AssignedRoot, Assignments, FilterStageOutcome, Host, HostConfig,
-    HostMetrics, InferenceStageOutcome, ObserveStageOutcome,
+    HostMetrics, InferenceStageOutcome, ObserveStageOutcome, PublishToken,
     ResolutionStageOutcome, materialize_prior_contributions,
 };
 pub use identity::{
-    GrantIdentity, InferenceCacheIdentity, ProducerContributionIdentity,
-    SlotGrantIdentity, grant_identity, producer_contribution_identity,
+    ArtifactIdentity, CLAIM_COMPATIBILITY_VERSION, GrantIdentity,
+    HOOK_SCHEMA_VERSION, HookIdentityInputs, HostIdentityInputs,
+    INFERENCE_CACHE_FORMAT_VERSION, INFERENCE_HOST_IMPL_VERSION,
+    InferenceCacheIdentity, ProducerContributionIdentity, SlotGrantIdentity,
+    grant_identity, host_build_id, producer_contribution_identity,
+};
+pub use impact::{ImpactError, ImpactQuery, ImpactRelation};
+pub use inference_cache::{
+    CacheWarning, CachedHook, CachedOutcome, EvidenceRecord,
+    EvidenceValidation, InferenceInputs, InferenceRecord, InferenceRuntime,
+    InputValidationError, ObservationRecord, PathEvidenceRecord,
+    UnavailableInferenceInputs,
 };
 pub use lowering::{
     ActivationContribution, ComposedContribution, ContributionLowering,

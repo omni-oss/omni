@@ -9,11 +9,13 @@ mod context;
 mod diagnostic_tests;
 mod env_loader;
 mod extracted_data_validator;
+pub mod input_view_service;
 mod loaded_context;
 mod logical_project;
 mod maybe_loaded;
 #[cfg(test)]
 mod parity_tests;
+pub mod plugin_discovery;
 mod project_config_entry;
 mod project_config_loader;
 mod project_data_extractor;
