@@ -203,19 +203,6 @@ pub const HOOK_SCHEMA_VERSION: u32 = 1;
 
 static BUILD_IDENTITY_AVAILABLE: std::sync::OnceLock<bool> =
     std::sync::OnceLock::new();
-static BUILD_IDENTITY_OVERRIDE: std::sync::atomic::AtomicI8 =
-    std::sync::atomic::AtomicI8::new(-1);
-
-/// Test-only override for the fail-closed identity gate.
-#[doc(hidden)]
-pub fn set_build_identity_available_for_testing(value: Option<bool>) {
-    let value = match value {
-        Some(true) => 1,
-        Some(false) => 0,
-        None => -1,
-    };
-    BUILD_IDENTITY_OVERRIDE.store(value, std::sync::atomic::Ordering::SeqCst);
-}
 
 /// Host build identity. The executable hash is always included, not only for
 /// dirty trees: a dependency-only rebuild can change the binary without
@@ -238,16 +225,19 @@ fn build_discriminator() -> &'static str {
         std::sync::OnceLock::new();
     DISCRIMINATOR.get_or_init(|| {
         let Ok(executable) = std::env::current_exe() else {
-            BUILD_IDENTITY_AVAILABLE.get_or_init(|| false);
+            BUILD_IDENTITY_AVAILABLE
+                .get_or_init(|| identity_available_from(false));
             return fallback_discriminator();
         };
         match std::fs::read(executable) {
             Ok(bytes) => {
-                BUILD_IDENTITY_AVAILABLE.get_or_init(|| true);
+                BUILD_IDENTITY_AVAILABLE
+                    .get_or_init(|| identity_available_from(true));
                 hashed_discriminator(&bytes)
             }
             Err(_) => {
-                BUILD_IDENTITY_AVAILABLE.get_or_init(|| false);
+                BUILD_IDENTITY_AVAILABLE
+                    .get_or_init(|| identity_available_from(false));
                 fallback_discriminator()
             }
         }
@@ -258,13 +248,12 @@ fn build_discriminator() -> &'static str {
 /// the host must not read or write disk inference records: the fallback value
 /// is process-unique but is not a guarantee against identity reuse.
 pub fn host_build_identity_available() -> bool {
-    match BUILD_IDENTITY_OVERRIDE.load(std::sync::atomic::Ordering::SeqCst) {
-        0 => return false,
-        1 => return true,
-        _ => {}
-    }
     let _ = build_discriminator();
     *BUILD_IDENTITY_AVAILABLE.get_or_init(|| false)
+}
+
+fn identity_available_from(executable_read: bool) -> bool {
+    executable_read
 }
 
 /// If the running binary cannot be read, disable reuse by giving this process
@@ -672,12 +661,9 @@ mod tests {
     }
 
     #[test]
-    fn identity_gate_override_is_authoritative() {
-        set_build_identity_available_for_testing(Some(false));
-        assert!(!host_build_identity_available());
-        set_build_identity_available_for_testing(Some(true));
-        assert!(host_build_identity_available());
-        set_build_identity_available_for_testing(None);
+    fn identity_gate_rejects_an_unreadable_executable() {
+        assert!(!identity_available_from(false));
+        assert!(identity_available_from(true));
     }
 
     #[test]

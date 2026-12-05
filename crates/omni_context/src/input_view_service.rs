@@ -204,26 +204,10 @@ impl InputViewEvidence {
             // A `@project` read belongs to the invoking root only when the
             // observed path is actually under the attributed root. For a
             // sibling result, record the root-independent workspace path.
-            let typed = match input_path.as_deref() {
-                Some(typed) => match InputPath::parse(typed) {
-                    Ok(parsed) if parsed.root() == InputRoot::Project => {
-                        let suffix =
-                            typed.strip_prefix("@project/").unwrap_or_default();
-                        let expected = if root.path().is_root() {
-                            suffix.to_owned()
-                        } else {
-                            format!("{}/{suffix}", root.path().as_str())
-                        };
-                        if expected == path {
-                            Some(typed.to_owned())
-                        } else {
-                            Some(format!("@workspace/{path}"))
-                        }
-                    }
-                    _ => Some(typed.to_owned()),
-                },
-                None => None,
-            };
+            // Keep the typed path and record the root that authorized it. A
+            // sibling result can then resolve `@project/...` against the
+            // originating root and match the observed workspace path.
+            let typed = input_path.clone();
             let authorizing = Some(origin.as_str().to_owned());
             let entry = evidence
                 .entry((activation.clone(), hook, Some(root)))
@@ -726,6 +710,7 @@ mod tests {
                 .unwrap();
         }
         let inputs = InputViewEvidence::open(tmp.path()).unwrap();
+        inputs.set_scopes(scope("@project/**"));
         let p = root();
         let q = ProjectRootId::try_from("q".to_owned()).unwrap();
         inputs.begin_batch(
