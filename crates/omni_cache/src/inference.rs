@@ -575,16 +575,24 @@ impl InferenceCache for DiskInferenceCache {
             state.scope_count = self.count_scope_index().await.unwrap_or(0);
         }
         let max = self.config.max_scan_scopes.max(1);
-        let mut count = self
-            .scope_index_header_count()
+        if tokio::fs::metadata(self.deferred_index_path())
             .await
-            .unwrap_or(state.scope_count);
-        if !self.scope_index_nonempty().await || count == 0 {
+            .is_ok()
+        {
+            let _ = self.ensure_scope_index().await;
+        }
+        let mut count = self
+            .read_scope_index()
+            .await
+            .map(|names| names.len())
+            .unwrap_or(0);
+        if count == 0 {
             count = self.ensure_scope_index().await;
         }
         if count == 0 {
             return Ok(report);
         }
+        let index_generation = state.index_generation;
         let mut offset = state.scan_offset as u64;
         if offset == 0
             && let Ok(bytes) = read_bounded(&cursor_path, 64).await
@@ -657,13 +665,19 @@ impl InferenceCache for DiskInferenceCache {
                 self.remove_scope_index(name).await;
             }
         }
-        self.save_sweep_state(next_cursor.as_deref(), count, next_offset)
-            .await;
-        if let Some(cursor) = &next_cursor {
-            let _ = write_atomic(&sys, &cursor_path, cursor.as_bytes()).await;
-        } else {
-            let _ = write_atomic(&sys, &cursor_path, b"").await;
-        }
+        self.save_sweep_state(
+            next_cursor.as_deref(),
+            count,
+            next_offset,
+            Some(index_generation),
+        )
+        .await;
+        let _ = write_atomic(
+            &sys,
+            &cursor_path,
+            next_offset.to_string().as_bytes(),
+        )
+        .await;
 
         // Enforce each remaining scope's own cap, bounded by max_scan_scopes.
         for (path, _, _, _) in scopes.iter().take(self.config.max_scan_scopes) {
@@ -831,10 +845,15 @@ impl DiskInferenceCache {
         let count_limit = self
             .config
             .max_records
-            .saturating_add(self.config.max_prune_entries);
+            .saturating_add(self.config.max_prune_entries)
+            .saturating_add(buckets.len());
         let mut examined_entries = 0usize;
         for bucket in buckets.drain(..) {
             if total_records > count_limit || examined_entries > count_limit {
+                break;
+            }
+            examined_entries += 1;
+            if examined_entries > count_limit {
                 break;
             }
             let symlink = sys
@@ -984,6 +1003,11 @@ impl DiskInferenceCache {
     }
 
     async fn merge_deferred_index(&self, names: &mut Vec<String>) {
+        if self.is_symlink(&self.root.join(".meta")).await
+            || self.is_symlink(&self.deferred_index_path()).await
+        {
+            return;
+        }
         let Ok(bytes) =
             read_bounded(&self.deferred_index_path(), 1 << 20).await
         else {
@@ -1027,6 +1051,7 @@ impl DiskInferenceCache {
         let state_path = self.root.join(".prune-state.json");
         let mut state = self.accounting_state().await;
         state.scan_offset = 0;
+        state.index_generation = state.index_generation.wrapping_add(1);
         let _ = write_atomic(&RealSys, &self.root.join(".prune-cursor"), b"0")
             .await;
         if let Ok(bytes) = serde_json::to_vec(&state) {
@@ -1049,26 +1074,6 @@ impl DiskInferenceCache {
             .map(str::to_owned)
             .collect();
         (names.len() == header).then_some(names)
-    }
-
-    async fn scope_index_nonempty(&self) -> bool {
-        use tokio::io::{AsyncBufReadExt as _, BufReader};
-        if self.is_symlink(&self.root.join(".meta")).await
-            || self.is_symlink(&self.scope_index_path()).await
-        {
-            return false;
-        }
-        let Ok(file) = tokio::fs::File::open(self.scope_index_path()).await
-        else {
-            return false;
-        };
-        let mut lines = BufReader::new(file).lines();
-        while let Ok(Some(name)) = lines.next_line().await {
-            if is_hash(&name) {
-                return true;
-            }
-        }
-        false
     }
 
     async fn set_scope_count(&self, count: usize) {
@@ -1514,6 +1519,7 @@ impl DiskInferenceCache {
         cursor: Option<&str>,
         scope_count: usize,
         scan_offset: u64,
+        index_generation: Option<u64>,
     ) {
         let Some(_guard) = self.accounting_guard().await else {
             return;
@@ -1524,7 +1530,11 @@ impl DiskInferenceCache {
         state.cursor = cursor.map(str::to_owned);
         state.scope_count =
             self.scope_index_header_count().await.unwrap_or(scope_count);
-        state.scan_offset = scan_offset as usize;
+        if index_generation == Some(state.index_generation) {
+            state.scan_offset = scan_offset as usize;
+        } else {
+            state.scan_offset = 0;
+        }
         if let Ok(bytes) = serde_json::to_vec(&state) {
             let _ = write_atomic(&RealSys, &state_path, &bytes).await;
         }
@@ -1596,6 +1606,7 @@ impl DiskInferenceCache {
                 .map(|meta| meta.file_type().is_symlink())
                 .unwrap_or(false);
             if symlink {
+                budget = budget.saturating_sub(1);
                 continue;
             }
             let processed = reclaim_stale_staging_dirs(
@@ -1971,6 +1982,8 @@ struct PruneState {
     scan_offset: usize,
     #[serde(default)]
     scope_count: usize,
+    #[serde(default)]
+    index_generation: u64,
 }
 
 fn bucket(hash: &str) -> &str {
@@ -3433,11 +3446,11 @@ mod robustness_tests {
         let store = DiskInferenceCache::new(tmp.path());
         let first = CacheScope::from_canonical_root(Path::new("count-a"));
         publish(&store, &first, &"a".repeat(64)).await;
-        let _ = store.save_sweep_state(Some("a"), 1, 0).await;
+        let _ = store.save_sweep_state(Some("a"), 1, 0, None).await;
         let second = CacheScope::from_canonical_root(Path::new("count-b"));
         publish(&store, &second, &"b".repeat(64)).await;
         // A sweep that started before the second publish still carries count 1.
-        let _ = store.save_sweep_state(Some("b"), 1, 0).await;
+        let _ = store.save_sweep_state(Some("b"), 1, 0, None).await;
         let state: PruneState = serde_json::from_slice(
             &std::fs::read(store.root.join(".prune-state.json")).unwrap(),
         )
