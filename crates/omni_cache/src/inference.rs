@@ -665,17 +665,18 @@ impl InferenceCache for DiskInferenceCache {
                 self.remove_scope_index(name).await;
             }
         }
-        self.save_sweep_state(
-            next_cursor.as_deref(),
-            count,
-            next_offset,
-            Some(index_generation),
-        )
-        .await;
+        let committed_offset = self
+            .save_sweep_state(
+                next_cursor.as_deref(),
+                count,
+                next_offset,
+                Some(index_generation),
+            )
+            .await;
         let _ = write_atomic(
             &sys,
             &cursor_path,
-            next_offset.to_string().as_bytes(),
+            committed_offset.to_string().as_bytes(),
         )
         .await;
 
@@ -1520,9 +1521,9 @@ impl DiskInferenceCache {
         scope_count: usize,
         scan_offset: u64,
         index_generation: Option<u64>,
-    ) {
+    ) -> u64 {
         let Some(_guard) = self.accounting_guard().await else {
-            return;
+            return 0;
         };
         self.recover_accounting().await;
         let state_path = self.root.join(".prune-state.json");
@@ -1530,14 +1531,16 @@ impl DiskInferenceCache {
         state.cursor = cursor.map(str::to_owned);
         state.scope_count =
             self.scope_index_header_count().await.unwrap_or(scope_count);
-        if index_generation == Some(state.index_generation) {
-            state.scan_offset = scan_offset as usize;
+        let committed = if index_generation == Some(state.index_generation) {
+            scan_offset
         } else {
-            state.scan_offset = 0;
-        }
+            0
+        };
+        state.scan_offset = committed as usize;
         if let Ok(bytes) = serde_json::to_vec(&state) {
             let _ = write_atomic(&RealSys, &state_path, &bytes).await;
         }
+        committed
     }
 
     fn scope_size_path(&self, name: &str) -> PathBuf {
@@ -3438,6 +3441,34 @@ mod robustness_tests {
             removed += store.prune(None).await.unwrap().scopes_removed;
         }
         assert!(removed >= 1, "the recovered index count enforced the cap");
+    }
+
+    #[tokio::test]
+    async fn stale_sweep_generation_discards_its_offset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let first = CacheScope::from_canonical_root(Path::new("gen-a"));
+        publish(&store, &first, &"a".repeat(64)).await;
+        let state: PruneState = serde_json::from_slice(
+            &std::fs::read(store.root.join(".prune-state.json")).unwrap(),
+        )
+        .unwrap();
+        let generation = state.index_generation;
+        let committed = store
+            .save_sweep_state(Some("a"), 1, 128, Some(generation))
+            .await;
+        assert_eq!(committed, 128);
+        let second = CacheScope::from_canonical_root(Path::new("gen-b"));
+        publish(&store, &second, &"b".repeat(64)).await;
+        let committed = store
+            .save_sweep_state(Some("b"), 1, 256, Some(generation))
+            .await;
+        assert_eq!(committed, 0, "index changed during the sweep");
+        let state: PruneState = serde_json::from_slice(
+            &std::fs::read(store.root.join(".prune-state.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(state.scan_offset, 0);
     }
 
     #[tokio::test]
