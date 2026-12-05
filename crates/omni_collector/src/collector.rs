@@ -38,7 +38,7 @@ use crate::{
 /// collection rule, what the execution info contributes) bumps this constant in
 /// the same change, besides any leaf version the change touches. Every bump is
 /// a cold start; see `docs/patterns/cache-keys.md`.
-pub const CACHE_KEY_VERSION: u32 = 1;
+pub const CACHE_KEY_VERSION: u32 = 2;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CollectConfig {
@@ -68,6 +68,8 @@ pub struct ProjectTaskInfo<'a> {
     /// in every key, whatever the input collection flags and
     /// `cache.key.defaults` say, so a constructor cannot leave it out.
     pub effective_digest: DefaultHash,
+    /// The task's origin: explicit or a plugin activation (P08.3).
+    pub origin: omni_types::TaskOriginRef<'a>,
 }
 
 #[auto_impl]
@@ -88,6 +90,7 @@ pub struct CollectResult<'a> {
 
 struct HashInput<'a> {
     pub task_name: &'a str,
+    pub origin: omni_types::TaskOriginRef<'a>,
     pub task_exec: Option<&'a CommandConfig>,
     pub task_retry_exec: Option<&'a CommandConfig>,
     pub project_name: &'a str,
@@ -353,6 +356,7 @@ impl<'a, TSys: CollectorSys> Collector<'a, TSys> {
             identity_leaf_v1(hash_input.project_name, hash_input.task_name)
                 .map_err(|e| ErrorInner::Unknown(eyre::eyre!(e)))?,
         );
+        tree.insert(crate::key_leaves::task_origin_leaf_v1(hash_input.origin));
 
         // The last two leaves, in this order, after the identity leaf: the key
         // version (any change to the key's inputs or construction bumps
@@ -770,6 +774,7 @@ impl<'a, TSys: CollectorSys> Collector<'a, TSys> {
                 let hash = self
                     .get_digest(&HashInput {
                         task_name: holder.task.task_name,
+                        origin: holder.task.origin,
                         task_exec: holder.task.task_exec,
                         task_retry_exec: holder.task.task_retry_exec,
                         project_name: holder.task.project_name,
@@ -989,6 +994,7 @@ fn command_hash_input(
 
 #[cfg(test)]
 mod tests {
+    use crate::key_leaves::task_origin_leaf_v1;
     use std::{
         collections::BTreeSet,
         sync::atomic::{AtomicU32, Ordering},
@@ -1155,6 +1161,7 @@ mod tests {
         dependency_digests: Vec<DefaultHash>,
         args: Map<String, serde_json::Value>,
         effective_digest: DefaultHash,
+        origin: omni_types::TaskOrigin,
     }
 
     impl Project {
@@ -1174,6 +1181,7 @@ mod tests {
                 effective_digest:
                     crate::effective_task::EffectiveTaskConfig::default()
                         .digest(),
+                origin: omni_types::TaskOrigin::Handwritten,
             }
         }
 
@@ -1193,6 +1201,7 @@ mod tests {
                 dependency_digests: &self.dependency_digests,
                 args: &self.args,
                 effective_digest: self.effective_digest,
+                origin: self.origin.as_ref(),
             }
         }
     }
@@ -1469,7 +1478,8 @@ mod tests {
                 &inputs,
                 v1_leaf,
                 &[
-                    cache_key_version_leaf_v1(1),
+                    task_origin_leaf_v1(info.origin),
+                    cache_key_version_leaf_v1(2),
                     effective_leaf_v1(info.effective_digest),
                 ],
             )
@@ -1580,7 +1590,8 @@ mod tests {
                 &inputs,
                 identity_leaf_v1("proj", "build").unwrap(),
                 &[
-                    cache_key_version_leaf_v1(1),
+                    task_origin_leaf_v1(info.origin),
+                    cache_key_version_leaf_v1(2),
                     effective_leaf_v1(config.digest()),
                 ],
             )
@@ -1611,7 +1622,7 @@ mod tests {
         // which reproduces with the layers merged into one env field.
         assert_eq!(
             hex32(digests.collector),
-            "506bf3a26d95e8083a453e1483325c1fcb3b39b88611b6988002e73f2d2a0074",
+            "4d653596c4599abcb23a7a47a3eafc44d6108aa09cc1d15644ee2813571cb6b9",
         );
     }
 
@@ -1647,11 +1658,33 @@ mod tests {
     /// the change that bumps the constant.
     #[test]
     fn the_cache_key_version_is_pinned() {
-        assert_eq!(CACHE_KEY_VERSION, 1);
+        assert_eq!(CACHE_KEY_VERSION, 2);
     }
 
     /// Two pairs with equal non-identity inputs shared a digest on the base
     /// because both rendered `a#b#c`; the v1 leaf splits them.
+    #[tokio::test]
+    async fn task_origin_changes_the_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let command = CommandConfig::shell("echo build");
+        let mut first = ordinary_task(root, "proj", "build");
+        first.origin = omni_types::TaskOrigin::Plugin {
+            activation: "a".into(),
+        };
+        let mut second = ordinary_task(root, "proj", "build");
+        second.origin = omni_types::TaskOrigin::Plugin {
+            activation: "b".into(),
+        };
+        let handwritten = ordinary_task(root, "proj", "build");
+        let a = digests_for(root, &first, &command).await.collector;
+        let b = digests_for(root, &second, &command).await.collector;
+        let h = digests_for(root, &handwritten, &command).await.collector;
+        assert_ne!(a, b);
+        assert_ne!(a, h);
+        assert_ne!(b, h);
+    }
+
     #[tokio::test]
     async fn formerly_colliding_pairs_have_distinct_digests() {
         let temp = tempfile::tempdir().unwrap();
@@ -1710,7 +1743,7 @@ mod tests {
         // (RFC 0024 F06.3). Before F06.3: [226, 33, 98, 53, ..., 47, 76, 56].
         assert_eq!(
             format!("{sorted:?}"),
-            "[11, 70, 242, 132, 104, 105, 225, 181, 135, 78, 116, 85, 56, 12, 201, 180, 198, 252, 117, 29, 241, 218, 135, 229, 56, 59, 106, 59, 168, 231, 65, 81]"
+            "[38, 38, 18, 33, 117, 150, 27, 7, 118, 131, 84, 22, 140, 132, 233, 160, 16, 131, 182, 51, 31, 159, 223, 173, 13, 180, 176, 69, 82, 159, 82, 230]"
         );
     }
 

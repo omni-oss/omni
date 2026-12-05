@@ -980,6 +980,7 @@ impl HybridTaskExecutionCacheStore {
                 input_env_keys: task.input_env_keys,
                 args: task.args,
                 effective_digest: task.effective_digest,
+                origin: task.origin,
             })
             .collect::<Vec<_>>();
 
@@ -2808,6 +2809,7 @@ mod tests {
             &task.dependency_digests,
             &task.args,
             task.effective_digest,
+            omni_types::TaskOriginRef::Handwritten,
         )
     }
 
@@ -7972,6 +7974,7 @@ mod tests {
                     cache_logs: false,
                     args: Default::default(),
                     env: Default::default(),
+                    origin: Default::default(),
                 },
             }
         }

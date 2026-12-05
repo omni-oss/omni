@@ -45,6 +45,7 @@ impl<'a, TSys: CollectorSys + Clone> WorkspaceHasher<'a, TSys> {
             env_vars: Map<String, String>,
             input_env_keys: Vec<String>,
             effective_digest: DefaultHash,
+            origin: omni_types::TaskOrigin,
         }
 
         // The real task graph, so each task's effective digest is the one a
@@ -79,6 +80,7 @@ impl<'a, TSys: CollectorSys + Clone> WorkspaceHasher<'a, TSys> {
                     &task_graph,
                     extracted_data,
                 )?,
+                origin: omni_types::TaskOrigin::Handwritten,
             });
         }
 
@@ -101,6 +103,7 @@ impl<'a, TSys: CollectorSys + Clone> WorkspaceHasher<'a, TSys> {
                 input_env_keys: &p.input_env_keys,
                 args: &args,
                 effective_digest: p.effective_digest,
+                origin: p.origin.as_ref(),
             })
             .collect::<Vec<_>>();
 
@@ -280,6 +283,7 @@ mod tests {
             cache_logs: false,
             args: Default::default(),
             env: Default::default(),
+            origin: Default::default(),
         }
     }
 

@@ -423,6 +423,11 @@ impl<'a, TSys: EnvCacheSys> ProjectDataExtractor<'a, TSys> {
                                 .map(|e| e.vars.to_map_to_inner())
                                 .unwrap_or_default(),
                         },
+                        origin: finalized
+                            .task_origins
+                            .get(name)
+                            .cloned()
+                            .unwrap_or_default(),
                     },
                 );
 
@@ -1742,6 +1747,7 @@ mod tests {
                 env_vars: &no_env,
                 dependency_digests: &[],
                 args: &info.args,
+                origin: info.origin.as_ref(),
                 effective_digest,
             };
             let collected = Collector::new(root, cache.path(), RealSys)
@@ -1859,13 +1865,13 @@ mod tests {
     // layers merged into the single env field.
     #[cfg(unix)]
     const CHAIN_DIGESTS: [(&str, &str); 2] = [
-        ("t", "Gf1zXEUfnGTFGvE9M1K6fXkYEuBWXXvwRPW1YwGnE749"),
-        ("n", "9noLmyciPdkxSAuNkhiWx8KHx8fVbLTH5r2GePusza9F"),
+        ("t", "4PhAzk69GJciehTYqbGR1e2cJZ5apVhHphve8NZGv5pw"),
+        ("n", "4E5w6LuWJRMC6bVvMopcTjD5WspP6DKEp51VmHjeF5qb"),
     ];
     #[cfg(unix)]
     const DIAMOND_DIGESTS: [(&str, &str); 2] = [
-        ("t", "CbyWCFVZP7UEBtDba6xem58oDzgswenaBmDEqBXd9juo"),
-        ("n", "9noLmyciPdkxSAuNkhiWx8KHx8fVbLTH5r2GePusza9F"),
+        ("t", "Ccn2eDesPr77xN3md7TpnPL2CJKhU2RB1GneHey1qJp4"),
+        ("n", "4E5w6LuWJRMC6bVvMopcTjD5WspP6DKEp51VmHjeF5qb"),
     ];
 
     // RFC 0024 F06.3 proof. The final key must follow the *effective* task:

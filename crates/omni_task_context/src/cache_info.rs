@@ -27,6 +27,10 @@ pub struct CacheInfo {
     /// `.env` files and the process environment are not here.
     #[serde(default)]
     pub env: EnvLayers,
+    /// Cache-key origin (P08.3). Deliberately not serialized: it is rebuilt
+    /// from the current finalized project, never read from cache metadata.
+    #[serde(skip)]
+    pub origin: omni_types::TaskOrigin,
 }
 
 fn default_remote() -> bool {

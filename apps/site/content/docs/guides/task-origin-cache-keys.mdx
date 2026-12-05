@@ -1,0 +1,26 @@
+---
+title: Task-origin cache keys (cold start)
+description: Plugin-inferred tasks now key their execution cache on the originating activation, which is a one-time cold start.
+---
+
+Task execution cache keys now include a versioned **task origin** leaf:
+
+- `handwritten` for explicit project tasks;
+- `plugin:<activation>` for tasks contributed by a plugin activation.
+
+`CACHE_KEY_VERSION` moves from 1 to 2. This is a deliberate cold start: old
+entries are not matched, migrated or probed. Old and new binaries coexist; local
+stale entries can be removed with `omni cache prune --stale` after the fleet is
+aligned. Remote entries use the same key, so the remote cache also starts cold.
+
+Why: two activations can contribute the same local task name. The canonical task
+name stays `(project, task)` and P04.2/P04.3 qualification keeps the task map
+distinct; the origin leaf additionally proves which activation an inferred task
+came from. A plugin artifact change that leaves the effective task semantics
+unchanged does not move the key.
+
+Rollback is by binary. Reverting to the previous release restores the previous
+key epoch; entries written by the new release are simply unreachable.
+
+If `--arg` overrides are used, run `omni cache prune --stale --dry-run` before
+pruning because stale pruning computes keys without those overrides.

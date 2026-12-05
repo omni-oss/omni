@@ -178,6 +178,7 @@ mod tests {
             cache_logs: false,
             args: Default::default(),
             env: Default::default(),
+            origin: omni_types::TaskOrigin::Handwritten,
         }
     }
 

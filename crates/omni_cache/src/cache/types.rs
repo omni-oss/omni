@@ -33,6 +33,10 @@ pub struct TaskExecutionInfo<'a> {
     /// The digest of the task's effective definition. Not optional: a new
     /// constructor must supply it, so no key can be built without it.
     pub effective_digest: DefaultHash,
+    /// The task's origin: explicit or a plugin activation (P08.3). Not part
+    /// of the serialized execution info or the remote protocol.
+    #[serde(skip)]
+    pub origin: omni_types::TaskOriginRef<'a>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, new)]

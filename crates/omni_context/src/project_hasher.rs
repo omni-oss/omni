@@ -94,6 +94,7 @@ impl<'a, TSys: ContextSys> ProjectHasher<'a, TSys> {
             input_env_keys: &'a [String],
             args: &'a Map<String, serde_json::Value>,
             effective_digest: DefaultHash,
+            origin: omni_types::TaskOrigin,
         }
 
         #[derive(Debug, Clone)]
@@ -177,6 +178,7 @@ impl<'a, TSys: ContextSys> ProjectHasher<'a, TSys> {
                             }),
                     )
                     .digest(),
+                    origin: ci.origin.clone(),
                 });
             }
 
@@ -197,6 +199,7 @@ impl<'a, TSys: ContextSys> ProjectHasher<'a, TSys> {
                     input_env_keys: p.input_env_keys,
                     args: p.args,
                     effective_digest: p.effective_digest,
+                    origin: p.origin.as_ref(),
                 })
                 .collect::<Vec<_>>();
 

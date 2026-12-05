@@ -222,6 +222,7 @@ where
                     input_env_keys: info.task.input_env_keys,
                     args: info.task.args,
                     effective_digest: info.task.effective_digest,
+                    origin: info.task.origin,
                 })
                 .collect::<Vec<_>>();
 
@@ -466,6 +467,7 @@ mod tests {
             cache_logs: false,
             args: Default::default(),
             env: Default::default(),
+            origin: Default::default(),
         }
     }
 

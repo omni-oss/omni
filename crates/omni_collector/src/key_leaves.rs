@@ -14,9 +14,29 @@ use omni_hasher::impls::{DefaultHash, hash_parts};
 pub(crate) const CACHE_KEY_VERSION_PREFIX: &[u8] = b"omni.cache-key\0";
 pub(crate) const EFFECTIVE_TASK_LEAF_V1_PREFIX: &[u8] =
     b"omni.effective-task\0\x01";
+pub(crate) const TASK_ORIGIN_LEAF_V1_PREFIX: &[u8] = b"omni.task-origin\0\x01";
 
 pub(crate) fn cache_key_version_leaf(version: u32) -> DefaultHash {
     hash_parts([CACHE_KEY_VERSION_PREFIX, &version.to_le_bytes()])
+}
+
+pub(crate) fn task_origin_leaf_v1(
+    origin: omni_types::TaskOriginRef<'_>,
+) -> DefaultHash {
+    match origin {
+        omni_types::TaskOriginRef::Handwritten => {
+            hash_parts([TASK_ORIGIN_LEAF_V1_PREFIX, b"handwritten"])
+        }
+        omni_types::TaskOriginRef::Plugin(activation) => {
+            let len = (activation.len() as u64).to_le_bytes();
+            hash_parts([
+                TASK_ORIGIN_LEAF_V1_PREFIX,
+                b"plugin",
+                &len,
+                activation.as_bytes(),
+            ])
+        }
+    }
 }
 
 pub(crate) fn effective_task_leaf_v1(
@@ -50,6 +70,28 @@ mod tests {
         assert_eq!(
             effective_task_leaf_v1(&digest),
             DefaultHasher::hash(&preimage)
+        );
+    }
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::*;
+    use omni_types::TaskOriginRef;
+
+    #[test]
+    fn task_origin_leaf_separates_activation_and_handwritten_origins() {
+        assert_ne!(
+            task_origin_leaf_v1(TaskOriginRef::Handwritten),
+            task_origin_leaf_v1(TaskOriginRef::Plugin("a"))
+        );
+        assert_ne!(
+            task_origin_leaf_v1(TaskOriginRef::Plugin("a")),
+            task_origin_leaf_v1(TaskOriginRef::Plugin("b"))
+        );
+        assert_eq!(
+            task_origin_leaf_v1(TaskOriginRef::Plugin("a")),
+            task_origin_leaf_v1(TaskOriginRef::Plugin("a"))
         );
     }
 }
