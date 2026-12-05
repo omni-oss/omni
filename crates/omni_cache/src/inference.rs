@@ -3331,7 +3331,7 @@ mod robustness_tests {
     #[tokio::test]
     async fn missing_scope_is_subtracted_before_the_survivor_is_judged() {
         let tmp = tempfile::tempdir().unwrap();
-        let store = DiskInferenceCache::with_config(
+        let mut store = DiskInferenceCache::with_config(
             tmp.path(),
             InferenceCacheConfig {
                 max_scopes: 2,
@@ -3348,6 +3348,14 @@ mod robustness_tests {
         for _ in 0..4 {
             let _ = store.prune(None).await.unwrap();
         }
+        let kept_size: u64 = std::fs::read_to_string(
+            store.root.join(".sizes").join(kept.as_str()),
+        )
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+        store.config.max_global_bytes = kept_size + 1;
         std::fs::remove_dir_all(store.scope_dir(&gone)).unwrap();
         let _ = store.prune(None).await.unwrap();
         assert!(store.scope_dir(&kept).exists());

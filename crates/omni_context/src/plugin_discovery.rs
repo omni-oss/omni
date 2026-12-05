@@ -981,8 +981,14 @@ mod tests {
         host_registry.register(ActivationRegistration::new(
             registry.project_discovery().expect("registered"),
         ));
-        let runtime =
-            Arc::new(PluginDiscoveryRuntime::new(host_registry, config()));
+        let inputs = Arc::new(
+            crate::input_view_service::InputViewEvidence::open(tmp.path())
+                .expect("input view"),
+        );
+        let runtime = Arc::new(
+            PluginDiscoveryRuntime::new(host_registry, config())
+                .with_input_view(inputs),
+        );
         let context = crate::Context::new(
             RealSys,
             "dev",
