@@ -27,8 +27,11 @@ pub struct CacheInfo {
     /// `.env` files and the process environment are not here.
     #[serde(default)]
     pub env: EnvLayers,
-    /// Cache-key origin (P08.3). Deliberately not serialized: it is rebuilt
-    /// from the current finalized project, never read from cache metadata.
+    /// Cache-key origin (P08.3). Deliberately not serialized: it is derived
+    /// from the current finalized project's task provenance, never from cache
+    /// metadata. Serializing it would put plugin activation identity into API
+    /// and cache payloads and let stale/foreign metadata become a key input;
+    /// every key constructor therefore receives it from the live graph.
     #[serde(skip)]
     pub origin: omni_types::TaskOrigin,
 }
