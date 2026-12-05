@@ -203,18 +203,34 @@ pub const HOOK_SCHEMA_VERSION: u32 = 1;
 
 static BUILD_IDENTITY_AVAILABLE: std::sync::OnceLock<bool> =
     std::sync::OnceLock::new();
+static BUILD_IDENTITY_OVERRIDE: std::sync::atomic::AtomicI8 =
+    std::sync::atomic::AtomicI8::new(-1);
+
+/// Test-only override for the fail-closed identity gate.
+#[doc(hidden)]
+pub fn set_build_identity_available_for_testing(value: Option<bool>) {
+    let value = match value {
+        Some(true) => 1,
+        Some(false) => 0,
+        None => -1,
+    };
+    BUILD_IDENTITY_OVERRIDE.store(value, std::sync::atomic::Ordering::SeqCst);
+}
 
 /// Host build identity. The executable hash is always included, not only for
 /// dirty trees: a dependency-only rebuild can change the binary without
 /// rerunning this crate's build script, so `GIT_CLEAN` and the commit are not
 /// enough to distinguish two builds.
 pub fn host_build_id() -> String {
-    format!(
-        "{}+{}.{}",
+    build_id(
         crate::build::PKG_VERSION,
         crate::build::COMMIT_HASH,
-        build_discriminator()
+        build_discriminator(),
     )
+}
+
+fn build_id(version: &str, commit: &str, discriminator: &str) -> String {
+    format!("{version}+{commit}.{discriminator}")
 }
 
 fn build_discriminator() -> &'static str {
@@ -242,6 +258,11 @@ fn build_discriminator() -> &'static str {
 /// the host must not read or write disk inference records: the fallback value
 /// is process-unique but is not a guarantee against identity reuse.
 pub fn host_build_identity_available() -> bool {
+    match BUILD_IDENTITY_OVERRIDE.load(std::sync::atomic::Ordering::SeqCst) {
+        0 => return false,
+        1 => return true,
+        _ => {}
+    }
     let _ = build_discriminator();
     *BUILD_IDENTITY_AVAILABLE.get_or_init(|| false)
 }
@@ -633,6 +654,30 @@ mod tests {
         // With no executable identity the fallback must not repeat across
         // processes even with the same timestamp/PID inputs.
         assert_ne!(fallback_discriminator(), fallback_discriminator());
+    }
+
+    #[test]
+    fn dependency_rebuild_changes_identity_with_fixed_build_metadata() {
+        let first = build_id(
+            "1.2.3",
+            "abcdef",
+            &hashed_discriminator(b"dependency-v1"),
+        );
+        let second = build_id(
+            "1.2.3",
+            "abcdef",
+            &hashed_discriminator(b"dependency-v2"),
+        );
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn identity_gate_override_is_authoritative() {
+        set_build_identity_available_for_testing(Some(false));
+        assert!(!host_build_identity_available());
+        set_build_identity_available_for_testing(Some(true));
+        assert!(host_build_identity_available());
+        set_build_identity_available_for_testing(None);
     }
 
     #[test]
