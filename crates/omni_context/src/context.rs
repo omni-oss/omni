@@ -722,22 +722,28 @@ impl<TSys: ContextSys> Context<TSys> {
                 )
                 .await?;
             for project in inferred {
-                let virtual_root = project.file.is_none();
-                if let Some(existing) = projects
-                    .iter_mut()
-                    .find(|existing| existing.dir == project.dir)
-                {
-                    // A fileless inferred result must not replace an explicit
-                    // project (for example a file-backed extendee at the same
-                    // directory) and lose its discovered identity.
-                    if existing.file.is_some() && project.file.is_none() {
-                        continue;
+                if project.file.is_none() {
+                    // A fileless inferred project at a directory that also
+                    // hosts an extendee is a separate project: keep it and
+                    // register its virtual root even when the directory is
+                    // already present.
+                    if let Ok(root) = project.dir.path() {
+                        let root = root.to_path_buf();
+                        if !virtual_roots.contains(&root) {
+                            virtual_roots.push(root);
+                        }
                     }
+                    projects.push(project);
+                    continue;
+                }
+                // An explicit Extend result replaces the project selected by
+                // the same config file, never an unrelated project at the same
+                // directory.
+                if let Some(existing) = projects.iter_mut().find(|existing| {
+                    existing.file.is_some() && existing.file == project.file
+                }) {
                     *existing = project;
                 } else {
-                    if virtual_root && let Ok(root) = project.dir.path() {
-                        virtual_roots.push(root.to_path_buf());
-                    }
                     projects.push(project);
                 }
             }

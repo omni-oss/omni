@@ -721,6 +721,18 @@ impl Host {
                 .await?
             {
                 if record.matches_hook(CachedHook::OnWorkspace) {
+                    if !self
+                        .validate_candidate(
+                            runtime,
+                            CachedHook::OnWorkspace,
+                            &activation.effective_id,
+                            None,
+                            &record,
+                        )
+                        .await?
+                    {
+                        continue;
+                    }
                     let result = on_workspace_result_from_record(&record);
                     match runtime
                         .inputs
@@ -993,6 +1005,18 @@ impl Host {
                         )
                         .await?
                     {
+                        if !self
+                            .validate_candidate(
+                                runtime,
+                                CachedHook::FilterCandidates,
+                                &activation.effective_id,
+                                Some(&root.root),
+                                &record,
+                            )
+                            .await?
+                        {
+                            continue;
+                        }
                         let mut trial = state.clone();
                         let result =
                             filter_result_from_record(&root.root, &record);
@@ -1458,6 +1482,18 @@ impl Host {
                         )
                         .await?
                     {
+                        if !self
+                            .validate_candidate(
+                                runtime,
+                                CachedHook::InferProjects,
+                                &activation.effective_id,
+                                Some(&root.root),
+                                &record,
+                            )
+                            .await?
+                        {
+                            continue;
+                        }
                         let mut trial = state.clone();
                         let result =
                             infer_result_from_record(&root.root, &record);
@@ -1824,42 +1860,41 @@ impl Host {
             {
                 continue;
             }
-            let charge =
-                self.charge_host_work(1 + record.evidence.paths.len() as u64);
-            if let Err(error) = charge {
-                if records.is_empty() {
-                    return Err(error);
-                }
-                break;
-            }
-            match runtime
-                .inputs
-                .validate_evidence(activation, hook, root, &record.evidence)
-                .await
-            {
-                Ok(EvidenceValidation::Unchanged) => records.push(record),
-                Ok(EvidenceValidation::Changed { .. }) => {}
-                Err(InputValidationError::Cancelled) => {
-                    if records.is_empty() {
-                        return Err(StageError::Cancelled);
-                    }
-                    break;
-                }
-                Err(InputValidationError::Budget(_message)) => {
-                    if records.is_empty() {
-                        return Err(StageError::BudgetExhausted {
-                            scope: "host",
-                            activation: None,
-                            configured: 0,
-                            observed: 0,
-                        });
-                    }
-                    break;
-                }
-                Err(_) => {}
-            }
+            records.push(record);
         }
         Ok(records)
+    }
+
+    /// Charge and validate one candidate immediately before the stage applies
+    /// it. Callers stop at the first applied candidate, so alternatives are
+    /// never charged.
+    async fn validate_candidate(
+        &mut self,
+        runtime: &crate::inference_cache::InferenceRuntime,
+        hook: CachedHook,
+        activation: &str,
+        root: Option<&ProjectRootId>,
+        record: &InferenceRecord,
+    ) -> Result<bool, StageError> {
+        self.charge_host_work(1 + record.evidence.paths.len() as u64)?;
+        match runtime
+            .inputs
+            .validate_evidence(activation, hook, root, &record.evidence)
+            .await
+        {
+            Ok(EvidenceValidation::Unchanged) => Ok(true),
+            Ok(EvidenceValidation::Changed { .. }) => Ok(false),
+            Err(InputValidationError::Cancelled) => Err(StageError::Cancelled),
+            Err(InputValidationError::Budget(_)) => {
+                Err(StageError::BudgetExhausted {
+                    scope: "host",
+                    activation: None,
+                    configured: 0,
+                    observed: 0,
+                })
+            }
+            Err(_) => Ok(false),
+        }
     }
 
     fn cache_record(
@@ -2072,6 +2107,18 @@ impl Host {
                         )
                         .await?
                     {
+                        if !self
+                            .validate_candidate(
+                                runtime,
+                                CachedHook::ResolveDependencies,
+                                &activation.effective_id,
+                                Some(&root.root),
+                                &record,
+                            )
+                            .await?
+                        {
+                            continue;
+                        }
                         let mut trial = state.clone();
                         let result =
                             resolve_result_from_record(&root.root, &record);

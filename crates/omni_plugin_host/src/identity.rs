@@ -195,7 +195,7 @@ pub fn slot_claim_systems(
 pub const INFERENCE_CACHE_FORMAT_VERSION: u32 = 1;
 /// Host implementation identity. Bump when decoding, validation, restore or
 /// identity construction changes, so a new binary cannot reuse old records.
-pub const INFERENCE_HOST_IMPL_VERSION: u32 = 1;
+pub const INFERENCE_HOST_IMPL_VERSION: u32 = 2;
 /// Claim-compatibility mapping identity (P06 grant/package-system semantics).
 pub const CLAIM_COMPATIBILITY_VERSION: u32 = 1;
 /// Hook schema identity.
@@ -210,16 +210,46 @@ pub fn host_build_id() -> String {
             crate::build::COMMIT_HASH
         )
     } else {
-        // Two dirty builds of the same commit can behave differently. The
-        // build timestamp is the per-build discriminator; clean release builds
-        // keep a stable identity.
+        // Two dirty builds of the same commit can behave differently, and
+        // timestamps are not safe (second granularity, SOURCE_DATE_EPOCH, and
+        // dependency-only rebuilds that do not rerun this build script). Hash
+        // the executable actually running: it covers every source and
+        // dependency input in the linked binary.
         format!(
             "{}+{}-dirty.{}",
             crate::build::PKG_VERSION,
             crate::build::COMMIT_HASH,
-            crate::build::BUILD_TIMESTAMP
+            dirty_build_discriminator()
         )
     }
+}
+
+fn dirty_build_discriminator() -> &'static str {
+    static DISCRIMINATOR: std::sync::OnceLock<String> =
+        std::sync::OnceLock::new();
+    DISCRIMINATOR.get_or_init(|| {
+        let Ok(executable) = std::env::current_exe() else {
+            return fallback_discriminator();
+        };
+        match std::fs::read(executable) {
+            Ok(bytes) => hashed_discriminator(&bytes),
+            Err(_) => fallback_discriminator(),
+        }
+    })
+}
+
+/// If the running binary cannot be read, disable reuse by giving this process
+/// a unique identity rather than sharing one with a different build.
+fn fallback_discriminator() -> String {
+    format!(
+        "unavailable-{}-{}",
+        crate::build::BUILD_TIMESTAMP,
+        std::process::id()
+    )
+}
+
+fn hashed_discriminator(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
 }
 
 /// A verified artifact identity: the manifest and every module byte actually
@@ -367,12 +397,12 @@ impl HookIdentityInputs<'_> {
         encoder.u64(self.budget.max_attempts);
         encoder.u64(self.budget.max_split_depth as u64);
         encoder.u64(self.budget.max_memory_bytes);
-        encoder.json(self.grants);
+        encoder.json_normalized(self.grants);
         encoder.str(self.authorization);
         encoder.str(self.claim_view);
         encoder.u64(self.producer_contributions.len() as u64);
         for contribution in self.producer_contributions {
-            encoder.json(contribution);
+            encoder.json_normalized(contribution);
         }
         let mut scopes: Vec<Vec<u8>> = self
             .input_scopes
@@ -386,7 +416,7 @@ impl HookIdentityInputs<'_> {
         for scope in scopes {
             encoder.bytes(&scope);
         }
-        encoder.json(self.state);
+        encoder.json_normalized(self.state);
         encoder.option_str(self.target.map(|root| root.as_str()));
         let mut markers: Vec<&str> =
             self.markers.iter().map(|marker| marker.as_str()).collect();
@@ -607,6 +637,19 @@ mod tests {
     }
 
     #[test]
+    fn dirty_build_discriminator_tracks_binary_bytes() {
+        assert_ne!(
+            hashed_discriminator(b"build-a"),
+            hashed_discriminator(b"build-b")
+        );
+        let id = host_build_id();
+        if !crate::build::GIT_CLEAN {
+            assert!(id.contains("-dirty."), "{id}");
+        }
+        assert_eq!(id, host_build_id());
+    }
+
+    #[test]
     fn negative_zero_options_have_one_identity() {
         let mut positive = Fixture::new();
         positive.options.insert("n".into(), serde_json::json!(0.0));
@@ -726,7 +769,7 @@ mod tests {
             fixture
                 .inputs("infer-projects", &protocol, &api, &[])
                 .fingerprint_with_build("test-build"),
-            "e43eae3df54d953d1a553a6e753ab983051fd3df68b9e3fa550e4f04f74be8d5"
+            "137ef32208dad8e8ebb414671ad8a3713d14cbf1d8f7e2de9922b1f6a91583de"
         );
     }
 
@@ -742,7 +785,7 @@ mod tests {
         );
         // The constants are the cache's cold-start boundary.
         assert_eq!(INFERENCE_CACHE_FORMAT_VERSION, 1);
-        assert_eq!(INFERENCE_HOST_IMPL_VERSION, 1);
+        assert_eq!(INFERENCE_HOST_IMPL_VERSION, 2);
         assert_eq!(CLAIM_COMPATIBILITY_VERSION, 1);
         assert_eq!(HOOK_SCHEMA_VERSION, 1);
     }

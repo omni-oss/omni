@@ -230,6 +230,66 @@ async fn warm_rerun_reuses_the_record_and_mixed_batches_run_only_misses() {
 }
 
 #[tokio::test]
+async fn a_hit_does_not_charge_candidates_it_never_applies() {
+    let cache = Arc::new(MemoryInferenceCache::default());
+    let inputs = FakeInputs::valid();
+    let scope = CacheScope::from_canonical_root(std::path::Path::new("/w"));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let call_count = calls.clone();
+    let handler: Arc<InferFn> =
+        Arc::new(move |req: &omni_plugin::InferProjectsRequest| {
+            call_count.fetch_add(req.roots.len(), Ordering::SeqCst);
+            Ok(InferProjectsResponse {
+                results: req
+                    .roots
+                    .iter()
+                    .map(|root| InferProjectsResult {
+                        root: root.root.clone(),
+                        outcome: InferenceOutcome::Accepted {
+                            project: Box::new(ProjectContribution::default()),
+                        },
+                        state: omni_plugin::StateUpdate::Keep {},
+                        claims: Vec::new(),
+                        notices: Vec::new(),
+                    })
+                    .collect(),
+            })
+        });
+    let mut registry = HostRegistry::new();
+    registry.register(cached_activation(handler));
+    let mut config = host_config();
+    config.budgets = omni_plugin_host::BudgetConfig::new(4, 100_000, 64, 8);
+    let mut cold = Host::start(&registry, config, Arc::new(NeverCancelled))
+        .expect("starts")
+        .with_inference(runtime(cache.clone(), inputs.clone(), scope.clone()));
+    cold.run_inference_stage(&assignments(&["a"]))
+        .await
+        .expect("cold");
+    let record = cold.provisional_records()[0].clone();
+    for extra in (0..8).rev() {
+        let mut candidate = record.clone();
+        for index in 0..=extra {
+            candidate.evidence.push(
+                format!("extra-{index}.txt"),
+                omni_plugin_host::ObservationRecord::Missing,
+            );
+        }
+        publish_record(cache.as_ref(), &scope, &candidate).await;
+    }
+
+    let mut config = host_config();
+    config.budgets = omni_plugin_host::BudgetConfig::new(4, 100_000, 64, 8);
+    calls.store(0, Ordering::SeqCst);
+    let mut warm = Host::start(&registry, config, Arc::new(NeverCancelled))
+        .expect("starts")
+        .with_inference(runtime(cache, inputs, scope));
+    warm.run_inference_stage(&assignments(&["a"])).await.expect(
+        "the first applicable candidate must not be lost to later charges",
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "the root hit");
+}
+
+#[tokio::test]
 async fn changed_evidence_makes_the_root_run_live() {
     let cache = Arc::new(MemoryInferenceCache::default());
     let inputs = FakeInputs::valid();
@@ -245,7 +305,9 @@ async fn changed_evidence_makes_the_root_run_live() {
                     .iter()
                     .map(|root| InferProjectsResult {
                         root: root.root.clone(),
-                        outcome: InferenceOutcome::Declined {},
+                        outcome: InferenceOutcome::Accepted {
+                            project: Box::new(ProjectContribution::default()),
+                        },
                         state: omni_plugin::StateUpdate::Keep {},
                         claims: Vec::new(),
                         notices: Vec::new(),
@@ -564,7 +626,9 @@ async fn rejected_pass_publishes_nothing_and_discard_is_clean() {
                     .iter()
                     .map(|root| InferProjectsResult {
                         root: root.root.clone(),
-                        outcome: InferenceOutcome::Declined {},
+                        outcome: InferenceOutcome::Accepted {
+                            project: Box::new(ProjectContribution::default()),
+                        },
                         state: omni_plugin::StateUpdate::Keep {},
                         claims: Vec::new(),
                         notices: Vec::new(),
@@ -600,7 +664,9 @@ async fn cache_write_failure_is_a_bounded_warning_not_a_pass_failure() {
                     .iter()
                     .map(|root| InferProjectsResult {
                         root: root.root.clone(),
-                        outcome: InferenceOutcome::Declined {},
+                        outcome: InferenceOutcome::Accepted {
+                            project: Box::new(ProjectContribution::default()),
+                        },
                         state: omni_plugin::StateUpdate::Keep {},
                         claims: Vec::new(),
                         notices: Vec::new(),
@@ -639,7 +705,9 @@ async fn accepted_pass_publishes_only_after_the_token() {
                     .iter()
                     .map(|root| InferProjectsResult {
                         root: root.root.clone(),
-                        outcome: InferenceOutcome::Declined {},
+                        outcome: InferenceOutcome::Accepted {
+                            project: Box::new(ProjectContribution::default()),
+                        },
                         state: omni_plugin::StateUpdate::Keep {},
                         claims: Vec::new(),
                         notices: Vec::new(),
@@ -676,7 +744,9 @@ async fn no_permission_profile_disables_caching() {
                     .iter()
                     .map(|root| InferProjectsResult {
                         root: root.root.clone(),
-                        outcome: InferenceOutcome::Declined {},
+                        outcome: InferenceOutcome::Accepted {
+                            project: Box::new(ProjectContribution::default()),
+                        },
                         state: omni_plugin::StateUpdate::Keep {},
                         claims: Vec::new(),
                         notices: Vec::new(),
@@ -714,7 +784,9 @@ async fn lookup_budget_and_cancelled_validation_keep_their_policies() {
                     .iter()
                     .map(|root| InferProjectsResult {
                         root: root.root.clone(),
-                        outcome: InferenceOutcome::Declined {},
+                        outcome: InferenceOutcome::Accepted {
+                            project: Box::new(ProjectContribution::default()),
+                        },
                         state: omni_plugin::StateUpdate::Keep {},
                         claims: Vec::new(),
                         notices: Vec::new(),
@@ -776,7 +848,9 @@ async fn a_discarded_pass_invalidates_its_publish_token() {
                     .iter()
                     .map(|root| InferProjectsResult {
                         root: root.root.clone(),
-                        outcome: InferenceOutcome::Declined {},
+                        outcome: InferenceOutcome::Accepted {
+                            project: Box::new(ProjectContribution::default()),
+                        },
                         state: omni_plugin::StateUpdate::Keep {},
                         claims: Vec::new(),
                         notices: Vec::new(),
@@ -821,7 +895,9 @@ async fn unavailable_input_service_never_publishes_empty_evidence() {
                     .iter()
                     .map(|root| InferProjectsResult {
                         root: root.root.clone(),
-                        outcome: InferenceOutcome::Declined {},
+                        outcome: InferenceOutcome::Accepted {
+                            project: Box::new(ProjectContribution::default()),
+                        },
                         state: omni_plugin::StateUpdate::Keep {},
                         claims: Vec::new(),
                         notices: Vec::new(),

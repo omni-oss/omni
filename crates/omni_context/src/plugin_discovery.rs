@@ -804,6 +804,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fileless_root_next_to_an_extendee_keeps_both_projects() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("workspace.omni.yaml"),
+            "projects:\n  - app/**\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(tmp.path().join("app")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
+        std::fs::write(
+            tmp.path().join("app/project.omni.yaml"),
+            "name: app\nextends:\n  - ../solo/base.yaml\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("solo/base.yaml"),
+            "name: solo-base\nbase: true\ntasks:\n  lint:\n    exec: echo lint\n",
+        )
+        .unwrap();
+        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+
+        let mut registry = omni_plugin::ModuleRegistry::new();
+        registry
+            .register_project_discovery(
+                manifest("@omni/javascript", "package.json", "npm"),
+                ProjectDiscoveryHandlers {
+                    infer_projects: Some(Arc::new(Infer::default())),
+                    ..ProjectDiscoveryHandlers::default()
+                },
+            )
+            .unwrap();
+        let mut host_registry = HostRegistry::new();
+        host_registry.register(ActivationRegistration::new(
+            registry.project_discovery().expect("registered"),
+        ));
+        let runtime =
+            Arc::new(PluginDiscoveryRuntime::new(host_registry, config()));
+        let context = crate::Context::new(
+            RealSys,
+            "dev",
+            tmp.path(),
+            false,
+            ".omni",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_plugin_discovery(runtime);
+
+        let projects = context.load_project_configurations().await.unwrap();
+        assert!(
+            projects.iter().any(|project| project.name == "solo"),
+            "fileless project next to the extendee: {projects:?}"
+        );
+        let loaded = context.reload().unwrap().into_loaded().await.unwrap();
+        assert!(
+            loaded
+                .projects()
+                .iter()
+                .any(|project| project.name == "solo"),
+            "fileless project reaches into_loaded: {}",
+            loaded
+                .projects()
+                .iter()
+                .map(|project| project.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+
+    #[tokio::test]
     async fn a_workspace_config_rename_is_accepted_on_reload() {
         let tmp = tempfile::tempdir().unwrap();
         let yaml = tmp.path().join("workspace.omni.yaml");
