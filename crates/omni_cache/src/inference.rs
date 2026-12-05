@@ -3627,6 +3627,39 @@ mod robustness_tests {
     }
 
     #[tokio::test]
+    async fn concurrent_publish_during_sweep_save_keeps_cursor_zero() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let first = CacheScope::from_canonical_root(Path::new("race-a"));
+        publish(&store, &first, &"a".repeat(64)).await;
+        let state: PruneState = serde_json::from_slice(
+            &std::fs::read(store.root.join(".prune-state.json")).unwrap(),
+        )
+        .unwrap();
+        let second = CacheScope::from_canonical_root(Path::new("race-b"));
+        let (_, ()) = tokio::join!(
+            store.save_sweep_state(
+                Some("a"),
+                1,
+                128,
+                Some(state.index_generation),
+            ),
+            async {
+                publish(&store, &second, &"b".repeat(64)).await;
+            }
+        );
+        assert_eq!(
+            std::fs::read_to_string(store.root.join(".prune-cursor")).unwrap(),
+            "0"
+        );
+        let state: PruneState = serde_json::from_slice(
+            &std::fs::read(store.root.join(".prune-state.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(state.scan_offset, 0);
+    }
+
+    #[tokio::test]
     async fn stale_sweep_generation_discards_its_offset() {
         let tmp = tempfile::tempdir().unwrap();
         let store = DiskInferenceCache::new(tmp.path());
