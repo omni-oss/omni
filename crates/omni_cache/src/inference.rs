@@ -3949,6 +3949,35 @@ mod robustness_tests {
     }
 
     #[tokio::test]
+    async fn crlf_scope_line_after_lf_header_is_rejected_by_both_readers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let scope = CacheScope::from_canonical_root(Path::new("crlf-line"));
+        publish(&store, &scope, &"a".repeat(64)).await;
+
+        let names = store.read_scope_index().await.unwrap();
+        let mut bytes = format!("#{}\n", names.len()).into_bytes();
+        for name in &names {
+            bytes.extend_from_slice(name.as_bytes());
+            bytes.extend_from_slice(b"\r\n");
+        }
+        std::fs::write(store.root.join(".meta/scopes"), bytes).unwrap();
+
+        // The header is valid LF; only the scope line carries CRLF.
+        assert!(store.read_scope_index().await.is_none());
+        assert!(store.scope_count_bounded().await.is_none());
+        let (window, ended, _) = store.next_scope_window(0, 8).await;
+        assert!(window.is_empty(), "the sweep did not accept a CRLF name");
+        assert!(ended);
+
+        let _ = store.prune(None).await.unwrap();
+        let index =
+            std::fs::read_to_string(store.root.join(".meta/scopes")).unwrap();
+        assert!(!index.contains('\r'), "the index was rebuilt with LF lines");
+        assert!(index.lines().any(|line| line == scope.as_str()));
+    }
+
+    #[tokio::test]
     async fn index_readers_agree_on_invalid_utf8_and_empty_indexes() {
         let tmp = tempfile::tempdir().unwrap();
         let store = DiskInferenceCache::new(tmp.path());
