@@ -3541,9 +3541,15 @@ mod identity_gate_tests {
             extra_inputs: Vec::new(),
             evidence: EvidenceRecord::default(),
         };
-        host.cache_record(record).expect("staging gate");
+        host.cache_record(record.clone()).expect("staging gate");
         assert!(host.provisional_records().is_empty());
 
+        // Stage one record while identity is available, then fail the gate
+        // before accepting/publishing; the token must not write it.
+        crate::identity::set_test_identity_available(Some(true));
+        host.cache_record(record).expect("staging gate");
+        assert_eq!(host.provisional_records().len(), 1);
+        crate::identity::set_test_identity_available(Some(false));
         let token = host.accept_pass();
         host.publish_inference_cache(token)
             .await

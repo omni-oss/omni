@@ -666,12 +666,7 @@ impl InferenceCache for DiskInferenceCache {
                 Some(index_generation),
             )
             .await;
-        let _ = write_atomic(
-            &sys,
-            &cursor_path,
-            committed_offset.to_string().as_bytes(),
-        )
-        .await;
+        let _ = committed_offset;
 
         // Enforce each remaining scope's own cap, bounded by max_scan_scopes.
         for (path, _, _, _) in scopes.iter().take(self.config.max_scan_scopes) {
@@ -1528,6 +1523,12 @@ impl DiskInferenceCache {
         if let Ok(bytes) = serde_json::to_vec(&state) {
             let _ = write_atomic(&RealSys, &state_path, &bytes).await;
         }
+        let _ = write_atomic(
+            &RealSys,
+            &self.root.join(".prune-cursor"),
+            committed.to_string().as_bytes(),
+        )
+        .await;
         committed
     }
 
