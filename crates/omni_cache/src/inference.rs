@@ -1063,10 +1063,8 @@ impl DiskInferenceCache {
             bytes.extend_from_slice(names.join("\n").as_bytes());
             bytes.push(b'\n');
         }
-        if write_atomic(&RealSys, &path, &bytes).await.is_err() {
-            return false;
-        }
-        // The index changed; a byte offset into the old file is invalid.
+        // Invalidate the scan position before replacing the index, under the
+        // same accounting lock. If the lock is unavailable, do not replace.
         let Some(_guard) = self.accounting_guard().await else {
             return false;
         };
@@ -1076,10 +1074,10 @@ impl DiskInferenceCache {
         state.index_generation = state.index_generation.wrapping_add(1);
         let _ = write_atomic(&RealSys, &self.root.join(".prune-cursor"), b"0")
             .await;
-        if let Ok(bytes) = serde_json::to_vec(&state) {
-            let _ = write_atomic(&RealSys, &state_path, &bytes).await;
+        if let Ok(state_bytes) = serde_json::to_vec(&state) {
+            let _ = write_atomic(&RealSys, &state_path, &state_bytes).await;
         }
-        true
+        write_atomic(&RealSys, &path, &bytes).await.is_ok()
     }
 
     async fn read_scope_index(&self) -> Option<Vec<String>> {
@@ -3627,6 +3625,26 @@ mod robustness_tests {
     }
 
     #[tokio::test]
+    async fn index_replacement_does_not_happen_without_accounting_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let scope = CacheScope::from_canonical_root(Path::new("locked-index"));
+        publish(&store, &scope, &"a".repeat(64)).await;
+        let before = std::fs::read(store.root.join(".meta/scopes")).unwrap();
+        let locks = store.root.join(".locks");
+        std::fs::create_dir_all(&locks).unwrap();
+        let _guard = omni_utils::lock::LockGuard::acquire_exclusive(
+            locks.join("accounting.lock"),
+        )
+        .await
+        .unwrap();
+        let replacement = vec!["f".repeat(64)];
+        assert!(!store.write_scope_index(&replacement).await);
+        let after = std::fs::read(store.root.join(".meta/scopes")).unwrap();
+        assert_eq!(before, after, "index was replaced without invalidation");
+    }
+
+    #[tokio::test]
     async fn concurrent_publish_during_sweep_save_keeps_cursor_zero() {
         let tmp = tempfile::tempdir().unwrap();
         let store = DiskInferenceCache::new(tmp.path());
@@ -3700,6 +3718,10 @@ mod robustness_tests {
         )
         .unwrap();
         assert_eq!(state.scan_offset, 0);
+        assert_eq!(
+            std::fs::read_to_string(store.root.join(".prune-cursor")).unwrap(),
+            "0"
+        );
     }
 
     #[tokio::test]

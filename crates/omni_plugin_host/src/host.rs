@@ -3497,15 +3497,38 @@ mod identity_gate_tests {
     async fn real_unreadable_executable_skips_lookup_staging_and_publication() {
         use std::os::unix::fs::PermissionsExt;
         let exe = std::env::current_exe().expect("current exe");
-        let original = std::fs::metadata(&exe).expect("metadata").permissions();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o100))
+        let child =
+            std::env::var_os("OMNI_IDENTITY_UNREADABLE_CHILD").is_some();
+        if !child {
+            let original =
+                std::fs::metadata(&exe).expect("metadata").permissions();
+            std::fs::set_permissions(
+                &exe,
+                std::fs::Permissions::from_mode(0o100),
+            )
             .expect("chmod");
-        if std::fs::read(&exe).is_ok() {
-            // Running as root ignores mode bits; the failure cannot be caused.
+            if std::fs::read(&exe).is_ok() {
+                // Running as root ignores mode bits; the failure cannot be
+                // caused in this environment.
+                std::fs::set_permissions(&exe, original).expect("restore");
+                return;
+            }
+            let status = std::process::Command::new(&exe)
+                .args([
+                    "--exact",
+                    "host::identity_gate_tests::real_unreadable_executable_skips_lookup_staging_and_publication",
+                    "--nocapture",
+                ])
+                .env("OMNI_IDENTITY_UNREADABLE_CHILD", "1")
+                .status()
+                .expect("spawn unreadable child");
             std::fs::set_permissions(&exe, original).expect("restore");
+            assert!(status.success(), "fresh unreadable process failed");
             return;
         }
-        crate::identity::set_test_force_real_identity_read(true);
+
+        // Fresh child process: current_exe is execute-only, so the real
+        // identity read fails and no cached result exists yet.
         let cache = Arc::new(CountingCache::default());
         let runtime = InferenceRuntime {
             cache: cache.clone(),
@@ -3558,8 +3581,6 @@ mod identity_gate_tests {
             .await
             .expect("publication gate");
         assert_eq!(cache.publishes.load(Ordering::SeqCst), 0);
-        crate::identity::set_test_force_real_identity_read(false);
-        std::fs::set_permissions(&exe, original).expect("restore");
     }
 
     #[tokio::test]

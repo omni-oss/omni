@@ -210,17 +210,6 @@ thread_local! {
 }
 
 #[cfg(test)]
-thread_local! {
-    static FORCE_REAL_IDENTITY_READ: std::cell::Cell<bool> =
-        const { std::cell::Cell::new(false) };
-}
-
-#[cfg(test)]
-pub(crate) fn set_test_force_real_identity_read(value: bool) {
-    FORCE_REAL_IDENTITY_READ.with(|cell| cell.set(value));
-}
-
-#[cfg(test)]
 pub(crate) fn set_test_identity_available(value: Option<bool>) {
     let value = match value {
         Some(true) => 1,
@@ -281,10 +270,6 @@ pub fn host_build_identity_available() -> bool {
         _ => None,
     }) {
         return value;
-    }
-    #[cfg(test)]
-    if FORCE_REAL_IDENTITY_READ.with(|cell| cell.get()) {
-        return std::env::current_exe().and_then(std::fs::read).is_ok();
     }
     let _ = build_discriminator();
     *BUILD_IDENTITY_AVAILABLE.get_or_init(|| false)
