@@ -3,7 +3,11 @@
 //! P06 computes the canonical identity; P07 owns storage. Invocation ids, batch
 //! order and completion order are deliberately absent.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::{Path, PathBuf},
+};
 
 use omni_plugin::{PackageSystem, ProducerContribution};
 use serde::Serialize;
@@ -235,28 +239,54 @@ fn build_id(version: &str, commit: &str, discriminator: &str) -> String {
     format!("{version}+{commit}.{discriminator}")
 }
 
+/// The system surface used to identify the running executable.
+///
+/// It is a separate trait so a caller can supply a virtual executable (for
+/// tests or sandboxes) without the identity code touching `std::env` or
+/// `std::fs` directly.
+pub trait BuildIdentitySys {
+    fn current_exe(&self) -> io::Result<PathBuf>;
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>>;
+}
+
+/// The real process filesystem.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RealBuildIdentitySys;
+
+impl BuildIdentitySys for RealBuildIdentitySys {
+    fn current_exe(&self) -> io::Result<PathBuf> {
+        std::env::current_exe()
+    }
+
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        std::fs::read(path)
+    }
+}
+
 fn build_discriminator() -> &'static str {
     static DISCRIMINATOR: std::sync::OnceLock<String> =
         std::sync::OnceLock::new();
-    DISCRIMINATOR.get_or_init(|| {
-        let Ok(executable) = std::env::current_exe() else {
+    DISCRIMINATOR
+        .get_or_init(|| build_discriminator_with(&RealBuildIdentitySys))
+}
+
+fn build_discriminator_with<S: BuildIdentitySys>(sys: &S) -> String {
+    let Ok(executable) = sys.current_exe() else {
+        BUILD_IDENTITY_AVAILABLE.get_or_init(|| identity_available_from(false));
+        return fallback_discriminator();
+    };
+    match sys.read(&executable) {
+        Ok(bytes) => {
+            BUILD_IDENTITY_AVAILABLE
+                .get_or_init(|| identity_available_from(true));
+            hashed_discriminator(&bytes)
+        }
+        Err(_) => {
             BUILD_IDENTITY_AVAILABLE
                 .get_or_init(|| identity_available_from(false));
-            return fallback_discriminator();
-        };
-        match std::fs::read(executable) {
-            Ok(bytes) => {
-                BUILD_IDENTITY_AVAILABLE
-                    .get_or_init(|| identity_available_from(true));
-                hashed_discriminator(&bytes)
-            }
-            Err(_) => {
-                BUILD_IDENTITY_AVAILABLE
-                    .get_or_init(|| identity_available_from(false));
-                fallback_discriminator()
-            }
+            fallback_discriminator()
         }
-    })
+    }
 }
 
 /// Whether the running binary can supply a real build identity. When false,

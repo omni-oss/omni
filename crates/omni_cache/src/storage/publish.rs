@@ -5,10 +5,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use system_traits::{
-    FsMetadataAsync as _, FsMetadataValue as _, FsReadDirAsync as _,
-    FsRemoveDirAllAsync as _, FsRenameAsync as _, impls::RealSys,
-};
+use system_traits::FsMetadataValue as _;
+
+use crate::storage::StorageSys;
 
 /// Prefix for in-progress staging directories. A staging directory is
 /// populated in full and then atomically renamed into its final location, so
@@ -38,7 +37,10 @@ pub fn staging_dir_for(final_dir: &Path) -> PathBuf {
 
 /// Existence check that does not follow symlinks (a dangling symlink exists),
 /// matching the semantics the task cache has always used.
-async fn exists_no_follow(sys: &RealSys, path: &Path) -> io::Result<bool> {
+async fn exists_no_follow<S: StorageSys>(
+    sys: &S,
+    path: &Path,
+) -> io::Result<bool> {
     match sys.fs_symlink_metadata_async(path).await {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -56,8 +58,8 @@ async fn exists_no_follow(sys: &RealSys, path: &Path) -> io::Result<bool> {
 ///
 /// Returns once the destination holds a complete entry. The staging directory
 /// is removed on every failure path.
-pub async fn publish_staged_dir(
-    sys: &RealSys,
+pub async fn publish_staged_dir<S: StorageSys>(
+    sys: &S,
     staging_dir: &Path,
     final_dir: &Path,
     sentinel_path: &Path,
@@ -113,8 +115,8 @@ pub async fn publish_staged_dir(
 /// Removes staging directories directly under `parent` that are at least
 /// `max_age` old. Fresh ones (a live peer's) are left alone. Best-effort:
 /// failures are logged and skipped.
-pub async fn reclaim_stale_staging_dirs(
-    sys: &RealSys,
+pub async fn reclaim_stale_staging_dirs<S: StorageSys>(
+    sys: &S,
     parent: &Path,
     max_age: Duration,
     max_entries: usize,
