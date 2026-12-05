@@ -158,6 +158,7 @@ pub struct Host {
     inference_identities: BTreeMap<(String, ProjectRootId), String>,
     inference_ran: bool,
     inference: Option<crate::inference_cache::InferenceRuntime>,
+    tracked_inputs: Option<Arc<dyn omni_plugin::TrackedInputs>>,
     filter_extra_inputs: BTreeMap<(String, ProjectRootId), Vec<InputPath>>,
     provisional: Vec<crate::inference_cache::InferenceRecord>,
     provisional_bytes: u64,
@@ -206,6 +207,7 @@ impl Host {
                 inference_identities: BTreeMap::new(),
                 inference_ran: false,
                 inference: None,
+                tracked_inputs: None,
                 filter_extra_inputs: BTreeMap::new(),
                 provisional: Vec::new(),
                 provisional_bytes: 0,
@@ -240,6 +242,7 @@ impl Host {
             inference_identities: BTreeMap::new(),
             inference_ran: false,
             inference: None,
+            tracked_inputs: None,
             filter_extra_inputs: BTreeMap::new(),
             provisional: Vec::new(),
             provisional_bytes: 0,
@@ -398,6 +401,15 @@ impl Host {
             .lock()
             .expect("budget ledger poisoned")
             .release_bytes(released);
+    }
+
+    /// Supply the captured input service used by inference handlers.
+    pub fn with_tracked_inputs(
+        mut self,
+        inputs: Arc<dyn omni_plugin::TrackedInputs>,
+    ) -> Self {
+        self.tracked_inputs = Some(inputs);
+        self
     }
 
     pub fn cache_warnings(&self) -> &[crate::inference_cache::CacheWarning] {
@@ -1549,9 +1561,11 @@ impl Host {
                 );
                 let invocation_claims = claims_stage.fresh_invocation();
                 let response = {
-                    let inputs = UnavailableInputs;
+                    let unavailable = UnavailableInputs;
+                    let inputs: &dyn omni_plugin::TrackedInputs =
+                        self.tracked_inputs.as_deref().unwrap_or(&unavailable);
                     let context = InferenceContext {
-                        inputs: &inputs,
+                        inputs,
                         claims: &invocation_claims,
                         state: &state_snapshot,
                         limits: &limits,

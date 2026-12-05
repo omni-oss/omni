@@ -9,6 +9,7 @@ mod context;
 mod diagnostic_tests;
 mod env_loader;
 mod extracted_data_validator;
+pub mod input_view_service;
 mod loaded_context;
 mod logical_project;
 mod maybe_loaded;

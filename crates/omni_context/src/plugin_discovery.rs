@@ -26,6 +26,7 @@ pub struct PluginDiscoveryRuntime {
     pub registry: HostRegistry,
     pub config: HostConfig,
     pub inference: Option<InferenceRuntime>,
+    inputs: Option<Arc<crate::input_view_service::InputViewEvidence>>,
 }
 
 impl PluginDiscoveryRuntime {
@@ -34,7 +35,16 @@ impl PluginDiscoveryRuntime {
             registry,
             config,
             inference: None,
+            inputs: None,
         }
+    }
+
+    pub fn with_input_view(
+        mut self,
+        inputs: Arc<crate::input_view_service::InputViewEvidence>,
+    ) -> Self {
+        self.inputs = Some(inputs);
+        self
     }
 
     pub fn with_inference(mut self, inference: InferenceRuntime) -> Self {
@@ -107,14 +117,24 @@ impl PluginDiscoveryRuntime {
                 );
             }
         }
+        if let Some(inputs) = &self.inputs {
+            capture_bootstrap(root_dir, roots, inputs)?;
+        }
         let mut host = Host::start(
             &self.registry,
             self.config.clone(),
             Arc::new(omni_plugin::NeverCancelled),
         )
         .map_err(plugin_error)?;
+        if let Some(inputs) = &self.inputs {
+            host = host.with_tracked_inputs(inputs.clone());
+        }
         if let Some(inference) = &self.inference {
-            host = host.with_inference(inference.clone());
+            let mut inference = inference.clone();
+            if let Some(inputs) = &self.inputs {
+                inference.inputs = inputs.clone();
+            }
+            host = host.with_inference(inference);
         }
         host.set_explicit_roots(explicit_roots);
         host.run_on_workspace_stage().await.map_err(plugin_error)?;
@@ -160,6 +180,28 @@ impl PluginDiscoveryRuntime {
             };
             projects.push(project);
         }
+        if let Some(inputs) = &self.inputs {
+            match inputs
+                .view()
+                .revalidate(&omni_input_view::Cancellation::new())
+            {
+                Ok(omni_input_view::Revalidation::Unchanged) => {}
+                Ok(omni_input_view::Revalidation::Changed {
+                    changes,
+                    remainder,
+                }) => {
+                    host.discard_inference_cache();
+                    return Err(plugin_error_text(format!(
+                        "inputs changed during the pass ({} listed, {remainder} more)",
+                        changes.len()
+                    )));
+                }
+                Err(error) => {
+                    host.discard_inference_cache();
+                    return Err(plugin_error_text(error.to_string()));
+                }
+            }
+        }
         let token = host.accept_pass();
         host.publish_inference_cache(token)
             .await
@@ -168,6 +210,49 @@ impl PluginDiscoveryRuntime {
     }
 }
 
+#[allow(clippy::result_large_err)]
+fn capture_bootstrap(
+    root_dir: &Path,
+    roots: &RootIndex,
+    inputs: &crate::input_view_service::InputViewEvidence,
+) -> Result<(), ContextError> {
+    let mut paths = Vec::new();
+    for name in [
+        "workspace.omni.yaml",
+        "workspace.omni.yml",
+        "workspace.omni.json",
+        "workspace.omni.toml",
+    ] {
+        let path = root_dir.join(name);
+        if path.is_file() {
+            paths.push(path);
+        }
+    }
+    for candidate in &roots.roots {
+        if let Some(file) = &candidate.explicit_file {
+            paths.push(file.clone());
+        }
+    }
+    for path in paths {
+        let Ok(relative) = path.strip_prefix(root_dir) else {
+            continue;
+        };
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        let Ok(workspace) = omni_path_utils::WorkspacePath::parse(&relative)
+        else {
+            continue;
+        };
+        if let Ok(bytes) = std::fs::read(&path) {
+            inputs
+                .view()
+                .track_loaded_file(workspace, &bytes)
+                .map_err(|error| plugin_error_text(error.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::result_large_err)]
 fn plugin_error(error: impl std::fmt::Display) -> ContextError {
     plugin_error_text(error.to_string())
 }

@@ -55,10 +55,26 @@ P08 can start after P07 (the rebased base already has P04.2/P04.5).
   survive `reload`. Explicit-layer composition, activation `defaults`/`apply`
   composition, resolution-edge consumption, the `ProjectConfigLoader` §13.4
   exposure and zero-plugin hash/metrics parity are still open.
-- **P08.2, P08.3, P08.4:** not implemented on this branch yet. The plan below is
+- **P08.2:** partial: F10 `observation`/`track_loaded_file`/`track_evidence`/
+  `validate_evidence` APIs and an `InputViewEvidence` adapter exist; the
+  inferred-only pass captures workspace config/explicit files and rejects on
+  final change. Restart policy, full bootstrap-layer capture, permission-scope
+  authorizers and mutation/cache-hit tests remain.
+- **P08.3:** implemented: `TaskOrigin`/`TaskOriginRef`, the versioned
+  `omni.task-origin` key leaf, `CACHE_KEY_VERSION = 2`, origin propagation from
+  finalized task provenance, re-pinned goldens and a release note.
+- **P08.4:** not implemented yet. The plan below is
   the reviewed design; the branch must not be described as completing P08 until
   those slices, their tests and independent reviews land.
-- **P08.2, P08.3, P08.4:** not implemented on this branch yet. The plan below is
+- **P08.2:** partial: F10 `observation`/`track_loaded_file`/`track_evidence`/
+  `validate_evidence` APIs and an `InputViewEvidence` adapter exist; the
+  inferred-only pass captures workspace config/explicit files and rejects on
+  final change. Restart policy, full bootstrap-layer capture, permission-scope
+  authorizers and mutation/cache-hit tests remain.
+- **P08.3:** implemented: `TaskOrigin`/`TaskOriginRef`, the versioned
+  `omni.task-origin` key leaf, `CACHE_KEY_VERSION = 2`, origin propagation from
+  finalized task provenance, re-pinned goldens and a release note.
+- **P08.4:** not implemented yet. The plan below is
   the reviewed design; the branch must not be described as completing P08 until
   those slices, their tests and independent reviews land.
 

@@ -7320,6 +7320,7 @@ dependencies = [
  "omni_glob",
  "omni_glob_config",
  "omni_hasher",
+ "omni_input_view",
  "omni_path_utils",
  "omni_plugin",
  "omni_plugin_builtins",

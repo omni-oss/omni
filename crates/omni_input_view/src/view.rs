@@ -146,6 +146,55 @@ impl InputView {
         self.lock().evidence.clone()
     }
 
+    /// One path's current observation, if it has been observed.
+    pub fn observation(&self, path: &WorkspacePath) -> Option<PathEvidence> {
+        self.lock().evidence.paths.get(path).cloned()
+    }
+
+    /// Record bytes loaded outside the view (workspace config/bootstrap
+    /// layers), so final revalidation covers them.
+    pub fn track_loaded_file(
+        &self,
+        path: WorkspacePath,
+        bytes: &[u8],
+    ) -> Result<(), InputError> {
+        let mut hasher = crate::digest::Blake3Digest::new();
+        hasher.update(bytes);
+        let observation = Observation::File {
+            len: bytes.len() as u64,
+            digest: hasher.finalize(),
+            id: None,
+        };
+        self.track_observation(path, observation)
+    }
+
+    /// Record one observation without touching the filesystem.
+    pub fn track_observation(
+        &self,
+        path: WorkspacePath,
+        observation: Observation,
+    ) -> Result<(), InputError> {
+        let mut state = self.lock();
+        let entry = state.evidence.paths.entry(path).or_default();
+        if !entry.record(observation, self.limits.max_observations_per_path) {
+            return Err(InputError::Budget(BudgetKind::Observations));
+        }
+        Ok(())
+    }
+
+    /// Merge already-validated evidence into the pass view.
+    pub fn track_evidence(
+        &self,
+        evidence: &Evidence,
+    ) -> Result<(), InputError> {
+        for (path, entry) in &evidence.paths {
+            for observation in &entry.observations {
+                self.track_observation(path.clone(), observation.clone())?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn read(
         &self,
         path: &WorkspacePath,

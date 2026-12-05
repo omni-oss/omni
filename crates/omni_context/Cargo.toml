@@ -63,6 +63,7 @@ omni_remote_cache_client = { workspace = true }
 omni_execution_plan = { workspace = true }
 omni_setup = { workspace = true }
 omni_configuration_discovery = { workspace = true }
+omni_input_view = { workspace = true }
 omni_plugin = { workspace = true }
 omni_plugin_configurations = { workspace = true }
 omni_plugin_host = { workspace = true }

@@ -1,0 +1,357 @@
+//! P08.2: an `InferenceInputs`/`TrackedInputs` adapter over F10's `InputView`.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use omni_input_view::{
+    AuthDecision, AuthError, Cancellation, Digest, DigestSink, EntryKind,
+    Evidence, Exists, InputAuthorizer, InputError, InputLimits, InputView,
+    InputViewOptions, Observation, Read, SymlinkPolicy,
+};
+use omni_plugin::{
+    ExistsRequest, InputPath, InputRoot, ProjectDiscoveryError, ProjectRootId,
+    ReadObservation, ReadRequest, TrackedInputs,
+};
+use omni_plugin_host::{
+    CachedHook, EvidenceRecord, EvidenceValidation, InferenceInputs,
+    InputValidationError, ObservationRecord,
+};
+
+/// The default discovery authorizer. Input scopes are enforced by the
+/// composition root; this adapter only proves the F10 containment/read path.
+#[derive(Debug, Default)]
+pub struct AllowAllInputs;
+
+impl InputAuthorizer for AllowAllInputs {
+    fn authorize_read(
+        &self,
+        _path: &omni_path_utils::WorkspacePath,
+    ) -> Result<AuthDecision, AuthError> {
+        Ok(AuthDecision::Allow)
+    }
+}
+
+type EvidenceKey = (String, CachedHook, Option<ProjectRootId>);
+
+pub struct InputViewEvidence {
+    view: Arc<InputView>,
+    evidence: Mutex<BTreeMap<EvidenceKey, EvidenceRecord>>,
+    current: Mutex<Option<(String, CachedHook)>>,
+}
+
+impl InputViewEvidence {
+    #[allow(clippy::result_large_err)]
+    pub fn open(root: &std::path::Path) -> Result<Self, InputError> {
+        let view = InputView::open(
+            root,
+            InputViewOptions {
+                authorizer: Arc::new(AllowAllInputs),
+                limits: InputLimits::default(),
+                symlinks: SymlinkPolicy::Reject,
+            },
+        )?;
+        Ok(Self {
+            view: Arc::new(view),
+            evidence: Mutex::new(BTreeMap::new()),
+            current: Mutex::new(None),
+        })
+    }
+
+    pub fn view(&self) -> &InputView {
+        &self.view
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn root_path(
+        &self,
+        root: &ProjectRootId,
+        path: &InputPath,
+    ) -> Result<omni_path_utils::WorkspacePath, ProjectDiscoveryError> {
+        let suffix = path.suffix().as_str();
+        let joined = match path.root() {
+            InputRoot::Workspace => suffix.to_owned(),
+            InputRoot::Project => {
+                let root = root.path().as_str();
+                if root.is_empty() {
+                    suffix.to_owned()
+                } else {
+                    format!("{root}/{suffix}")
+                }
+            }
+        };
+        omni_path_utils::WorkspacePath::parse(&joined).map_err(|error| {
+            discovery_error(format!("invalid input path `{joined}`: {error}"))
+        })
+    }
+
+    fn record(
+        &self,
+        root: &ProjectRootId,
+        path: &str,
+        observation: ObservationRecord,
+    ) {
+        let current = self.current.lock().expect("input evidence poisoned");
+        let Some((activation, hook)) = current.clone() else {
+            return;
+        };
+        drop(current);
+        let mut evidence =
+            self.evidence.lock().expect("input evidence poisoned");
+        let entry = evidence
+            .entry((activation, hook, Some(root.clone())))
+            .or_default();
+        entry.push(path, observation);
+        entry.canonicalize();
+    }
+}
+
+#[async_trait]
+impl TrackedInputs for InputViewEvidence {
+    async fn read(
+        &self,
+        request: ReadRequest,
+    ) -> Result<ReadObservation, ProjectDiscoveryError> {
+        let path = self.root_path(&request.root, &request.path)?;
+        let cancellation = Cancellation::new();
+        match self.view.read(&path, &cancellation) {
+            Ok(Read::Found(bytes)) => {
+                self.record(
+                    &request.root,
+                    path.as_str(),
+                    ObservationRecord::File {
+                        len: bytes.len() as u64,
+                        digest: digest_hex(&bytes),
+                    },
+                );
+                Ok(ReadObservation::Found {
+                    path: omni_plugin::WorkspacePath::try_from(
+                        path.as_str().to_owned(),
+                    )
+                    .map_err(|error| discovery_error(error.to_string()))?,
+                    bytes: bytes.to_vec(),
+                })
+            }
+            Ok(Read::Missing) => {
+                self.record(
+                    &request.root,
+                    path.as_str(),
+                    ObservationRecord::Missing,
+                );
+                Ok(ReadObservation::Missing {
+                    path: omni_plugin::WorkspacePath::try_from(
+                        path.as_str().to_owned(),
+                    )
+                    .map_err(|error| discovery_error(error.to_string()))?,
+                })
+            }
+            Err(error) => Err(input_error(error)),
+        }
+    }
+
+    async fn exists(
+        &self,
+        request: ExistsRequest,
+    ) -> Result<bool, ProjectDiscoveryError> {
+        let path = self.root_path(&request.root, &request.path)?;
+        let cancellation = Cancellation::new();
+        match self.view.exists(&path, &cancellation) {
+            Ok(Exists::Missing) => {
+                self.record(
+                    &request.root,
+                    path.as_str(),
+                    ObservationRecord::Missing,
+                );
+                Ok(false)
+            }
+            Ok(exists) => {
+                let kind = match exists {
+                    Exists::File => "file",
+                    Exists::Dir => "dir",
+                    Exists::Missing => unreachable!(),
+                };
+                self.record(
+                    &request.root,
+                    path.as_str(),
+                    ObservationRecord::Present { kind: kind.into() },
+                );
+                Ok(true)
+            }
+            Err(error) => Err(input_error(error)),
+        }
+    }
+}
+
+#[async_trait]
+impl InferenceInputs for InputViewEvidence {
+    fn begin_invocation(
+        &self,
+        activation: &str,
+        hook: CachedHook,
+        root: Option<&ProjectRootId>,
+    ) {
+        *self.current.lock().expect("input evidence poisoned") =
+            Some((activation.to_owned(), hook));
+        if let Some(root) = root {
+            self.evidence
+                .lock()
+                .expect("input evidence poisoned")
+                .insert(
+                    (activation.to_owned(), hook, Some(root.clone())),
+                    EvidenceRecord::default(),
+                );
+        }
+    }
+
+    fn evidence_for(
+        &self,
+        activation: &str,
+        hook: CachedHook,
+        root: Option<&ProjectRootId>,
+    ) -> EvidenceRecord {
+        self.evidence
+            .lock()
+            .expect("input evidence poisoned")
+            .get(&(activation.to_owned(), hook, root.cloned()))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    async fn validate_evidence(
+        &self,
+        _activation: &str,
+        _hook: CachedHook,
+        _root: Option<&ProjectRootId>,
+        evidence: &EvidenceRecord,
+    ) -> Result<EvidenceValidation, InputValidationError> {
+        let evidence = to_input_evidence(evidence)?;
+        match self.view.validate_evidence(&evidence, &Cancellation::new()) {
+            Ok(omni_input_view::Revalidation::Unchanged) => {
+                Ok(EvidenceValidation::Unchanged)
+            }
+            Ok(omni_input_view::Revalidation::Changed { changes, .. }) => {
+                Ok(EvidenceValidation::Changed {
+                    changes: changes
+                        .into_iter()
+                        .map(|change| change.path.as_str().to_owned())
+                        .collect(),
+                })
+            }
+            Err(InputError::Cancelled) => Err(InputValidationError::Cancelled),
+            Err(InputError::Budget(_)) => Err(InputValidationError::Budget(
+                "input view budget exhausted".into(),
+            )),
+            Err(error) => Err(input_validation_error(error)),
+        }
+    }
+
+    async fn track_validated(
+        &self,
+        _activation: &str,
+        _hook: CachedHook,
+        _root: Option<&ProjectRootId>,
+        evidence: &EvidenceRecord,
+    ) -> Result<(), InputValidationError> {
+        let evidence = to_input_evidence(evidence)?;
+        self.view
+            .track_evidence(&evidence)
+            .map_err(input_validation_error)
+    }
+}
+
+fn to_input_evidence(
+    evidence: &EvidenceRecord,
+) -> Result<Evidence, InputValidationError> {
+    let mut out = Evidence::default();
+    for entry in &evidence.paths {
+        let path = omni_path_utils::WorkspacePath::parse(&entry.path)
+            .map_err(|error| InputValidationError::Limit(error.to_string()))?;
+        let observation = match &entry.observation {
+            ObservationRecord::File { len, digest } => Observation::File {
+                len: *len,
+                digest: Digest::from_bytes(parse_digest(digest)?),
+                id: None,
+            },
+            ObservationRecord::Missing => Observation::Missing,
+            ObservationRecord::Present { kind } => {
+                Observation::Present(parse_kind(kind)?)
+            }
+            ObservationRecord::Dir {
+                entry_count,
+                membership_digest,
+            } => Observation::Dir {
+                entry_count: *entry_count,
+                membership_digest: Digest::from_bytes(parse_digest(
+                    membership_digest,
+                )?),
+                id: None,
+            },
+        };
+        let entry = out.paths.entry(path).or_default();
+        entry.observations.push(observation);
+    }
+    Ok(out)
+}
+
+fn parse_digest(value: &str) -> Result<[u8; 32], InputValidationError> {
+    if value.len() != 64 {
+        return Err(InputValidationError::Limit(
+            "evidence digest is not 32 bytes".into(),
+        ));
+    }
+    let mut out = [0u8; 32];
+    for (index, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16)
+            .map_err(|error| InputValidationError::Limit(error.to_string()))?;
+    }
+    Ok(out)
+}
+
+fn parse_kind(value: &str) -> Result<EntryKind, InputValidationError> {
+    match value {
+        "file" => Ok(EntryKind::File),
+        "dir" => Ok(EntryKind::Dir),
+        "symlink" => Ok(EntryKind::Symlink),
+        "other" => Ok(EntryKind::Other),
+        other => Err(InputValidationError::Limit(format!(
+            "unknown evidence kind `{other}`"
+        ))),
+    }
+}
+
+fn digest_hex(bytes: &[u8]) -> String {
+    let mut hasher = omni_input_view::Blake3Digest::new();
+    hasher.update(bytes);
+    hasher
+        .finalize()
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn input_error(error: InputError) -> ProjectDiscoveryError {
+    discovery_error(error.to_string())
+}
+
+fn input_validation_error(error: InputError) -> InputValidationError {
+    match error {
+        InputError::Cancelled => InputValidationError::Cancelled,
+        InputError::Budget(_) => {
+            InputValidationError::Budget(error.to_string())
+        }
+        other => InputValidationError::Unavailable(other.to_string()),
+    }
+}
+
+fn discovery_error(message: String) -> ProjectDiscoveryError {
+    ProjectDiscoveryError {
+        kind: omni_plugin::ErrorKind::InputUnavailable,
+        message,
+        root: None,
+        path: None,
+        detail: None,
+        format: None,
+        version: None,
+    }
+}

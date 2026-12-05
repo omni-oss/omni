@@ -12,6 +12,7 @@ tasks:
 
 dependencies:
   - omni_configurations
+  - omni_input_view
   - omni_plugin
   - omni_plugin_configurations
   - omni_plugin_host
