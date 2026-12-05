@@ -831,17 +831,24 @@ impl DiskInferenceCache {
         // Count records across all buckets without metadata walks; the
         // metadata/sizing window itself is bounded and rotates by cursor.
         let mut total_records = 0usize;
-        for bucket in &buckets {
+        let count_cap = self
+            .config
+            .max_records
+            .saturating_add(self.config.max_prune_entries);
+        'count: for bucket in &buckets {
             if let Ok(entries) = sys.fs_read_dir_async(bucket).await {
-                total_records += entries
-                    .iter()
-                    .filter(|entry| {
-                        entry
-                            .file_name()
-                            .map(|name| is_hash(&name.to_string_lossy()))
-                            .unwrap_or(false)
-                    })
-                    .count();
+                for entry in entries {
+                    if entry
+                        .file_name()
+                        .map(|name| is_hash(&name.to_string_lossy()))
+                        .unwrap_or(false)
+                    {
+                        total_records += 1;
+                        if total_records > count_cap {
+                            break 'count;
+                        }
+                    }
+                }
             }
         }
         let bucket_cursor_path = scope_dir.join(".bucket-cursor");
@@ -867,7 +874,7 @@ impl DiskInferenceCache {
             .saturating_add(bucket_budget);
         let mut examined_entries = 0usize;
         for bucket in buckets.drain(..).skip(cursor).take(bucket_budget) {
-            if total_records > count_limit || examined_entries > count_limit {
+            if examined_entries > count_limit {
                 break;
             }
             examined_entries += 1;
@@ -968,19 +975,90 @@ impl DiskInferenceCache {
     }
 
     async fn scope_count_bounded(&self) -> Option<usize> {
-        use tokio::io::{AsyncBufReadExt as _, BufReader};
+        use tokio::io::AsyncReadExt as _;
         let path = self.scope_index_path();
-        let file = tokio::fs::File::open(&path).await.ok()?;
-        let mut lines = BufReader::new(file).lines();
-        let header = lines.next_line().await.ok()??;
-        let header = header.strip_prefix('#')?.parse::<usize>().ok()?;
+        let mut file = tokio::fs::File::open(&path).await.ok()?;
+        let mut buffer = [0u8; 8192];
+        let mut line = [0u8; 64];
+        let mut line_len = 0usize;
+        let mut line_valid = true;
+        let mut header = None;
         let mut count = 0usize;
-        while let Ok(Some(name)) = lines.next_line().await {
-            if is_hash(&name) {
-                count += 1;
+        let mut first_line = true;
+        let finish = |line: &[u8],
+                          len: usize,
+                          valid: bool,
+                          first: bool,
+                          header: &mut Option<usize>,
+                          count: &mut usize|
+         -> bool {
+            if !valid || len > 64 {
+                return false;
+            }
+            if first {
+                let Ok(text) = std::str::from_utf8(&line[..len]) else {
+                    return false;
+                };
+                let Some(rest) = text.strip_prefix('#') else {
+                    return false;
+                };
+                let Ok(value) = rest.parse::<usize>() else {
+                    return false;
+                };
+                *header = Some(value);
+            } else if len == 64
+                && line[..64].iter().all(|b| b.is_ascii_hexdigit())
+            {
+                *count += 1;
+            } else {
+                return false;
+            }
+            true
+        };
+        loop {
+            let n = file.read(&mut buffer).await.ok()?;
+            if n == 0 {
+                break;
+            }
+            for byte in &buffer[..n] {
+                if *byte == b'\n' {
+                    if !finish(
+                        &line,
+                        line_len,
+                        line_valid,
+                        first_line,
+                        &mut header,
+                        &mut count,
+                    ) {
+                        return None;
+                    }
+                    first_line = false;
+                    line_len = 0;
+                    line_valid = true;
+                } else {
+                    if line_len < 64 {
+                        line[line_len] = *byte;
+                    }
+                    line_len += 1;
+                    if line_len > 64 {
+                        line_valid = false;
+                    }
+                }
             }
         }
-        (count == header).then_some(count)
+        if line_len > 0
+            && !finish(
+                &line,
+                line_len,
+                line_valid,
+                first_line,
+                &mut header,
+                &mut count,
+            )
+        {
+            return None;
+        }
+        header.and_then(|header| (count == header).then_some(count))
     }
 
     async fn scope_index_header_count(&self) -> Option<usize> {
@@ -1105,10 +1183,20 @@ impl DiskInferenceCache {
         let mut state = self.accounting_state().await;
         state.scan_offset = 0;
         state.index_generation = state.index_generation.wrapping_add(1);
-        let _ = write_atomic(&RealSys, &self.root.join(".prune-cursor"), b"0")
-            .await;
-        if let Ok(state_bytes) = serde_json::to_vec(&state) {
-            let _ = write_atomic(&RealSys, &state_path, &state_bytes).await;
+        let cursor_ok =
+            write_atomic(&RealSys, &self.root.join(".prune-cursor"), b"0")
+                .await
+                .is_ok();
+        let state_ok = match serde_json::to_vec(&state) {
+            Ok(state_bytes) => {
+                write_atomic(&RealSys, &state_path, &state_bytes)
+                    .await
+                    .is_ok()
+            }
+            Err(_) => false,
+        };
+        if !cursor_ok || !state_ok {
+            return false;
         }
         write_atomic(&RealSys, &path, &bytes).await.is_ok()
     }
@@ -3709,6 +3797,29 @@ mod robustness_tests {
     }
 
     #[tokio::test]
+    async fn index_replacement_requires_cursor_and_state_invalidation() {
+        for name in [".prune-cursor", ".prune-state.json"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let store = DiskInferenceCache::new(tmp.path());
+            let scope =
+                CacheScope::from_canonical_root(Path::new("write-fail"));
+            publish(&store, &scope, &"a".repeat(64)).await;
+            let before =
+                std::fs::read(store.root.join(".meta/scopes")).unwrap();
+            let path = store.root.join(name);
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir_all(&path).unwrap();
+            let replacement = vec!["f".repeat(64)];
+            assert!(!store.write_scope_index(&replacement).await);
+            let after = std::fs::read(store.root.join(".meta/scopes")).unwrap();
+            assert_eq!(
+                before, after,
+                "index replaced without invalidating {name}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn index_replacement_does_not_happen_without_accounting_lock() {
         let tmp = tempfile::tempdir().unwrap();
         let store = DiskInferenceCache::new(tmp.path());
@@ -4063,6 +4174,45 @@ mod robustness_tests {
     }
 
     #[tokio::test]
+    async fn seven_records_are_pruned_across_repeated_sweeps() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::with_config(
+            tmp.path(),
+            InferenceCacheConfig {
+                max_records: 2,
+                max_prune_entries: 2,
+                max_scope_bytes: 1 << 30,
+                ..InferenceCacheConfig::default()
+            },
+        );
+        let scope = scope(tmp.path());
+        for index in 0..7 {
+            publish(
+                &store,
+                &scope,
+                &format!("{index:02}")
+                    .chars()
+                    .chain("a".repeat(62).chars())
+                    .collect::<String>(),
+            )
+            .await;
+        }
+        for _ in 0..12 {
+            let _ = store.prune(Some(&scope)).await.unwrap();
+        }
+        let mut records = 0usize;
+        let records_dir = store.scope_dir(&scope).join("records");
+        for bucket in std::fs::read_dir(&records_dir).unwrap() {
+            for entry in std::fs::read_dir(bucket.unwrap().path()).unwrap() {
+                if is_hash(&entry.unwrap().file_name().to_string_lossy()) {
+                    records += 1;
+                }
+            }
+        }
+        assert!(records <= 2, "records remaining: {records}");
+    }
+
+    #[tokio::test]
     async fn record_cap_scans_across_more_buckets_than_the_window() {
         let tmp = tempfile::tempdir().unwrap();
         let store = DiskInferenceCache::with_config(
@@ -4088,6 +4238,21 @@ mod robustness_tests {
         }
         let report = store.prune(Some(&scope)).await.unwrap();
         assert_eq!(report.records_removed, 1);
+    }
+
+    #[tokio::test]
+    async fn invalid_utf8_line_is_not_accepted_as_end_of_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        std::fs::create_dir_all(store.root.join(".meta")).unwrap();
+        let mut bytes = b"#2\n".to_vec();
+        bytes.extend_from_slice("a".repeat(64).as_bytes());
+        bytes.push(b'\n');
+        bytes.extend_from_slice(&[0xff, 0xfe]);
+        bytes.push(b'\n');
+        bytes.extend_from_slice("b".repeat(64).as_bytes());
+        std::fs::write(store.root.join(".meta/scopes"), bytes).unwrap();
+        assert!(store.scope_count_bounded().await.is_none());
     }
 
     #[tokio::test]
