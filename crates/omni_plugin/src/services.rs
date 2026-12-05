@@ -714,26 +714,54 @@ impl FinalTaskDependency {
         crate::hook::OutputError,
     > {
         use omni_configurations::TaskDependencyConfiguration as C;
-        Ok(match self {
-            Self::Own { task } => C::Own {
-                task: task.as_str().to_owned(),
-            },
-            Self::Upstream { task } => C::Upstream {
-                task: task.as_str().to_owned(),
-            },
-            Self::ExplicitProject { project, task } => C::ExplicitProject {
-                project,
-                task: task.as_str().to_owned(),
-            },
-            Self::ProjectRoot { project_root, task } => C::ProjectRoot {
-                project_root: omni_path_utils::ProjectRootId::new(
-                    project_root.into_utils_workspace_path(),
+        let parse = |task: &FinalTaskKey| {
+            task.as_str().parse::<C>().map_err(|error| {
+                crate::hook::OutputError::InvalidTaskReference {
+                    reference: task.as_str().to_owned(),
+                    message: error.to_string(),
+                }
+            })
+        };
+        let split = |task: &FinalTaskKey| match parse(task)? {
+            C::Own { task } => Ok((None, task)),
+            C::ScopedOwn { plugin, task } => Ok((Some(plugin), task)),
+            other => Err(crate::hook::OutputError::InvalidTaskReference {
+                reference: task.as_str().to_owned(),
+                message: format!(
+                    "expected an own-task reference, found {other}"
                 ),
-                task: task.as_str().to_owned(),
-                origin: origin
-                    .ok_or(crate::hook::OutputError::MissingReferenceOrigin)?,
-                plugin: None,
+            }),
+        };
+        Ok(match self {
+            Self::Own { task } => match split(&task)? {
+                (Some(plugin), task) => C::ScopedOwn { plugin, task },
+                (None, task) => C::Own { task },
             },
+            Self::Upstream { task } => match split(&task)? {
+                (Some(plugin), task) => C::ScopedUpstream { plugin, task },
+                (None, task) => C::Upstream { task },
+            },
+            Self::ExplicitProject { project, task } => match split(&task)? {
+                (Some(plugin), task) => C::ScopedExplicitProject {
+                    project,
+                    plugin,
+                    task,
+                },
+                (None, task) => C::ExplicitProject { project, task },
+            },
+            Self::ProjectRoot { project_root, task } => {
+                let (plugin, task) = split(&task)?;
+                C::ProjectRoot {
+                    project_root: omni_path_utils::ProjectRootId::new(
+                        project_root.into_utils_workspace_path(),
+                    ),
+                    task,
+                    origin: origin.ok_or(
+                        crate::hook::OutputError::MissingReferenceOrigin,
+                    )?,
+                    plugin,
+                }
+            }
         })
     }
 }
@@ -963,5 +991,62 @@ mod scoped_dependency_tests {
                 task: FinalTaskKey::parse("frontend::build").unwrap(),
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod dependency_round_trip_tests {
+    use super::*;
+
+    #[test]
+    fn final_dependencies_round_trip_canonical_task_keys() {
+        let origin = omni_configurations::TaskReferenceOrigin {
+            task: "run".into(),
+            file: None,
+        };
+        let configurations = [
+            omni_configurations::TaskDependencyConfiguration::Own {
+                task: "frontend::build".into(),
+            },
+            omni_configurations::TaskDependencyConfiguration::ScopedOwn {
+                plugin: "frontend".into(),
+                task: "build::debug".into(),
+            },
+            omni_configurations::TaskDependencyConfiguration::Upstream {
+                task: "frontend::build".into(),
+            },
+            omni_configurations::TaskDependencyConfiguration::ScopedUpstream {
+                plugin: "frontend".into(),
+                task: "build".into(),
+            },
+            omni_configurations::TaskDependencyConfiguration::ExplicitProject {
+                project: "lib".into(),
+                task: "frontend::build".into(),
+            },
+            omni_configurations::TaskDependencyConfiguration::ScopedExplicitProject {
+                project: "lib".into(),
+                plugin: "frontend".into(),
+                task: "build".into(),
+            },
+            omni_configurations::TaskDependencyConfiguration::ProjectRoot {
+                project_root: omni_path_utils::ProjectRootId::new(
+                    omni_path_utils::WorkspacePath::parse("packages/shared")
+                        .unwrap(),
+                ),
+                task: "build".into(),
+                origin: origin.clone(),
+                plugin: Some("frontend".into()),
+            },
+        ];
+        for configuration in configurations {
+            let final_dependency =
+                FinalTaskDependency::try_from(configuration.clone()).unwrap();
+            assert_eq!(
+                final_dependency
+                    .into_configuration(Some(origin.clone()))
+                    .unwrap(),
+                configuration
+            );
+        }
     }
 }

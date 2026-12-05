@@ -284,8 +284,8 @@ fn normalize_tasks(
                 file: file.clone(),
                 activation: activation.to_owned(),
                 target: omni_configurations::display_task_key(&target),
-                first: first.clone(),
-                second: key,
+                first: omni_configurations::display_task_key(first),
+                second: omni_configurations::display_task_key(&key),
             });
         }
         authored_keys.insert(target.clone(), key.clone());

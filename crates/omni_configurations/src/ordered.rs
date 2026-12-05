@@ -161,7 +161,7 @@ fn compose_ordered_impl(
             {
                 return Err(ComposeError::UnknownTask {
                     contributor: contribution.id.as_str().to_owned(),
-                    task: task.clone(),
+                    task: crate::display_task_key(task),
                 });
             }
         }

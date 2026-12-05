@@ -315,3 +315,24 @@ fn across_layers_the_ordered_rules_apply_to_the_canonical_key() {
     let t = p.config.tasks.as_map()["lint:fix"].clone();
     assert!(t.description.is_some(), "merged field by field");
 }
+
+#[test]
+fn alias_and_extension_errors_use_public_escaped_task_keys() {
+    let alias = compose(vec![project(json!({
+        "b\\#c": { "alias": "missing\\:\\:task" }
+    }))])
+    .unwrap_err()
+    .to_string();
+    assert!(!alias.contains('\0'), "{alias}");
+    assert!(alias.contains(r"b\#c"), "{alias}");
+    assert!(alias.contains(r"missing\:\:task"), "{alias}");
+
+    let extension = compose(vec![project(json!({
+        "b\\#c": { "extends": "missing\\:\\:task" }
+    }))])
+    .unwrap_err()
+    .to_string();
+    assert!(!extension.contains('\0'), "{extension}");
+    assert!(extension.contains(r"b\#c"), "{extension}");
+    assert!(extension.contains(r"missing\:\:task"), "{extension}");
+}

@@ -62,8 +62,8 @@ fn resolve_nodes<T: Merge + Clone + std::fmt::Debug>(
         for extendee in &node.extends {
             if !task_names.contains(extendee) {
                 return Err(TaskExtensionErrorInner::UnknownExtendee {
-                    task: node.name.clone(),
-                    extendee: extendee.clone(),
+                    task: crate::display_task_key(&node.name),
+                    extendee: crate::display_task_key(extendee),
                 }
                 .into());
             }
@@ -135,7 +135,7 @@ fn decode_extends(
         .map(|spelling| {
             let decoded = decode_same_project_reference(&spelling).map_err(
                 |message| TaskExtensionErrorInner::InvalidExtendee {
-                    task: name.to_owned(),
+                    task: crate::display_task_key(name),
                     extendee: spelling.clone(),
                     message,
                 },

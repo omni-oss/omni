@@ -149,7 +149,7 @@ pub(crate) fn resolve_aliases(
             decode_same_project_reference(target).map_err(|message| {
                 TaskAliasErrorInner::InvalidTarget {
                     project: project.to_owned(),
-                    alias: alias.clone(),
+                    alias: crate::display_task_key(alias),
                     message,
                 }
             })?;
@@ -170,7 +170,11 @@ pub(crate) fn resolve_aliases(
                         chain.push(current);
                         return Err(TaskAliasErrorInner::Cycle {
                             project: project.to_owned(),
-                            chain: chain.join(" -> "),
+                            chain: chain
+                                .iter()
+                                .map(|name| crate::display_task_key(name))
+                                .collect::<Vec<_>>()
+                                .join(" -> "),
                         }
                         .into());
                     }
@@ -180,8 +184,8 @@ pub(crate) fn resolve_aliases(
                 None => {
                     return Err(TaskAliasErrorInner::MissingTarget {
                         project: project.to_owned(),
-                        alias: alias.clone(),
-                        target: current.to_owned(),
+                        alias: crate::display_task_key(alias),
+                        target: crate::display_task_key(current),
                     }
                     .into());
                 }
@@ -202,8 +206,8 @@ pub(crate) fn finish_aliases(
         if !runnable(target) {
             return Err(TaskAliasErrorInner::BaseTarget {
                 project: project.to_owned(),
-                alias: alias.clone(),
-                target: target.clone(),
+                alias: crate::display_task_key(alias),
+                target: crate::display_task_key(target),
             }
             .into());
         }

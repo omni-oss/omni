@@ -671,7 +671,7 @@ describe("+run @e2e (v1 digest parity across run, dry-run, ignore-dependencies a
         const text = `${changed.stdout}\n${changed.stderr}`;
         expect(text).toContain("Project: a#b");
         expect(text).toContain("  Task: c");
-        expect(text).not.toContain("Task: b#c");
+        expect(text).not.toContain(`Task: ${esc(COLLIDING.aTask)}`);
     });
 
     it("run and stale observation agree on a meta-templated cache path for each pair", async () => {

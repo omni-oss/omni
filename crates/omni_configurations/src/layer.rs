@@ -2081,7 +2081,7 @@ impl LoadedLayer {
             .find(|name| !declared_tasks.contains(*name))
         {
             return Err(FinalizeError::OrphanCacheEnabled {
-                task: orphan.to_owned(),
+                task: display_task_key(orphan),
             });
         }
         let tasks = if layer.base {
