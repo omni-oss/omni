@@ -131,6 +131,9 @@ impl TaskKey {
         }
     }
 
+    /// Render a label for a raw `(project, task)` pair. The task component is
+    /// escaped. For a task component that is already canonical reference
+    /// spelling, use [`TaskKey::canonical_label`] instead.
     pub fn label(&self) -> TaskLabel {
         TaskLabel::new(&self.project, &self.task)
     }
@@ -160,6 +163,12 @@ impl<'a> TaskKeyRef<'a> {
         Self { project, task }
     }
 
+    /// Render a label for a raw `(project, task)` pair. For a canonical task
+    /// component, use [`TaskKeyRef::canonical_label`] instead.
+    pub fn label(&self) -> TaskLabel {
+        TaskLabel::new(self.project, self.task)
+    }
+
     /// Label for a task component that is already in canonical reference
     /// spelling. Only the project is escaped.
     pub fn canonical_label(&self) -> TaskLabel {
@@ -170,10 +179,6 @@ impl<'a> TaskKeyRef<'a> {
     /// [`TaskKey::try_new`] for untrusted names.
     pub fn to_owned_key(self) -> TaskKey {
         TaskKey::new(self.project, self.task)
-    }
-
-    pub fn label(&self) -> TaskLabel {
-        TaskLabel::new(self.project, self.task)
     }
 }
 

@@ -21,8 +21,9 @@ use crate::CacheInfo;
 
 /// Builds the effective config of one finalized task.
 ///
-/// - Dependencies and siblings are formatted with the injective
-///   [`TaskKey::label`], never `format!("{project}#{task}")`.
+/// - Dependencies and siblings are formatted with canonical labels
+///   ([`TaskKey::canonical_label`]), never `format!("{project}#{task}")` or the
+///   raw-pair `TaskKey::label` on a canonical key.
 /// - `cache_info` is `None` for a task with no cache information; its cache
 ///   rules are then the empty defaults (such a task never reaches a key).
 /// - `args` is the **configured** set; the merged invocation overrides reach the
