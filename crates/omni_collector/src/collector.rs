@@ -38,6 +38,10 @@ use crate::{
 /// collection rule, what the execution info contributes) bumps this constant in
 /// the same change, besides any leaf version the change touches. Every bump is
 /// a cold start; see `docs/patterns/cache-keys.md`.
+///
+/// Pre-release exception: the `omni.task-origin` leaf landed before version 1
+/// shipped, so it was added without bumping this constant. Once a release
+/// carries version 1, adding an input bumps it again.
 pub const CACHE_KEY_VERSION: u32 = 1;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -358,9 +362,9 @@ impl<'a, TSys: CollectorSys> Collector<'a, TSys> {
         );
         tree.insert(crate::key_leaves::task_origin_leaf_v1(hash_input.origin));
 
-        // The last two leaves, in this order, after the identity leaf: the key
-        // version (any change to the key's inputs or construction bumps
-        // `CACHE_KEY_VERSION`), then the effective task.
+        // The trailing leaves, in this order, after the identity leaf: the
+        // task origin, the key version (any change to the key's inputs or
+        // construction bumps `CACHE_KEY_VERSION`), then the effective task.
         tree.insert(cache_key_version_leaf(CACHE_KEY_VERSION));
         tree.insert(effective_task_leaf_v1(&hash_input.effective_digest));
 
@@ -1661,8 +1665,8 @@ mod tests {
         assert_eq!(CACHE_KEY_VERSION, 1);
     }
 
-    /// Two pairs with equal non-identity inputs shared a digest on the base
-    /// because both rendered `a#b#c`; the v1 leaf splits them.
+    /// The origin leaf separates the same task inferred by different plugins
+    /// and from an explicit declaration.
     #[tokio::test]
     async fn task_origin_changes_the_key() {
         let temp = tempfile::tempdir().unwrap();

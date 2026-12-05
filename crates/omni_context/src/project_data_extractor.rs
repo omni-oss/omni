@@ -432,7 +432,7 @@ impl<'a, TSys: EnvCacheSys> ProjectDataExtractor<'a, TSys> {
                             .task_origins
                             .get(name)
                             .cloned()
-                            .unwrap_or_default(),
+                            .expect("every task has an origin"),
                     },
                 );
 

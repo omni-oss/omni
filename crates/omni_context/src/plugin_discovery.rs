@@ -1,9 +1,9 @@
-//! P08.1: run the plugin discovery host from `Context`.
+//! P08: run the plugin discovery host from `Context`.
 //!
-//! The first slice wires *inferred-only* (fileless) roots end to end. Explicit
-//! project files still take the ordinary loader path; composing inferred
-//! contributions beneath explicit layers needs the `ProjectConfigLoader`
-//! layer exposure described in RFC 0024 §13.4 and is intentionally separate.
+//! Inferred-only (fileless) and explicit `Extend` roots run through one host
+//! pass. Inferred contributions compose beneath the explicit layers loaded by
+//! `ProjectConfigLoader`. Publication is gated on the final input revalidation;
+//! a change discards the provisional records and rejects the pass.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -181,8 +181,13 @@ impl PluginDiscoveryRuntime {
             Vec<omni_configurations::LoadedLayer>,
         >,
     ) -> Result<Vec<FinalizedProject>, ContextError> {
-        let inputs = match &self.input_root {
-            Some(root) => {
+        let inputs = match (&self.inputs, &self.input_root) {
+            (Some(inputs), _) => {
+                inputs.set_scopes(self.input_scopes.clone());
+                self.replay_bootstrap(inputs);
+                Some(inputs.clone())
+            }
+            (None, Some(root)) => {
                 let view =
                     crate::input_view_service::InputViewEvidence::open(root)
                         .map_err(|error| {
@@ -192,7 +197,7 @@ impl PluginDiscoveryRuntime {
                 self.replay_bootstrap(&view);
                 Some(Arc::new(view))
             }
-            None => self.inputs.clone(),
+            (None, None) => None,
         };
         self.inferred_projects_once(
             root_dir,
@@ -263,11 +268,17 @@ impl PluginDiscoveryRuntime {
             host = host.with_tracked_inputs(inputs.clone());
         }
         if let Some(inference) = &self.inference {
+            // A cache hit must be validated against captured inputs. Refuse to
+            // read or publish records without a view rather than publishing
+            // from an ungated pass.
+            let Some(inputs) = inputs else {
+                return Err(plugin_error_text(
+                    "the inference cache requires a captured input view".into(),
+                ));
+            };
             let mut inference = inference.clone();
-            if let Some(inputs) = inputs {
-                inference.inputs = Arc::clone(inputs)
-                    as Arc<dyn omni_plugin_host::InferenceInputs>;
-            }
+            inference.inputs = Arc::clone(inputs)
+                as Arc<dyn omni_plugin_host::InferenceInputs>;
             host = host.with_inference(inference);
         }
         host.set_explicit_roots(explicit_roots);
@@ -570,11 +581,26 @@ mod tests {
         let tasks = app.tasks.as_map();
         assert!(
             tasks.keys().any(|key| key.contains("build")),
-            "tasks: {tasks:?}"
+            "inferred task composed into the explicit root: {tasks:?}"
         );
         assert!(
+            tasks.keys().any(|key| key.contains("lint")),
+            "explicit task survives composition: {tasks:?}"
+        );
+        assert_eq!(app.name, "app", "explicit project name survives");
+        assert!(
             app.dependencies.as_vec().is_empty(),
-            "fileless inferred project is runnable"
+            "explicit root is runnable"
+        );
+
+        // The fileless root is still inferred only.
+        let solo = projects
+            .iter()
+            .find(|project| project.name == "solo")
+            .expect("inferred solo");
+        assert!(
+            solo.tasks.as_map().keys().any(|key| key.contains("build")),
+            "fileless root keeps its inferred task"
         );
 
         // The production path also sees the inferred project, including after
@@ -587,6 +613,101 @@ mod tests {
                 .any(|project| project.name == "app"),
             "into_loaded sees the inferred project after reload"
         );
+    }
+
+    fn manifest(
+        name: &str,
+        marker: &str,
+        package_system: &str,
+    ) -> PluginManifest {
+        serde_json::from_value(json!({
+            "name": name,
+            "version": "1.0.0",
+            "protocol": ">=0.1.0, <0.2.0",
+            "runtime": "native",
+            "entry": "plugin.js",
+            "modules": {
+                "project_discovery": {
+                    "api": ">=0.1.0, <0.2.0",
+                    "hooks": ["infer-projects"],
+                    "package_systems": {"publishes": [package_system]},
+                    "discovery": {"markers": [marker]}
+                }
+            }
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn inferred_task_origins_reach_extracted_cache_info() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("workspace.omni.yaml"),
+            "projects:\n  - web/**\n  - native/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n  - source: builtin\n    name: \"@omni/rust\"\n",
+        )
+        .unwrap();
+        for (root, marker) in
+            [("web", "package.json"), ("native", "Cargo.toml")]
+        {
+            std::fs::create_dir_all(tmp.path().join(root)).unwrap();
+            std::fs::write(tmp.path().join(root).join(marker), "{}").unwrap();
+        }
+
+        let mut host_registry = HostRegistry::new();
+        for (name, marker, system) in [
+            ("@omni/javascript", "package.json", "npm"),
+            ("@omni/rust", "Cargo.toml", "cargo"),
+        ] {
+            let mut registry = omni_plugin::ModuleRegistry::new();
+            registry
+                .register_project_discovery(
+                    manifest(name, marker, system),
+                    ProjectDiscoveryHandlers {
+                        infer_projects: Some(Arc::new(Infer::default())),
+                        ..ProjectDiscoveryHandlers::default()
+                    },
+                )
+                .unwrap();
+            host_registry.register(ActivationRegistration::new(
+                registry.project_discovery().expect("registered"),
+            ));
+        }
+        let runtime =
+            Arc::new(PluginDiscoveryRuntime::new(host_registry, config()));
+        let loaded = crate::Context::new(
+            RealSys,
+            "dev",
+            tmp.path(),
+            false,
+            ".omni",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_plugin_discovery(runtime)
+        .into_loaded()
+        .await
+        .unwrap();
+
+        let web = loaded
+            .get_cache_info("web", "@omni/javascript::build")
+            .expect("web build");
+        assert_eq!(
+            web.origin,
+            omni_types::TaskOrigin::Plugin {
+                activation: "@omni/javascript".into()
+            }
+        );
+        let native = loaded
+            .get_cache_info("native", "@omni/rust::build")
+            .expect("native build");
+        assert_eq!(
+            native.origin,
+            omni_types::TaskOrigin::Plugin {
+                activation: "@omni/rust".into()
+            }
+        );
+        assert_ne!(web.origin, native.origin);
     }
 
     #[tokio::test]

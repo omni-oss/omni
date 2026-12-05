@@ -1,8 +1,9 @@
-//! The two trailing key leaves of RFC 0024 F06.3, inserted by
-//! [`crate::Collector`] after the identity leaf, in this order:
+//! The trailing key leaves, inserted by [`crate::Collector`] after the
+//! identity leaf, in this order:
 //!
-//! 1. the cache key version: `BLAKE3(b"omni.cache-key\0" || u32_le(version))`;
-//! 2. the effective task:
+//! 1. the task origin: `BLAKE3(b"omni.task-origin\0" || 0x01 || tag || id)`;
+//! 2. the cache key version: `BLAKE3(b"omni.cache-key\0" || u32_le(version))`;
+//! 3. the effective task:
 //!    `BLAKE3(b"omni.effective-task\0" || 0x01 || effective_digest[32])`.
 //!
 //! The `0x01` versions the effective leaf's own framing (domain, position,

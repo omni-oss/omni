@@ -50,33 +50,38 @@ P08 can start after P07 (the rebased base already has P04.2/P04.5).
 - **P08.5:** host-side impact relation implemented in `f51d8244`, membership fix
   `19c4412f`; independent review PASS. The planner/affected-selection adapter
   is not wired yet (P10.7/P11.5 consumer).
-- **P08.1:** partial in `1625c454` + integration fixes `3af444f5`; independent review PASS for the partial scope. Remaining gaps are listed below.
-  Inferred-only/fileless roots run through the host, reach `into_loaded` and
-  survive `reload`. Explicit-layer composition, activation `defaults`/`apply`
-  composition, resolution-edge consumption, the `ProjectConfigLoader` §13.4
-  exposure and zero-plugin hash/metrics parity are still open.
-- **P08.2:** partial: F10 `observation`/`track_loaded_file`/`track_evidence`/
-  `validate_evidence` APIs and an `InputViewEvidence` adapter exist; the
-  inferred-only pass captures workspace config/explicit files and rejects on
-  final change. Restart policy, full bootstrap-layer capture, permission-scope
-  authorizers and mutation/cache-hit tests remain.
-- **P08.3:** implemented: `TaskOrigin`/`TaskOriginRef`, the versioned
-  `omni.task-origin` key leaf, `CACHE_KEY_VERSION` stays 1 (pre-release epoch unchanged), origin propagation from
-  finalized task provenance, re-pinned goldens and a release note.
-- **P08.4:** not implemented yet. The plan below is
-  the reviewed design; the branch must not be described as completing P08 until
-  those slices, their tests and independent reviews land.
-- **P08.2:** partial: F10 `observation`/`track_loaded_file`/`track_evidence`/
-  `validate_evidence` APIs and an `InputViewEvidence` adapter exist; the
-  inferred-only pass captures workspace config/explicit files and rejects on
-  final change. Restart policy, full bootstrap-layer capture, permission-scope
-  authorizers and mutation/cache-hit tests remain.
-- **P08.3:** implemented: `TaskOrigin`/`TaskOriginRef`, the versioned
-  `omni.task-origin` key leaf, `CACHE_KEY_VERSION` stays 1 (pre-release epoch unchanged), origin propagation from
-  finalized task provenance, re-pinned goldens and a release note.
-- **P08.4:** not implemented yet. The plan below is
-  the reviewed design; the branch must not be described as completing P08 until
-  those slices, their tests and independent reviews land.
+- **P08.1:** partial. Inferred-only/fileless and explicit `Extend` roots run
+  through one host pass; inferred contributions compose beneath the explicit
+  layers, explicit names/tasks survive, virtual roots reach
+  `load_project_config_entries`/`into_loaded` and survive `reload`, and an empty
+  runtime matches the no-plugin path. Independent review PASS for this scope.
+  Open: `defaults`/`applied` are not root-keyed yet (apply must become per
+  root), retained host claims/edges (`RetainedDiscovery`) are not exposed,
+  `<1ms` metrics/task-cache parity is not pinned, and production composition
+  roots (P10/P11) do not exist, so the integration is still test-only.
+- **P08.2:** partial. F10 `observation`/`track_loaded_file`/`track_evidence`/
+  `validate_evidence` APIs and an `InputViewEvidence` adapter exist; bootstrap
+  bytes captured from the loader feed every pass view, declared input scopes
+  are enforced (malformed patterns fail closed), and the inferred pass rejects
+  on final change. Open: the bounded restart loop was removed rather than ship
+  unshared budgets, so there is no command-scoped `InputBudget` shared across
+  attempts; cancellation is still `NeverCancelled`; structured
+  `input_view.*` diagnostics are stringified into `workspace.plugin_discovery`;
+  cache-hit validation/finalization mutation tests and full bootstrap-layer
+  capture are not complete.
+- **P08.3:** implemented. `TaskOrigin`/`TaskOriginRef`, the versioned
+  `omni.task-origin` key leaf, origin propagation from finalized task
+  provenance through `CacheInfo.origin`, and the `CacheInfoMeta` split.
+  `CACHE_KEY_VERSION` stays 1 under the documented pre-release exception; the
+  `hash` e2e goldens were re-pinned. There is no release note because version 1
+  never shipped without the origin leaf; the exception is recorded at the
+  constant and in `docs/patterns/cache-keys.md`.
+- **P08.4:** partial. Publication requires a captured input view and happens
+  only after final revalidation; a changed pass discards provisional records
+  and warnings and returns `InputsChanged` before merging projects. Open:
+  publication still precedes later `Context` alias/edge/task validation, and
+  accepted-pass cache warnings/notices are not surfaced (P12). There is no
+  restart path, so the rejected-pass exhaustion tests do not apply.
 
 ## Assessment
 
@@ -86,8 +91,9 @@ P08 can start after P07 (the rebased base already has P04.2/P04.5).
   `AGENTS.md` makes cache keys/storage/invalidation High. It adds persistent data, a new
   namespace, concurrency, and an identity contract.
 - **P08 is loader and execution identity.** It changes `Context`'s discovery pipeline,
-  adds final-pass rejection, and P08.3 changes the task cache-key input, a deliberate
-  cold start with a release note.
+  adds final-pass rejection, and P08.3 adds the task-origin cache-key input. The
+  version-1 epoch was still unreleased, so it stays 1 and there is no cold-start note;
+  the exception is recorded in the pattern and at the constant.
 - **P08.5** changes affected/dependent selection; like F03.6 it can run more or fewer
   tasks, so treat it as High.
 
