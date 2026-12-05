@@ -570,9 +570,9 @@ impl InferenceCache for DiskInferenceCache {
             && state.scope_count == 0
             && tokio::fs::metadata(self.root.join(".sizes")).await.is_ok()
         {
-            let (total, scopes) = self.reconcile_accounting().await;
+            let (total, _) = self.reconcile_accounting().await;
             state.total_bytes = total;
-            state.scope_count = scopes;
+            state.scope_count = self.count_scope_index().await.unwrap_or(0);
         }
         let max = self.config.max_scan_scopes.max(1);
         let mut count = state.scope_count;
@@ -914,6 +914,28 @@ impl DiskInferenceCache {
         self.root.join(".meta").join("scopes")
     }
 
+    fn scope_count_path(&self) -> PathBuf {
+        self.root.join(".meta").join("count")
+    }
+
+    async fn read_scope_count(&self) -> Option<usize> {
+        let bytes = read_bounded(&self.scope_count_path(), 64).await.ok()?;
+        String::from_utf8_lossy(&bytes).trim().parse().ok()
+    }
+
+    async fn count_scope_index(&self) -> Option<usize> {
+        use tokio::io::{AsyncBufReadExt as _, BufReader};
+        let file = tokio::fs::File::open(self.scope_index_path()).await.ok()?;
+        let mut count = 0usize;
+        let mut lines = BufReader::new(file).lines();
+        while let Ok(Some(name)) = lines.next_line().await {
+            if is_hash(&name) {
+                count += 1;
+            }
+        }
+        Some(count)
+    }
+
     async fn index_guard(&self) -> Option<omni_utils::lock::LockGuard> {
         let dir = self.root.join(".locks");
         if self.is_symlink(&dir).await {
@@ -992,12 +1014,23 @@ impl DiskInferenceCache {
     }
 
     async fn set_scope_count(&self, count: usize) {
+        if self.is_symlink(&self.root.join(".meta")).await
+            || self.is_symlink(&self.scope_count_path()).await
+        {
+            return;
+        }
         let Some(_guard) = self.accounting_guard().await else {
             return;
         };
         let state_path = self.root.join(".prune-state.json");
         let mut state = self.accounting_state().await;
         state.scope_count = count;
+        let _ = write_atomic(
+            &RealSys,
+            &self.scope_count_path(),
+            count.to_string().as_bytes(),
+        )
+        .await;
         if let Ok(bytes) = serde_json::to_vec(&state) {
             let _ = write_atomic(&RealSys, &state_path, &bytes).await;
         }
@@ -1228,7 +1261,8 @@ impl DiskInferenceCache {
             Some(size) => self.store_scope_size(&pending.name, size).await,
             None => self.remove_scope_size(&pending.name).await,
         }
-        let (total, count) = self.reconcile_accounting().await;
+        let (total, _) = self.reconcile_accounting().await;
+        let count = self.count_scope_index().await.unwrap_or(0);
         let state_path = self.root.join(".prune-state.json");
         let mut state = self.accounting_state().await;
         state.total_bytes = total;
@@ -1242,7 +1276,8 @@ impl DiskInferenceCache {
     async fn accounting_state(&self) -> PruneState {
         let state_path = self.root.join(".prune-state.json");
         let reconciled = || async {
-            let (total, scopes) = self.reconcile_accounting().await;
+            let (total, _) = self.reconcile_accounting().await;
+            let scopes = self.count_scope_index().await.unwrap_or(0);
             PruneState {
                 total_bytes: total,
                 scope_count: scopes,
@@ -1347,7 +1382,8 @@ impl DiskInferenceCache {
         let state_path = self.root.join(".prune-state.json");
         let mut state = self.accounting_state().await;
         state.cursor = cursor.map(str::to_owned);
-        state.scope_count = scope_count;
+        state.scope_count =
+            self.read_scope_count().await.unwrap_or(scope_count);
         state.scan_offset = scan_offset as usize;
         if let Ok(bytes) = serde_json::to_vec(&state) {
             let _ = write_atomic(&RealSys, &state_path, &bytes).await;
@@ -3180,6 +3216,54 @@ mod robustness_tests {
         .unwrap();
         store.recover_accounting().await;
         assert!(victim.path().join("keep").exists());
+    }
+
+    #[tokio::test]
+    async fn corrupt_state_recovers_scope_count_from_the_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = DiskInferenceCache::with_config(
+            tmp.path(),
+            InferenceCacheConfig {
+                max_scopes: 10,
+                max_scan_scopes: 1,
+                max_global_bytes: 1 << 30,
+                stale_scope_age: Duration::from_secs(365 * 24 * 60 * 60),
+                ..InferenceCacheConfig::default()
+            },
+        );
+        for index in 0..3 {
+            let scope = CacheScope::from_canonical_root(Path::new(&format!(
+                "partial-{index}"
+            )));
+            publish(&store, &scope, &format!("{}", index + 1).repeat(64)).await;
+        }
+        let _ = store.prune(None).await.unwrap();
+        std::fs::write(store.root.join(".prune-state.json"), b"not json")
+            .unwrap();
+        store.config.max_scopes = 2;
+        let mut removed = 0;
+        for _ in 0..3 {
+            removed += store.prune(None).await.unwrap().scopes_removed;
+        }
+        assert!(removed >= 1, "the recovered index count enforced the cap");
+    }
+
+    #[tokio::test]
+    async fn sweep_state_does_not_overwrite_a_newer_scope_count() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let first = CacheScope::from_canonical_root(Path::new("count-a"));
+        publish(&store, &first, &"a".repeat(64)).await;
+        let _ = store.save_sweep_state(Some("a"), 1, 0).await;
+        let second = CacheScope::from_canonical_root(Path::new("count-b"));
+        publish(&store, &second, &"b".repeat(64)).await;
+        // A sweep that started before the second publish still carries count 1.
+        let _ = store.save_sweep_state(Some("b"), 1, 0).await;
+        let state: PruneState = serde_json::from_slice(
+            &std::fs::read(store.root.join(".prune-state.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(state.scope_count, 2);
     }
 
     #[tokio::test]
