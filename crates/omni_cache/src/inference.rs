@@ -1311,6 +1311,11 @@ impl DiskInferenceCache {
         (window, ended, position)
     }
 
+    #[cfg(test)]
+    fn set_test_reconcile_fault_after(&self, value: Option<usize>) {
+        RECONCILE_FAULT_AFTER.with(|cell| cell.set(value));
+    }
+
     async fn reconcile_accounting(&self) -> Result<(u64, usize), ()> {
         let sizes_root = self.root.join(".sizes");
         if self.is_symlink(&sizes_root).await {
@@ -1325,12 +1330,25 @@ impl DiskInferenceCache {
         };
         let mut total = 0u64;
         let mut count = 0usize;
+        #[cfg(test)]
+        let mut seen = 0usize;
         loop {
+            #[cfg(test)]
+            if RECONCILE_FAULT_AFTER
+                .with(|cell| cell.get())
+                .is_some_and(|limit| seen >= limit)
+            {
+                return Err(());
+            }
             let entry = match dir.next_entry().await {
                 Ok(Some(entry)) => entry,
                 Ok(None) => break,
                 Err(_) => return Err(()),
             };
+            #[cfg(test)]
+            {
+                seen += 1;
+            }
             let name = entry.file_name().to_string_lossy().into_owned();
             if !is_hash(&name) || self.is_symlink(&entry.path()).await {
                 continue;
@@ -2036,6 +2054,12 @@ impl DiskInferenceCache {
 struct IndexRecord {
     #[serde(default)]
     candidates: Vec<String>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static RECONCILE_FAULT_AFTER: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -3832,6 +3856,39 @@ mod robustness_tests {
             .sum();
         assert_eq!(state.total_bytes, sizes);
         assert!(sizes > 0);
+    }
+
+    #[tokio::test]
+    async fn enumeration_failure_retains_journal_and_retries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let first = CacheScope::from_canonical_root(Path::new("enum-a"));
+        let second = CacheScope::from_canonical_root(Path::new("enum-b"));
+        for scope in [&first, &second] {
+            std::fs::create_dir_all(store.scope_dir(scope)).unwrap();
+            std::fs::create_dir_all(store.root.join(".sizes")).unwrap();
+            std::fs::write(
+                store.root.join(".sizes").join(scope.as_str()),
+                b"5",
+            )
+            .unwrap();
+        }
+        std::fs::create_dir_all(store.root.join(".meta")).unwrap();
+        std::fs::write(
+            store.root.join(".meta/accounting.pending"),
+            serde_json::to_vec(&PendingAccounting {
+                name: first.as_str().to_owned(),
+                size: Some(5),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        store.set_test_reconcile_fault_after(Some(1));
+        assert!(!store.recover_accounting().await);
+        assert!(store.root.join(".meta/accounting.pending").exists());
+        store.set_test_reconcile_fault_after(None);
+        assert!(store.recover_accounting().await);
+        assert!(!store.root.join(".meta/accounting.pending").exists());
     }
 
     #[tokio::test]
