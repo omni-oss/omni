@@ -1068,7 +1068,7 @@ impl DiskInferenceCache {
                     && !self.is_symlink(&entry.path()).await
                     && !names.binary_search(&name).is_ok()
                 {
-                    let _ = tokio::fs::remove_file(entry.path()).await;
+                    let _ = self.forget_scope_size(&name).await;
                 }
             }
         }
@@ -1196,6 +1196,40 @@ impl DiskInferenceCache {
         .ok()
     }
 
+    fn accounting_pending_path(&self) -> PathBuf {
+        self.root.join(".meta").join("accounting.pending")
+    }
+
+    async fn recover_accounting(&self) {
+        let path = self.accounting_pending_path();
+        if self.is_symlink(&self.root.join(".meta")).await
+            || self.is_symlink(&path).await
+        {
+            return;
+        }
+        let Ok(bytes) = read_bounded(&path, 4096).await else {
+            return;
+        };
+        let Ok(pending) = serde_json::from_slice::<PendingAccounting>(&bytes)
+        else {
+            let _ = RealSys.fs_remove_file_async(&path).await;
+            return;
+        };
+        match pending.size {
+            Some(size) => self.store_scope_size(&pending.name, size).await,
+            None => self.remove_scope_size(&pending.name).await,
+        }
+        let (total, count) = self.reconcile_accounting().await;
+        let state_path = self.root.join(".prune-state.json");
+        let mut state = self.accounting_state().await;
+        state.total_bytes = total;
+        state.scope_count = count;
+        if let Ok(bytes) = serde_json::to_vec(&state) {
+            let _ = write_atomic(&RealSys, &state_path, &bytes).await;
+        }
+        let _ = RealSys.fs_remove_file_async(&path).await;
+    }
+
     async fn accounting_state(&self) -> PruneState {
         let state_path = self.root.join(".prune-state.json");
         let reconciled = || async {
@@ -1226,6 +1260,16 @@ impl DiskInferenceCache {
         let Some(_guard) = self.accounting_guard().await else {
             return 0;
         };
+        self.recover_accounting().await;
+        let pending = PendingAccounting {
+            name: name.to_owned(),
+            size: Some(size),
+        };
+        if let Ok(bytes) = serde_json::to_vec(&pending) {
+            let _ =
+                write_atomic(&RealSys, &self.accounting_pending_path(), &bytes)
+                    .await;
+        }
         let state_path = self.root.join(".prune-state.json");
         let mut state = self.accounting_state().await;
         let previous = self.load_scope_size(name).await;
@@ -1237,6 +1281,9 @@ impl DiskInferenceCache {
         if let Ok(bytes) = serde_json::to_vec(&state) {
             let _ = write_atomic(&RealSys, &state_path, &bytes).await;
         }
+        let _ = RealSys
+            .fs_remove_file_async(self.accounting_pending_path())
+            .await;
         state.total_bytes
     }
 
@@ -1244,6 +1291,16 @@ impl DiskInferenceCache {
         let Some(_guard) = self.accounting_guard().await else {
             return 0;
         };
+        self.recover_accounting().await;
+        let pending = PendingAccounting {
+            name: name.to_owned(),
+            size: None,
+        };
+        if let Ok(bytes) = serde_json::to_vec(&pending) {
+            let _ =
+                write_atomic(&RealSys, &self.accounting_pending_path(), &bytes)
+                    .await;
+        }
         let state_path = self.root.join(".prune-state.json");
         let mut state = self.accounting_state().await;
         let previous = self.load_scope_size(name).await;
@@ -1252,6 +1309,9 @@ impl DiskInferenceCache {
         if let Ok(bytes) = serde_json::to_vec(&state) {
             let _ = write_atomic(&RealSys, &state_path, &bytes).await;
         }
+        let _ = RealSys
+            .fs_remove_file_async(self.accounting_pending_path())
+            .await;
         state.total_bytes
     }
 
@@ -1264,6 +1324,7 @@ impl DiskInferenceCache {
         let Some(_guard) = self.accounting_guard().await else {
             return;
         };
+        self.recover_accounting().await;
         let state_path = self.root.join(".prune-state.json");
         let mut state = self.accounting_state().await;
         state.cursor = cursor.map(str::to_owned);
@@ -1672,6 +1733,13 @@ impl DiskInferenceCache {
 struct IndexRecord {
     #[serde(default)]
     candidates: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct PendingAccounting {
+    name: String,
+    #[serde(default)]
+    size: Option<u64>,
 }
 
 /// Persisted progress for the bounded global sweep. `cursor` rotates the scan
@@ -3013,6 +3081,80 @@ mod robustness_tests {
             let _ = store.prune(None).await.unwrap();
         }
         assert_eq!(measured(&store), 6, "every scope was measured");
+    }
+
+    #[tokio::test]
+    async fn missing_scope_is_subtracted_before_the_survivor_is_judged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::with_config(
+            tmp.path(),
+            InferenceCacheConfig {
+                max_scopes: 2,
+                max_scan_scopes: 4,
+                max_global_bytes: 1 << 30,
+                stale_scope_age: Duration::from_secs(365 * 24 * 60 * 60),
+                ..InferenceCacheConfig::default()
+            },
+        );
+        let gone = CacheScope::from_canonical_root(Path::new("gone"));
+        let kept = CacheScope::from_canonical_root(Path::new("kept"));
+        publish(&store, &gone, &"a".repeat(64)).await;
+        publish(&store, &kept, &"b".repeat(64)).await;
+        for _ in 0..4 {
+            let _ = store.prune(None).await.unwrap();
+        }
+        std::fs::remove_dir_all(store.scope_dir(&gone)).unwrap();
+        let _ = store.prune(None).await.unwrap();
+        assert!(store.scope_dir(&kept).exists());
+        let state: PruneState = serde_json::from_slice(
+            &std::fs::read(store.root.join(".prune-state.json")).unwrap(),
+        )
+        .unwrap();
+        let sizes: u64 = std::fs::read_dir(store.root.join(".sizes"))
+            .unwrap()
+            .map(|entry| {
+                std::fs::read_to_string(entry.unwrap().path())
+                    .unwrap()
+                    .trim()
+                    .parse::<u64>()
+                    .unwrap()
+            })
+            .sum();
+        assert_eq!(state.total_bytes, sizes);
+    }
+
+    #[tokio::test]
+    async fn pending_accounting_repairs_a_stale_aggregate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let scope = CacheScope::from_canonical_root(Path::new("pending"));
+        publish(&store, &scope, &"a".repeat(64)).await;
+        let _ = store.prune(Some(&scope)).await.unwrap();
+        let state_path = store.root.join(".prune-state.json");
+        let mut state: PruneState =
+            serde_json::from_slice(&std::fs::read(&state_path).unwrap())
+                .unwrap();
+        state.total_bytes = 0;
+        std::fs::write(&state_path, serde_json::to_vec(&state).unwrap())
+            .unwrap();
+        let size = std::fs::read_to_string(
+            store.root.join(".sizes").join(scope.as_str()),
+        )
+        .unwrap();
+        let pending = PendingAccounting {
+            name: scope.as_str().to_owned(),
+            size: Some(size.trim().parse().unwrap()),
+        };
+        std::fs::write(
+            store.root.join(".meta/accounting.pending"),
+            serde_json::to_vec(&pending).unwrap(),
+        )
+        .unwrap();
+        store.recover_accounting().await;
+        let restored: PruneState =
+            serde_json::from_slice(&std::fs::read(&state_path).unwrap())
+                .unwrap();
+        assert_eq!(restored.total_bytes, pending.size.unwrap());
     }
 
     #[tokio::test]

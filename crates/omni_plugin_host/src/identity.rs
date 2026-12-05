@@ -203,6 +203,19 @@ pub const HOOK_SCHEMA_VERSION: u32 = 1;
 
 static BUILD_IDENTITY_AVAILABLE: std::sync::OnceLock<bool> =
     std::sync::OnceLock::new();
+#[cfg(test)]
+static TEST_IDENTITY_AVAILABLE: std::sync::atomic::AtomicI8 =
+    std::sync::atomic::AtomicI8::new(-1);
+
+#[cfg(test)]
+pub(crate) fn set_test_identity_available(value: Option<bool>) {
+    let value = match value {
+        Some(true) => 1,
+        Some(false) => 0,
+        None => -1,
+    };
+    TEST_IDENTITY_AVAILABLE.store(value, std::sync::atomic::Ordering::SeqCst);
+}
 
 /// Host build identity. The executable hash is always included, not only for
 /// dirty trees: a dependency-only rebuild can change the binary without
@@ -248,6 +261,12 @@ fn build_discriminator() -> &'static str {
 /// the host must not read or write disk inference records: the fallback value
 /// is process-unique but is not a guarantee against identity reuse.
 pub fn host_build_identity_available() -> bool {
+    #[cfg(test)]
+    match TEST_IDENTITY_AVAILABLE.load(std::sync::atomic::Ordering::SeqCst) {
+        0 => return false,
+        1 => return true,
+        _ => {}
+    }
     let _ = build_discriminator();
     *BUILD_IDENTITY_AVAILABLE.get_or_init(|| false)
 }
@@ -664,6 +683,11 @@ mod tests {
     fn identity_gate_rejects_an_unreadable_executable() {
         assert!(!identity_available_from(false));
         assert!(identity_available_from(true));
+        set_test_identity_available(Some(false));
+        assert!(!host_build_identity_available());
+        set_test_identity_available(Some(true));
+        assert!(host_build_identity_available());
+        set_test_identity_available(None);
     }
 
     #[test]
