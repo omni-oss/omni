@@ -361,3 +361,88 @@ fn discovery_error(message: String) -> ProjectDiscoveryError {
         version: None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use omni_plugin::{InputPath, ProjectRootId, TrackedInputs};
+
+    use super::*;
+
+    fn root() -> ProjectRootId {
+        ProjectRootId::try_from("p".to_owned()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn read_evidence_round_trips_and_detects_content_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), b"one").unwrap();
+        let inputs = InputViewEvidence::open(tmp.path()).unwrap();
+        let root = root();
+        inputs.begin_invocation("a", CachedHook::InferProjects, Some(&root));
+        let request = ReadRequest {
+            root: root.clone(),
+            path: InputPath::parse("@workspace/a.txt").unwrap(),
+        };
+        let found = inputs.read(request).await.unwrap();
+        assert!(matches!(found, ReadObservation::Found { .. }));
+        let evidence =
+            inputs.evidence_for("a", CachedHook::InferProjects, Some(&root));
+        assert!(!evidence.is_empty());
+        assert!(matches!(
+            inputs
+                .validate_evidence(
+                    "a",
+                    CachedHook::InferProjects,
+                    Some(&root),
+                    &evidence,
+                )
+                .await
+                .unwrap(),
+            EvidenceValidation::Unchanged
+        ));
+
+        std::fs::write(tmp.path().join("a.txt"), b"two").unwrap();
+        assert!(matches!(
+            inputs
+                .validate_evidence(
+                    "a",
+                    CachedHook::InferProjects,
+                    Some(&root),
+                    &evidence,
+                )
+                .await
+                .unwrap(),
+            EvidenceValidation::Changed { .. }
+        ));
+    }
+
+    #[test]
+    fn tracked_bootstrap_bytes_detect_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("workspace.omni.yaml"), b"one").unwrap();
+        let inputs = InputViewEvidence::open(tmp.path()).unwrap();
+        inputs
+            .view()
+            .track_loaded_file(
+                omni_path_utils::WorkspacePath::parse("workspace.omni.yaml")
+                    .unwrap(),
+                b"one",
+            )
+            .unwrap();
+        assert!(matches!(
+            inputs.view().revalidate(&Cancellation::new()).unwrap(),
+            omni_input_view::Revalidation::Unchanged
+        ));
+        std::fs::write(tmp.path().join("workspace.omni.yaml"), b"two").unwrap();
+        assert!(
+            inputs
+                .view()
+                .revalidate(&Cancellation::new())
+                .unwrap()
+                .is_changed()
+        );
+        let _ = Path::new("");
+    }
+}
