@@ -1179,18 +1179,22 @@ impl DiskInferenceCache {
             Some(names) => names,
             None => self.rebuild_scope_index_locked().await,
         };
-        let _ = self.merge_deferred_index(&mut names).await;
-        match names.binary_search_by(|existing| existing.as_str().cmp(name)) {
-            Ok(_) => {
-                // Deferred names merged above must still be persisted.
-                self.write_scope_index(&names).await;
-                self.set_scope_count(names.len()).await;
+        let consumed = self.merge_deferred_index(&mut names).await;
+        if names
+            .binary_search_by(|existing| existing.as_str().cmp(name))
+            .is_err()
+        {
+            names.push(name.to_owned());
+            names.sort();
+            names.dedup();
+        }
+        if self.write_scope_index(&names).await {
+            self.set_scope_count(names.len()).await;
+            for path in consumed {
+                let _ = RealSys.fs_remove_file_async(path).await;
             }
-            Err(index) => {
-                names.insert(index, name.to_owned());
-                self.write_scope_index(&names).await;
-                self.set_scope_count(names.len()).await;
-            }
+        } else {
+            self.defer_scope_index(name).await;
         }
     }
 
@@ -1320,15 +1324,12 @@ impl DiskInferenceCache {
             return None;
         }
         let _ = RealSys.fs_create_dir_all_async(&dir).await;
-        tokio::time::timeout(
-            Duration::from_millis(250),
-            omni_utils::lock::LockGuard::acquire_exclusive(
-                dir.join("accounting.lock"),
-            ),
+        omni_utils::lock::LockGuard::try_acquire_exclusive(
+            dir.join("accounting.lock"),
         )
         .await
         .ok()
-        .and_then(Result::ok)
+        .flatten()
     }
 
     fn accounting_pending_path(&self) -> PathBuf {
@@ -3621,6 +3622,27 @@ mod robustness_tests {
             index.lines().filter(|line| is_hash(line)).count(),
             2,
             "deferred names were persisted"
+        );
+    }
+
+    #[tokio::test]
+    async fn add_scope_defers_when_index_write_cannot_invalidate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let scope = CacheScope::from_canonical_root(Path::new("defer-write"));
+        publish(&store, &scope, &"a".repeat(64)).await;
+        let locks = store.root.join(".locks");
+        std::fs::create_dir_all(&locks).unwrap();
+        let _guard = omni_utils::lock::LockGuard::acquire_exclusive(
+            locks.join("accounting.lock"),
+        )
+        .await
+        .unwrap();
+        let deferred = "b".repeat(64);
+        store.add_scope_index(&deferred).await;
+        assert!(
+            store.root.join(".meta/deferred").join(&deferred).exists(),
+            "scope was deferred after a failed index write"
         );
     }
 
