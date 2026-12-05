@@ -27,9 +27,19 @@ pub const MAX_EVIDENCE_PATH_BYTES: usize = 4096;
 
 /// A hook whose output can be reused.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    strum::IntoStaticStr,
 )]
 #[serde(rename_all = "kebab-case")]
+#[strum(serialize_all = "kebab-case")]
 pub enum CachedHook {
     OnWorkspace,
     FilterCandidates,
@@ -39,12 +49,7 @@ pub enum CachedHook {
 
 impl CachedHook {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::OnWorkspace => "on-workspace",
-            Self::FilterCandidates => "filter-candidates",
-            Self::InferProjects => "infer-projects",
-            Self::ResolveDependencies => "resolve-dependencies",
-        }
+        self.into()
     }
 
     pub fn from_plugin_hook(hook: PluginHook) -> Option<Self> {
