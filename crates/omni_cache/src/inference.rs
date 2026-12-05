@@ -575,10 +575,7 @@ impl InferenceCache for DiskInferenceCache {
             state.scope_count = self.count_scope_index().await.unwrap_or(0);
         }
         let max = self.config.max_scan_scopes.max(1);
-        if tokio::fs::metadata(self.deferred_index_path())
-            .await
-            .is_ok()
-        {
+        if self.deferred_has_entries().await {
             let _ = self.ensure_scope_index().await;
         }
         let mut count = self.scope_count_bounded().await.unwrap_or(0);
@@ -989,6 +986,24 @@ impl DiskInferenceCache {
         self.root.join(".meta").join("deferred")
     }
 
+    async fn deferred_has_entries(&self) -> bool {
+        if self.is_symlink(&self.root.join(".meta")).await
+            || self.is_symlink(&self.deferred_index_path()).await
+        {
+            return false;
+        }
+        let Ok(mut dir) = tokio::fs::read_dir(self.deferred_index_path()).await
+        else {
+            return false;
+        };
+        while let Ok(Some(entry)) = dir.next_entry().await {
+            if !entry.file_name().to_string_lossy().starts_with('.') {
+                return true;
+            }
+        }
+        false
+    }
+
     async fn defer_scope_index(&self, name: &str) {
         if !is_hash(name)
             || self.is_symlink(&self.root.join(".meta")).await
@@ -1003,20 +1018,21 @@ impl DiskInferenceCache {
         let _ = write_atomic(&RealSys, &path, b"").await;
     }
 
-    async fn merge_deferred_index(&self, names: &mut Vec<String>) {
+    async fn merge_deferred_index(&self, names: &mut Vec<String>) -> bool {
         if self.is_symlink(&self.root.join(".meta")).await
             || self.is_symlink(&self.deferred_index_path()).await
         {
-            return;
+            return false;
         }
         let Ok(mut dir) = tokio::fs::read_dir(self.deferred_index_path()).await
         else {
-            return;
+            return false;
         };
         let mut changed = false;
         while let Ok(Some(entry)) = dir.next_entry().await {
             let name = entry.file_name().to_string_lossy().into_owned();
             if !is_hash(&name) || self.is_symlink(&entry.path()).await {
+                let _ = tokio::fs::remove_file(entry.path()).await;
                 continue;
             }
             if names.binary_search(&name).is_err() {
@@ -1029,6 +1045,7 @@ impl DiskInferenceCache {
             names.sort();
             names.dedup();
         }
+        changed
     }
 
     async fn write_scope_index(&self, names: &[String]) {
@@ -1096,15 +1113,14 @@ impl DiskInferenceCache {
         // A valid header/name count is authoritative; an empty but valid
         // index is not rebuilt repeatedly.
         if let Some(mut names) = self.read_scope_index().await {
-            if !self.is_symlink(&self.deferred_index_path()).await
-                && tokio::fs::metadata(self.deferred_index_path())
-                    .await
-                    .is_ok()
+            if self.deferred_has_entries().await
                 && let Some(_guard) = self.index_guard().await
             {
-                self.merge_deferred_index(&mut names).await;
-                self.write_scope_index(&names).await;
-                self.set_scope_count(names.len()).await;
+                let changed = self.merge_deferred_index(&mut names).await;
+                if changed {
+                    self.write_scope_index(&names).await;
+                    self.set_scope_count(names.len()).await;
+                }
             }
             return names.len();
         }
@@ -1115,7 +1131,7 @@ impl DiskInferenceCache {
             Some(names) => names,
             None => self.rebuild_scope_index_locked().await,
         };
-        self.merge_deferred_index(&mut names).await;
+        let _ = self.merge_deferred_index(&mut names).await;
         self.write_scope_index(&names).await;
         self.set_scope_count(names.len()).await;
         let sizes_root = self.root.join(".sizes");
@@ -1147,7 +1163,7 @@ impl DiskInferenceCache {
             Some(names) => names,
             None => self.rebuild_scope_index_locked().await,
         };
-        self.merge_deferred_index(&mut names).await;
+        let _ = self.merge_deferred_index(&mut names).await;
         match names.binary_search_by(|existing| existing.as_str().cmp(name)) {
             Ok(_) => {
                 // Deferred names merged above must still be persisted.
@@ -3515,6 +3531,32 @@ mod robustness_tests {
                 .collect();
         assert!(!measured.contains(&first.to_owned()));
         assert!(!measured.is_empty());
+    }
+
+    #[tokio::test]
+    async fn empty_deferred_directory_does_not_reset_the_sweep() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::with_config(
+            tmp.path(),
+            InferenceCacheConfig {
+                max_scopes: 100,
+                max_scan_scopes: 1,
+                max_global_bytes: 1 << 30,
+                stale_scope_age: Duration::from_secs(365 * 24 * 60 * 60),
+                ..InferenceCacheConfig::default()
+            },
+        );
+        for index in 0..3 {
+            let scope = CacheScope::from_canonical_root(Path::new(&format!(
+                "empty-deferred-{index}"
+            )));
+            publish(&store, &scope, &format!("{}", index + 1).repeat(64)).await;
+        }
+        std::fs::create_dir_all(store.root.join(".meta/deferred")).unwrap();
+        for _ in 0..3 {
+            let _ = store.prune(None).await.unwrap();
+        }
+        assert_eq!(measured(&store), 3);
     }
 
     #[tokio::test]
