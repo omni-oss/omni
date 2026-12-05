@@ -73,6 +73,33 @@ impl PluginDiscoveryRuntime {
         inputs: Arc<crate::input_view_service::InputViewEvidence>,
     ) -> Self {
         self.input_root = Some(inputs.root().to_path_buf());
+        let mut scopes = BTreeMap::new();
+        for registration in self.registry.registrations() {
+            let Some(discovery) = &registration.module().discovery else {
+                continue;
+            };
+            let include: Vec<omni_plugin::PathPattern> = discovery
+                .inputs
+                .include
+                .iter()
+                .filter_map(|pattern| {
+                    omni_plugin::PathPattern::parse(pattern).ok()
+                })
+                .collect();
+            let exclude: Vec<omni_plugin::PathPattern> = discovery
+                .inputs
+                .exclude
+                .iter()
+                .filter_map(|pattern| {
+                    omni_plugin::PathPattern::parse(pattern).ok()
+                })
+                .collect();
+            scopes.insert(
+                registration.effective_id().to_owned(),
+                vec![omni_plugin::InputScope { include, exclude }],
+            );
+        }
+        inputs.set_scopes(scopes);
         self.inputs = Some(inputs);
         self
     }
@@ -373,7 +400,7 @@ fn plugin_error_text(message: String) -> ContextError {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::sync::Arc;
+    use std::sync::Mutex;
 
     use async_trait::async_trait;
     use omni_plugin::{
@@ -394,7 +421,11 @@ mod tests {
 
     use super::*;
 
-    struct Infer;
+    #[derive(Default)]
+    struct Infer {
+        mutate: Mutex<Option<std::path::PathBuf>>,
+    }
+
     #[async_trait]
     impl InferProjectsHandler for Infer {
         async fn infer_projects(
@@ -402,6 +433,13 @@ mod tests {
             _ctx: &InferenceContext<'_>,
             req: InferProjectsRequest,
         ) -> Result<InferProjectsResponse, ProjectDiscoveryError> {
+            if let Some(path) = self.mutate.lock().expect("mutate lock").take()
+            {
+                let _ = std::fs::write(
+                    path,
+                    "projects:\n  - solo/**\n# changed during the pass\n",
+                );
+            }
             Ok(InferProjectsResponse {
                 results: req
                     .roots
@@ -522,7 +560,7 @@ mod tests {
             .register_project_discovery(
                 manifest,
                 ProjectDiscoveryHandlers {
-                    infer_projects: Some(Arc::new(Infer)),
+                    infer_projects: Some(Arc::new(Infer::default())),
                     ..ProjectDiscoveryHandlers::default()
                 },
             )
@@ -569,5 +607,73 @@ mod tests {
                 .any(|project| project.name == "app"),
             "into_loaded sees the inferred project after reload"
         );
+    }
+
+    #[tokio::test]
+    async fn changed_workspace_config_rejects_the_pass_by_default() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("workspace.omni.yaml"),
+            "projects:\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
+        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+
+        let manifest: PluginManifest = serde_json::from_value(json!({
+            "name": "@omni/javascript",
+            "version": "1.0.0",
+            "protocol": ">=0.1.0, <0.2.0",
+            "runtime": "native",
+            "entry": "plugin.js",
+            "modules": {
+                "project_discovery": {
+                    "api": ">=0.1.0, <0.2.0",
+                    "hooks": ["infer-projects"],
+                    "package_systems": {"publishes": ["npm"]},
+                    "discovery": {"markers": ["package.json"]}
+                }
+            }
+        }))
+        .unwrap();
+        let mut registry = omni_plugin::ModuleRegistry::new();
+        registry
+            .register_project_discovery(
+                manifest,
+                ProjectDiscoveryHandlers {
+                    infer_projects: Some(Arc::new(Infer {
+                        mutate: Mutex::new(Some(
+                            tmp.path().join("workspace.omni.yaml"),
+                        )),
+                    })),
+                    ..ProjectDiscoveryHandlers::default()
+                },
+            )
+            .unwrap();
+        let registered = registry.project_discovery().expect("registered");
+        let mut host_registry = HostRegistry::new();
+        host_registry.register(ActivationRegistration::new(registered));
+        let inputs = Arc::new(
+            crate::input_view_service::InputViewEvidence::open(tmp.path())
+                .expect("input view"),
+        );
+        let runtime = Arc::new(
+            PluginDiscoveryRuntime::new(host_registry, config())
+                .with_input_view(inputs)
+                .with_max_restarts(0),
+        );
+        let context = crate::Context::new(
+            RealSys,
+            "dev",
+            tmp.path(),
+            false,
+            ".omni",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_plugin_discovery(runtime);
+        let error = context.load_project_configurations().await.unwrap_err();
+        assert_eq!(error.kind(), crate::ContextErrorKind::InputsChanged);
     }
 }
