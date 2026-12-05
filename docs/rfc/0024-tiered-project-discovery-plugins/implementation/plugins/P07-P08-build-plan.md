@@ -503,9 +503,9 @@ concurrent prune, crash recovery; task cache/remote untouched.
   cache-key origin leaf plus activation-qualified canonical names, not as a `TaskKey`
   change (which would break `docs/patterns/task-identity.md`); the PR records this
   reconciliation.
-- Add `TaskOrigin::{Handwritten, Plugin { activation: String }}` in `omni_types` (so
+- Add `TaskOrigin::{Explicit, Plugin { activation: String }}` in `omni_types` (so
   `omni_collector` does not depend on `omni_plugin`), plus a borrowed, `Copy`
-  `TaskOriginRef<'a> { Handwritten, Plugin(&'a str) }` for the digest path. The owned type
+  `TaskOriginRef<'a> { Explicit, Plugin(&'a str) }` for the digest path. The owned type
   is for APIs/storage; the borrowed type is the cache-key input.
 - `ProjectTaskInfo` and `TaskExecutionInfo` are `Copy` today; keep them `Copy` by adding
   `origin: TaskOriginRef<'a>` (not an owned `String`). `HashInput` carries the same

@@ -1181,7 +1181,7 @@ mod tests {
                 effective_digest:
                     crate::effective_task::EffectiveTaskConfig::default()
                         .digest(),
-                origin: omni_types::TaskOrigin::Handwritten,
+                origin: omni_types::TaskOrigin::Explicit,
             }
         }
 
@@ -1622,7 +1622,7 @@ mod tests {
         // which reproduces with the layers merged into one env field.
         assert_eq!(
             hex32(digests.collector),
-            "623dad9d1daf0698f59d67c9083eddf91b0cd531c63f474af4bc823c7033f8c0",
+            "3f3efaef16c76b2e861f6d62266de8b8cf61a6f9a1763322b4b1d80ce6e12e4e",
         );
     }
 
@@ -1676,10 +1676,10 @@ mod tests {
         second.origin = omni_types::TaskOrigin::Plugin {
             activation: "b".into(),
         };
-        let handwritten = ordinary_task(root, "proj", "build");
+        let explicit = ordinary_task(root, "proj", "build");
         let a = digests_for(root, &first, &command).await.collector;
         let b = digests_for(root, &second, &command).await.collector;
-        let h = digests_for(root, &handwritten, &command).await.collector;
+        let h = digests_for(root, &explicit, &command).await.collector;
         assert_ne!(a, b);
         assert_ne!(a, h);
         assert_ne!(b, h);
@@ -1743,7 +1743,7 @@ mod tests {
         // (RFC 0024 F06.3). Before F06.3: [226, 33, 98, 53, ..., 47, 76, 56].
         assert_eq!(
             format!("{sorted:?}"),
-            "[8, 217, 174, 194, 56, 215, 202, 56, 57, 250, 84, 73, 212, 246, 21, 53, 135, 17, 218, 182, 211, 151, 253, 117, 172, 46, 187, 197, 101, 129, 219, 0]"
+            "[10, 160, 240, 83, 211, 100, 76, 121, 0, 21, 97, 238, 135, 251, 50, 184, 77, 47, 244, 42, 234, 106, 9, 101, 30, 7, 229, 168, 21, 84, 196, 62]"
         );
     }
 

@@ -2809,7 +2809,7 @@ mod tests {
             &task.dependency_digests,
             &task.args,
             task.effective_digest,
-            omni_types::TaskOriginRef::Handwritten,
+            omni_types::TaskOriginRef::Explicit,
         )
     }
 

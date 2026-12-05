@@ -24,8 +24,8 @@ pub(crate) fn task_origin_leaf_v1(
     origin: omni_types::TaskOriginRef<'_>,
 ) -> DefaultHash {
     match origin {
-        omni_types::TaskOriginRef::Handwritten => {
-            hash_parts([TASK_ORIGIN_LEAF_V1_PREFIX, b"handwritten"])
+        omni_types::TaskOriginRef::Explicit => {
+            hash_parts([TASK_ORIGIN_LEAF_V1_PREFIX, b"explicit"])
         }
         omni_types::TaskOriginRef::Plugin(activation) => {
             let len = (activation.len() as u64).to_le_bytes();
@@ -80,9 +80,9 @@ mod origin_tests {
     use omni_types::TaskOriginRef;
 
     #[test]
-    fn task_origin_leaf_separates_activation_and_handwritten_origins() {
+    fn task_origin_leaf_separates_activation_and_explicit_origins() {
         assert_ne!(
-            task_origin_leaf_v1(TaskOriginRef::Handwritten),
+            task_origin_leaf_v1(TaskOriginRef::Explicit),
             task_origin_leaf_v1(TaskOriginRef::Plugin("a"))
         );
         assert_ne!(

@@ -1865,13 +1865,13 @@ mod tests {
     // layers merged into the single env field.
     #[cfg(unix)]
     const CHAIN_DIGESTS: [(&str, &str); 2] = [
-        ("t", "EdCjHmytqnAdXhZ1DMYwNSixF6u9tFmNbZnPskzCQnhU"),
-        ("n", "E2BvstvpDbM2kpuaF6rHboCADLTrGx43eje1hwmPC7AA"),
+        ("t", "H9NkH62LtJioY9Jmn97rYfbg6hHudEnVTG56gu9cWcnQ"),
+        ("n", "A3aBbyjq5HvPudwGSXFunwLJFXSx22rB2HfjEXPfFywa"),
     ];
     #[cfg(unix)]
     const DIAMOND_DIGESTS: [(&str, &str); 2] = [
-        ("t", "CiDFgc1eAV3hUDPUNsgyAwCkGoau7CYCUQfnfWWFja3R"),
-        ("n", "E2BvstvpDbM2kpuaF6rHboCADLTrGx43eje1hwmPC7AA"),
+        ("t", "53RKjc2iks1z62WSpXbmTHKEQATjXQmZ2ckQK1Bn2N2B"),
+        ("n", "A3aBbyjq5HvPudwGSXFunwLJFXSx22rB2HfjEXPfFywa"),
     ];
 
     // RFC 0024 F06.3 proof. The final key must follow the *effective* task:

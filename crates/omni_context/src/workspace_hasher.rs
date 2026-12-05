@@ -80,7 +80,7 @@ impl<'a, TSys: CollectorSys + Clone> WorkspaceHasher<'a, TSys> {
                     &task_graph,
                     extracted_data,
                 )?,
-                origin: omni_types::TaskOrigin::Handwritten,
+                origin: omni_types::TaskOrigin::Explicit,
             });
         }
 

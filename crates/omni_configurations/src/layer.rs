@@ -1817,7 +1817,7 @@ pub struct FinalizedProject {
     /// `base` projects: their aliases are only validated once composed into a
     /// concrete project. Aliases are not tasks and never appear in `config`.
     pub aliases: TaskAliases,
-    /// Each runnable task's origin, keyed by display name. `Handwritten`
+    /// Each runnable task's origin, keyed by display name. `Explicit`
     /// unless a plugin activation contributed the task (P08.3).
     pub task_origins: maps::Map<String, TaskOrigin>,
 }
@@ -2174,7 +2174,7 @@ impl LoadedLayer {
                     Some(activation) => TaskOrigin::Plugin {
                         activation: activation.to_owned(),
                     },
-                    None => TaskOrigin::Handwritten,
+                    None => TaskOrigin::Explicit,
                 };
                 let task = task.finalize_with(
                     resolved_extensions,
