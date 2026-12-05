@@ -195,36 +195,26 @@ pub fn slot_claim_systems(
 pub const INFERENCE_CACHE_FORMAT_VERSION: u32 = 1;
 /// Host implementation identity. Bump when decoding, validation, restore or
 /// identity construction changes, so a new binary cannot reuse old records.
-pub const INFERENCE_HOST_IMPL_VERSION: u32 = 2;
+pub const INFERENCE_HOST_IMPL_VERSION: u32 = 3;
 /// Claim-compatibility mapping identity (P06 grant/package-system semantics).
 pub const CLAIM_COMPATIBILITY_VERSION: u32 = 1;
 /// Hook schema identity.
 pub const HOOK_SCHEMA_VERSION: u32 = 1;
 
-/// Host build identity, supplied by `build.rs`.
+/// Host build identity. The executable hash is always included, not only for
+/// dirty trees: a dependency-only rebuild can change the binary without
+/// rerunning this crate's build script, so `GIT_CLEAN` and the commit are not
+/// enough to distinguish two builds.
 pub fn host_build_id() -> String {
-    if crate::build::GIT_CLEAN {
-        format!(
-            "{}+{}",
-            crate::build::PKG_VERSION,
-            crate::build::COMMIT_HASH
-        )
-    } else {
-        // Two dirty builds of the same commit can behave differently, and
-        // timestamps are not safe (second granularity, SOURCE_DATE_EPOCH, and
-        // dependency-only rebuilds that do not rerun this build script). Hash
-        // the executable actually running: it covers every source and
-        // dependency input in the linked binary.
-        format!(
-            "{}+{}-dirty.{}",
-            crate::build::PKG_VERSION,
-            crate::build::COMMIT_HASH,
-            dirty_build_discriminator()
-        )
-    }
+    format!(
+        "{}+{}.{}",
+        crate::build::PKG_VERSION,
+        crate::build::COMMIT_HASH,
+        build_discriminator()
+    )
 }
 
-fn dirty_build_discriminator() -> &'static str {
+fn build_discriminator() -> &'static str {
     static DISCRIMINATOR: std::sync::OnceLock<String> =
         std::sync::OnceLock::new();
     DISCRIMINATOR.get_or_init(|| {
@@ -612,15 +602,15 @@ mod tests {
     }
 
     #[test]
-    fn dirty_build_discriminator_tracks_binary_bytes() {
-        assert_ne!(
-            hashed_discriminator(b"build-a"),
-            hashed_discriminator(b"build-b")
-        );
+    fn build_discriminator_tracks_binary_bytes() {
+        let first = hashed_discriminator(b"build-a");
+        let second = hashed_discriminator(b"build-b");
+        assert_ne!(first, second);
+        // The discriminator is part of the identity even for a clean build, so
+        // a dependency-only rebuild still changes the cache identity.
+        assert_ne!(format!("1+abc.{}", first), format!("1+abc.{}", second));
         let id = host_build_id();
-        if !crate::build::GIT_CLEAN {
-            assert!(id.contains("-dirty."), "{id}");
-        }
+        assert!(id.contains('.'), "{id}");
         assert_eq!(id, host_build_id());
     }
 
@@ -744,7 +734,7 @@ mod tests {
             fixture
                 .inputs("infer-projects", &protocol, &api, &[])
                 .fingerprint_with_build("test-build"),
-            "8c4e4819ed17d35662f8593b2bf9af99ddbcb0b155ee10c426cebf1a8203dd0f"
+            "9bb147a9553ab138a685ecf588491b564d4fa9e550130baffc606030f1d09df7"
         );
     }
 
@@ -760,7 +750,7 @@ mod tests {
         );
         // The constants are the cache's cold-start boundary.
         assert_eq!(INFERENCE_CACHE_FORMAT_VERSION, 1);
-        assert_eq!(INFERENCE_HOST_IMPL_VERSION, 2);
+        assert_eq!(INFERENCE_HOST_IMPL_VERSION, 3);
         assert_eq!(CLAIM_COMPATIBILITY_VERSION, 1);
         assert_eq!(HOOK_SCHEMA_VERSION, 1);
     }

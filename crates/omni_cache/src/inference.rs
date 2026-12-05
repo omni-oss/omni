@@ -877,10 +877,12 @@ impl DiskInferenceCache {
                 if let Some(id) =
                     path.file_name().and_then(|name| name.to_str())
                 {
-                    let complete =
-                        self.remove_record_refs(scope, id, &mut budget).await;
+                    let mut cursor = None;
+                    let (complete, cursor) = self
+                        .remove_record_refs(scope, id, &mut budget, &mut cursor)
+                        .await;
                     if !complete {
-                        self.add_pending_cleanup(scope, id).await;
+                        self.add_pending_cleanup(scope, id, cursor).await;
                     }
                 }
             }
@@ -940,15 +942,16 @@ impl DiskInferenceCache {
         scope: &CacheScope,
         id: &str,
         budget: &mut usize,
-    ) -> bool {
+        cursor: &mut Option<String>,
+    ) -> (bool, Option<String>) {
         if !is_hash(id) {
-            return true;
+            return (true, None);
         }
         let sys = RealSys;
         let refs_root = self.scope_dir(scope).join("refs");
         let refs = refs_root.join(id);
         if self.is_symlink(&refs_root).await || self.is_symlink(&refs).await {
-            return true;
+            return (true, None);
         }
         let deps = self.scope_dir(scope).join("deps");
         let deps_symlink = sys
@@ -957,89 +960,80 @@ impl DiskInferenceCache {
             .map(|meta| meta.file_type().is_symlink())
             .unwrap_or(false);
         if deps_symlink {
-            // Never follow a planted symlink outside the scope; the refs are
-            // ours to drop, the postings are not.
-            let _ = sys.fs_remove_dir_all_async(&refs).await;
-            return true;
+            return (true, None);
         }
+
+        let mut buckets: Vec<String> = Vec::new();
         if let Ok(bytes) = read_bounded(&refs.join("deps.json"), 1 << 20).await
             && let Ok(hashes) = serde_json::from_slice::<Vec<String>>(&bytes)
         {
-            let mut complete = true;
-            for hash in hashes {
-                if !is_hash(&hash) {
-                    // Drop malformed entries instead of retrying forever.
-                    continue;
-                }
-                if *budget == 0 {
-                    complete = false;
-                    break;
-                }
-                *budget = budget.saturating_sub(1);
-                let bucket = deps.join(&hash);
-                let symlink = sys
-                    .fs_symlink_metadata_async(&bucket)
-                    .await
-                    .map(|meta| meta.file_type().is_symlink())
-                    .unwrap_or(false);
-                if symlink {
-                    continue;
-                }
+            buckets = hashes.into_iter().filter(|hash| is_hash(hash)).collect();
+        } else if let Ok(entries) = sys.fs_read_dir_async(&deps).await {
+            buckets = entries
+                .into_iter()
+                .filter_map(|entry| {
+                    entry
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                })
+                .filter(|name| is_hash(name))
+                .collect();
+        }
+        buckets.sort();
+        buckets.dedup();
+
+        let start = cursor
+            .as_ref()
+            .map(|cursor| {
+                buckets.partition_point(|name| name.as_str() <= cursor.as_str())
+            })
+            .unwrap_or(0);
+        let mut processed = start;
+        while processed < buckets.len() {
+            if *budget == 0 {
+                break;
+            }
+            let hash = buckets[processed].clone();
+            *budget = budget.saturating_sub(1);
+            *cursor = Some(hash.clone());
+            processed += 1;
+            let bucket = deps.join(&hash);
+            let symlink = sys
+                .fs_symlink_metadata_async(&bucket)
+                .await
+                .map(|meta| meta.file_type().is_symlink())
+                .unwrap_or(false);
+            if !symlink {
                 let _ = sys.fs_remove_file_async(bucket.join(id)).await;
             }
-            if complete {
-                let _ = sys.fs_remove_dir_all_async(&refs).await;
-            }
-            return complete;
         }
-        if *budget == 0 {
-            // Do not read the whole dependency directory when there is no
-            // work left; keep the reference so a later prune can resume.
-            return false;
+        let complete = processed >= buckets.len();
+        if complete {
+            let _ = sys.fs_remove_dir_all_async(&refs).await;
+            (true, None)
+        } else {
+            (false, cursor.clone())
         }
-        let symlink = sys
-            .fs_symlink_metadata_async(&deps)
-            .await
-            .map(|meta| meta.file_type().is_symlink())
-            .unwrap_or(false);
-        if !symlink && let Ok(buckets) = sys.fs_read_dir_async(&deps).await {
-            let total = buckets.len();
-            let mut processed = 0usize;
-            for bucket in buckets.into_iter().take(*budget) {
-                *budget = budget.saturating_sub(1);
-                processed += 1;
-                let symlink = sys
-                    .fs_symlink_metadata_async(&bucket)
-                    .await
-                    .map(|meta| meta.file_type().is_symlink())
-                    .unwrap_or(false);
-                if !symlink {
-                    let _ = sys.fs_remove_file_async(bucket.join(id)).await;
-                }
-            }
-            if processed < total {
-                return false;
-            }
-        }
-        let _ = sys.fs_remove_dir_all_async(&refs).await;
-        true
     }
 
-    async fn add_pending_cleanup(&self, scope: &CacheScope, id: &str) {
+    async fn add_pending_cleanup(
+        &self,
+        scope: &CacheScope,
+        id: &str,
+        cursor: Option<String>,
+    ) {
         if !is_hash(id) {
             return;
         }
         let path = self.scope_dir(scope).join(".cleanup");
-        let mut pending: Vec<String> = match read_bounded(&path, 1 << 20).await
-        {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-            Err(_) => Vec::new(),
-        };
-        if !pending.iter().any(|entry| entry == id) {
-            pending.push(id.to_owned());
-            if let Ok(bytes) = serde_json::to_vec(&pending) {
-                let _ = write_atomic(&RealSys, &path, &bytes).await;
-            }
+        let mut pending: BTreeMap<String, Option<String>> =
+            match read_bounded(&path, 1 << 20).await {
+                Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+                Err(_) => BTreeMap::new(),
+            };
+        pending.insert(id.to_owned(), cursor);
+        if let Ok(bytes) = serde_json::to_vec(&pending) {
+            let _ = write_atomic(&RealSys, &path, &bytes).await;
         }
     }
 
@@ -1052,28 +1046,28 @@ impl DiskInferenceCache {
         let Ok(bytes) = read_bounded(&path, 1 << 20).await else {
             return;
         };
-        let Ok(mut pending) = serde_json::from_slice::<Vec<String>>(&bytes)
+        let Ok(mut pending) =
+            serde_json::from_slice::<BTreeMap<String, Option<String>>>(&bytes)
         else {
             return;
         };
-        let before = pending.len();
-        pending.retain(|id| is_hash(id));
-        let mut index = 0;
-        while index < pending.len() {
-            if *budget == 0 {
-                break;
-            }
-            let id = pending[index].clone();
-            if self.remove_record_refs(scope, &id, budget).await {
-                pending.remove(index);
+        pending.retain(|id, _| is_hash(id));
+        let before = serde_json::to_vec(&pending).unwrap_or_default();
+        let ids: Vec<String> = pending.keys().cloned().collect();
+        for id in ids {
+            let mut cursor = pending.get(&id).cloned().flatten();
+            let (complete, next) = self
+                .remove_record_refs(scope, &id, budget, &mut cursor)
+                .await;
+            if complete {
+                pending.remove(&id);
             } else {
-                index += 1;
+                pending.insert(id, next);
             }
         }
-        if pending.len() != before
-            && let Ok(bytes) = serde_json::to_vec(&pending)
-        {
-            let _ = write_atomic(&RealSys, &path, &bytes).await;
+        let after = serde_json::to_vec(&pending).unwrap_or_default();
+        if after != before {
+            let _ = write_atomic(&RealSys, &path, &after).await;
         }
     }
 
@@ -2444,25 +2438,90 @@ mod robustness_tests {
     }
 
     #[tokio::test]
-    async fn pending_cleanup_resumes_after_budget_exhaustion() {
+    async fn legacy_cleanup_resumes_past_the_budget_for_multiple_records() {
         let tmp = tempfile::tempdir().unwrap();
         let store = DiskInferenceCache::new(tmp.path());
         let scope = scope(tmp.path());
-        let id = "c".repeat(64);
-        let hash = "d".repeat(64);
-        let deps = store.scope_dir(&scope).join("deps").join(&hash);
-        std::fs::create_dir_all(&deps).unwrap();
-        std::fs::write(deps.join(&id), b"").unwrap();
+        let ids = ["c".repeat(64), "e".repeat(64)];
+        let mut hashes: Vec<String> = (0..5)
+            .map(|index| format!("{index:02}{}", "d".repeat(62)))
+            .collect();
+        hashes.sort();
+        for id in &ids {
+            let refs = store.scope_dir(&scope).join("refs").join(id);
+            std::fs::create_dir_all(&refs).unwrap();
+            for hash in &hashes {
+                let deps = store.scope_dir(&scope).join("deps").join(hash);
+                std::fs::create_dir_all(&deps).unwrap();
+                std::fs::write(deps.join(id), b"").unwrap();
+            }
+            store.add_pending_cleanup(&scope, id, None).await;
+        }
+        for _ in 0..10 {
+            let mut budget = 2usize;
+            store.resume_pending_cleanup(&scope, &mut budget).await;
+        }
+        for id in &ids {
+            assert!(!store.scope_dir(&scope).join("refs").join(id).exists());
+            for hash in &hashes {
+                assert!(
+                    !store
+                        .scope_dir(&scope)
+                        .join("deps")
+                        .join(hash)
+                        .join(id)
+                        .exists()
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn manifest_cleanup_resumes_past_the_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let scope = scope(tmp.path());
+        let id = "a".repeat(64);
         let refs = store.scope_dir(&scope).join("refs").join(&id);
         std::fs::create_dir_all(&refs).unwrap();
-        let mut budget = 0usize;
-        assert!(!store.remove_record_refs(&scope, &id, &mut budget).await);
-        assert!(refs.exists(), "reference is kept for a later prune");
-        store.add_pending_cleanup(&scope, &id).await;
-        let mut budget = 16usize;
-        store.resume_pending_cleanup(&scope, &mut budget).await;
-        assert!(!deps.join(&id).exists());
+        let hashes: Vec<String> = (0..5)
+            .map(|index| format!("{index:02}{}", "b".repeat(62)))
+            .collect();
+        std::fs::write(
+            refs.join("deps.json"),
+            serde_json::to_vec(&hashes).unwrap(),
+        )
+        .unwrap();
+        for hash in &hashes {
+            let deps = store.scope_dir(&scope).join("deps").join(hash);
+            std::fs::create_dir_all(&deps).unwrap();
+            std::fs::write(deps.join(&id), b"").unwrap();
+        }
+        let mut cursor = None;
+        let mut complete = false;
+        for _ in 0..5 {
+            let mut budget = 2usize;
+            let (done, next) = store
+                .remove_record_refs(&scope, &id, &mut budget, &mut cursor)
+                .await;
+            cursor = next;
+            if done {
+                complete = true;
+                break;
+            }
+        }
+        assert!(complete);
         assert!(!refs.exists());
+        for hash in &hashes {
+            assert!(
+                !store
+                    .scope_dir(&scope)
+                    .join("deps")
+                    .join(hash)
+                    .join(&id)
+                    .exists()
+            );
+        }
     }
 
     #[tokio::test]
