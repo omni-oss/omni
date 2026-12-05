@@ -824,7 +824,7 @@ impl DiskInferenceCache {
             .saturating_add(self.config.max_prune_entries);
         let mut examined_entries = 0usize;
         for bucket in buckets.drain(..) {
-            if total_records > count_limit {
+            if total_records > count_limit || examined_entries > count_limit {
                 break;
             }
             let symlink = sys
@@ -843,12 +843,12 @@ impl DiskInferenceCache {
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned());
                 let Some(name) = name else { continue };
-                if name.starts_with('.') {
-                    continue;
-                }
                 examined_entries += 1;
                 if examined_entries > count_limit {
                     break;
+                }
+                if name.starts_with('.') {
+                    continue;
                 }
                 let symlink = sys
                     .fs_symlink_metadata_async(&entry)
@@ -1489,34 +1489,47 @@ impl DiskInferenceCache {
                 let _ = sys.fs_remove_dir_all_async(&refs).await;
                 return (true, None);
             };
-            let scan_limit = budget.saturating_mul(16).max(1);
-            let mut examined = 0usize;
-            let mut found = Vec::new();
-            while let Ok(Some(entry)) = dir.next_entry().await {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if !is_hash(&name) {
-                    continue;
+            let index_path = refs.join("cleanup.index");
+            let indexed =
+                read_bounded(&index_path, 16 << 20).await.ok().and_then(
+                    |bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok(),
+                );
+            let mut hashes = match indexed {
+                Some(hashes) => hashes,
+                None => {
+                    // One-time legacy index build: enumerate the directory
+                    // once, then every later pass resumes from the cursor.
+                    let mut hashes = Vec::new();
+                    while let Ok(Some(entry)) = dir.next_entry().await {
+                        let name =
+                            entry.file_name().to_string_lossy().into_owned();
+                        if is_hash(&name) {
+                            hashes.push(name);
+                        }
+                    }
+                    hashes.sort();
+                    hashes.dedup();
+                    if let Ok(bytes) = serde_json::to_vec(&hashes) {
+                        let _ = write_atomic(&sys, &index_path, &bytes).await;
+                    }
+                    hashes
                 }
-                if cursor
-                    .as_ref()
-                    .is_some_and(|cursor| name.as_str() <= cursor.as_str())
-                {
-                    continue;
-                }
-                found.push(name);
-                examined += 1;
-                if examined >= scan_limit {
-                    truncated = true;
-                    break;
-                }
-            }
-            found.sort();
-            found.dedup();
-            if found.len() > *budget {
-                found.truncate(*budget);
+            };
+            hashes.sort();
+            hashes.dedup();
+            let start = cursor
+                .as_ref()
+                .map(|cursor| {
+                    hashes.partition_point(|name| {
+                        name.as_str() <= cursor.as_str()
+                    })
+                })
+                .unwrap_or(0);
+            buckets = hashes[start..].to_vec();
+            if buckets.len() > *budget {
+                buckets.truncate(*budget);
                 truncated = true;
             }
-            buckets = found;
         }
 
         let mut processed = 0usize;
@@ -3164,6 +3177,38 @@ mod robustness_tests {
     }
 
     #[tokio::test]
+    async fn scope_only_prune_reconciles_corrupt_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let first = CacheScope::from_canonical_root(Path::new("first"));
+        let second = CacheScope::from_canonical_root(Path::new("second"));
+        publish(&store, &first, &"a".repeat(64)).await;
+        publish(&store, &second, &"b".repeat(64)).await;
+        for _ in 0..6 {
+            let _ = store.prune(None).await.unwrap();
+        }
+        std::fs::write(store.root.join(".prune-state.json"), b"not json")
+            .unwrap();
+        let _ = store.prune(Some(&first)).await.unwrap();
+        let state: PruneState = serde_json::from_slice(
+            &std::fs::read(store.root.join(".prune-state.json")).unwrap(),
+        )
+        .unwrap();
+        let sizes: u64 = std::fs::read_dir(store.root.join(".sizes"))
+            .unwrap()
+            .map(|entry| {
+                std::fs::read_to_string(entry.unwrap().path())
+                    .unwrap()
+                    .trim()
+                    .parse::<u64>()
+                    .unwrap()
+            })
+            .sum();
+        assert_eq!(state.total_bytes, sizes);
+        assert!(sizes > 0);
+    }
+
+    #[tokio::test]
     async fn pending_accounting_repairs_a_stale_aggregate() {
         let tmp = tempfile::tempdir().unwrap();
         let store = DiskInferenceCache::new(tmp.path());
@@ -3307,6 +3352,46 @@ mod robustness_tests {
         }
         let report = store.prune(Some(&scope)).await.unwrap();
         assert_eq!(report.records_removed, 8);
+    }
+
+    #[tokio::test]
+    async fn legacy_cleanup_index_prevents_unordered_skips() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let scope = scope(tmp.path());
+        let id = "a".repeat(64);
+        let refs = store.scope_dir(&scope).join("refs").join(&id);
+        std::fs::create_dir_all(&refs).unwrap();
+        let mut hashes: Vec<String> = (0..30)
+            .map(|index| format!("{index:02}{}", "b".repeat(62)))
+            .collect();
+        hashes.sort();
+        for hash in &hashes {
+            let deps = store.scope_dir(&scope).join("deps").join(hash);
+            std::fs::create_dir_all(&deps).unwrap();
+            std::fs::write(deps.join(&id), b"").unwrap();
+        }
+        let mut cursor = None;
+        for _ in 0..40 {
+            let mut budget = 1usize;
+            let (complete, next) = store
+                .remove_record_refs(&scope, &id, &mut budget, &mut cursor)
+                .await;
+            cursor = next;
+            if complete {
+                break;
+            }
+        }
+        for hash in &hashes {
+            assert!(
+                !store
+                    .scope_dir(&scope)
+                    .join("deps")
+                    .join(hash)
+                    .join(&id)
+                    .exists()
+            );
+        }
     }
 
     #[tokio::test]
