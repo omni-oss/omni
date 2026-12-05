@@ -901,7 +901,7 @@ mod tests {
         .unwrap();
         std::fs::write(tmp.path().join("app/package.json"), "{}").unwrap();
         std::fs::write(
-            tmp.path().join("app/pnpm-lock.yaml"),
+            tmp.path().join("app/Cargo.toml"),
             vec![b'x'; 9 * 1024 * 1024],
         )
         .unwrap();
@@ -909,7 +909,7 @@ mod tests {
         let mut host_registry = HostRegistry::new();
         for (name, marker, system) in [
             ("@omni/javascript", "package.json", "npm"),
-            ("@omni/rust", "pnpm-lock.yaml", "cargo"),
+            ("@omni/rust", "Cargo.toml", "cargo"),
         ] {
             let mut registry = omni_plugin::ModuleRegistry::new();
             registry
@@ -944,6 +944,13 @@ mod tests {
         )
         .unwrap()
         .with_plugin_discovery(runtime);
+        let discovered = context.discover_project_paths().await.unwrap();
+        assert!(
+            discovered.marker_hits().iter().any(|hit| {
+                hit.activation == "@omni/rust" && hit.marker == "Cargo.toml"
+            }),
+            "excluded Rust activation produced a marker hit"
+        );
         context.load_project_configurations().await.unwrap();
     }
 

@@ -552,7 +552,7 @@ impl<TSys: ContextSys> Context<TSys> {
     }
 
     #[allow(clippy::result_large_err)]
-    async fn discover_project_paths(
+    pub(crate) async fn discover_project_paths(
         &self,
     ) -> Result<DiscoveredProjectPaths, ContextError> {
         let cache_dir = self.canonical_cache_dir();
