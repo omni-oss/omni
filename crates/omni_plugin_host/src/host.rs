@@ -168,8 +168,6 @@ pub struct Host {
     publish_generation: u64,
     pass_accepted: bool,
     host_id: u64,
-    #[cfg(test)]
-    identity_override: Option<bool>,
 }
 
 impl Host {
@@ -220,8 +218,6 @@ impl Host {
                 publish_generation: 0,
                 pass_accepted: false,
                 host_id: next_host_id(),
-                #[cfg(test)]
-                identity_override: None,
             });
         };
         metrics.graph_builds += 1;
@@ -258,8 +254,6 @@ impl Host {
             publish_generation: 0,
             pass_accepted: false,
             host_id: next_host_id(),
-            #[cfg(test)]
-            identity_override: None,
         })
     }
 
@@ -368,7 +362,9 @@ impl Host {
         let Some(runtime) = self.inference.clone() else {
             return Ok(());
         };
-        if !runtime.inputs.is_available() || !self.identity_available() {
+        if !runtime.inputs.is_available()
+            || !crate::identity::host_build_identity_available()
+        {
             return Ok(());
         }
         for record in token.records {
@@ -428,20 +424,6 @@ impl Host {
         inputs: Arc<dyn omni_plugin::TrackedInputs>,
     ) -> Self {
         self.tracked_inputs = Some(inputs);
-        self
-    }
-
-    fn identity_available(&self) -> bool {
-        #[cfg(test)]
-        if let Some(value) = self.identity_override {
-            return value;
-        }
-        crate::identity::host_build_identity_available()
-    }
-
-    #[cfg(test)]
-    fn with_identity_available_for_test(mut self, value: bool) -> Self {
-        self.identity_override = Some(value);
         self
     }
 
@@ -1814,7 +1796,9 @@ impl Host {
         if self.cancellation.is_cancelled() {
             return Err(StageError::Cancelled);
         }
-        if !runtime.inputs.is_available() || !self.identity_available() {
+        if !runtime.inputs.is_available()
+            || !crate::identity::host_build_identity_available()
+        {
             return Ok(Vec::new());
         }
         runtime.inputs.begin_invocation(activation, hook, root);
@@ -1942,7 +1926,9 @@ impl Host {
         let Some(runtime) = &self.inference else {
             return Ok(());
         };
-        if !runtime.inputs.is_available() || !self.identity_available() {
+        if !runtime.inputs.is_available()
+            || !crate::identity::host_build_identity_available()
+        {
             return Ok(());
         }
         let size = serde_json::to_vec(&record)
@@ -3508,6 +3494,7 @@ mod identity_gate_tests {
 
     #[tokio::test]
     async fn unavailable_identity_skips_lookup_staging_and_publication() {
+        crate::identity::set_test_identity_available(Some(false));
         let cache = Arc::new(CountingCache::default());
         let runtime = InferenceRuntime {
             cache: cache.clone(),
@@ -3526,7 +3513,6 @@ mod identity_gate_tests {
             Arc::new(NeverCancelled),
         )
         .expect("starts")
-        .with_identity_available_for_test(false)
         .with_inference(runtime.clone());
         let records = host
             .cached_records(
@@ -3563,5 +3549,6 @@ mod identity_gate_tests {
             .await
             .expect("publication gate");
         assert_eq!(cache.publishes.load(Ordering::SeqCst), 0);
+        crate::identity::set_test_identity_available(None);
     }
 }

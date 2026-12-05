@@ -204,8 +204,10 @@ pub const HOOK_SCHEMA_VERSION: u32 = 1;
 static BUILD_IDENTITY_AVAILABLE: std::sync::OnceLock<bool> =
     std::sync::OnceLock::new();
 #[cfg(test)]
-static TEST_IDENTITY_AVAILABLE: std::sync::atomic::AtomicI8 =
-    std::sync::atomic::AtomicI8::new(-1);
+thread_local! {
+    static TEST_IDENTITY_AVAILABLE: std::cell::Cell<i8> =
+        const { std::cell::Cell::new(-1) };
+}
 
 #[cfg(test)]
 pub(crate) fn set_test_identity_available(value: Option<bool>) {
@@ -214,7 +216,7 @@ pub(crate) fn set_test_identity_available(value: Option<bool>) {
         Some(false) => 0,
         None => -1,
     };
-    TEST_IDENTITY_AVAILABLE.store(value, std::sync::atomic::Ordering::SeqCst);
+    TEST_IDENTITY_AVAILABLE.with(|cell| cell.set(value));
 }
 
 /// Host build identity. The executable hash is always included, not only for
@@ -262,10 +264,12 @@ fn build_discriminator() -> &'static str {
 /// is process-unique but is not a guarantee against identity reuse.
 pub fn host_build_identity_available() -> bool {
     #[cfg(test)]
-    match TEST_IDENTITY_AVAILABLE.load(std::sync::atomic::Ordering::SeqCst) {
-        0 => return false,
-        1 => return true,
-        _ => {}
+    if let Some(value) = TEST_IDENTITY_AVAILABLE.with(|cell| match cell.get() {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }) {
+        return value;
     }
     let _ = build_discriminator();
     *BUILD_IDENTITY_AVAILABLE.get_or_init(|| false)
