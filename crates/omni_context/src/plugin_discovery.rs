@@ -353,6 +353,19 @@ impl PluginDiscoveryRuntime {
             })
             .map(|registration| registration.effective_id().to_owned())
             .collect();
+        let declared_markers: BTreeMap<String, BTreeSet<String>> = self
+            .registry
+            .registrations()
+            .iter()
+            .filter_map(|registration| {
+                registration.module().discovery.as_ref().map(|discovery| {
+                    (
+                        registration.effective_id().to_owned(),
+                        discovery.markers.iter().cloned().collect(),
+                    )
+                })
+            })
+            .collect();
         let mut assignments: Assignments = BTreeMap::new();
         let mut explicit_roots = BTreeSet::new();
         for candidate in roots.roots.iter().filter(|candidate| {
@@ -369,6 +382,11 @@ impl PluginDiscoveryRuntime {
                     .markers
                     .iter()
                     .filter(|hit| &hit.activation == activation)
+                    .filter(|hit| {
+                        declared_markers.get(&hit.activation).is_some_and(
+                            |markers| markers.contains(&hit.marker),
+                        )
+                    })
                     .filter_map(|hit| WorkspacePath::parse(&hit.marker).ok())
                     .collect();
                 assignments.entry(activation.clone()).or_default().push(
@@ -559,6 +577,55 @@ mod tests {
                     "projects:\n  - solo/**\n# changed during the pass\n",
                 );
             }
+            Ok(InferProjectsResponse {
+                results: req
+                    .roots
+                    .iter()
+                    .map(|root| InferProjectsResult {
+                        root: root.root.clone(),
+                        outcome: InferenceOutcome::Accepted {
+                            project: Box::new(
+                                serde_json::from_value(json!({
+                                    "name": root.root.path().as_str(),
+                                    "tasks": {
+                                        "build": {
+                                            "exec": {"kind": "shell", "shell": "echo hi"}
+                                        }
+                                    }
+                                }))
+                                .expect("valid contribution"),
+                            ),
+                        },
+                        state: StateUpdate::Keep {},
+                        claims: Vec::new(),
+                        notices: Vec::new(),
+                    })
+                    .collect(),
+            })
+        }
+    }
+
+    struct RecordMarkers {
+        seen: Mutex<Vec<Vec<String>>>,
+    }
+
+    #[async_trait]
+    impl InferProjectsHandler for RecordMarkers {
+        async fn infer_projects(
+            &self,
+            _ctx: &InferenceContext<'_>,
+            req: InferProjectsRequest,
+        ) -> Result<InferProjectsResponse, ProjectDiscoveryError> {
+            self.seen.lock().expect("seen lock").push(
+                req.roots
+                    .iter()
+                    .flat_map(|root| {
+                        root.markers
+                            .iter()
+                            .map(|marker| marker.as_str().to_owned())
+                    })
+                    .collect(),
+            );
             Ok(InferProjectsResponse {
                 results: req
                     .roots
@@ -1233,6 +1300,81 @@ mod tests {
         .unwrap();
         let reloaded = context.reload().unwrap();
         reloaded.load_project_configurations().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn undeclared_marker_hits_are_not_assigned_to_handlers() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
+        let declared = tmp.path().join("solo/package.json");
+        let undeclared = tmp.path().join("solo/other.json");
+        std::fs::write(&declared, "{}").unwrap();
+        std::fs::write(&undeclared, "{}").unwrap();
+
+        let mut registry = omni_plugin::ModuleRegistry::new();
+        let recorder = Arc::new(RecordMarkers {
+            seen: Mutex::new(Vec::new()),
+        });
+        registry
+            .register_project_discovery(
+                manifest("@omni/javascript", "package.json", "npm"),
+                ProjectDiscoveryHandlers {
+                    infer_projects: Some(recorder.clone()),
+                    ..ProjectDiscoveryHandlers::default()
+                },
+            )
+            .unwrap();
+        let mut host_registry = HostRegistry::new();
+        host_registry.register(ActivationRegistration::new(
+            registry.project_discovery().expect("registered"),
+        ));
+        let inputs = Arc::new(
+            crate::input_view_service::InputViewEvidence::open(tmp.path())
+                .expect("input view"),
+        );
+        let runtime = Arc::new(
+            PluginDiscoveryRuntime::new(host_registry, config())
+                .with_input_view(inputs),
+        );
+        let root = omni_path_utils::ProjectRootId::new(
+            omni_path_utils::WorkspacePath::parse("solo").unwrap(),
+        );
+        let roots = RootIndex {
+            roots: vec![crate::project_discovery::RootCandidate {
+                root,
+                root_dir: tmp.path().join("solo"),
+                explicit_file: None,
+                markers: vec![
+                    crate::project_discovery::MarkerHit {
+                        activation: "@omni/javascript".into(),
+                        marker: "package.json".into(),
+                        kind: omni_plugin_configurations::MarkerKind::Project,
+                        file: declared,
+                    },
+                    crate::project_discovery::MarkerHit {
+                        activation: "@omni/javascript".into(),
+                        marker: "other.json".into(),
+                        kind: omni_plugin_configurations::MarkerKind::Project,
+                        file: undeclared,
+                    },
+                ],
+                kind: RootKind::InferredOnly,
+                eligible_activations: BTreeSet::from([
+                    "@omni/javascript".to_owned()
+                ]),
+            }],
+            unindexed_explicit_files: Vec::new(),
+        };
+        let bootstrap = runtime.begin_load();
+        let projects = runtime
+            .inferred_projects(tmp.path(), &roots, &bootstrap, &BTreeMap::new())
+            .await
+            .unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(
+            recorder.seen.lock().expect("seen").as_slice(),
+            &[vec!["package.json".to_owned()]]
+        );
     }
 
     #[tokio::test]

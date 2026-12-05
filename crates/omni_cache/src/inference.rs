@@ -636,9 +636,13 @@ impl<S: InferenceSys> InferenceCache for DiskInferenceCache<S> {
                     Ok((total, scopes)) => PruneState {
                         total_bytes: total,
                         scope_count: scopes,
+                        index_generation: fresh_index_generation(),
                         ..PruneState::default()
                     },
-                    Err(()) => PruneState::default(),
+                    Err(()) => PruneState {
+                        index_generation: fresh_index_generation(),
+                        ..PruneState::default()
+                    },
                 },
             };
         if state.total_bytes == 0
@@ -1061,45 +1065,11 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
     }
 
     async fn count_scope_index(&self) -> Option<usize> {
-        self.scope_index_header_count().await
+        self.scope_count_bounded().await
     }
 
     async fn scope_count_bounded(&self) -> Option<usize> {
-        let bytes = read_bounded(&self.sys, &self.scope_index_path(), 16 << 20)
-            .await
-            .ok()?;
-        let text = std::str::from_utf8(&bytes).ok()?;
-        let mut lines = text.lines();
-        let header = lines.next()?.strip_prefix('#')?.parse::<usize>().ok()?;
-        let mut count = 0usize;
-        for line in lines {
-            if line.len() != 64
-                || !line.bytes().all(|byte| byte.is_ascii_hexdigit())
-            {
-                return None;
-            }
-            count += 1;
-        }
-        (count == header).then_some(count)
-    }
-
-    async fn scope_index_header_count(&self) -> Option<usize> {
-        if self.is_symlink(&self.root.join(".meta")).await
-            || self.is_symlink(&self.scope_index_path()).await
-        {
-            return None;
-        }
-        let bytes = self
-            .sys
-            .fs_read_at_async(self.scope_index_path(), 0, 64)
-            .await
-            .ok()?;
-        let line_end = bytes
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .unwrap_or(bytes.len());
-        let header = std::str::from_utf8(&bytes[..line_end]).ok()?;
-        header.strip_prefix('#')?.parse().ok()
+        self.read_scope_index().await.map(|names| names.len())
     }
 
     async fn index_guard(&self) -> Option<S::Guard> {
@@ -1174,7 +1144,15 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            if !is_hash(&name) || self.is_symlink(&entry).await {
+            if !is_hash(&name) {
+                // A concurrent publisher may be midway through the atomic
+                // write of its marker; deleting the temp file would lose it.
+                if !is_write_atomic_temp(&name) {
+                    let _ = self.sys.fs_remove_file_async(&entry).await;
+                }
+                continue;
+            }
+            if self.is_symlink(&entry).await {
                 let _ = self.sys.fs_remove_file_async(&entry).await;
                 continue;
             }
@@ -1201,6 +1179,11 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
             names.iter().filter(|name| is_hash(name)).cloned().collect();
         names.sort();
         names.dedup();
+        if self.read_scope_index().await.as_deref() == Some(names.as_slice()) {
+            // An unchanged index keeps its scan cursor; deferred markers are
+            // still cleared by the caller after this returns success.
+            return true;
+        }
         let _ = self.sys.fs_create_dir_all_async(&meta).await;
         let mut bytes = format!("#{}\n", names.len()).into_bytes();
         if !names.is_empty() {
@@ -1215,7 +1198,7 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
         let state_path = self.root.join(".prune-state.json");
         let mut state = self.accounting_state().await;
         state.scan_offset = 0;
-        state.index_generation = state.index_generation.wrapping_add(1);
+        state.index_generation = fresh_index_generation();
         let cursor_ok =
             write_atomic(&self.sys, &self.root.join(".prune-cursor"), b"0")
                 .await
@@ -1241,14 +1224,7 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
             return None;
         }
         let bytes = read_bounded(&self.sys, &path, 16 << 20).await.ok()?;
-        let text = String::from_utf8_lossy(&bytes);
-        let mut lines = text.lines();
-        let header = lines.next()?.strip_prefix('#')?.parse::<usize>().ok()?;
-        let names: Vec<String> = lines
-            .filter(|name| is_hash(name))
-            .map(str::to_owned)
-            .collect();
-        (names.len() == header).then_some(names)
+        parse_scope_index(&bytes)
     }
 
     async fn set_scope_count(&self, count: usize) {
@@ -1276,7 +1252,16 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
             // overwritten by a stale copy.
             let mut names = match self.read_scope_index().await {
                 Some(names) => names,
-                None => self.rebuild_scope_index_locked().await,
+                None => match self.rebuild_scope_index_locked().await {
+                    Some(names) => names,
+                    None => {
+                        return self
+                            .read_scope_index()
+                            .await
+                            .map(|names| names.len())
+                            .unwrap_or(0);
+                    }
+                },
             };
             let consumed = self.merge_deferred_index(&mut names).await;
             if self.write_scope_index(&names).await {
@@ -1295,7 +1280,10 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
         };
         let mut names = match self.read_scope_index().await {
             Some(names) => names,
-            None => self.rebuild_scope_index_locked().await,
+            None => match self.rebuild_scope_index_locked().await {
+                Some(names) => names,
+                None => return 0,
+            },
         };
         let consumed = self.merge_deferred_index(&mut names).await;
         if self.write_scope_index(&names).await {
@@ -1334,7 +1322,13 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
         };
         let mut names = match self.read_scope_index().await {
             Some(names) => names,
-            None => self.rebuild_scope_index_locked().await,
+            None => match self.rebuild_scope_index_locked().await {
+                Some(names) => names,
+                None => {
+                    self.defer_scope_index(name).await;
+                    return;
+                }
+            },
         };
         let consumed = self.merge_deferred_index(&mut names).await;
         if names
@@ -1355,36 +1349,42 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
         }
     }
 
-    async fn rebuild_scope_index_locked(&self) -> Vec<String> {
+    async fn rebuild_scope_index_locked(&self) -> Option<Vec<String>> {
+        #[cfg(test)]
+        if REBUILD_FAULT.with(|cell| cell.get()) {
+            return None;
+        }
+        let entries = match self.sys.fs_read_dir_async(&self.root).await {
+            Ok(entries) => entries,
+            Err(_) => return None,
+        };
         let mut names = Vec::new();
-        if let Ok(entries) = self.sys.fs_read_dir_async(&self.root).await {
-            for entry in entries {
-                let name = entry
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                if !is_hash(&name) {
+        for entry in entries {
+            let name = entry
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if !is_hash(&name) {
+                continue;
+            }
+            let meta = match self.sys.fs_symlink_metadata_async(&entry).await {
+                Ok(meta) => meta,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     continue;
                 }
-                let is_dir = self
-                    .sys
-                    .fs_symlink_metadata_async(&entry)
-                    .await
-                    .map(|meta| {
-                        meta.file_type().is_dir()
-                            && !meta.file_type().is_symlink()
-                    })
-                    .unwrap_or(false);
-                if is_dir {
-                    names.push(name);
-                }
+                Err(_) => return None,
+            };
+            if meta.file_type().is_dir() && !meta.file_type().is_symlink() {
+                names.push(name);
             }
         }
         names.sort();
         names.dedup();
-        self.write_scope_index(&names).await;
+        if !self.write_scope_index(&names).await {
+            return None;
+        }
         self.set_scope_count(names.len()).await;
-        names
+        Some(names)
     }
 
     async fn remove_scope_index(&self, name: &str) {
@@ -1431,9 +1431,16 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
         let mut ended = start.saturating_add(bytes.len() as u64) >= len;
         for line in text.split_inclusive('\n') {
             let name = line.strip_suffix('\n').unwrap_or(line);
-            if !is_hash(name) {
+            if position == 0 && name.starts_with('#') {
                 position = position.saturating_add(line.len() as u64);
                 continue;
+            }
+            if !is_hash(name) {
+                // The same validation as `read_scope_index`; a malformed line
+                // ends this window so the next sweep can rebuild instead of
+                // silently skipping entries.
+                ended = true;
+                break;
             }
             if window.len() >= max {
                 ended = false;
@@ -1448,6 +1455,16 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
     #[cfg(test)]
     fn set_test_reconcile_fault_after(&self, value: Option<usize>) {
         RECONCILE_FAULT_AFTER.with(|cell| cell.set(value));
+    }
+
+    #[cfg(test)]
+    fn set_test_reconcile_metadata_fault_after(&self, value: Option<usize>) {
+        RECONCILE_METADATA_FAULT_AFTER.with(|cell| cell.set(value));
+    }
+
+    #[cfg(test)]
+    fn set_test_rebuild_fault(&self, value: bool) {
+        REBUILD_FAULT.with(|cell| cell.set(value));
     }
 
     async fn reconcile_accounting(&self) -> Result<(u64, usize), ()> {
@@ -1481,16 +1498,22 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
             if !is_hash(&name) || self.is_symlink(&entry).await {
                 continue;
             }
-            let scope = self.root.join(&name);
-            if self.is_symlink(&scope).await
-                || !self
-                    .sys
-                    .fs_metadata_async(&scope)
-                    .await
-                    .map(|meta| meta.file_type().is_dir())
-                    .unwrap_or(false)
+            #[cfg(test)]
+            if RECONCILE_METADATA_FAULT_AFTER
+                .with(|cell| cell.get())
+                .is_some_and(|limit| index >= limit)
             {
-                continue;
+                return Err(());
+            }
+            let scope = self.root.join(&name);
+            match self.sys.fs_symlink_metadata_async(&scope).await {
+                Ok(meta) if meta.file_type().is_symlink() => continue,
+                Ok(meta) if !meta.file_type().is_dir() => continue,
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    continue;
+                }
+                Err(_) => return Err(()),
             }
             count += 1;
             let bytes =
@@ -1596,6 +1619,7 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
             PruneState {
                 total_bytes: total,
                 scope_count: scopes,
+                index_generation: fresh_index_generation(),
                 ..PruneState::default()
             }
         };
@@ -1743,7 +1767,7 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
         let mut state = self.accounting_state().await;
         state.cursor = cursor.map(str::to_owned);
         state.scope_count =
-            self.scope_index_header_count().await.unwrap_or(scope_count);
+            self.scope_count_bounded().await.unwrap_or(scope_count);
         let committed = if index_generation == Some(state.index_generation) {
             scan_offset
         } else {
@@ -2199,6 +2223,10 @@ struct IndexRecord {
 thread_local! {
     static RECONCILE_FAULT_AFTER: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
+    static RECONCILE_METADATA_FAULT_AFTER: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+    static REBUILD_FAULT: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -2231,6 +2259,44 @@ fn bucket(hash: &str) -> &str {
 
 fn is_hash(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Names produced by [`write_atomic`] while a marker is being committed. A
+/// concurrent merge must leave them alone instead of treating them as junk.
+fn is_write_atomic_temp(name: &str) -> bool {
+    name.contains(".tmp-")
+}
+
+/// Parses the committed scope index. The reader and the sweep counter share
+/// this validation, so they cannot disagree about what a valid index is.
+fn parse_scope_index(bytes: &[u8]) -> Option<Vec<String>> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut lines = text.lines();
+    let header = lines.next()?.strip_prefix('#')?.parse::<usize>().ok()?;
+    let mut names = Vec::new();
+    for line in lines {
+        if !is_hash(line) {
+            return None;
+        }
+        names.push(line.to_owned());
+    }
+    (names.len() == header).then_some(names)
+}
+
+/// A generation value for a replaced index. It must not be a small counter:
+/// a reconstruction resets the persisted counter, and a sweep that captured
+/// an old small value must not match a later replacement.
+fn fresh_index_generation() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed) as u128;
+    let nanos = now_nanos();
+    let mixed = nanos.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (sequence << 32)
+        ^ (std::process::id() as u128);
+    // Keep the high bit set so the value can never look like a reconstructed
+    // 0 (or the old 0 -> 1 counter) even if the other bits collide.
+    ((mixed ^ (mixed >> 64)) as u64) | (1 << 63)
 }
 
 fn digest_hex(bytes: &[u8]) -> String {
@@ -3375,6 +3441,28 @@ mod robustness_tests {
     }
 
     #[tokio::test]
+    async fn rebuild_failure_does_not_commit_a_partial_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let scope = CacheScope::from_canonical_root(Path::new("rebuild-fail"));
+        publish(&store, &scope, &"a".repeat(64)).await;
+        std::fs::remove_file(store.root.join(".meta/scopes")).unwrap();
+
+        store.set_test_rebuild_fault(true);
+        assert_eq!(store.ensure_scope_index().await, 0);
+        store.set_test_rebuild_fault(false);
+        assert!(
+            !store.root.join(".meta/scopes").exists(),
+            "an incomplete rebuild must not commit an index"
+        );
+
+        assert_eq!(store.ensure_scope_index().await, 1);
+        let index =
+            std::fs::read_to_string(store.root.join(".meta/scopes")).unwrap();
+        assert_eq!(index.lines().filter(|line| is_hash(line)).count(), 1);
+    }
+
+    #[tokio::test]
     async fn publishing_with_a_missing_index_rebuilds_older_scopes() {
         let tmp = tempfile::tempdir().unwrap();
         let store = DiskInferenceCache::new(tmp.path());
@@ -3420,9 +3508,14 @@ mod robustness_tests {
         for task in tasks {
             task.await.unwrap();
         }
+        assert_eq!(store.ensure_scope_index().await, 8);
         let index =
             std::fs::read_to_string(store.root.join(".meta/scopes")).unwrap();
         assert_eq!(index.lines().filter(|line| is_hash(line)).count(), 8);
+        let remaining = std::fs::read_dir(store.root.join(".meta/deferred"))
+            .map(|entries| entries.count())
+            .unwrap_or(0);
+        assert_eq!(remaining, 0, "all deferred registrations were merged");
     }
 
     #[cfg(unix)]
@@ -3810,6 +3903,122 @@ mod robustness_tests {
     }
 
     #[tokio::test]
+    async fn index_readers_agree_on_invalid_utf8_and_empty_indexes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        std::fs::create_dir_all(store.root.join(".meta")).unwrap();
+        std::fs::write(store.root.join(".meta/scopes"), b"#0\n").unwrap();
+        assert_eq!(store.read_scope_index().await, Some(Vec::new()));
+        assert_eq!(store.scope_count_bounded().await, Some(0));
+
+        let mut bytes = b"#2\n".to_vec();
+        bytes.extend_from_slice("a".repeat(64).as_bytes());
+        bytes.push(b'\n');
+        bytes.extend_from_slice(&[0xff, 0xfe]);
+        bytes.push(b'\n');
+        bytes.extend_from_slice("b".repeat(64).as_bytes());
+        std::fs::write(store.root.join(".meta/scopes"), bytes).unwrap();
+        assert!(store.read_scope_index().await.is_none());
+        assert!(store.scope_count_bounded().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn rebuilt_index_generation_is_not_the_old_small_counter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let scope = CacheScope::from_canonical_root(Path::new("generation"));
+        publish(&store, &scope, &"a".repeat(64)).await;
+        // Simulate a state reconstructed from scratch, which used to reset the
+        // generation to 0 before the next replacement incremented it to 1.
+        let state_path = store.root.join(".prune-state.json");
+        let mut state: PruneState =
+            serde_json::from_slice(&std::fs::read(&state_path).unwrap())
+                .unwrap();
+        state.index_generation = 0;
+        std::fs::write(&state_path, serde_json::to_vec(&state).unwrap())
+            .unwrap();
+
+        assert!(
+            store.write_scope_index(&["f".repeat(64)]).await,
+            "index replacement"
+        );
+        let after: PruneState =
+            serde_json::from_slice(&std::fs::read(&state_path).unwrap())
+                .unwrap();
+        assert!(
+            after.index_generation > 1,
+            "generation must not be the reused 0 -> 1 counter"
+        );
+        let committed =
+            store.save_sweep_state(Some("stale"), 1, 99, Some(1)).await;
+        assert_eq!(committed, 0, "stale generation committed an offset");
+        assert_eq!(
+            std::fs::read_to_string(store.root.join(".prune-cursor")).unwrap(),
+            "0"
+        );
+    }
+
+    #[tokio::test]
+    async fn unchanged_index_keeps_cursor_and_clears_deferred_markers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let scope = CacheScope::from_canonical_root(Path::new("unchanged"));
+        publish(&store, &scope, &"a".repeat(64)).await;
+        let state = store.accounting_state().await;
+        store
+            .save_sweep_state(
+                Some(scope.as_str()),
+                1,
+                77,
+                Some(state.index_generation),
+            )
+            .await;
+        assert_eq!(
+            std::fs::read_to_string(store.root.join(".prune-cursor")).unwrap(),
+            "77"
+        );
+
+        store.defer_scope_index(scope.as_str()).await;
+        let marker = store.root.join(".meta/deferred").join(scope.as_str());
+        assert!(marker.exists());
+        let count = store.ensure_scope_index().await;
+        assert_eq!(count, 1);
+        assert!(
+            !marker.exists(),
+            "the deferred marker was cleared after the merge"
+        );
+        assert_eq!(
+            std::fs::read_to_string(store.root.join(".prune-cursor")).unwrap(),
+            "77",
+            "an unchanged index keeps its cursor"
+        );
+        assert_eq!(
+            store.accounting_state().await.index_generation,
+            state.index_generation
+        );
+    }
+
+    #[tokio::test]
+    async fn merge_ignores_concurrent_atomic_temp_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let scope = CacheScope::from_canonical_root(Path::new("temp-merge"));
+        publish(&store, &scope, &"a".repeat(64)).await;
+        let deferred = store.root.join(".meta/deferred");
+        std::fs::create_dir_all(&deferred).unwrap();
+        let marker = deferred.join("b".repeat(64));
+        std::fs::write(&marker, b"").unwrap();
+        let temp = deferred.join(format!("{}.tmp-1-2", "c".repeat(64)));
+        std::fs::write(&temp, b"half-written").unwrap();
+
+        let mut names = store.read_scope_index().await.unwrap();
+        let consumed = store.merge_deferred_index(&mut names).await;
+        assert!(temp.exists(), "a concurrent temp write was deleted");
+        assert!(names.contains(&"b".repeat(64)));
+        assert_eq!(consumed, vec![marker]);
+    }
+
+    #[tokio::test]
     async fn deferred_names_merge_even_when_the_scope_is_already_indexed() {
         let tmp = tempfile::tempdir().unwrap();
         let store = DiskInferenceCache::new(tmp.path());
@@ -3845,6 +4054,85 @@ mod robustness_tests {
         assert!(
             store.root.join(".meta/deferred").join(&deferred).exists(),
             "scope was deferred after a failed index write"
+        );
+    }
+
+    #[tokio::test]
+    async fn committed_publication_resets_cursor_and_generation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let first = CacheScope::from_canonical_root(Path::new("commit-a"));
+        publish(&store, &first, &"a".repeat(64)).await;
+        let state = store.accounting_state().await;
+        store
+            .save_sweep_state(
+                Some(first.as_str()),
+                1,
+                55,
+                Some(state.index_generation),
+            )
+            .await;
+        assert_eq!(
+            std::fs::read_to_string(store.root.join(".prune-cursor")).unwrap(),
+            "55"
+        );
+
+        let second = CacheScope::from_canonical_root(Path::new("commit-b"));
+        store.add_scope_index(second.as_str()).await;
+        let index =
+            std::fs::read_to_string(store.root.join(".meta/scopes")).unwrap();
+        assert_eq!(index.lines().filter(|line| is_hash(line)).count(), 2);
+        assert_eq!(
+            std::fs::read_to_string(store.root.join(".prune-cursor")).unwrap(),
+            "0"
+        );
+        assert_ne!(
+            store.accounting_state().await.index_generation,
+            state.index_generation
+        );
+    }
+
+    #[tokio::test]
+    async fn deferred_publication_retains_registration_until_merged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let first = CacheScope::from_canonical_root(Path::new("defer-a"));
+        publish(&store, &first, &"a".repeat(64)).await;
+        let state = store.accounting_state().await;
+        store
+            .save_sweep_state(
+                Some(first.as_str()),
+                1,
+                66,
+                Some(state.index_generation),
+            )
+            .await;
+
+        let locks = store.root.join(".locks");
+        std::fs::create_dir_all(&locks).unwrap();
+        let guard = omni_utils::lock::LockGuard::acquire_exclusive(
+            locks.join("accounting.lock"),
+        )
+        .await
+        .unwrap();
+        let second = CacheScope::from_canonical_root(Path::new("defer-b"));
+        store.add_scope_index(second.as_str()).await;
+        let marker = store.root.join(".meta/deferred").join(second.as_str());
+        assert!(marker.exists(), "registration was retained as a marker");
+        let index =
+            std::fs::read_to_string(store.root.join(".meta/scopes")).unwrap();
+        assert_eq!(index.lines().filter(|line| is_hash(line)).count(), 1);
+        drop(guard);
+
+        assert_eq!(store.ensure_scope_index().await, 2);
+        assert!(!marker.exists());
+        let index =
+            std::fs::read_to_string(store.root.join(".meta/scopes")).unwrap();
+        assert_eq!(index.lines().filter(|line| is_hash(line)).count(), 2);
+        assert_eq!(
+            std::fs::read_to_string(store.root.join(".prune-cursor")).unwrap(),
+            "0",
+            "merging the deferred registration resets the cursor"
         );
     }
 
@@ -4050,6 +4338,40 @@ mod robustness_tests {
         assert!(!store.recover_accounting().await);
         assert!(store.root.join(".meta/accounting.pending").exists());
         store.set_test_reconcile_fault_after(None);
+        assert!(store.recover_accounting().await);
+        assert!(!store.root.join(".meta/accounting.pending").exists());
+    }
+
+    #[tokio::test]
+    async fn metadata_failure_retains_journal_and_retries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(tmp.path());
+        let first = CacheScope::from_canonical_root(Path::new("meta-a"));
+        let second = CacheScope::from_canonical_root(Path::new("meta-b"));
+        for scope in [&first, &second] {
+            std::fs::create_dir_all(store.scope_dir(scope)).unwrap();
+            std::fs::create_dir_all(store.root.join(".sizes")).unwrap();
+            std::fs::write(
+                store.root.join(".sizes").join(scope.as_str()),
+                b"5",
+            )
+            .unwrap();
+        }
+        std::fs::create_dir_all(store.root.join(".meta")).unwrap();
+        std::fs::write(
+            store.root.join(".meta/accounting.pending"),
+            serde_json::to_vec(&PendingAccounting {
+                name: first.as_str().to_owned(),
+                size: Some(5),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+
+        store.set_test_reconcile_metadata_fault_after(Some(1));
+        assert!(!store.recover_accounting().await);
+        assert!(store.root.join(".meta/accounting.pending").exists());
+        store.set_test_reconcile_metadata_fault_after(None);
         assert!(store.recover_accounting().await);
         assert!(!store.root.join(".meta/accounting.pending").exists());
     }
