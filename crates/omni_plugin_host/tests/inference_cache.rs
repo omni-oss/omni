@@ -89,6 +89,58 @@ impl InferenceInputs for FakeInputs {
     }
 }
 
+struct CountingCache {
+    inner: DiskInferenceCache,
+    lookups: AtomicUsize,
+}
+
+impl CountingCache {
+    fn new(inner: DiskInferenceCache) -> Self {
+        Self {
+            inner,
+            lookups: AtomicUsize::new(0),
+        }
+    }
+}
+
+#[async_trait]
+impl InferenceCache for CountingCache {
+    async fn lookup(
+        &self,
+        request: omni_cache::inference::LookupRequest<'_>,
+    ) -> Result<
+        Vec<omni_cache::inference::CacheCandidate>,
+        omni_cache::inference::CacheIoError,
+    > {
+        self.lookups.fetch_add(1, Ordering::SeqCst);
+        self.inner.lookup(request).await
+    }
+
+    async fn publish(
+        &self,
+        request: PublishRequest<'_>,
+    ) -> Result<(), omni_cache::inference::CacheIoError> {
+        self.inner.publish(request).await
+    }
+
+    async fn prune(
+        &self,
+        scope: Option<&CacheScope>,
+    ) -> Result<
+        omni_cache::inference::PruneReport,
+        omni_cache::inference::CacheIoError,
+    > {
+        self.inner.prune(scope).await
+    }
+
+    async fn touch(
+        &self,
+        scope: &CacheScope,
+    ) -> Result<(), omni_cache::inference::CacheIoError> {
+        self.inner.touch(scope).await
+    }
+}
+
 fn runtime(
     cache: Arc<dyn InferenceCache>,
     inputs: Arc<FakeInputs>,
@@ -233,8 +285,9 @@ async fn warm_rerun_reuses_the_record_and_mixed_batches_run_only_misses() {
 #[tokio::test]
 async fn attempted_corrupt_reads_consume_the_multi_root_lookup_allowance() {
     let tmp = tempfile::tempdir().unwrap();
-    let cache: Arc<dyn InferenceCache> =
-        Arc::new(DiskInferenceCache::new(tmp.path()));
+    let counting =
+        Arc::new(CountingCache::new(DiskInferenceCache::new(tmp.path())));
+    let cache: Arc<dyn InferenceCache> = counting.clone();
     let inputs = FakeInputs::valid();
     let scope = CacheScope::from_canonical_root(std::path::Path::new("/w"));
     let calls = Arc::new(AtomicUsize::new(0));
@@ -300,6 +353,7 @@ async fn attempted_corrupt_reads_consume_the_multi_root_lookup_allowance() {
 
     let mut warm_runtime = runtime(cache, inputs, scope);
     warm_runtime.max_command_lookup_bytes = body_len;
+    counting.lookups.store(0, Ordering::SeqCst);
     calls.store(0, Ordering::SeqCst);
     let mut warm =
         Host::start(&registry, host_config(), Arc::new(NeverCancelled))
@@ -312,6 +366,11 @@ async fn attempted_corrupt_reads_consume_the_multi_root_lookup_allowance() {
         calls.load(Ordering::SeqCst),
         2,
         "a's corrupt read exhausted the command allowance, so b also ran live"
+    );
+    assert_eq!(
+        counting.lookups.load(Ordering::SeqCst),
+        1,
+        "root b's store lookup was skipped after the allowance was exhausted"
     );
 }
 

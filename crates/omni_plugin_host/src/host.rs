@@ -1826,6 +1826,10 @@ impl Host {
         {
             Ok(candidates) => candidates,
             Err(error) => {
+                let attempted =
+                    attempted_bytes.load(std::sync::atomic::Ordering::Relaxed);
+                self.cache_lookup_bytes =
+                    self.cache_lookup_bytes.saturating_add(attempted);
                 self.cache_warn(
                     "plugin_host.inference_cache_lookup_failed",
                     format!("inference cache lookup failed: {error}"),

@@ -194,10 +194,33 @@ impl InputViewEvidence {
         // One batch read may feed several results; attribute it to every root
         // in the batch so no result loses the dependency.
         for root in roots {
+            // A `@project` read belongs to the invoking root only when the
+            // observed path is actually under the attributed root. For a
+            // sibling result, record the root-independent workspace path.
+            let typed = match input_path.as_deref() {
+                Some(typed) => match InputPath::parse(typed) {
+                    Ok(parsed) if parsed.root() == InputRoot::Project => {
+                        let suffix =
+                            typed.strip_prefix("@project/").unwrap_or_default();
+                        let expected = if root.path().is_root() {
+                            suffix.to_owned()
+                        } else {
+                            format!("{}/{suffix}", root.path().as_str())
+                        };
+                        if expected == path {
+                            Some(typed.to_owned())
+                        } else {
+                            Some(format!("@workspace/{path}"))
+                        }
+                    }
+                    _ => Some(typed.to_owned()),
+                },
+                None => None,
+            };
             let entry = evidence
                 .entry((activation.clone(), hook, Some(root)))
                 .or_default();
-            entry.push_input(path, input_path.clone(), observation.clone());
+            entry.push_input(path, typed, observation.clone());
             entry.canonicalize();
         }
     }
@@ -750,12 +773,24 @@ mod tests {
             })
             .await
             .unwrap();
+        let evidence =
+            inputs.evidence_for("a", CachedHook::InferProjects, Some(&q));
         assert!(
-            !inputs
-                .evidence_for("a", CachedHook::InferProjects, Some(&q))
-                .is_empty(),
+            !evidence.is_empty(),
             "the batch result for q depends on the read attributed to p"
         );
+        assert!(matches!(
+            inputs
+                .validate_evidence(
+                    "a",
+                    CachedHook::InferProjects,
+                    Some(&q),
+                    &evidence,
+                )
+                .await
+                .unwrap(),
+            EvidenceValidation::Unchanged
+        ));
     }
 
     #[tokio::test]

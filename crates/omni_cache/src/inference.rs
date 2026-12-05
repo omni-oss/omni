@@ -32,8 +32,8 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use system_traits::{
     FsCreateDirAllAsync as _, FsMetadataAsync as _, FsMetadataValue as _,
-    FsReadDirAsync as _, FsRemoveDirAllAsync as _, FsRemoveFileAsync as _,
-    impls::RealSys,
+    FsReadDirAsync as _, FsRemoveDirAllAsync as _, FsRemoveDirAsync as _,
+    FsRemoveFileAsync as _, impls::RealSys,
 };
 
 use crate::storage::{
@@ -238,6 +238,14 @@ impl DiskInferenceCache {
         self.root.join(scope.as_str())
     }
 
+    async fn is_symlink(&self, path: &Path) -> bool {
+        RealSys
+            .fs_symlink_metadata_async(path)
+            .await
+            .map(|meta| meta.file_type().is_symlink())
+            .unwrap_or(false)
+    }
+
     fn index_path(&self, scope: &CacheScope, lookup: &str) -> PathBuf {
         let bucket = bucket(lookup);
         self.scope_dir(scope)
@@ -256,6 +264,9 @@ impl DiskInferenceCache {
 
     async fn touch_scope(&self, scope: &CacheScope) -> io::Result<()> {
         let dir = self.scope_dir(scope);
+        if self.is_symlink(&dir).await {
+            return Ok(());
+        }
         RealSys.fs_create_dir_all_async(&dir).await?;
         write_atomic(
             &RealSys,
@@ -275,6 +286,7 @@ impl InferenceCache for DiskInferenceCache {
         if request.max_candidates == 0
             || request.max_body_bytes == 0
             || !is_hash(request.lookup_hash)
+            || self.is_symlink(&self.scope_dir(request.scope)).await
         {
             return Ok(Vec::new());
         }
@@ -401,10 +413,20 @@ impl InferenceCache for DiskInferenceCache {
         }
 
         let record_id = record_id(&header_bytes, request.body);
+        if self.is_symlink(&self.scope_dir(request.scope)).await {
+            return Err(CacheIoError::InvalidRequest(
+                "inference scope is a symlink".into(),
+            ));
+        }
         let final_dir = self.record_dir(request.scope, &record_id);
         let staging = staging_dir_for(&final_dir);
         let sys = RealSys;
         let lock_dir = self.scope_dir(request.scope).join(".locks");
+        if self.is_symlink(&lock_dir).await {
+            return Err(CacheIoError::InvalidRequest(
+                "inference lock directory is a symlink".into(),
+            ));
+        }
         sys.fs_create_dir_all_async(&lock_dir).await?;
         let _record_guard = omni_utils::lock::LockGuard::acquire_exclusive(
             lock_dir.join(format!("record-{record_id}.lock")),
@@ -442,8 +464,11 @@ impl InferenceCache for DiskInferenceCache {
 
         // A reference exists before the index names the record, so a prune can
         // find it; a crash leaves either an unreachable record or a safe ref.
-        let refs = self.scope_dir(request.scope).join("refs").join(&record_id);
-        let refs_ok = sys.fs_create_dir_all_async(&refs).await.is_ok();
+        let refs_root = self.scope_dir(request.scope).join("refs");
+        let refs = refs_root.join(&record_id);
+        let refs_ok = !self.is_symlink(&refs_root).await
+            && !self.is_symlink(&refs).await
+            && sys.fs_create_dir_all_async(&refs).await.is_ok();
         if refs_ok {
             let _ =
                 write_atomic(&sys, &refs.join(request.lookup_hash), &[]).await;
@@ -479,19 +504,11 @@ impl InferenceCache for DiskInferenceCache {
                 posting_hashes.push(hash);
             }
         }
-        if !posting_hashes.is_empty()
+        if refs_ok
+            && !posting_hashes.is_empty()
             && let Ok(bytes) = serde_json::to_vec(&posting_hashes)
         {
-            let _ = write_atomic(
-                &sys,
-                &self
-                    .scope_dir(request.scope)
-                    .join("refs")
-                    .join(&record_id)
-                    .join("deps.json"),
-                &bytes,
-            )
-            .await;
+            let _ = write_atomic(&sys, &refs.join("deps.json"), &bytes).await;
         }
         let _ = self.touch_scope(request.scope).await;
         let publishes = self
@@ -521,6 +538,9 @@ impl InferenceCache for DiskInferenceCache {
         .await?;
 
         let mut report = PruneReport::default();
+        if self.is_symlink(&self.root).await {
+            return Ok(report);
+        }
         let entries = match sys.fs_read_dir_async(&self.root).await {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -555,15 +575,6 @@ impl InferenceCache for DiskInferenceCache {
             if name.starts_with('.') {
                 continue;
             }
-            let Ok(metadata) = sys.fs_symlink_metadata_async(&entry).await
-            else {
-                continue;
-            };
-            // Only directories are scopes; a stray file must not consume a
-            // max_scopes slot.
-            if !metadata.file_type().is_dir() {
-                continue;
-            }
             count += 1;
             insert_bounded(&mut wrap, &name, &entry, max);
             if cursor
@@ -576,20 +587,28 @@ impl InferenceCache for DiskInferenceCache {
         if count == 0 {
             return Ok(report);
         }
-        let window = if after.is_empty() { wrap } else { after };
-        let window_names: BTreeSet<String> =
-            window.iter().map(|(name, _)| name.clone()).collect();
-
+        // Metadata checks are bounded to the selected window(s).
+        let mut selected = if after.is_empty() { wrap } else { after };
+        let mut window = Vec::with_capacity(selected.len());
+        for (name, path) in selected.drain(..) {
+            let is_dir = sys
+                .fs_symlink_metadata_async(&path)
+                .await
+                .map(|meta| meta.file_type().is_dir())
+                .unwrap_or(false);
+            if is_dir {
+                window.push((name, path));
+            }
+        }
+        if window.is_empty() {
+            return Ok(report);
+        }
         let mut scopes = Vec::with_capacity(window.len());
         for (name, path) in &window {
             let size = scope_size(&sys, path).await;
             state.sizes.insert(name.clone(), size);
             let modified = last_used(&sys, path).await;
             scopes.push((path.clone(), name.clone(), size, modified));
-        }
-        // Keep the state file bounded even when many scopes have been seen.
-        if state.sizes.len() > max.saturating_mul(8) {
-            state.sizes.retain(|name, _| window_names.contains(name));
         }
         let mut total: u64 = state.sizes.values().copied().sum();
 
@@ -694,7 +713,18 @@ impl DiskInferenceCache {
         record_id: &str,
     ) -> Result<(), CacheIoError> {
         let path = self.index_path(scope, lookup);
+        let lookup_root = self.scope_dir(scope).join("lookup");
+        let bucket_dir = lookup_root.join(bucket(lookup));
+        if self.is_symlink(&lookup_root).await
+            || self.is_symlink(&bucket_dir).await
+            || self.is_symlink(&bucket_dir.join(lookup)).await
+        {
+            return Ok(());
+        }
         let lock_dir = self.scope_dir(scope).join(".locks");
+        if self.is_symlink(&lock_dir).await {
+            return Ok(());
+        }
         tokio::fs::create_dir_all(&lock_dir).await?;
         let _bucket_guard = omni_utils::lock::LockGuard::acquire_exclusive(
             lock_dir.join(format!("bucket-{}.lock", bucket(lookup))),
@@ -753,8 +783,11 @@ impl DiskInferenceCache {
     ) -> Result<PruneReport, CacheIoError> {
         let sys = RealSys;
         let scope_dir = self.scope_dir(scope);
-        let records_dir = scope_dir.join("records");
         let mut report = PruneReport::default();
+        if self.is_symlink(&scope_dir).await {
+            return Ok(report);
+        }
+        let records_dir = scope_dir.join("records");
         let mut records = Vec::new();
         let mut budget = self.config.max_prune_entries;
         self.resume_pending_cleanup(scope, &mut budget).await;
@@ -778,6 +811,9 @@ impl DiskInferenceCache {
         // only sizing/retaining up to the prune budget.
         let mut total_records = 0usize;
         for bucket in buckets.drain(..) {
+            if total_records > self.config.max_records {
+                break;
+            }
             let symlink = sys
                 .fs_symlink_metadata_async(&bucket)
                 .await
@@ -789,9 +825,6 @@ impl DiskInferenceCache {
             let Ok(entries) = sys.fs_read_dir_async(&bucket).await else {
                 continue;
             };
-            if budget > 0 {
-                budget = budget.saturating_sub(1);
-            }
             for entry in entries {
                 let name = entry
                     .file_name()
@@ -809,6 +842,9 @@ impl DiskInferenceCache {
                     continue;
                 }
                 total_records += 1;
+                if total_records > self.config.max_records {
+                    break;
+                }
                 if budget == 0 {
                     continue;
                 }
@@ -909,7 +945,11 @@ impl DiskInferenceCache {
             return true;
         }
         let sys = RealSys;
-        let refs = self.scope_dir(scope).join("refs").join(id);
+        let refs_root = self.scope_dir(scope).join("refs");
+        let refs = refs_root.join(id);
+        if self.is_symlink(&refs_root).await || self.is_symlink(&refs).await {
+            return true;
+        }
         let deps = self.scope_dir(scope).join("deps");
         let deps_symlink = sys
             .fs_symlink_metadata_async(&deps)
@@ -1089,6 +1129,9 @@ impl DiskInferenceCache {
                     continue;
                 }
                 let lock_dir = self.scope_dir(scope).join(".locks");
+                if self.is_symlink(&lock_dir).await {
+                    continue;
+                }
                 let _ = sys.fs_create_dir_all_async(&lock_dir).await;
                 let Ok(_guard) =
                     omni_utils::lock::LockGuard::acquire_exclusive(
@@ -1168,7 +1211,9 @@ impl DiskInferenceCache {
                     .map(|entries| entries.is_empty())
                     .unwrap_or(false)
             {
-                let _ = sys.fs_remove_dir_all_async(&bucket).await;
+                // Empty-directory removal cannot delete an index that a
+                // concurrent publisher created after our empty check.
+                let _ = sys.fs_remove_dir_async(&bucket).await;
             }
         }
     }
@@ -2192,7 +2237,7 @@ mod robustness_tests {
         let store = DiskInferenceCache::with_config(
             tmp.path(),
             InferenceCacheConfig {
-                max_prune_entries: 2,
+                max_prune_entries: 1,
                 max_records: 1024,
                 max_scope_bytes: 1 << 30,
                 ..InferenceCacheConfig::default()
@@ -2215,6 +2260,63 @@ mod robustness_tests {
     }
 
     #[tokio::test]
+    async fn non_lexicographic_directory_order_still_covers_every_scope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::with_config(
+            tmp.path(),
+            InferenceCacheConfig {
+                max_scopes: 100,
+                max_scan_scopes: 1,
+                max_global_bytes: 1 << 30,
+                stale_scope_age: Duration::from_secs(365 * 24 * 60 * 60),
+                ..InferenceCacheConfig::default()
+            },
+        );
+        for name in ["c", "a", "b"] {
+            let scope = CacheScope::from_canonical_root(Path::new(name));
+            publish(&store, &scope, &"a".repeat(64)).await;
+        }
+        for _ in 0..3 {
+            let _ = store.prune(None).await.unwrap();
+        }
+        let state: PruneState = serde_json::from_slice(
+            &std::fs::read(store.root.join(".prune-state.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(state.sizes.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn byte_cap_survives_scanning_more_than_the_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::with_config(
+            tmp.path(),
+            InferenceCacheConfig {
+                max_scopes: 100,
+                max_scan_scopes: 1,
+                stale_scope_age: Duration::from_secs(365 * 24 * 60 * 60),
+                ..InferenceCacheConfig::default()
+            },
+        );
+        let mut removed = 0;
+        for index in 0..9 {
+            let scope = CacheScope::from_canonical_root(Path::new(&format!(
+                "bytes-{index}"
+            )));
+            publish(&store, &scope, &format!("{}", index + 1).repeat(64)).await;
+        }
+        let sample = store
+            .scope_dir(&CacheScope::from_canonical_root(Path::new("bytes-0")));
+        let size = super::scope_size(&RealSys, &sample).await;
+        let mut store = store;
+        store.config.max_global_bytes = size.saturating_mul(8) + size / 2;
+        for _ in 0..9 {
+            removed += store.prune(None).await.unwrap().scopes_removed;
+        }
+        assert!(removed > 0, "the global byte cap must still be enforced");
+    }
+
+    #[tokio::test]
     async fn cleanup_ids_are_validated_before_deletion() {
         let tmp = tempfile::tempdir().unwrap();
         let victim = tempfile::tempdir().unwrap();
@@ -2233,6 +2335,41 @@ mod robustness_tests {
         .unwrap();
         let _ = store.prune(Some(&scope)).await.unwrap();
         assert!(victim.path().join("keep").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlinked_refs_and_lookup_are_not_written() {
+        for name in ["refs", "lookup"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let victim = tempfile::tempdir().unwrap();
+            let store = DiskInferenceCache::new(tmp.path());
+            let scope = CacheScope::from_canonical_root(Path::new(name));
+            let scope_dir = store.scope_dir(&scope);
+            std::fs::create_dir_all(&scope_dir).unwrap();
+            std::os::unix::fs::symlink(victim.path(), scope_dir.join(name))
+                .unwrap();
+            let hash = "a".repeat(64);
+            let body = b"body";
+            let header = header(&hash, body);
+            let _ = store
+                .publish(PublishRequest {
+                    scope: &scope,
+                    lookup_hash: &hash,
+                    header: &header,
+                    body,
+                    evidence_paths: &["package.json".into()],
+                })
+                .await;
+            let entries: Vec<_> = std::fs::read_dir(victim.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert!(
+                entries.is_empty(),
+                "nothing was written through symlinked {name}: {entries:?}"
+            );
+        }
     }
 
     #[cfg(unix)]
