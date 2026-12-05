@@ -34,24 +34,6 @@ fn host_with(
         .expect("host starts")
 }
 
-fn infer_activation(
-    name: &str,
-    handler: Arc<InferFn>,
-) -> ActivationRegistration {
-    activation(
-        name,
-        module(
-            &["infer-projects"],
-            &["cargo"],
-            &[],
-            &["package-identity"],
-            &[],
-            json!({}),
-        ),
-        Mock::with_infer(handler).handlers(),
-    )
-}
-
 fn root_assignments(values: &[&str]) -> Assignments {
     Assignments::from([(
         "@t/a".to_owned(),

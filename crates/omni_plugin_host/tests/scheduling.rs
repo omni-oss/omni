@@ -36,24 +36,6 @@ fn build_host(registrations: Vec<ActivationRegistration>) -> Host {
         .expect("host starts")
 }
 
-fn infer_activation(
-    name: &str,
-    handler: Arc<InferFn>,
-) -> ActivationRegistration {
-    activation(
-        name,
-        module(
-            &["infer-projects"],
-            &["cargo"],
-            &[],
-            &["package-identity"],
-            &[],
-            json!({}),
-        ),
-        Mock::with_infer(handler).handlers(),
-    )
-}
-
 fn assignments(values: &[(&str, &str)]) -> Assignments {
     let mut assignments: Assignments = BTreeMap::new();
     for (activation, root_value) in values {

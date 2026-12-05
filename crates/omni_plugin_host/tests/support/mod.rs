@@ -206,6 +206,25 @@ pub fn activation_with_id(
     ActivationRegistration::with_declared_id(registered, id)
 }
 
+/// The common mock activation used by scheduling and budget tests.
+pub fn infer_activation(
+    name: &str,
+    handler: Arc<InferFn>,
+) -> ActivationRegistration {
+    activation(
+        name,
+        module(
+            &["infer-projects"],
+            &["cargo"],
+            &[],
+            &["package-identity"],
+            &[],
+            serde_json::json!({}),
+        ),
+        Mock::with_infer(handler).handlers(),
+    )
+}
+
 pub type FilterFn =
     dyn Fn(&FilterCandidatesRequest) -> FilterCandidatesResponse + Send + Sync;
 pub type InferFn = dyn Fn(

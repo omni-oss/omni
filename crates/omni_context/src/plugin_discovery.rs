@@ -741,6 +741,35 @@ mod tests {
         }
     }
 
+    fn register(
+        host_registry: &mut HostRegistry,
+        manifest: PluginManifest,
+        handlers: ProjectDiscoveryHandlers,
+    ) {
+        let mut registry = omni_plugin::ModuleRegistry::new();
+        registry
+            .register_project_discovery(manifest, handlers)
+            .expect("register discovery manifest");
+        host_registry.register(ActivationRegistration::new(
+            registry.project_discovery().expect("registered"),
+        ));
+    }
+
+    fn runtime(host_registry: HostRegistry) -> Arc<PluginDiscoveryRuntime> {
+        Arc::new(PluginDiscoveryRuntime::new(host_registry, config()))
+    }
+
+    fn runtime_with_test_inputs(
+        root: &Path,
+        host_registry: HostRegistry,
+    ) -> Option<Arc<PluginDiscoveryRuntime>> {
+        let inputs = crate::input_view_service::test_input_evidence(root)?;
+        Some(Arc::new(
+            PluginDiscoveryRuntime::new(host_registry, config())
+                .with_input_view(Arc::new(inputs)),
+        ))
+    }
+
     #[tokio::test]
     async fn inferred_fileless_root_flows_through_context() {
         let tmp = tempfile::tempdir().unwrap();
@@ -775,21 +804,16 @@ mod tests {
             }
         }))
         .unwrap();
-        let mut registry = omni_plugin::ModuleRegistry::new();
-        registry
-            .register_project_discovery(
-                manifest,
-                ProjectDiscoveryHandlers {
-                    infer_projects: Some(Arc::new(Infer::default())),
-                    ..ProjectDiscoveryHandlers::default()
-                },
-            )
-            .unwrap();
-        let registered = registry.project_discovery().expect("registered");
         let mut host_registry = HostRegistry::new();
-        host_registry.register(ActivationRegistration::new(registered));
-        let runtime =
-            Arc::new(PluginDiscoveryRuntime::new(host_registry, config()));
+        register(
+            &mut host_registry,
+            manifest,
+            ProjectDiscoveryHandlers {
+                infer_projects: Some(Arc::new(Infer::default())),
+                ..ProjectDiscoveryHandlers::default()
+            },
+        );
+        let runtime = runtime(host_registry);
 
         let context = crate::Context::new(
             RealSys,
@@ -895,22 +919,16 @@ mod tests {
             ("@omni/javascript", "package.json", "npm"),
             ("@omni/rust", "Cargo.toml", "cargo"),
         ] {
-            let mut registry = omni_plugin::ModuleRegistry::new();
-            registry
-                .register_project_discovery(
-                    manifest(name, marker, system),
-                    ProjectDiscoveryHandlers {
-                        infer_projects: Some(Arc::new(Infer::default())),
-                        ..ProjectDiscoveryHandlers::default()
-                    },
-                )
-                .unwrap();
-            host_registry.register(ActivationRegistration::new(
-                registry.project_discovery().expect("registered"),
-            ));
+            register(
+                &mut host_registry,
+                manifest(name, marker, system),
+                ProjectDiscoveryHandlers {
+                    infer_projects: Some(Arc::new(Infer::default())),
+                    ..ProjectDiscoveryHandlers::default()
+                },
+            );
         }
-        let runtime =
-            Arc::new(PluginDiscoveryRuntime::new(host_registry, config()));
+        let runtime = runtime(host_registry);
         let loaded = crate::Context::new(
             RealSys,
             "dev",
@@ -974,10 +992,7 @@ mod tests {
             .unwrap()
         };
         let plain = make().load_project_configurations().await.unwrap();
-        let empty_runtime = Arc::new(PluginDiscoveryRuntime::new(
-            HostRegistry::new(),
-            config(),
-        ));
+        let empty_runtime = runtime(HostRegistry::new());
         let with_empty = make()
             .with_plugin_discovery(empty_runtime)
             .load_project_configurations()
@@ -1012,30 +1027,19 @@ mod tests {
             ("@omni/javascript", "package.json", "npm"),
             ("@omni/rust", "Cargo.toml", "cargo"),
         ] {
-            let mut registry = omni_plugin::ModuleRegistry::new();
-            registry
-                .register_project_discovery(
-                    manifest(name, marker, system),
-                    ProjectDiscoveryHandlers {
-                        infer_projects: Some(Arc::new(Infer::default())),
-                        ..ProjectDiscoveryHandlers::default()
-                    },
-                )
-                .unwrap();
-            host_registry.register(ActivationRegistration::new(
-                registry.project_discovery().expect("registered"),
-            ));
+            register(
+                &mut host_registry,
+                manifest(name, marker, system),
+                ProjectDiscoveryHandlers {
+                    infer_projects: Some(Arc::new(Infer::default())),
+                    ..ProjectDiscoveryHandlers::default()
+                },
+            );
         }
-        let Some(inputs) =
-            crate::input_view_service::test_input_evidence(tmp.path())
+        let Some(runtime) = runtime_with_test_inputs(tmp.path(), host_registry)
         else {
             return;
         };
-        let inputs = Arc::new(inputs);
-        let runtime = Arc::new(
-            PluginDiscoveryRuntime::new(host_registry, config())
-                .with_input_view(inputs),
-        );
         let context = crate::Context::new(
             RealSys,
             "dev",
@@ -1077,30 +1081,19 @@ mod tests {
         )
         .unwrap();
 
-        let mut registry = omni_plugin::ModuleRegistry::new();
-        registry
-            .register_project_discovery(
-                manifest("@omni/javascript", "pnpm-lock.yaml", "npm"),
-                ProjectDiscoveryHandlers {
-                    infer_projects: Some(Arc::new(Infer::default())),
-                    ..ProjectDiscoveryHandlers::default()
-                },
-            )
-            .unwrap();
         let mut host_registry = HostRegistry::new();
-        host_registry.register(ActivationRegistration::new(
-            registry.project_discovery().expect("registered"),
-        ));
-        let Some(inputs) =
-            crate::input_view_service::test_input_evidence(tmp.path())
+        register(
+            &mut host_registry,
+            manifest("@omni/javascript", "pnpm-lock.yaml", "npm"),
+            ProjectDiscoveryHandlers {
+                infer_projects: Some(Arc::new(Infer::default())),
+                ..ProjectDiscoveryHandlers::default()
+            },
+        );
+        let Some(runtime) = runtime_with_test_inputs(tmp.path(), host_registry)
         else {
             return;
         };
-        let inputs = Arc::new(inputs);
-        let runtime = Arc::new(
-            PluginDiscoveryRuntime::new(host_registry, config())
-                .with_input_view(inputs),
-        );
         let context = crate::Context::new(
             RealSys,
             "dev",
@@ -1137,22 +1130,16 @@ mod tests {
         .unwrap();
         std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
 
-        let mut registry = omni_plugin::ModuleRegistry::new();
-        registry
-            .register_project_discovery(
-                manifest("@omni/javascript", "package.json", "npm"),
-                ProjectDiscoveryHandlers {
-                    infer_projects: Some(Arc::new(Infer::default())),
-                    ..ProjectDiscoveryHandlers::default()
-                },
-            )
-            .unwrap();
         let mut host_registry = HostRegistry::new();
-        host_registry.register(ActivationRegistration::new(
-            registry.project_discovery().expect("registered"),
-        ));
-        let runtime =
-            Arc::new(PluginDiscoveryRuntime::new(host_registry, config()));
+        register(
+            &mut host_registry,
+            manifest("@omni/javascript", "package.json", "npm"),
+            ProjectDiscoveryHandlers {
+                infer_projects: Some(Arc::new(Infer::default())),
+                ..ProjectDiscoveryHandlers::default()
+            },
+        );
+        let runtime = runtime(host_registry);
         let context = crate::Context::new(
             RealSys,
             "dev",
@@ -1195,30 +1182,19 @@ mod tests {
         std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
         std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
 
-        let mut registry = omni_plugin::ModuleRegistry::new();
-        registry
-            .register_project_discovery(
-                manifest("@omni/javascript", "package.json", "npm"),
-                ProjectDiscoveryHandlers {
-                    infer_projects: Some(Arc::new(Infer::default())),
-                    ..ProjectDiscoveryHandlers::default()
-                },
-            )
-            .unwrap();
         let mut host_registry = HostRegistry::new();
-        host_registry.register(ActivationRegistration::new(
-            registry.project_discovery().expect("registered"),
-        ));
-        let Some(inputs) =
-            crate::input_view_service::test_input_evidence(tmp.path())
+        register(
+            &mut host_registry,
+            manifest("@omni/javascript", "package.json", "npm"),
+            ProjectDiscoveryHandlers {
+                infer_projects: Some(Arc::new(Infer::default())),
+                ..ProjectDiscoveryHandlers::default()
+            },
+        );
+        let Some(runtime) = runtime_with_test_inputs(tmp.path(), host_registry)
         else {
             return;
         };
-        let inputs = Arc::new(inputs);
-        let runtime = Arc::new(
-            PluginDiscoveryRuntime::new(host_registry, config())
-                .with_input_view(inputs),
-        );
         let context = crate::Context::new(
             RealSys,
             "dev",
@@ -1256,16 +1232,11 @@ mod tests {
             "name: app\ntasks:\n  build:\n    exec: echo hi\n",
         )
         .unwrap();
-        let Some(inputs) =
-            crate::input_view_service::test_input_evidence(other.path())
+        let Some(runtime) =
+            runtime_with_test_inputs(other.path(), HostRegistry::new())
         else {
             return;
         };
-        let inputs = Arc::new(inputs);
-        let runtime = Arc::new(
-            PluginDiscoveryRuntime::new(HostRegistry::new(), config())
-                .with_input_view(inputs),
-        );
         let error = crate::Context::new(
             RealSys,
             "dev",
@@ -1298,30 +1269,19 @@ mod tests {
         std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
         std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
 
-        let mut registry = omni_plugin::ModuleRegistry::new();
-        registry
-            .register_project_discovery(
-                manifest("@omni/javascript", "package.json", "npm"),
-                ProjectDiscoveryHandlers {
-                    infer_projects: Some(Arc::new(Infer::default())),
-                    ..ProjectDiscoveryHandlers::default()
-                },
-            )
-            .unwrap();
         let mut host_registry = HostRegistry::new();
-        host_registry.register(ActivationRegistration::new(
-            registry.project_discovery().expect("registered"),
-        ));
-        let Some(inputs) =
-            crate::input_view_service::test_input_evidence(tmp.path())
+        register(
+            &mut host_registry,
+            manifest("@omni/javascript", "package.json", "npm"),
+            ProjectDiscoveryHandlers {
+                infer_projects: Some(Arc::new(Infer::default())),
+                ..ProjectDiscoveryHandlers::default()
+            },
+        );
+        let Some(runtime) = runtime_with_test_inputs(tmp.path(), host_registry)
         else {
             return;
         };
-        let inputs = Arc::new(inputs);
-        let runtime = Arc::new(
-            PluginDiscoveryRuntime::new(host_registry, config())
-                .with_input_view(inputs),
-        );
         let context = crate::Context::new(
             RealSys,
             "dev",
@@ -1396,33 +1356,22 @@ mod tests {
         std::fs::write(&declared, "{}").unwrap();
         std::fs::write(&undeclared, "{}").unwrap();
 
-        let mut registry = omni_plugin::ModuleRegistry::new();
         let recorder = Arc::new(RecordMarkers {
             seen: Mutex::new(Vec::new()),
         });
-        registry
-            .register_project_discovery(
-                manifest("@omni/javascript", "package.json", "npm"),
-                ProjectDiscoveryHandlers {
-                    infer_projects: Some(recorder.clone()),
-                    ..ProjectDiscoveryHandlers::default()
-                },
-            )
-            .unwrap();
         let mut host_registry = HostRegistry::new();
-        host_registry.register(ActivationRegistration::new(
-            registry.project_discovery().expect("registered"),
-        ));
-        let Some(inputs) =
-            crate::input_view_service::test_input_evidence(tmp.path())
+        register(
+            &mut host_registry,
+            manifest("@omni/javascript", "package.json", "npm"),
+            ProjectDiscoveryHandlers {
+                infer_projects: Some(recorder.clone()),
+                ..ProjectDiscoveryHandlers::default()
+            },
+        );
+        let Some(runtime) = runtime_with_test_inputs(tmp.path(), host_registry)
         else {
             return;
         };
-        let inputs = Arc::new(inputs);
-        let runtime = Arc::new(
-            PluginDiscoveryRuntime::new(host_registry, config())
-                .with_input_view(inputs),
-        );
         let root = omni_path_utils::ProjectRootId::new(
             omni_path_utils::WorkspacePath::parse("solo").unwrap(),
         );
@@ -1471,30 +1420,19 @@ mod tests {
         let marker = tmp.path().join("solo/package.json");
         std::fs::write(&marker, "{}").unwrap();
 
-        let mut registry = omni_plugin::ModuleRegistry::new();
-        registry
-            .register_project_discovery(
-                manifest("@omni/javascript", "package.json", "npm"),
-                ProjectDiscoveryHandlers {
-                    infer_projects: Some(Arc::new(Infer::default())),
-                    ..ProjectDiscoveryHandlers::default()
-                },
-            )
-            .unwrap();
         let mut host_registry = HostRegistry::new();
-        host_registry.register(ActivationRegistration::new(
-            registry.project_discovery().expect("registered"),
-        ));
-        let Some(inputs) =
-            crate::input_view_service::test_input_evidence(tmp.path())
+        register(
+            &mut host_registry,
+            manifest("@omni/javascript", "package.json", "npm"),
+            ProjectDiscoveryHandlers {
+                infer_projects: Some(Arc::new(Infer::default())),
+                ..ProjectDiscoveryHandlers::default()
+            },
+        );
+        let Some(runtime) = runtime_with_test_inputs(tmp.path(), host_registry)
         else {
             return;
         };
-        let inputs = Arc::new(inputs);
-        let runtime = Arc::new(
-            PluginDiscoveryRuntime::new(host_registry, config())
-                .with_input_view(inputs),
-        );
         let root = omni_path_utils::ProjectRootId::new(
             omni_path_utils::WorkspacePath::parse("solo").unwrap(),
         );
@@ -1540,33 +1478,22 @@ mod tests {
         let marker = tmp.path().join("solo/package.json");
         std::fs::write(&marker, "{}").unwrap();
 
-        let mut registry = omni_plugin::ModuleRegistry::new();
-        registry
-            .register_project_discovery(
-                manifest("@omni/javascript", "package.json", "npm"),
-                ProjectDiscoveryHandlers {
-                    infer_projects: Some(Arc::new(Infer {
-                        mutate: Mutex::new(None),
-                        remove: Mutex::new(Some(marker)),
-                    })),
-                    ..ProjectDiscoveryHandlers::default()
-                },
-            )
-            .unwrap();
         let mut host_registry = HostRegistry::new();
-        host_registry.register(ActivationRegistration::new(
-            registry.project_discovery().expect("registered"),
-        ));
-        let Some(inputs) =
-            crate::input_view_service::test_input_evidence(tmp.path())
+        register(
+            &mut host_registry,
+            manifest("@omni/javascript", "package.json", "npm"),
+            ProjectDiscoveryHandlers {
+                infer_projects: Some(Arc::new(Infer {
+                    mutate: Mutex::new(None),
+                    remove: Mutex::new(Some(marker)),
+                })),
+                ..ProjectDiscoveryHandlers::default()
+            },
+        );
+        let Some(runtime) = runtime_with_test_inputs(tmp.path(), host_registry)
         else {
             return;
         };
-        let inputs = Arc::new(inputs);
-        let runtime = Arc::new(
-            PluginDiscoveryRuntime::new(host_registry, config())
-                .with_input_view(inputs),
-        );
         let context = crate::Context::new(
             RealSys,
             "dev",
@@ -1593,32 +1520,22 @@ mod tests {
         let marker = tmp.path().join("solo/package.json");
         std::fs::write(&marker, "{}").unwrap();
 
-        let mut registry = omni_plugin::ModuleRegistry::new();
-        registry
-            .register_project_discovery(
-                manifest("@omni/javascript", "package.json", "npm"),
-                ProjectDiscoveryHandlers {
-                    infer_projects: Some(Arc::new(Infer {
-                        mutate: Mutex::new(Some(marker)),
-                        remove: Mutex::new(None),
-                    })),
-                    ..ProjectDiscoveryHandlers::default()
-                },
-            )
-            .unwrap();
-        let registered = registry.project_discovery().expect("registered");
         let mut host_registry = HostRegistry::new();
-        host_registry.register(ActivationRegistration::new(registered));
-        let Some(inputs) =
-            crate::input_view_service::test_input_evidence(tmp.path())
+        register(
+            &mut host_registry,
+            manifest("@omni/javascript", "package.json", "npm"),
+            ProjectDiscoveryHandlers {
+                infer_projects: Some(Arc::new(Infer {
+                    mutate: Mutex::new(Some(marker)),
+                    remove: Mutex::new(None),
+                })),
+                ..ProjectDiscoveryHandlers::default()
+            },
+        );
+        let Some(runtime) = runtime_with_test_inputs(tmp.path(), host_registry)
         else {
             return;
         };
-        let inputs = Arc::new(inputs);
-        let runtime = Arc::new(
-            PluginDiscoveryRuntime::new(host_registry, config())
-                .with_input_view(inputs),
-        );
         let context = crate::Context::new(
             RealSys,
             "dev",
@@ -1661,34 +1578,24 @@ mod tests {
             }
         }))
         .unwrap();
-        let mut registry = omni_plugin::ModuleRegistry::new();
-        registry
-            .register_project_discovery(
-                manifest,
-                ProjectDiscoveryHandlers {
-                    infer_projects: Some(Arc::new(Infer {
-                        mutate: Mutex::new(Some(
-                            tmp.path().join("workspace.omni.yaml"),
-                        )),
-                        remove: Mutex::new(None),
-                    })),
-                    ..ProjectDiscoveryHandlers::default()
-                },
-            )
-            .unwrap();
-        let registered = registry.project_discovery().expect("registered");
         let mut host_registry = HostRegistry::new();
-        host_registry.register(ActivationRegistration::new(registered));
-        let Some(inputs) =
-            crate::input_view_service::test_input_evidence(tmp.path())
+        register(
+            &mut host_registry,
+            manifest,
+            ProjectDiscoveryHandlers {
+                infer_projects: Some(Arc::new(Infer {
+                    mutate: Mutex::new(Some(
+                        tmp.path().join("workspace.omni.yaml"),
+                    )),
+                    remove: Mutex::new(None),
+                })),
+                ..ProjectDiscoveryHandlers::default()
+            },
+        );
+        let Some(runtime) = runtime_with_test_inputs(tmp.path(), host_registry)
         else {
             return;
         };
-        let inputs = Arc::new(inputs);
-        let runtime = Arc::new(
-            PluginDiscoveryRuntime::new(host_registry, config())
-                .with_input_view(inputs),
-        );
         let context = crate::Context::new(
             RealSys,
             "dev",
