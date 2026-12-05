@@ -3480,6 +3480,15 @@ mod robustness_tests {
     async fn concurrent_publishes_do_not_lose_scope_index_entries() {
         let tmp = tempfile::tempdir().unwrap();
         let store = DiskInferenceCache::new(tmp.path());
+        let expected: BTreeSet<String> = (0..8)
+            .map(|index| {
+                CacheScope::from_canonical_root(Path::new(&format!(
+                    "scope-{index}"
+                )))
+                .as_str()
+                .to_owned()
+            })
+            .collect();
         let mut tasks = Vec::new();
         for index in 0..8 {
             let store = store.clone();
@@ -3511,7 +3520,12 @@ mod robustness_tests {
         assert_eq!(store.ensure_scope_index().await, 8);
         let index =
             std::fs::read_to_string(store.root.join(".meta/scopes")).unwrap();
-        assert_eq!(index.lines().filter(|line| is_hash(line)).count(), 8);
+        let names: BTreeSet<String> = index
+            .lines()
+            .filter(|line| is_hash(line))
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(names, expected, "the index holds exactly the eight scopes");
         let remaining = std::fs::read_dir(store.root.join(".meta/deferred"))
             .map(|entries| entries.count())
             .unwrap_or(0);
@@ -4201,6 +4215,10 @@ mod robustness_tests {
                 publish(&store, &second, &"b".repeat(64)).await;
             }
         );
+        // The publish may have deferred instead of acquiring accounting.lock,
+        // in which case the sweep legitimately commits 128. Merge first; that
+        // is the point at which a deferred registration replaces the index.
+        assert_eq!(store.ensure_scope_index().await, 2);
         assert_eq!(
             std::fs::read_to_string(store.root.join(".prune-cursor")).unwrap(),
             "0"
