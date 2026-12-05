@@ -4,17 +4,12 @@
 //! originating activation for plugin-inferred tasks, and `Explicit` for
 //! explicit tasks.
 
-#[derive(
-    Debug,
-    Clone,
-    Default,
-    PartialEq,
-    Eq,
-    Hash,
-    serde::Serialize,
-    serde::Deserialize,
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)
 )]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum TaskOrigin {
     #[default]
     Explicit,
