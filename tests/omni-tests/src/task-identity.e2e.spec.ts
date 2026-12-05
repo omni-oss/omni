@@ -253,7 +253,9 @@ describe("+run @e2e (base behavior of an ordinary task is pinned)", () => {
 
 const find = (items: ResultItem[], project: string, task: string) =>
     items.find(
-        (i) => i.task.project_name === project && i.task.task_name === task,
+        (i) =>
+            i.task.project_name === project &&
+            i.task.task_name === esc(task),
     );
 
 function behaviors(names: Names, test: typeof it): void {
@@ -401,7 +403,7 @@ function behaviors(names: Names, test: typeof it): void {
             const text = `${dry.stdout}\n${dry.stderr}`;
             expect(text).toContain(`Project: ${names.abProject}`);
             expect(text).not.toContain(`Project: ${names.aProject}\n`);
-            expect(text).not.toContain(`Task: ${names.aTask}`);
+            expect(text).not.toContain(`Task: ${esc(names.aTask)}`);
         }
 
         const pruned = await runOmni(
@@ -729,17 +731,17 @@ describe("+run @e2e (v1 digest parity across run, dry-run, ignore-dependencies a
         expect(text).not.toContain("Project: a#b");
     });
 
-    it("cache prune prints the whole raw task name containing a hash", async () => {
+    it("cache prune prints the whole canonical task name containing a hash", async () => {
         const ws = collisionWorkspace(COLLIDING);
         await runApp(ws);
         const dry = await runOmni(
-            ["cache", "prune", "-d", "--project", "a", "--task", "b#c"],
+            ["cache", "prune", "-d", "--project", "a", "--task", "b\\#c"],
             { cwd: ws.cwd },
         );
         expect(dry).toHaveSucceeded();
         const text = `${dry.stdout}\n${dry.stderr}`;
         expect(text).toContain("Project: a");
-        expect(text).toContain("Task: b#c");
+        expect(text).toContain("Task: b\\#c");
     });
 });
 
