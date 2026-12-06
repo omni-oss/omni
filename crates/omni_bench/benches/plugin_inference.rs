@@ -4,9 +4,10 @@
 //! the decoded candidate's captured file evidence is re-validated against the
 //! live input view (the warm hit path: lookup, decode and validation).
 //! Deterministic counters pin the work per hit (one candidate, the record's
-//! bytes attempted, one validation). The min-of-N latency per hit is asserted
-//! against a 1 ms bound; the process exits non-zero when it is exceeded. On
-//! platforms without contained reads the bench reports a skip and exits zero.
+//! bytes attempted, one validation). Before criterion runs, the min per-hit
+//! latency over 30x200 lookups is measured and the bench panics when it
+//! exceeds a 1 ms bound, so the run fails. On platforms without contained
+//! reads the bench reports a skip and exits zero.
 #![allow(clippy::disallowed_macros)]
 
 use std::{
@@ -18,6 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use criterion::{Criterion, criterion_group, criterion_main};
 use omni_cache::inference::{
     CacheScope, InferenceCache, LookupRequest, MemoryInferenceCache,
     PublishRequest,
@@ -36,7 +38,7 @@ const ROUNDS: usize = 30;
 const LOOKUPS_PER_ROUND: usize = 200;
 const LOOKUP_HASH: &str = "bench-lookup";
 
-fn main() {
+fn plugin_inference(criterion: &mut Criterion) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("tokio runtime");
@@ -154,8 +156,19 @@ fn main() {
     println!(
         "plugin_inference warm lookup+validation: min {best:?} per hit (bound {BOUND:?}, {ROUNDS}x{LOOKUPS_PER_ROUND} lookups)"
     );
-    if best > BOUND {
-        eprintln!("warm inference lookup {best:?} exceeds the {BOUND:?} bound");
-        std::process::exit(1);
-    }
+    assert!(
+        best <= BOUND,
+        "warm inference lookup {best:?} exceeds the {BOUND:?} bound"
+    );
+
+    criterion.bench_function("warm_lookup_validate", |bench| {
+        bench.iter(|| std::hint::black_box(lookup()));
+    });
 }
+
+criterion_group!(
+    name = benches_group;
+    config = Criterion::default();
+    targets = plugin_inference
+);
+criterion_main!(benches_group);
