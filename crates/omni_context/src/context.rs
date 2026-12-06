@@ -623,6 +623,11 @@ impl<TSys: ContextSys> Context<TSys> {
         // run validations
         ExtractedDataValidator::new(false).validate(&extractions)?;
 
+        #[cfg(test)]
+        if let Some(runtime) = &self.plugin_discovery {
+            runtime.run_commit_checkpoint_for_test();
+        }
+
         // Publication waits for every validation above. A rejected or
         // read-only pass drops `prepared`, which discards its records.
         let retained = match (prepared, publication) {

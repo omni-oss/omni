@@ -404,6 +404,9 @@ pub struct PluginDiscoveryRuntime {
     /// Test-only: runs after composition and before final revalidation.
     #[cfg(test)]
     finalize_checkpoint: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Test-only: runs in Context after validation and before the commit.
+    #[cfg(test)]
+    commit_checkpoint: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Test-only: the root-keyed compositions of the latest attempt.
     #[cfg(test)]
     compositions_probe: Mutex<Option<RootCompositionMap>>,
@@ -460,6 +463,8 @@ impl PluginDiscoveryRuntime {
             probes: Mutex::new(Vec::new()),
             #[cfg(test)]
             finalize_checkpoint: None,
+            #[cfg(test)]
+            commit_checkpoint: None,
             #[cfg(test)]
             compositions_probe: Mutex::new(None),
             #[cfg(test)]
@@ -652,6 +657,24 @@ impl PluginDiscoveryRuntime {
     ) -> Self {
         self.inference_inputs_wrapper = Some(wrap);
         self
+    }
+
+    /// Test-only: run `checkpoint` after Context validation and before the
+    /// prepared pass commits.
+    #[cfg(test)]
+    pub(crate) fn with_commit_checkpoint_for_test(
+        mut self,
+        checkpoint: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        self.commit_checkpoint = Some(checkpoint);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn run_commit_checkpoint_for_test(&self) {
+        if let Some(checkpoint) = &self.commit_checkpoint {
+            checkpoint();
+        }
     }
 
     /// Test-only: run `checkpoint` after composition and before revalidation.
@@ -5023,6 +5046,43 @@ mod tests {
         assert!(
             projects.iter().all(|project| project.name != "solo/child"),
             "the child has no entry, so it composes with nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancellation_after_prepare_before_commit_publishes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        solo_workspace(tmp.path());
+        let Some(inputs) =
+            crate::input_view_service::test_input_evidence(tmp.path())
+        else {
+            return;
+        };
+        let cancellation = DiscoveryCancellation::default();
+        let trigger = cancellation.clone();
+        let cache = Arc::new(CountingCache::default());
+        let runtime = Arc::new(
+            PluginDiscoveryRuntime::new(
+                javascript_registry(Arc::new(Infer::default())),
+                config(),
+            )
+            .with_input_view(Arc::new(inputs))
+            .with_cancellation(cancellation)
+            .with_commit_checkpoint_for_test(Arc::new(move || trigger.cancel()))
+            .with_inference(cached_runtime(tmp.path(), cache.clone())),
+        );
+        let Err(error) = solo_context(tmp.path(), runtime).into_loaded().await
+        else {
+            panic!("a cancel before the commit cancels the load");
+        };
+        assert_eq!(
+            error.kind(),
+            crate::ContextErrorKind::PluginDiscoveryCancelled
+        );
+        assert_eq!(
+            cache.publishes.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a cancelled commit publishes nothing"
         );
     }
 
