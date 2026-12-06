@@ -3466,27 +3466,33 @@ mod tests {
         else {
             return;
         };
-        let runtime =
-            Arc::new(
-                PluginDiscoveryRuntime::new(
-                    javascript_registry(Arc::new(Infer::default())),
-                    config(),
-                )
-                .with_input_view(Arc::new(inputs))
-                .with_input_limits(InputLimits {
-                    max_reported_changes: 0,
-                    ..InputLimits::default()
-                })
-                .with_max_restarts_for_test(1)
-                .with_finalize_checkpoint_for_test(checkpoint(move || {
+        let attempts = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let seen = attempts.clone();
+        let runtime = Arc::new(
+            PluginDiscoveryRuntime::new(
+                javascript_registry(Arc::new(Infer::default())),
+                config(),
+            )
+            .with_input_view(Arc::new(inputs))
+            .with_input_limits(InputLimits {
+                max_reported_changes: 0,
+                ..InputLimits::default()
+            })
+            .with_max_restarts_for_test(1)
+            .with_attempt_checkpoint_for_test(Arc::new(move |attempt| {
+                seen.fetch_max(attempt, std::sync::atomic::Ordering::SeqCst);
+            }))
+            .with_finalize_checkpoint_for_test(checkpoint(
+                move || {
                     let _ = std::fs::remove_file(&marker);
-                })),
-            );
-        let context = solo_context(tmp.path(), runtime.clone());
+                },
+            )),
+        );
+        let context = solo_context(tmp.path(), runtime);
         let error = context.load_project_configurations().await.unwrap_err();
         assert_eq!(error.kind(), crate::ContextErrorKind::InputsChanged);
         assert_eq!(
-            runtime.budget().lock().unwrap().attempts(),
+            attempts.load(std::sync::atomic::Ordering::SeqCst),
             1,
             "a truncated classification change is not retried"
         );
@@ -3685,6 +3691,54 @@ mod tests {
             "the workspace policy is the cause: {cause}"
         );
         assert_eq!(cause["path"], "solo/secret.txt");
+        assert_eq!(cause["activation"], "@omni/javascript");
+        assert_eq!(cause["hook"], "infer-projects");
+        assert_eq!(cause["root"], "solo");
+    }
+
+    #[tokio::test]
+    async fn the_same_workspace_read_succeeds_without_the_deny_rule() {
+        let tmp = tempfile::tempdir().unwrap();
+        solo_workspace(tmp.path());
+        std::fs::write(tmp.path().join("solo/secret.txt"), "s").unwrap();
+        std::fs::write(
+            tmp.path().join("workspace.omni.yaml"),
+            "projects:\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+        )
+        .unwrap();
+        if crate::input_view_service::test_input_evidence(tmp.path()).is_none()
+        {
+            return;
+        }
+        let handler = Arc::new(ReadThenInfer {
+            inner: Infer::default(),
+            path: "@project/secret.txt",
+        });
+        let context = crate::Context::new(
+            RealSys,
+            "dev",
+            tmp.path(),
+            false,
+            ".omni",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_production_plugin_discovery(
+            cached_scoped_registry(handler).registrations().to_vec(),
+            config(),
+            ProductionDiscoveryOptions::default(),
+        )
+        .unwrap();
+        let projects = context
+            .load_project_configurations()
+            .await
+            .expect("the same read is allowed without the deny rule");
+        assert!(projects.iter().any(|project| project.name == "solo"));
+    }
+
+    #[test]
+    fn an_empty_plugins_list_disables_unnamed_registrations() {
         let runtime =
             javascript_runtime(javascript_registry(Arc::new(Infer::default())));
         let workspace = workspace("[]");
@@ -5219,13 +5273,21 @@ mod tests {
             .with_inference(cached_runtime(tmp.path(), cache.clone())),
         );
         *slot.lock().unwrap() = Some(runtime.budget());
-        let Err(error) = solo_context(tmp.path(), runtime).into_loaded().await
+        let retained_before = runtime.budget().lock().unwrap().retained_bytes();
+        let Err(error) = solo_context(tmp.path(), runtime.clone())
+            .into_loaded()
+            .await
         else {
             panic!("a cancel before the commit cancels the load");
         };
         assert_eq!(
             error.kind(),
             crate::ContextErrorKind::PluginDiscoveryCancelled
+        );
+        assert_eq!(
+            runtime.budget().lock().unwrap().retained_bytes(),
+            retained_before,
+            "a cancelled pass releases its staged bytes"
         );
         assert_eq!(
             cache.publishes.load(std::sync::atomic::Ordering::SeqCst),
@@ -7467,6 +7529,21 @@ mod tests {
         assert!(
             !contains_inference_dir(tmp.path()),
             "no inference records are written without a view"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_live_apply_file_reaches_the_finalized_project() {
+        let _unsupported =
+            crate::input_view_service::TestContainmentUnsupported::new();
+        let tmp = tempfile::tempdir().unwrap();
+        apply_workspace(tmp.path());
+        let context = production_context(tmp.path(), false);
+        let projects = context.load_project_configurations().await.unwrap();
+        assert_eq!(
+            task_description(&projects, "solo", "build").as_deref(),
+            Some("applied"),
+            "the live apply read the selected file into the finalized project"
         );
     }
 
