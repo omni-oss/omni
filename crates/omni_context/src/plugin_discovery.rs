@@ -1437,6 +1437,8 @@ impl PluginDiscoveryRuntime {
         )
         .await
         {
+            // `Host`'s drop discards these records too; the explicit call keeps
+            // this branch in the same shape as the revalidation rejection.
             host.discard_inference_cache();
             return Err(error);
         }
@@ -7996,6 +7998,76 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_non_utf8_project_directory_is_a_typed_error_on_every_load() {
+        use std::os::unix::ffi::OsStrExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        std::fs::write(
+            root.join("workspace.omni.yaml"),
+            "projects:\n  - \"**\"\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("solo")).unwrap();
+        std::fs::write(root.join("solo/package.json"), "{}").unwrap();
+        std::fs::write(root.join("solo/package-lock.json"), "{}").unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".gitignore"), "package-lock.json\n").unwrap();
+        let non_utf8 = root.join(std::ffi::OsStr::from_bytes(b"bad\xff"));
+        std::fs::create_dir_all(&non_utf8).unwrap();
+        std::fs::write(non_utf8.join("package.json"), "{}").unwrap();
+        let runtime = Arc::new(PluginDiscoveryRuntime::new(
+            lockfile_registry(Arc::new(Infer::default())),
+            config(),
+        ));
+        let context = crate::Context::new(
+            RealSys,
+            "dev",
+            &root,
+            false,
+            ".omni",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_plugin_discovery(runtime);
+        for _ in 0..2 {
+            let error = context
+                .load_project_configurations()
+                .await
+                .expect_err("a project marker in a non-UTF-8 directory is not representable");
+            assert_eq!(
+                error.kind(),
+                crate::ContextErrorKind::ProjectRootNotRepresentable,
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_non_utf8_marker_hit_never_matches_a_declared_marker_path() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = Path::new("/ws");
+        let hit = |file: &str| crate::project_discovery::MarkerHit {
+            activation: "@omni/javascript".into(),
+            marker: "package-lock.json".into(),
+            kind: omni_plugin_configurations::MarkerKind::Evidence,
+            file: std::path::PathBuf::from(file),
+        };
+        let non_utf8 = std::ffi::OsStr::from_bytes(b"bad\xff");
+        let non_utf8_hit = crate::project_discovery::MarkerHit {
+            file: root.join(non_utf8).join("package-lock.json"),
+            ..hit("/ws/solo/package-lock.json")
+        };
+        let paths = crate::context::selected_marker_paths(
+            root,
+            &[hit("/ws/solo/package-lock.json"), non_utf8_hit],
+        )
+        .expect("a non-UTF-8 hit is skipped, not an error");
+        assert_eq!(paths, vec!["solo/package-lock.json".to_owned()]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn a_marker_linked_into_the_cache_stays_unselected_on_the_first_load()
     {
         let tmp = tempfile::tempdir().unwrap();
@@ -8008,18 +8080,10 @@ mod tests {
             root.join("solo/package-lock.json"),
         )
         .unwrap();
-        let Some(inputs) =
-            crate::input_view_service::test_input_evidence(&root)
-        else {
-            return;
-        };
-        let runtime = Arc::new(
-            PluginDiscoveryRuntime::new(
-                lockfile_registry(Arc::new(Infer::default())),
-                config(),
-            )
-            .with_input_view(Arc::new(inputs)),
-        );
+        let runtime = Arc::new(PluginDiscoveryRuntime::new(
+            lockfile_registry(Arc::new(Infer::default())),
+            config(),
+        ));
         let context = crate::Context::new_with_cache_dir(
             RealSys,
             "dev",

@@ -3214,28 +3214,25 @@ fn retain_outside_cache<TSys: ContextSys>(
     discovered.marker_hits.retain(|hit| outside(&hit.file));
 }
 
-/// Workspace-relative paths of the walk's marker hits, `/`-separated. A path
-/// that is not UTF-8 is an error, never a lossy comparison.
+/// Workspace-relative paths of the walk's marker hits, `/`-separated. Hits
+/// whose path is not UTF-8 are skipped: they can never equal a declared marker.
 #[allow(clippy::result_large_err)]
-fn selected_marker_paths(
+pub(crate) fn selected_marker_paths(
     root_dir: &Path,
     hits: &[crate::project_discovery::MarkerHit],
 ) -> Result<Vec<String>, ContextError> {
-    hits.iter()
-        .map(|hit| {
-            let relative = hit.file.strip_prefix(root_dir).map_err(|_| {
-                ContextErrorInner::Internal(format!(
-                    "marker `{}` is outside the workspace root",
-                    hit.file.display()
-                ))
-            })?;
-            let text = relative.to_str().ok_or_else(|| {
-                ContextErrorInner::Internal(format!(
-                    "marker `{}` is not a UTF-8 path",
-                    hit.file.display()
-                ))
-            })?;
-            Ok(text.replace('\\', "/"))
-        })
-        .collect()
+    let mut paths = Vec::new();
+    for hit in hits {
+        let relative = hit.file.strip_prefix(root_dir).map_err(|_| {
+            ContextErrorInner::Internal(format!(
+                "marker `{}` is outside the workspace root",
+                hit.file.display()
+            ))
+        })?;
+        // A declared marker name is UTF-8, so a non-UTF-8 path never equals one.
+        if let Some(text) = relative.to_str() {
+            paths.push(text.replace('\\', "/"));
+        }
+    }
+    Ok(paths)
 }
