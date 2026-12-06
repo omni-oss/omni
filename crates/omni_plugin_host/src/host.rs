@@ -401,6 +401,9 @@ impl Host {
             return Ok(());
         }
         for record in token.records {
+            if self.cancellation.is_cancelled() {
+                return Err(StageError::Cancelled);
+            }
             let body = match record.encode() {
                 Ok(body) => body,
                 Err(error) => {

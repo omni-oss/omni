@@ -231,13 +231,8 @@ impl InputViewEvidence {
     pub fn observe_membership(
         &self,
         dir: &omni_path_utils::WorkspacePath,
-    ) -> Result<Vec<String>, InputError> {
-        match self.view.list(dir, &self.cancellation)? {
-            omni_input_view::List::Found(listing) => {
-                Ok(listing.entries.into_iter().map(|(name, _)| name).collect())
-            }
-            omni_input_view::List::Missing => Ok(Vec::new()),
-        }
+    ) -> Result<(), InputError> {
+        self.view.list(dir, &self.cancellation).map(|_| ())
     }
 
     /// Takes the input failures recorded during this pass, in order, and the

@@ -265,7 +265,9 @@ impl PreparedDiscovery {
             &host.committed().notices,
             host.cache_warnings(),
         );
-        retained.diagnostics.items.extend(collected.items);
+        for item in collected.items {
+            retained.diagnostics.push(item);
+        }
         retained.diagnostics.omitted += collected.omitted;
         Ok(CommittedDiscovery { retained })
     }
@@ -822,11 +824,8 @@ impl PluginDiscoveryRuntime {
                 workspace,
             )
             .await?;
-        prepared
-            .retained
-            .diagnostics
-            .items
-            .extend(workspace.unmatched.iter().map(|name| DiscoveryDiagnostic {
+        for name in &workspace.unmatched {
+            prepared.retained.diagnostics.push(DiscoveryDiagnostic {
                 code: "workspace.plugin_unmatched".to_owned(),
                 severity: omni_plugin::NoticeSeverity::Warning,
                 message: format!(
@@ -837,7 +836,8 @@ impl PluginDiscoveryRuntime {
                 root: None,
                 path: None,
                 count: 1,
-            }));
+            });
+        }
         Ok(prepared)
     }
 
@@ -1087,12 +1087,14 @@ impl PluginDiscoveryRuntime {
                 }) {
                     let dir = workspace_dir(&candidate.root)?;
                     if observed_dirs.insert(dir.as_str().to_owned()) {
-                        let names = view
-                            .observe_membership(&dir)
+                        view.observe_membership(&dir)
                             .map_err(membership_error)?;
                         // A declared marker that appeared after classification
                         // is baselined as present, so revalidation cannot see
-                        // it. Compare the listing against the classification.
+                        // it. Compare what the walker lists, with its ignore
+                        // rules, against the classification: an ignored marker
+                        // is absent, not a change.
+                        let names = walker_visible_names(&canonical_root, &dir);
                         let classified = candidate
                             .markers
                             .iter()
@@ -1525,6 +1527,29 @@ fn cancelled_error() -> ContextError {
 
 /// The effective workspace directory of a root (`.` for the workspace root).
 #[allow(clippy::result_large_err)]
+/// Entry names the discovery walker lists directly in `dir`, with the same
+/// ignore rules as project discovery.
+fn walker_visible_names(
+    canonical_root: &Path,
+    dir: &omni_path_utils::WorkspacePath,
+) -> Vec<String> {
+    let path = if dir.is_root() {
+        canonical_root.to_path_buf()
+    } else {
+        canonical_root.join(dir.as_str())
+    };
+    ignore::WalkBuilder::new(path)
+        .max_depth(Some(1))
+        .standard_filters(true)
+        .add_custom_ignore_filename(crate::constants::OMNI_IGNORE)
+        .build()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.depth() == 1)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+#[allow(clippy::result_large_err)]
 fn workspace_dir(
     root: &omni_path_utils::ProjectRootId,
 ) -> Result<omni_path_utils::WorkspacePath, ContextError> {
@@ -1629,12 +1654,34 @@ async fn prepare_root_apply(
         }
     };
     report.map(|report| report.by_activation).map_err(|error| {
+        if let Some(denied) = denied_input_error(&error) {
+            return crate::context::ContextErrorInner::InputView(denied).into();
+        }
         crate::context::ContextErrorInner::PluginApply {
             root: project_dir.display().to_string(),
             message: error.to_string(),
         }
         .into()
     })
+}
+
+/// The workspace denial behind an apply failure, when the failure chain
+/// carries one, so the `input_view.denied` code reaches the caller.
+fn denied_input_error(
+    error: &(dyn std::error::Error + 'static),
+) -> Option<InputError> {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(source) = current {
+        if let Some(io) = source.downcast_ref::<std::io::Error>()
+            && let Some(InputError::Denied(reason)) = io
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<InputError>())
+        {
+            return Some(InputError::Denied(reason.clone()));
+        }
+        current = source.source();
+    }
+    None
 }
 
 /// Whether a revalidation change can change how roots are classified. A
@@ -5580,6 +5627,8 @@ mod tests {
         hits: std::sync::atomic::AtomicUsize,
         publishes: std::sync::atomic::AtomicUsize,
         fail_publish: std::sync::atomic::AtomicBool,
+        cancel_on_publish:
+            std::sync::Mutex<Option<omni_input_view::Cancellation>>,
     }
 
     #[async_trait]
@@ -5606,6 +5655,11 @@ mod tests {
         ) -> Result<(), omni_cache::inference::CacheIoError> {
             self.publishes
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(cancel) =
+                self.cancel_on_publish.lock().unwrap().as_ref()
+            {
+                cancel.cancel();
+            }
             if self.fail_publish.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(
                     omni_cache::inference::CacheIoError::InvalidRequest(
@@ -7614,6 +7668,180 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_denied_apply_file_keeps_the_input_view_code() {
+        use omni_diagnostic::Diagnostic as _;
+        let tmp = tempfile::tempdir().unwrap();
+        apply_workspace(tmp.path());
+        std::fs::write(
+            tmp.path().join("workspace.omni.yaml"),
+            "projects:\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n    modules:\n      project_discovery:\n        apply:\n          - ./configs/js.omni.yaml\ncapabilities:\n  rules:\n    - access: deny\n      domain: fs.read\n      patterns: [\"@workspace/configs/js.omni.yaml\"]\n",
+        )
+        .unwrap();
+        let Some(runtime) = runtime_with_test_inputs(
+            tmp.path(),
+            javascript_registry_for_test(Arc::new(Infer::default())),
+        ) else {
+            return;
+        };
+        let error = solo_context(tmp.path(), runtime)
+            .load_project_configurations()
+            .await
+            .expect_err("the denied apply read fails the load");
+        assert_eq!(error.0.code(), "input_view.denied", "{error}");
+    }
+
+    #[tokio::test]
+    async fn an_ignored_marker_beside_an_apply_file_does_not_fail_an_unchanged_load()
+     {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("workspace.omni.yaml"),
+            "projects:\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n    modules:\n      project_discovery:\n        apply:\n          - ./solo/js.omni.yaml\n",
+        )
+        .unwrap();
+        std::fs::write(tmp.path().join(".omniignore"), "package-lock.json\n")
+            .unwrap();
+        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
+        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+        std::fs::write(tmp.path().join("solo/package-lock.json"), "{}")
+            .unwrap();
+        std::fs::write(
+            tmp.path().join("solo/js.omni.yaml"),
+            "tasks:\n  build:\n    description: applied\n",
+        )
+        .unwrap();
+        let manifest: PluginManifest = serde_json::from_value(json!({
+            "name": "@omni/javascript",
+            "version": "1.0.0",
+            "protocol": ">=0.1.0, <0.2.0",
+            "runtime": "native",
+            "entry": "plugin.js",
+            "modules": {
+                "project_discovery": {
+                    "api": ">=0.1.0, <0.2.0",
+                    "hooks": ["infer-projects"],
+                    "package_systems": {"publishes": ["npm"]},
+                    "discovery": {
+                        "markers": ["package.json", "package-lock.json"]
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let mut host_registry = HostRegistry::new();
+        register(
+            &mut host_registry,
+            manifest,
+            ProjectDiscoveryHandlers {
+                infer_projects: Some(Arc::new(Infer::default())),
+                ..ProjectDiscoveryHandlers::default()
+            },
+        );
+        let Some(runtime) = runtime_with_test_inputs(tmp.path(), host_registry)
+        else {
+            return;
+        };
+        let projects = solo_context(tmp.path(), runtime)
+            .load_project_configurations()
+            .await
+            .expect(
+                "an ignored lockfile beside the apply file is not a change",
+            );
+        assert_eq!(
+            task_description(&projects, "solo", "build").as_deref(),
+            Some("applied")
+        );
+    }
+
+    #[tokio::test]
+    async fn repeated_unmatched_entries_are_deduplicated_and_capped() {
+        let tmp = tempfile::tempdir().unwrap();
+        solo_workspace(tmp.path());
+        let mut plugins = String::from(
+            "plugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n  - source: local\n    path: ./plugin\n  - source: local\n    path: ./plugin\n",
+        );
+        for index in 0..70 {
+            plugins.push_str(&format!(
+                "  - source: builtin\n    name: \"@omni/missing-{index}\"\n"
+            ));
+        }
+        std::fs::write(
+            tmp.path().join("workspace.omni.yaml"),
+            format!("projects:\n  - solo/**\n{plugins}"),
+        )
+        .unwrap();
+        let Some(runtime) = runtime_with_test_inputs(
+            tmp.path(),
+            javascript_registry_for_test(Arc::new(Infer::default())),
+        ) else {
+            return;
+        };
+        let loaded = solo_context(tmp.path(), runtime)
+            .into_loaded()
+            .await
+            .expect("unmatched entries do not fail the load");
+        let diagnostics = loaded.discovery_diagnostics().expect("runtime");
+        assert!(
+            diagnostics.items.len() <= MAX_DISCOVERY_DIAGNOSTICS,
+            "the cap bounds the retained warnings: {}",
+            diagnostics.items.len()
+        );
+        assert!(diagnostics.omitted > 0, "the dropped warnings are counted");
+        let repeated = diagnostics
+            .items
+            .iter()
+            .find(|item| item.message.contains("external source"))
+            .expect("the repeated external entry is retained once");
+        assert_eq!(repeated.count, 2, "two identical entries are one warning");
+    }
+
+    #[tokio::test]
+    async fn a_cancel_raised_during_publication_stops_the_remaining_records() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("workspace.omni.yaml"),
+            "projects:\n  - solo/**\n  - other/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+        )
+        .unwrap();
+        for dir in ["solo", "other"] {
+            std::fs::create_dir_all(tmp.path().join(dir)).unwrap();
+            std::fs::write(tmp.path().join(dir).join("package.json"), "{}")
+                .unwrap();
+        }
+        let Some(inputs) =
+            crate::input_view_service::test_input_evidence(tmp.path())
+        else {
+            return;
+        };
+        let cancellation = DiscoveryCancellation::default();
+        let cache = Arc::new(CountingCache::default());
+        *cache.cancel_on_publish.lock().unwrap() =
+            Some(cancellation.input_handle());
+        let runtime = Arc::new(
+            PluginDiscoveryRuntime::new(
+                cached_javascript_registry(Arc::new(Infer::default())),
+                config(),
+            )
+            .with_input_view(Arc::new(inputs))
+            .with_cancellation(cancellation)
+            .with_inference(cached_runtime(tmp.path(), cache.clone())),
+        );
+        let Err(error) = solo_context(tmp.path(), runtime).into_loaded().await
+        else {
+            panic!("a cancel during publication cancels the load");
+        };
+        assert_eq!(
+            error.kind(),
+            crate::ContextErrorKind::PluginDiscoveryCancelled
+        );
+        assert_eq!(
+            cache.publishes.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the record in flight is written and the rest are not"
+        );
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn symlinked_root_shares_one_canonical_inference_scope() {
@@ -7690,6 +7918,10 @@ mod tests {
     async fn command_budget_caps_the_total_operations() {
         let tmp = tempfile::tempdir().unwrap();
         let marker = solo_workspace(tmp.path());
+        if crate::input_view_service::test_input_evidence(tmp.path()).is_none()
+        {
+            return;
+        }
         let runtime = Arc::new(
             PluginDiscoveryRuntime::new(
                 javascript_registry(Arc::new(Infer::default())),

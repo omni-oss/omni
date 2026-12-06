@@ -119,14 +119,15 @@ fn plugin_inference(criterion: &mut Criterion) {
             let Ok(decoded) = InferenceRecord::decode(&candidate.body) else {
                 return false;
             };
-            decoded
-                .validate_target(
-                    CachedHook::InferProjects,
-                    "@omni/javascript",
-                    Some(&root),
-                    "bench-identity",
-                )
-                .is_ok()
+            decoded.evidence.paths.len() == 1
+                && decoded
+                    .validate_target(
+                        CachedHook::InferProjects,
+                        "@omni/javascript",
+                        Some(&root),
+                        "bench-identity",
+                    )
+                    .is_ok()
                 && runtime
                     .block_on(inputs.validate_evidence(
                         "@omni/javascript",
@@ -143,7 +144,10 @@ fn plugin_inference(criterion: &mut Criterion) {
     let (hits, attempted, valid) = lookup();
     assert_eq!(hits, 1, "one warm candidate per lookup");
     assert_eq!(attempted, body.len() as u64, "the record's bytes, once");
-    assert!(valid, "the warm record validates unchanged");
+    assert!(
+        valid,
+        "the warm record keeps its evidence and validates unchanged"
+    );
 
     let mut best = Duration::MAX;
     for _ in 0..ROUNDS {
