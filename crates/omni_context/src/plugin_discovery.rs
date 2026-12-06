@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use omni_capabilities::CapabilityRules;
+use omni_capabilities::{CapabilityDomain, CapabilityRules};
 use omni_configurations::{FinalizedProject, LoadedLayer, Workspace};
 use omni_input_view::{InputBudget, InputError, InputLimits};
 use omni_plugin::WorkspacePath;
@@ -212,6 +212,7 @@ pub(crate) struct PreparedDiscovery {
     projects: Vec<FinalizedProject>,
     retained: RetainedDiscovery,
     publication: Option<DiscoveryPublication>,
+    cancellation: DiscoveryCancellation,
 }
 
 /// A committed discovery: its cache records are published and its retained
@@ -222,11 +223,15 @@ pub(crate) struct CommittedDiscovery {
 }
 
 impl PreparedDiscovery {
-    fn unpublished(projects: Vec<FinalizedProject>) -> Self {
+    fn unpublished(
+        projects: Vec<FinalizedProject>,
+        cancellation: DiscoveryCancellation,
+    ) -> Self {
         Self {
             projects,
             retained: RetainedDiscovery::default(),
             publication: None,
+            cancellation,
         }
     }
 
@@ -236,11 +241,15 @@ impl PreparedDiscovery {
     }
 
     /// Publish the accepted pass's cache records and merge the publication
-    /// warnings into the retained diagnostics.
+    /// warnings into the retained diagnostics. A cancelled command publishes
+    /// nothing, on every commit path.
     #[allow(clippy::result_large_err)]
     pub(crate) async fn commit(
         mut self,
     ) -> Result<CommittedDiscovery, ContextError> {
+        if self.cancellation.is_cancelled() {
+            return Err(cancelled_error());
+        }
         let Some(DiscoveryPublication { mut host, token }) =
             self.publication.take()
         else {
@@ -392,6 +401,9 @@ pub struct PluginDiscoveryRuntime {
     #[cfg(test)]
     configured_for_test:
         Mutex<Vec<(String, BTreeMap<String, serde_json::Value>)>>,
+    /// Test-only: the cache dir the production store was last bound to.
+    #[cfg(test)]
+    bound_cache_dir: Mutex<Option<std::path::PathBuf>>,
     /// Pass-time restarts after `InputsChanged`. Zero (the default) rejects
     /// on the first change.
     max_restarts: u32,
@@ -456,6 +468,8 @@ impl PluginDiscoveryRuntime {
             input_limits_pin: None,
             #[cfg(test)]
             configured_for_test: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            bound_cache_dir: Mutex::new(None),
             max_restarts: 0,
             #[cfg(test)]
             inference_inputs_wrapper: None,
@@ -604,13 +618,10 @@ impl PluginDiscoveryRuntime {
         self
     }
 
-    pub(crate) fn is_cancelled(&self) -> bool {
-        self.cancellation.is_cancelled()
-    }
-
     /// Rebinds the production inference store to `cache_dir`. Budgets, limits
     /// and cancellation are unchanged; the store is replaced only when the
-    /// runtime already has one.
+    /// runtime already has one. A load calls this with its own context's
+    /// cache dir, so runtimes shared by reloaded contexts stay per-context.
     pub(crate) fn rebind_inference_cache_dir(&self, cache_dir: &Path) {
         let Some(canonical_root) = self.input_root.as_deref() else {
             return;
@@ -627,7 +638,20 @@ impl PluginDiscoveryRuntime {
                 omni_cache::inference::CacheScope::from_canonical_root(
                     canonical_root,
                 );
+            #[cfg(test)]
+            {
+                *lock_unpoisoned(&self.bound_cache_dir) =
+                    Some(cache_dir.to_path_buf());
+            }
         }
+    }
+
+    /// Test-only: the cache dir the production store is bound to.
+    #[cfg(test)]
+    pub(crate) fn bound_cache_dir_for_test(
+        &self,
+    ) -> Option<std::path::PathBuf> {
+        lock_unpoisoned(&self.bound_cache_dir).clone()
     }
 
     #[cfg(test)]
@@ -843,7 +867,10 @@ impl PluginDiscoveryRuntime {
         }
         if workspace.registry.is_empty() {
             // No enabled plugin: no view, pass or revalidation runs at all.
-            return Ok(PreparedDiscovery::unpublished(Vec::new()));
+            return Ok(PreparedDiscovery::unpublished(
+                Vec::new(),
+                self.cancellation.clone(),
+            ));
         }
         let mut attempt = 1;
         let classification_changed = std::sync::atomic::AtomicBool::new(false);
@@ -1057,8 +1084,58 @@ impl PluginDiscoveryRuntime {
                 }) {
                     let dir = workspace_dir(&candidate.root)?;
                     if observed_dirs.insert(dir.as_str().to_owned()) {
-                        view.observe_membership(&dir)
+                        let names = view
+                            .observe_membership(&dir)
                             .map_err(membership_error)?;
+                        // A declared marker that appeared after classification
+                        // is baselined as present, so revalidation cannot see
+                        // it. Compare the listing against the classification.
+                        let classified = candidate
+                            .markers
+                            .iter()
+                            .map(|hit| {
+                                relative_to_root(
+                                    &hit.file,
+                                    root_dir,
+                                    &canonical_root,
+                                )
+                            })
+                            .collect::<Result<BTreeSet<String>, _>>()?;
+                        let declared: BTreeSet<&str> = candidate
+                            .eligible_activations
+                            .iter()
+                            .filter_map(|activation| {
+                                declared_markers.get(activation.as_str())
+                            })
+                            .flat_map(|markers| markers.iter().copied())
+                            .collect();
+                        for name in &names {
+                            if !declared.contains(name.as_str()) {
+                                continue;
+                            }
+                            let path = if dir.is_root() {
+                                name.clone()
+                            } else {
+                                format!("{}/{name}", dir.as_str())
+                            };
+                            if classified.contains(&path) {
+                                continue;
+                            }
+                            classification_changed.store(
+                                true,
+                                std::sync::atomic::Ordering::SeqCst,
+                            );
+                            return Err(
+                                crate::context::ContextErrorInner::InputsChanged {
+                                    changes: vec![std::path::PathBuf::from(
+                                        &path,
+                                    )],
+                                    remainder: 0,
+                                    attempts: attempt,
+                                }
+                                .into(),
+                            );
+                        }
                     }
                     for hit in &candidate.markers {
                         let relative = relative_to_root(
@@ -1334,9 +1411,13 @@ impl PluginDiscoveryRuntime {
                     remainder,
                 }) => {
                     host.discard_inference_cache();
-                    if changes.iter().any(|change| {
-                        is_classification_change(change, workspace, roots)
-                    }) {
+                    // Unlisted changes may include a classification change, so
+                    // a truncated report is never retried.
+                    if remainder > 0
+                        || changes.iter().any(|change| {
+                            is_classification_change(change, workspace, roots)
+                        })
+                    {
                         classification_changed
                             .store(true, std::sync::atomic::Ordering::SeqCst);
                     }
@@ -1385,6 +1466,7 @@ impl PluginDiscoveryRuntime {
             projects,
             retained,
             publication: Some(DiscoveryPublication { host, token }),
+            cancellation: self.cancellation.clone(),
         })
     }
 }
@@ -1601,13 +1683,16 @@ fn is_classification_change(
 }
 
 /// Live apply reads (no contained view) cannot enforce the workspace `fs.read`
-/// rules, so they are refused when any rule is declared.
+/// rules, so they are refused when any `fs.read` rule is declared.
 #[allow(clippy::result_large_err)]
 fn live_apply_guard(
     rules: &CapabilityRules<Workspace>,
     project_dir: &Path,
 ) -> Result<(), ContextError> {
-    if rules.is_empty() {
+    if rules
+        .iter()
+        .all(|capability| capability.rule.domain != CapabilityDomain::FsRead)
+    {
         return Ok(());
     }
     Err(crate::context::ContextErrorInner::PluginApply {
@@ -3372,6 +3457,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_classification_change_in_the_truncated_remainder_is_not_retried()
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = solo_workspace(tmp.path());
+        let Some(inputs) =
+            crate::input_view_service::test_input_evidence(tmp.path())
+        else {
+            return;
+        };
+        let runtime =
+            Arc::new(
+                PluginDiscoveryRuntime::new(
+                    javascript_registry(Arc::new(Infer::default())),
+                    config(),
+                )
+                .with_input_view(Arc::new(inputs))
+                .with_input_limits(InputLimits {
+                    max_reported_changes: 0,
+                    ..InputLimits::default()
+                })
+                .with_max_restarts_for_test(1)
+                .with_finalize_checkpoint_for_test(checkpoint(move || {
+                    let _ = std::fs::remove_file(&marker);
+                })),
+            );
+        let context = solo_context(tmp.path(), runtime.clone());
+        let error = context.load_project_configurations().await.unwrap_err();
+        assert_eq!(error.kind(), crate::ContextErrorKind::InputsChanged);
+        assert_eq!(
+            runtime.budget().lock().unwrap().attempts(),
+            1,
+            "a truncated classification change is not retried"
+        );
+    }
+
+    #[tokio::test]
     async fn membership_created_during_finalization_rejects_the_pass() {
         let tmp = tempfile::tempdir().unwrap();
         solo_workspace(tmp.path());
@@ -3462,15 +3583,20 @@ mod tests {
 
     #[test]
     fn live_apply_refuses_declared_fs_read_rules() {
-        let rules: CapabilityRules<Workspace> = serde_json::from_str(
+        let read: CapabilityRules<Workspace> = serde_json::from_str(
             r#"[{"access":"deny","domain":"fs.read","patterns":["@workspace/secret/**"]}]"#,
+        )
+        .unwrap();
+        let write: CapabilityRules<Workspace> = serde_json::from_str(
+            r#"[{"access":"deny","domain":"fs.write","patterns":["@workspace/secret/**"]}]"#,
         )
         .unwrap();
         assert!(
             live_apply_guard(&CapabilityRules::default(), Path::new("solo"))
                 .is_ok()
         );
-        let error = live_apply_guard(&rules, Path::new("solo")).unwrap_err();
+        assert!(live_apply_guard(&write, Path::new("solo")).is_ok());
+        let error = live_apply_guard(&read, Path::new("solo")).unwrap_err();
         assert_eq!(error.kind(), crate::ContextErrorKind::PluginApply);
     }
 
@@ -3537,7 +3663,7 @@ mod tests {
         )
         .unwrap()
         .with_production_plugin_discovery(
-            production_registrations(handler),
+            cached_scoped_registry(handler).registrations().to_vec(),
             config(),
             ProductionDiscoveryOptions::default(),
         )
@@ -3552,14 +3678,13 @@ mod tests {
             .unwrap_or_else(|| panic!("no details: {error:?} {error}"));
         let cause = &details["causes"][0];
         assert_eq!(cause["code"], "input_view.denied");
-        assert_eq!(cause["path"], "@project/secret.txt");
-        assert_eq!(cause["activation"], "@omni/javascript");
-        assert_eq!(cause["hook"], "infer-projects");
-        assert_eq!(cause["root"], "solo");
-    }
-
-    #[test]
-    fn an_empty_plugins_list_disables_unnamed_registrations() {
+        assert!(
+            cause["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("denied by policy")),
+            "the workspace policy is the cause: {cause}"
+        );
+        assert_eq!(cause["path"], "solo/secret.txt");
         let runtime =
             javascript_runtime(javascript_registry(Arc::new(Infer::default())));
         let workspace = workspace("[]");
@@ -5049,6 +5174,25 @@ mod tests {
         );
     }
 
+    /// Cancels the command at the commit checkpoint. The checkpoint first
+    /// asserts that the accepted pass still holds provisional bytes, so the
+    /// cancel really lands after a record was staged. The runtime's budget is
+    /// filled into `slot` once the runtime exists.
+    fn cancel_at_commit_checkpoint(
+        cancellation: &DiscoveryCancellation,
+        slot: Arc<Mutex<Option<Arc<Mutex<BudgetLedger>>>>>,
+    ) -> Arc<dyn Fn() + Send + Sync> {
+        let trigger = cancellation.clone();
+        Arc::new(move || {
+            let budget = slot.lock().unwrap().clone().expect("budget slot");
+            assert!(
+                budget.lock().unwrap().retained_bytes() > 0,
+                "a record is staged before the cancel"
+            );
+            trigger.cancel();
+        })
+    }
+
     #[tokio::test]
     async fn cancellation_after_prepare_before_commit_publishes_nothing() {
         let tmp = tempfile::tempdir().unwrap();
@@ -5059,22 +5203,68 @@ mod tests {
             return;
         };
         let cancellation = DiscoveryCancellation::default();
-        let trigger = cancellation.clone();
         let cache = Arc::new(CountingCache::default());
+        let slot = Arc::new(Mutex::new(None));
         let runtime = Arc::new(
             PluginDiscoveryRuntime::new(
-                javascript_registry(Arc::new(Infer::default())),
+                cached_javascript_registry(Arc::new(Infer::default())),
                 config(),
             )
             .with_input_view(Arc::new(inputs))
-            .with_cancellation(cancellation)
-            .with_commit_checkpoint_for_test(Arc::new(move || trigger.cancel()))
+            .with_cancellation(cancellation.clone())
+            .with_commit_checkpoint_for_test(cancel_at_commit_checkpoint(
+                &cancellation,
+                slot.clone(),
+            ))
             .with_inference(cached_runtime(tmp.path(), cache.clone())),
         );
+        *slot.lock().unwrap() = Some(runtime.budget());
         let Err(error) = solo_context(tmp.path(), runtime).into_loaded().await
         else {
             panic!("a cancel before the commit cancels the load");
         };
+        assert_eq!(
+            error.kind(),
+            crate::ContextErrorKind::PluginDiscoveryCancelled
+        );
+        assert_eq!(
+            cache.publishes.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a cancelled commit publishes nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancellation_before_commit_on_the_config_list_path_publishes_nothing()
+     {
+        let tmp = tempfile::tempdir().unwrap();
+        solo_workspace(tmp.path());
+        let Some(inputs) =
+            crate::input_view_service::test_input_evidence(tmp.path())
+        else {
+            return;
+        };
+        let cancellation = DiscoveryCancellation::default();
+        let cache = Arc::new(CountingCache::default());
+        let slot = Arc::new(Mutex::new(None));
+        let runtime = Arc::new(
+            PluginDiscoveryRuntime::new(
+                cached_javascript_registry(Arc::new(Infer::default())),
+                config(),
+            )
+            .with_input_view(Arc::new(inputs))
+            .with_cancellation(cancellation.clone())
+            .with_commit_checkpoint_for_test(cancel_at_commit_checkpoint(
+                &cancellation,
+                slot.clone(),
+            ))
+            .with_inference(cached_runtime(tmp.path(), cache.clone())),
+        );
+        *slot.lock().unwrap() = Some(runtime.budget());
+        let error = solo_context(tmp.path(), runtime)
+            .load_project_config_entries()
+            .await
+            .expect_err("a cancel before the commit cancels the load");
         assert_eq!(
             error.kind(),
             crate::ContextErrorKind::PluginDiscoveryCancelled
@@ -6738,6 +6928,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_marker_missing_from_the_classification_rejects_the_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = solo_workspace(tmp.path());
+        let Some(inputs) =
+            crate::input_view_service::test_input_evidence(tmp.path())
+        else {
+            return;
+        };
+        let runtime = Arc::new(
+            PluginDiscoveryRuntime::new(
+                cached_javascript_registry(Arc::new(Infer::default())),
+                config(),
+            )
+            .with_input_view(Arc::new(inputs)),
+        );
+        let mut roots = solo_roots(&marker);
+        roots.roots[0].markers.clear();
+        let bootstrap = runtime.begin_load();
+        let Err(error) = runtime
+            .inferred_projects(
+                tmp.path(),
+                &roots,
+                &bootstrap,
+                &BTreeMap::new(),
+                &workspace_load_inputs(
+                    &runtime,
+                    Some(&named_javascript_workspace()),
+                    Path::new("."),
+                    Path::new("."),
+                )
+                .unwrap(),
+            )
+            .await
+        else {
+            panic!("a declared marker the classification missed rejects");
+        };
+        assert_eq!(error.kind(), crate::ContextErrorKind::InputsChanged);
+    }
+
+    #[tokio::test]
     async fn prepared_drop_releases_provisional_bytes_after_accept() {
         let tmp = tempfile::tempdir().unwrap();
         let marker = solo_workspace(tmp.path());
@@ -6825,6 +7055,26 @@ mod tests {
                         && contains_inference_dir(&entry.path()))
             })
         })
+    }
+
+    #[tokio::test]
+    async fn a_reloaded_context_loads_into_its_own_cache_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        solo_workspace(&root);
+        let original = production_context(&root, true);
+        let original_dir = original.cache_dir();
+        let runtime = original.plugin_discovery_for_test().unwrap().clone();
+        std::fs::write(root.join("worktree.omni.yaml"), "cache: {dir: shared}")
+            .unwrap();
+        let changed = original.reload().unwrap();
+        let changed_dir = changed.cache_dir();
+        assert_ne!(original_dir, changed_dir);
+
+        original.load_project_configurations().await.unwrap();
+        assert_eq!(runtime.bound_cache_dir_for_test(), Some(original_dir));
+        changed.load_project_configurations().await.unwrap();
+        assert_eq!(runtime.bound_cache_dir_for_test(), Some(changed_dir));
     }
 
     #[test]

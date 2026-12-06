@@ -28,7 +28,8 @@ use omni_plugin_host::{
     HostConfig, HostIdentityInputs,
 };
 use omni_task_executor::{
-    Call, ExecutionConfigBuilder, Force, OnFailure, TaskExecutor,
+    Call, ExecutionConfigBuilder, Force, OnFailure, TaskExecutionResult,
+    TaskExecutor,
 };
 use omni_tracing_subscriber::TracingConfig;
 use semver::Version;
@@ -212,9 +213,9 @@ fn context(root: &Path, counter: &Path, cache: bool) -> Context<RealSys> {
     .expect("production discovery")
 }
 
-async fn run_build(
+async fn run_build_results(
     loaded: &omni_context::LoadedContext<RealSys>,
-) -> BTreeMap<String, DefaultHash> {
+) -> Vec<TaskExecutionResult> {
     let config = ExecutionConfigBuilder::default()
         .on_failure(OnFailure::Continue)
         .max_concurrency(1usize)
@@ -226,6 +227,13 @@ async fn run_build(
         .run()
         .await
         .expect("run")
+}
+
+async fn run_build(
+    loaded: &omni_context::LoadedContext<RealSys>,
+) -> BTreeMap<String, DefaultHash> {
+    run_build_results(loaded)
+        .await
         .into_iter()
         .filter_map(|result| {
             let hash = result.hash()?;
@@ -260,8 +268,29 @@ async fn cache_enabled_inferred_task_runs_once_across_cold_and_warm() {
 
     let warm = ctx.into_loaded().await.expect("warm load");
     let warm_metrics = warm.retained_discovery().expect("retained").metrics;
-    let warm_digests = run_build(&warm).await;
+    let warm_results = run_build_results(&warm).await;
+    let warm_digests: BTreeMap<String, DefaultHash> = warm_results
+        .iter()
+        .filter_map(|result| {
+            let hash = result.hash()?;
+            Some((result.task().project_name().to_string(), hash))
+        })
+        .collect();
     assert_eq!(cold_digests, warm_digests, "equal task digests");
+    let [warm_result] = warm_results.as_slice() else {
+        panic!("one warm result: {warm_results:?}");
+    };
+    assert!(
+        matches!(
+            warm_result,
+            TaskExecutionResult::Completed {
+                exit_code: 0,
+                cache_hit: true,
+                ..
+            }
+        ),
+        "the warm result is a completed task-cache hit: {warm_result:?}"
+    );
     if contained {
         assert_eq!(runs(&counter), 1, "the cold run executes once");
         assert!(warm_metrics.inference_hits > 0, "the warm load hits");

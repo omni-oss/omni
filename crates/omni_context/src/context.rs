@@ -298,11 +298,6 @@ impl<TSys: ContextSys> Context<TSys> {
             self.working_dir.clone(),
         )?;
         context.plugin_discovery = self.plugin_discovery.clone();
-        if let Some(runtime) = &context.plugin_discovery
-            && context.cache_dir != self.cache_dir
-        {
-            runtime.rebind_inference_cache_dir(&context.cache_dir);
-        }
         Ok(context)
     }
 
@@ -506,6 +501,10 @@ impl<TSys: ContextSys> Context<TSys> {
             })
             .collect();
         if let Some(prepared) = loaded.prepared {
+            #[cfg(test)]
+            if let Some(runtime) = &self.plugin_discovery {
+                runtime.run_commit_checkpoint_for_test();
+            }
             prepared.commit().await?;
         }
 
@@ -632,15 +631,6 @@ impl<TSys: ContextSys> Context<TSys> {
         // read-only pass drops `prepared`, which discards its records.
         let retained = match (prepared, publication) {
             (Some(prepared), PublicationMode::Publish) => {
-                if self
-                    .plugin_discovery
-                    .as_ref()
-                    .is_some_and(|runtime| runtime.is_cancelled())
-                {
-                    return Err(
-                        ContextErrorInner::PluginDiscoveryCancelled.into()
-                    );
-                }
                 Some(prepared.commit().await?.retained)
             }
             _ => None,
@@ -741,10 +731,10 @@ impl<TSys: ContextSys> Context<TSys> {
     ) -> Result<LoadedProjectConfigs, ContextError> {
         let discovered_paths = project_paths.explicit_files().to_vec();
         let marker_hits = project_paths.marker_hits().to_vec();
-        let bootstrap = self
-            .plugin_discovery
-            .as_ref()
-            .map(|runtime| runtime.begin_load());
+        let bootstrap = self.plugin_discovery.as_ref().map(|runtime| {
+            runtime.rebind_inference_cache_dir(&self.cache_dir);
+            runtime.begin_load()
+        });
 
         crate::project_discovery::validate_project_roots(
             &discovered_paths,
