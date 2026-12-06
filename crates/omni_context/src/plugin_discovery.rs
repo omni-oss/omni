@@ -857,7 +857,10 @@ impl PluginDiscoveryRuntime {
             let root = root_dir
                 .canonicalize()
                 .unwrap_or_else(|_| root_dir.to_path_buf());
-            if *input_root != root {
+            let input_root = input_root
+                .canonicalize()
+                .unwrap_or_else(|_| input_root.clone());
+            if input_root != root {
                 return Err(plugin_error_text(format!(
                     "the captured input view is for `{}`, not the context root `{}`",
                     input_root.display(),
@@ -2652,6 +2655,70 @@ mod tests {
         )
         .unwrap()
         .with_plugin_discovery(runtime)
+        .load_project_configurations()
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{error}").contains("captured input view"),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_view_captured_under_an_alias_of_the_root_is_accepted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = std::fs::canonicalize(tmp.path()).unwrap().join("real");
+        std::fs::create_dir_all(real.join("app")).unwrap();
+        std::fs::write(
+            real.join("workspace.omni.yaml"),
+            "projects:\n  - app/**\n",
+        )
+        .unwrap();
+        std::fs::write(
+            real.join("app/project.omni.yaml"),
+            "name: app\ntasks:\n  build:\n    exec: echo hi\n",
+        )
+        .unwrap();
+        let alias = tmp.path().join("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let other = tmp.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+
+        let aliased = Arc::new(
+            PluginDiscoveryRuntime::new(HostRegistry::new(), config())
+                .with_input_root_for_test(alias),
+        );
+        crate::Context::new(
+            RealSys,
+            "dev",
+            &real,
+            false,
+            ".omni",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_plugin_discovery(aliased)
+        .load_project_configurations()
+        .await
+        .expect("the same directory under another spelling is accepted");
+
+        let different = Arc::new(
+            PluginDiscoveryRuntime::new(HostRegistry::new(), config())
+                .with_input_root_for_test(other),
+        );
+        let error = crate::Context::new(
+            RealSys,
+            "dev",
+            &real,
+            false,
+            ".omni",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_plugin_discovery(different)
         .load_project_configurations()
         .await
         .unwrap_err();
