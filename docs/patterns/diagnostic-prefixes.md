@@ -21,45 +21,63 @@ The declarations in Rust are the source of truth. The CLI registry test
 checks that each production registration linked into the CLI has the owner
 recorded here. Test-only prefixes are not listed.
 
-| Prefix | Owning crate |
-| --- | --- |
-| `cache` | `omni_task_executor` |
-| `capabilities` | `bridge_rpc_runner` |
-| `capability_policy` | `omni_capabilities` |
-| `code` | `omni_mcp_core` |
-| `composition` | `omni_configurations` |
-| `command` | `omni_command_config` |
-| `config` | `omni_configurations` |
-| `config_discovery` | `omni_configuration_discovery` |
-| `discovery` | `omni_discovery` |
-| `enforcement` | `omni_capability_enforcement` |
-| `env` | `omni_cli_core` |
-| `env_file` | `env_loader` |
-| `env_parse` | `env` |
-| `executor` | `omni_task_executor` |
-| `expression` | `omni_expressions` |
-| `file_data` | `omni_file_data_serde` |
-| `generator` | `omni_generator` |
-| `ignore` | `omni_ignore_core` |
-| `input` | `omni_input_schema` |
-| `input_provider` | `omni_input_provider` |
-| `input_view` | `omni_input_view` |
-| `meta` | `omni_execution_plan` |
-| `meta_source` | `omni_meta` |
-| `notices` | `omni_mcp_core` |
-| `plan` | `omni_execution_plan` |
-| `plugin_configuration` | `omni_plugin_configurations` |
-| `plugin_host` | `omni_plugin_host` |
-| `process` | `omni_process` |
-| `project` | `omni_core` |
-| `projections` | `omni_projections` |
-| `redact` | `omni_task_executor` |
-| `remote_cache` | `omni_setup` |
-| `runtime` | `bridge_rpc_runner` |
-| `sandbox` | `bridge_rpc_runner` |
-| `scm` | `omni_scm` |
-| `task` | `omni_core` |
-| `task_alias` | `omni_configurations` |
-| `task_extension` | `omni_configurations` |
-| `tool` | `omni_tool` |
-| `workspace` | `omni_context` |
+| Prefix                 | Owning crate                   |
+| ---------------------- | ------------------------------ |
+| `cache`                | `omni_task_executor`           |
+| `capabilities`         | `bridge_rpc_runner`            |
+| `capability_policy`    | `omni_capabilities`            |
+| `code`                 | `omni_mcp_core`                |
+| `composition`          | `omni_configurations`          |
+| `command`              | `omni_command_config`          |
+| `config`               | `omni_configurations`          |
+| `config_discovery`     | `omni_configuration_discovery` |
+| `discovery`            | `omni_discovery`               |
+| `enforcement`          | `omni_capability_enforcement`  |
+| `env`                  | `omni_cli_core`                |
+| `env_file`             | `env_loader`                   |
+| `env_parse`            | `env`                          |
+| `executor`             | `omni_task_executor`           |
+| `expression`           | `omni_expressions`             |
+| `file_data`            | `omni_file_data_serde`         |
+| `generator`            | `omni_generator`               |
+| `ignore`               | `omni_ignore_core`             |
+| `input`                | `omni_input_schema`            |
+| `input_provider`       | `omni_input_provider`          |
+| `input_view`           | `omni_input_view`              |
+| `meta`                 | `omni_execution_plan`          |
+| `meta_source`          | `omni_meta`                    |
+| `notices`              | `omni_mcp_core`                |
+| `plan`                 | `omni_execution_plan`          |
+| `plugin_configuration` | `omni_plugin_configurations`   |
+| `plugin_host`          | `omni_plugin_host`             |
+| `process`              | `omni_process`                 |
+| `project`              | `omni_core`                    |
+| `projections`          | `omni_projections`             |
+| `redact`               | `omni_task_executor`           |
+| `remote_cache`         | `omni_setup`                   |
+| `runtime`              | `bridge_rpc_runner`            |
+| `sandbox`              | `bridge_rpc_runner`            |
+| `scm`                  | `omni_scm`                     |
+| `task`                 | `omni_core`                    |
+| `task_alias`           | `omni_configurations`          |
+| `task_extension`       | `omni_configurations`          |
+| `tool`                 | `omni_tool`                    |
+| `workspace`            | `omni_context`                 |
+
+## Plugin discovery codes
+
+P08 completion adds these stable codes; each prefix is already owned above, so no
+table row changes. Checked against `omni_context::context` and
+`omni_input_view::error`:
+
+- `workspace.plugin_discovery_cancelled`: the command was cancelled during
+  discovery; nothing is published.
+- `workspace.plugin_apply`, `workspace.invalid_plugin_defaults` and
+  `workspace.plugin_composition`: apply-file, defaults and composition failures
+  that were stringified before. Pass-time causes are carried as structured
+  `causes` on `workspace.plugin_discovery`.
+- `workspace.plugin_unmatched`: a warning (not an error) once per load for each
+  `workspace.plugins` entry that matches no registration or is an external source;
+  the entry is skipped and the load succeeds.
+- `input_view.command_budget_exhausted`: the command-scoped input budget
+  (operations or bytes) was exhausted across all views of one command.

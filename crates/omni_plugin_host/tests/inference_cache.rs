@@ -283,6 +283,51 @@ async fn warm_rerun_reuses_the_record_and_mixed_batches_run_only_misses() {
 }
 
 #[tokio::test]
+async fn dropping_a_staged_host_releases_its_provisional_bytes() {
+    let cache = Arc::new(MemoryInferenceCache::default());
+    let inputs = FakeInputs::valid();
+    let scope = CacheScope::from_canonical_root(std::path::Path::new("/w"));
+    let handler: Arc<InferFn> =
+        Arc::new(move |req: &omni_plugin::InferProjectsRequest| {
+            Ok(InferProjectsResponse {
+                results: req
+                    .roots
+                    .iter()
+                    .map(|root| InferProjectsResult {
+                        root: root.root.clone(),
+                        outcome: InferenceOutcome::Accepted {
+                            project: Box::new(ProjectContribution::default()),
+                        },
+                        state: omni_plugin::StateUpdate::Keep {},
+                        claims: Vec::new(),
+                        notices: Vec::new(),
+                    })
+                    .collect(),
+            })
+        });
+    let mut registry = HostRegistry::new();
+    registry.register(cached_activation(handler));
+    let mut host =
+        Host::start(&registry, host_config(), Arc::new(NeverCancelled))
+            .expect("starts")
+            .with_inference(runtime(cache, inputs, scope));
+    let budget = host.budget();
+    host.run_inference_stage(&assignments(&["a", "b"]))
+        .await
+        .expect("cold");
+    assert!(
+        budget.lock().unwrap().retained_bytes() > 0,
+        "the records are staged"
+    );
+    drop(host);
+    assert_eq!(
+        budget.lock().unwrap().retained_bytes(),
+        0,
+        "an early return that drops the host releases its staged bytes"
+    );
+}
+
+#[tokio::test]
 async fn attempted_corrupt_reads_consume_the_multi_root_lookup_allowance() {
     let tmp = tempfile::tempdir().unwrap();
     let counting =

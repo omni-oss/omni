@@ -454,11 +454,15 @@ pub struct InferenceRuntime {
     pub max_provisional_bytes: u64,
 }
 
-/// A bounded, sanitized cache warning. These never fail a pass.
+/// A bounded, sanitized cache warning. These never fail a pass. Attribution is
+/// optional: sites that know the activation, hook or root record it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CacheWarning {
     pub code: &'static str,
     pub message: String,
+    pub activation: Option<String>,
+    pub hook: Option<&'static str>,
+    pub root: Option<ProjectRootId>,
 }
 
 pub const MAX_CACHE_WARNINGS: usize = 16;

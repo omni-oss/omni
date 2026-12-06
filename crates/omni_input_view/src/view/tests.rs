@@ -10,6 +10,7 @@ use crate::{
     auth::{AuthError, DenyCause, DenyReason},
     digest::DigestSink,
 };
+use omni_diagnostic::Diagnostic as _;
 
 struct Policy {
     deny: Mutex<HashSet<String>>,
@@ -143,6 +144,7 @@ impl Fixture {
                 authorizer: self.policy.clone(),
                 limits,
                 symlinks: SymlinkPolicy::Reject,
+                budget: None,
             },
         )
         .unwrap()
@@ -866,6 +868,24 @@ fn cancelling_mid_read_exposes_no_bytes_and_records_nothing() {
     assert!(matches!(read, Read::Found(bytes) if bytes.len() == 3 * CHUNK));
 }
 
+#[test]
+fn cancelling_between_chunks_of_a_multi_chunk_read_stops_the_read() {
+    let fixture = fixture!();
+    fs::write(fixture.root.join("large"), vec![b'z'; 4 * CHUNK]).unwrap();
+    let view = fixture.view();
+    let cancel = cx();
+    let mut chunks = 0usize;
+    let result = view.read_with(&wp("large"), &cancel, &mut || {
+        chunks += 1;
+        if chunks == 1 {
+            cancel.cancel();
+        }
+    });
+    assert!(matches!(result, Err(InputError::Cancelled)), "{result:?}");
+    assert_eq!(chunks, 1, "the read must stop after the cancelled chunk");
+    assert!(view.evidence().paths.is_empty());
+}
+
 // Case spelling (D8) on a case-insensitive filesystem: Windows reads the
 // on-disk names back from the handle.
 
@@ -942,6 +962,7 @@ fn an_authorizer_that_cancels_stops_the_call() {
             authorizer: Arc::new(Cancelling(cancel.clone())),
             limits: InputLimits::default(),
             symlinks: SymlinkPolicy::Reject,
+            budget: None,
         },
     )
     .unwrap();
@@ -989,6 +1010,7 @@ fn following_symlinks_is_unsupported_and_follows_nothing() {
                 authorizer: fixture.policy.clone(),
                 limits: InputLimits::default(),
                 symlinks: SymlinkPolicy::FollowInRoot { max_hops },
+                budget: None,
             },
         )
         .err()
@@ -1003,6 +1025,7 @@ fn following_symlinks_is_unsupported_and_follows_nothing() {
             authorizer: fixture.policy.clone(),
             limits: InputLimits::default(),
             symlinks: SymlinkPolicy::FollowInRoot { max_hops: 1 },
+            budget: None,
         },
     )
     .err()
@@ -1648,4 +1671,175 @@ mod revalidation {
             [("Readme.md".to_string(), ChangeKind::Deleted)]
         );
     }
+}
+
+fn budgeted(fixture: &Fixture, budget: &Arc<InputBudget>) -> InputView {
+    InputView::open(
+        &fixture.root,
+        InputViewOptions {
+            authorizer: fixture.policy.clone(),
+            limits: InputLimits::default(),
+            symlinks: SymlinkPolicy::Reject,
+            budget: Some(budget.clone()),
+        },
+    )
+    .unwrap()
+}
+
+fn command_budget(limits: InputLimits) -> Arc<InputBudget> {
+    Arc::new(InputBudget::new(limits))
+}
+
+fn is_command_budget(error: &InputError, kind: BudgetKind) -> bool {
+    matches!(error, InputError::CommandBudget(found) if *found == kind)
+}
+
+#[test]
+fn one_budget_is_shared_by_two_views_and_the_second_attempt_exhausts_it() {
+    let fixture = fixture!();
+    let budget = command_budget(InputLimits {
+        max_operations: 3,
+        ..InputLimits::default()
+    });
+    let first = budgeted(&fixture, &budget);
+    assert_eq!(
+        text(first.read(&wp("a/b/file"), &cx()).unwrap()).as_deref(),
+        Some("inside")
+    );
+    assert!(first.exists(&wp("a/b/file"), &cx()).is_ok());
+    assert!(first.list(&wp("a/b"), &cx()).is_ok());
+    let usage = budget.usage();
+    assert_eq!(usage.operations, 3);
+    assert_eq!(usage.total_bytes, 6);
+    assert_eq!(usage.total_dir_entries, 1);
+
+    let second = budgeted(&fixture, &budget);
+    let error = second.read(&wp("a/b/file"), &cx()).unwrap_err();
+    assert!(is_command_budget(&error, BudgetKind::Operations), "{error}");
+    assert_eq!(error.code(), "input_view.command_budget_exhausted");
+    assert_eq!(
+        budget.usage().operations,
+        3,
+        "a refused charge is not counted"
+    );
+}
+
+#[test]
+fn the_command_byte_budget_is_separate_from_the_per_view_limit() {
+    let fixture = fixture!();
+    let budget = command_budget(InputLimits {
+        max_total_bytes: 4,
+        ..InputLimits::default()
+    });
+    let view = budgeted(&fixture, &budget);
+    let error = view.read(&wp("a/b/file"), &cx()).unwrap_err();
+    assert!(is_command_budget(&error, BudgetKind::TotalBytes), "{error}");
+    assert!(view.evidence().paths.is_empty());
+    assert_eq!(budget.usage().total_bytes, 0);
+}
+
+#[test]
+fn an_identical_bootstrap_replay_is_charged_once_across_views() {
+    let fixture = fixture!();
+    let budget = command_budget(InputLimits::default());
+    let first = budgeted(&fixture, &budget);
+    first
+        .track_loaded_file(wp("workspace.omni.yaml"), b"inside")
+        .unwrap();
+    let second = budgeted(&fixture, &budget);
+    second
+        .track_loaded_file(wp("workspace.omni.yaml"), b"inside")
+        .unwrap();
+
+    let usage = budget.usage();
+    assert_eq!(usage.total_bytes, 6);
+    assert_eq!(usage.loaded_files, 1);
+    assert_eq!(
+        second.evidence().paths[&wp("workspace.omni.yaml")]
+            .observations
+            .len(),
+        1,
+        "the replayed view still records the bytes it was given"
+    );
+
+    second
+        .track_loaded_file(wp("workspace.omni.yaml"), b"changed")
+        .unwrap();
+    assert_eq!(budget.usage().total_bytes, 13);
+    assert_eq!(budget.usage().loaded_files, 2);
+}
+
+#[test]
+fn tracked_observations_and_evidence_are_charged_as_operations() {
+    let fixture = fixture!();
+    let budget = command_budget(InputLimits {
+        max_operations: 1,
+        ..InputLimits::default()
+    });
+    let view = budgeted(&fixture, &budget);
+    view.track_observation(wp("a/b/file"), Observation::Missing)
+        .unwrap();
+    let error = view
+        .track_observation(wp("a/b/other"), Observation::Missing)
+        .unwrap_err();
+    assert!(is_command_budget(&error, BudgetKind::Operations), "{error}");
+    let error = view.track_evidence(&Evidence::default()).unwrap_err();
+    assert!(is_command_budget(&error, BudgetKind::Operations), "{error}");
+}
+
+#[test]
+fn revalidation_exhausts_the_command_budget_after_the_reads_fit() {
+    let fixture = fixture!();
+    let budget = command_budget(InputLimits {
+        max_operations: 2,
+        ..InputLimits::default()
+    });
+    let view = budgeted(&fixture, &budget);
+    view.read(&wp("a/b/file"), &cx()).unwrap();
+    view.exists(&wp("a/b"), &cx()).unwrap();
+    let error = view.revalidate(&cx()).unwrap_err();
+    assert!(is_command_budget(&error, BudgetKind::Operations), "{error}");
+}
+
+#[test]
+fn cancellation_during_revalidate_is_not_a_clean_result() {
+    struct CancelOnCall {
+        cancel: Cancellation,
+        on: usize,
+        calls: Mutex<usize>,
+    }
+    impl InputAuthorizer for CancelOnCall {
+        fn authorize_read(
+            &self,
+            _: &WorkspacePath,
+        ) -> Result<AuthDecision, AuthError> {
+            let mut calls = self.calls.lock().unwrap();
+            *calls += 1;
+            if *calls == self.on {
+                self.cancel.cancel();
+            }
+            Ok(AuthDecision::Allow)
+        }
+    }
+    let fixture = fixture!();
+    let cancel = cx();
+    let view = InputView::open(
+        &fixture.root,
+        InputViewOptions {
+            authorizer: Arc::new(CancelOnCall {
+                cancel: cancel.clone(),
+                on: 2,
+                calls: Mutex::new(0),
+            }),
+            limits: InputLimits::default(),
+            symlinks: SymlinkPolicy::Reject,
+            budget: None,
+        },
+    )
+    .unwrap();
+    view.read(&wp("a/b/file"), &cancel).unwrap();
+    assert!(matches!(
+        view.revalidate(&cancel),
+        Err(InputError::Cancelled)
+    ));
 }

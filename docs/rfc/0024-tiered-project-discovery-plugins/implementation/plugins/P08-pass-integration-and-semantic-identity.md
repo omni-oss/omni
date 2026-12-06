@@ -43,6 +43,16 @@ task-cache identity for inferred tasks.
   task cache correctly.
 - Zero-plugin discovery equals baseline.
 
+Completion notes (P08 completion PR, uncommitted on HEAD `2f9e19bf`); see
+[P08-completion-build-plan.md](P08-completion-build-plan.md):
+
+- Mutation, cancellation, restart and exhaustion: Slices 1 to 3 (`omni_input_view`,
+  `omni_context` `plugin_discovery`, `omni_plugin_host`).
+- Retained claims, metrics and diagnostics: Slice 4; publication gating: Slice 5.
+- End-to-end mock plugin, warm reuse, default-uncached control and zero-plugin parity:
+  Slice 6 (`crates/omni_task_executor/tests/plugin_discovery_production.rs`).
+- Cache-key audit and the docs and status record: Slice 7.
+
 ## Task P08.5: impact-relation selection (shared)
 
 Task `P08.5` (deps P08.1, P06.5) implements the cycle-tolerant **impact relation** used

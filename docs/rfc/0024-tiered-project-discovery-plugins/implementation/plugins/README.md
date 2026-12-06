@@ -21,7 +21,11 @@ P06 (`omni_plugin_host`) is implemented in this PR: the activation graph,
 negotiation/hook-set checks, frozen stage snapshots, dispositions,
 dependency-ordered inference, claims/queries, budgets/splitting, a bounded
 filter-batch worker pool, and the P04.2 lowering seam. It is not merged yet, and
-P04.2 lowering, P07/P08 wiring and the adapters remain out of scope.
+P04.2 lowering and the adapters remain out of scope. P07 (inference cache) and P08
+(pass integration and semantic identity) are implemented in the P08 completion PR
+(not merged): P08.1 through P08.5 are done, with the slices and accepted skips in
+[P08-completion-build-plan.md](P08-completion-build-plan.md). P10/P11 adapters and
+the P12 surfaces remain consumer work.
 P01's [contract](../../contract/README.md) closes the specification gaps
 with executable fixtures and adapter specs; P02 adds `omni_plugin_configurations`
 and the `plugins` workspace key; P03 adds the `omni_plugin` contract crate
@@ -34,22 +38,22 @@ canonicalizes the observe DTOs in
 consumes the canonical contributions; the rest of P04 remains pending. P01.5's [budget-accounting design](P01.5-budget-accounting.md)
 supplies the counter ownership, lifetimes and worked checks.
 
-| ID                                                 | Title                                                                       | Groundwork gate                        | Size |
-| -------------------------------------------------- | --------------------------------------------------------------------------- | -------------------------------------- | ---- |
-| [P01](P01-contract-and-adapter-specs.md)           | Close the specification gaps (contract, fixtures, adapters)                 | none (can start now, in parallel)      | L    |
-| [P02](P02-plugin-configuration-crate.md)           | `omni_plugin_configurations` and `plugins` workspace config                 | R01                                    | M    |
-| [P03](P03-plugin-contract-crate.md)                | `omni_plugin` runtime-neutral contract crate                                | P01, P02, R02 (P02.1/P03.2 done; P03.3 in #235) | L    |
+| ID                                                 | Title                                                                      | Groundwork gate                                   | Size |
+| -------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------- | ---- |
+| [P01](P01-contract-and-adapter-specs.md)           | Close the specification gaps (contract, fixtures, adapters)                | none (can start now, in parallel)                 | L    |
+| [P02](P02-plugin-configuration-crate.md)           | `omni_plugin_configurations` and `plugins` workspace config                | R01                                               | M    |
+| [P03](P03-plugin-contract-crate.md)                | `omni_plugin` runtime-neutral contract crate                               | P01, P02, R02 (P02.1/P03.2 done; P03.3 in #235)   | L    |
 | [P04](P04-project-inference-controls-and-apply.md) | Project `inference` controls, `apply`, `defaults`, canonical contributions | R04, R05, F03, F05, F07, P02, P02.1, P03.2, P06.0 | XL   |
-| [P05](P05-marker-indexing-and-discovery.md)        | Marker indexing, candidate grouping, virtual-root loading                   | R07, F01, P02                          | L    |
+| [P05](P05-marker-indexing-and-discovery.md)        | Marker indexing, candidate grouping, virtual-root loading                  | R07, F01, P02                                     | L    |
 
 ### Phase B: host and infrastructure
 
-| ID                                                   | Title                                                         | Groundwork gate                 | Size |
-| ---------------------------------------------------- | ------------------------------------------------------------- | ------------------------------- | ---- |
+| ID                                                   | Title                                                         | Groundwork gate                        | Size |
+| ---------------------------------------------------- | ------------------------------------------------------------- | -------------------------------------- | ---- |
 | [P06](P06-plugin-host.md)                            | `omni_plugin_host`: scheduling, claims, transactions, budgets | P02.1, P03.2, P05, F05.2 (cache fixes) | XL   |
-| [P07](P07-inference-cache.md)                        | Inference cache (records, indexes, publication)               | R08, P06                        | L    |
-| [P08](P08-pass-integration-and-semantic-identity.md) | Full-pass integration into `Context` and execution identity   | F06, F10, P04, P06, P07         | L    |
-| [P09](P09-plugin-sources-and-artifacts.md)           | Plugin source contributor, manifests, captured artifacts      | F08, F02, P02                   | L    |
+| [P07](P07-inference-cache.md)                        | Inference cache (records, indexes, publication)               | R08, P06                               | L    |
+| [P08](P08-pass-integration-and-semantic-identity.md) | Full-pass integration into `Context` and execution identity   | F06, F10, P04, P06, P07                | L    |
+| [P09](P09-plugin-sources-and-artifacts.md)           | Plugin source contributor, manifests, captured artifacts      | F08, F02, P02                          | L    |
 
 ### Phase C: native pilots
 

@@ -19,6 +19,7 @@
 #![deny(unsafe_code)]
 
 mod auth;
+mod budget;
 mod cancel;
 mod contain;
 mod digest;
@@ -31,6 +32,7 @@ mod view;
 pub use auth::{
     AuthDecision, AuthError, DenyCause, DenyReason, InputAuthorizer,
 };
+pub use budget::{InputBudget, InputBudgetUsage};
 pub use cancel::Cancellation;
 pub use contain::{ContainedRoot, open_beneath};
 pub use digest::{Blake3Digest, Digest, DigestSink};

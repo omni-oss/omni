@@ -82,6 +82,14 @@ enum LoadEnvironment {
     ReadOnly,
 }
 
+/// Whether an accepted plugin pass publishes its inference records. Read-only
+/// loads (cache prune, definitions only) never publish.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PublicationMode {
+    Publish,
+    ReadOnly,
+}
+
 impl<TSys: ContextSys> Context<TSys> {
     #[allow(clippy::result_large_err)]
     pub fn new(
@@ -381,7 +389,8 @@ impl<TSys: ContextSys> Context<TSys> {
     }
 
     /// Supply the plugin discovery runtime. Without it the ordinary loader
-    /// path is unchanged.
+    /// path is unchanged. This is the low-level entry point; prefer
+    /// [`Self::with_production_plugin_discovery`].
     pub fn with_plugin_discovery(
         mut self,
         runtime: std::sync::Arc<
@@ -390,6 +399,59 @@ impl<TSys: ContextSys> Context<TSys> {
     ) -> Self {
         self.plugin_discovery = Some(runtime);
         self
+    }
+
+    /// The supported plugin discovery composition root. The runtime keeps only
+    /// the unfiltered `registrations`, the open inference store, the canonical
+    /// root, the command budgets and the cancellation handle. Workspace
+    /// configuration (enabled entries, `id` aliases, options, bindings, defaults,
+    /// apply, identity limits) is rebuilt on every load, including `reload`.
+    #[allow(clippy::result_large_err)]
+    pub fn with_production_plugin_discovery(
+        mut self,
+        registrations: impl IntoIterator<
+            Item = omni_plugin_host::ActivationRegistration,
+        >,
+        config: omni_plugin_host::HostConfig,
+        options: crate::plugin_discovery::ProductionDiscoveryOptions,
+    ) -> Result<Self, ContextError> {
+        let canonical_root = self
+            .sys
+            .fs_canonicalize(&self.root_dir)
+            .unwrap_or_else(|_| self.root_dir.clone());
+        let mut registry = omni_plugin_host::HostRegistry::new();
+        for registration in registrations {
+            registry.register(registration);
+        }
+        let mut runtime = crate::plugin_discovery::PluginDiscoveryRuntime::new(
+            registry, config,
+        )
+        .with_production_root(canonical_root.clone());
+        if let Some(limits) = options.input_limits {
+            runtime = runtime.with_input_limits(limits);
+        }
+        if let Some(cancellation) = options.cancellation {
+            runtime = runtime.with_cancellation((*cancellation).clone());
+        }
+        if options.enable_inference_cache {
+            runtime = runtime.with_inference(
+                crate::plugin_discovery::production_inference(
+                    &self.cache_dir,
+                    &canonical_root,
+                ),
+            );
+        }
+        self.plugin_discovery = Some(std::sync::Arc::new(runtime));
+        Ok(self)
+    }
+
+    /// Test-only: the runtime the context was composed with.
+    #[cfg(test)]
+    pub(crate) fn plugin_discovery_for_test(
+        &self,
+    ) -> Option<&std::sync::Arc<crate::plugin_discovery::PluginDiscoveryRuntime>>
+    {
+        self.plugin_discovery.as_ref()
     }
 
     pub fn remote_cache_configuration(
@@ -438,6 +500,9 @@ impl<TSys: ContextSys> Context<TSys> {
                 .expect("path should be resolved")
             })
             .collect();
+        if let Some(prepared) = loaded.prepared {
+            prepared.commit().await?;
+        }
 
         tracing::debug!(
             "{}",
@@ -457,7 +522,11 @@ impl<TSys: ContextSys> Context<TSys> {
         let project_paths = self.discover_project_paths().await?;
 
         let result = self
-            .into_loaded_impl(project_paths, LoadEnvironment::Normal)
+            .into_loaded_impl(
+                project_paths,
+                LoadEnvironment::Normal,
+                PublicationMode::Publish,
+            )
             .await;
 
         tracing::debug!(
@@ -478,7 +547,11 @@ impl<TSys: ContextSys> Context<TSys> {
         let project_paths = self.discover_project_paths_with(walker).await?;
 
         let result = self
-            .into_loaded_impl(project_paths, LoadEnvironment::Normal)
+            .into_loaded_impl(
+                project_paths,
+                LoadEnvironment::Normal,
+                PublicationMode::Publish,
+            )
             .await;
 
         tracing::debug!(
@@ -495,6 +568,7 @@ impl<TSys: ContextSys> Context<TSys> {
         self,
         project_paths: DiscoveredProjectPaths,
         environment: LoadEnvironment,
+        publication: PublicationMode,
     ) -> Result<LoadedContext<TSys>, ContextError> {
         let LoadedProjectConfigs {
             configs: project_configs,
@@ -502,6 +576,7 @@ impl<TSys: ContextSys> Context<TSys> {
             virtual_roots,
             root_index,
             extension_graph: xt_graph,
+            prepared,
             ..
         } = self.load_discovered_project_configs(project_paths).await?;
 
@@ -543,11 +618,21 @@ impl<TSys: ContextSys> Context<TSys> {
         // run validations
         ExtractedDataValidator::new(false).validate(&extractions)?;
 
+        // Publication waits for every validation above. A rejected or
+        // read-only pass drops `prepared`, which discards its records.
+        let retained = match (prepared, publication) {
+            (Some(prepared), PublicationMode::Publish) => {
+                Some(prepared.commit().await?.retained)
+            }
+            _ => None,
+        };
+
         Ok(LoadedContext::new(
             env_loader,
             self,
             extractions,
             root_index,
+            retained,
         ))
     }
 
@@ -617,7 +702,11 @@ impl<TSys: ContextSys> Context<TSys> {
         &self,
     ) -> Result<Vec<FinalizedProject>, ContextError> {
         let paths = self.discover_project_paths().await?;
-        Ok(self.load_discovered_project_configs(paths).await?.configs)
+        let mut loaded = self.load_discovered_project_configs(paths).await?;
+        if let Some(prepared) = loaded.prepared.take() {
+            prepared.commit().await?;
+        }
+        Ok(loaded.configs)
     }
 
     fn canonical_cache_dir(&self) -> PathBuf {
@@ -710,18 +799,29 @@ impl<TSys: ContextSys> Context<TSys> {
             extension_graph,
         } = loaded;
         let mut virtual_roots = Vec::new();
+        let mut prepared = None;
         if let (Some(runtime), Some(bootstrap)) =
             (&self.plugin_discovery, &bootstrap)
         {
-            let inferred = runtime
+            let workspace_inputs =
+                crate::plugin_discovery::workspace_load_inputs(
+                    runtime,
+                    Some(&self.workspace),
+                    self.root_dir(),
+                    &self.workspace_source.0,
+                )?;
+            let mut discovered = runtime
                 .inferred_projects(
                     self.root_dir(),
                     &root_index,
                     bootstrap,
                     &explicit_layers,
+                    &workspace_inputs,
                 )
                 .await?;
-            for project in inferred {
+            let discovered_projects = discovered.take_projects();
+            prepared = Some(discovered);
+            for project in discovered_projects {
                 if project.file.is_none() {
                     // A fileless inferred project at a directory that also
                     // hosts an extendee is a separate project: keep it and
@@ -755,6 +855,7 @@ impl<TSys: ContextSys> Context<TSys> {
             virtual_roots,
             root_index,
             extension_graph,
+            prepared,
         })
     }
 
@@ -809,7 +910,12 @@ impl<TSys: ContextSys> Context<TSys> {
         } else {
             LoadEnvironment::DefinitionsOnly
         };
-        self.into_loaded_impl(project_paths, environment).await
+        self.into_loaded_impl(
+            project_paths,
+            environment,
+            PublicationMode::ReadOnly,
+        )
+        .await
     }
 
     /// Load project definitions without evaluating any environment, so no
@@ -819,8 +925,12 @@ impl<TSys: ContextSys> Context<TSys> {
         self,
     ) -> Result<LoadedContext<TSys>, ContextError> {
         let project_paths = self.discover_project_paths().await?;
-        self.into_loaded_impl(project_paths, LoadEnvironment::DefinitionsOnly)
-            .await
+        self.into_loaded_impl(
+            project_paths,
+            LoadEnvironment::DefinitionsOnly,
+            PublicationMode::ReadOnly,
+        )
+        .await
     }
 
     /// Other workspaces in the Git worktree family that may use this cache.
@@ -1155,6 +1265,9 @@ struct LoadedProjectConfigs {
     virtual_roots: Vec<PathBuf>,
     root_index: RootIndex,
     extension_graph: ExtensionGraph<LoadedLayer>,
+    /// The accepted plugin pass, unpublished. `None` without a plugin
+    /// discovery runtime.
+    prepared: Option<crate::plugin_discovery::PreparedDiscovery>,
 }
 
 fn enabled_activation_ids(
@@ -1250,17 +1363,55 @@ pub(crate) enum ContextErrorInner {
     #[diagnostic(skip)]
     Internal(String),
 
-    /// A plugin discovery pass failed. The message carries the host/stage
-    /// failure; later slices add per-activation/root diagnostic fields.
-    #[error("plugin discovery failed: {0}")]
+    /// A plugin discovery pass failed. `causes` carries the input-view
+    /// failures recorded during the pass (code, activation, hook, root, path).
+    #[error("plugin discovery failed: {message}")]
     #[diagnostic(
         code = "workspace.plugin_discovery",
         hint = "inspect the plugin's activation, hook output and captured inputs"
     )]
-    PluginDiscovery(String),
+    PluginDiscovery {
+        message: String,
+        causes: Vec<crate::plugin_discovery::DiscoveryCause>,
+    },
+
+    /// A workspace-selected apply file failed to load or normalize.
+    #[error("plugin apply failed for root `{root}`: {message}")]
+    #[diagnostic(
+        code = "workspace.plugin_apply",
+        hint = "check the `apply` files selected for this plugin in the workspace configuration"
+    )]
+    PluginApply { root: String, message: String },
+
+    /// A workspace-selected activation default is outside the supported surface.
+    #[error("invalid defaults for plugin `{activation}`: {message}")]
+    #[diagnostic(
+        code = "workspace.invalid_plugin_defaults",
+        hint = "use only the supported `defaults.tasks.cache` surface in the workspace configuration"
+    )]
+    InvalidPluginDefaults { activation: String, message: String },
+
+    /// Plugin composition inputs are inconsistent (for example an entry with
+    /// `defaults` or `apply` and no effective `id`).
+    #[error("plugin composition failed: {message}")]
+    #[diagnostic(
+        code = "workspace.plugin_composition",
+        hint = "give the plugin entry an explicit `id`, or fix the composed project"
+    )]
+    PluginComposition {
+        activation: Option<String>,
+        root: Option<String>,
+        message: String,
+    },
+
+    /// A host-owned input-view failure (view open, bootstrap replay or
+    /// revalidation). The `input_view.*` code and its hint are kept.
+    #[error(transparent)]
+    #[diagnostic(delegate)]
+    InputView(#[from] omni_input_view::InputError),
 
     /// Captured discovery inputs changed during a pass.
-    #[error("inputs changed during the discovery pass ({} listed, {remainder} more)", changes.len())]
+    #[error("inputs changed during the discovery pass after {attempts} attempt(s) ({} listed, {remainder} more)", changes.len())]
     #[diagnostic(
         code = "workspace.inputs_changed",
         hint = "retry the command; the pass was rejected rather than accepting an inconsistent graph"
@@ -1269,7 +1420,16 @@ pub(crate) enum ContextErrorInner {
         #[diagnostic(detail)]
         changes: Vec<PathBuf>,
         remainder: u64,
+        attempts: u32,
     },
+
+    /// The plugin discovery pass was cancelled before it published.
+    #[error("plugin discovery was cancelled")]
+    #[diagnostic(
+        code = "workspace.plugin_discovery_cancelled",
+        hint = "the command was cancelled; nothing was published"
+    )]
+    PluginDiscoveryCancelled,
 
     /// The cache directory configuration is invalid or unsafe.
     #[error("{0}")]

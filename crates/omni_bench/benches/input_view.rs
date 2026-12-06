@@ -42,6 +42,7 @@ mod real {
                 authorizer: Arc::new(AllowAll),
                 limits,
                 symlinks: SymlinkPolicy::Reject,
+                budget: None,
             },
         )
         .expect("open view")

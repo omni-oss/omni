@@ -79,6 +79,7 @@ fn an_oversized_file_is_refused_without_allocating_its_size() {
                 ..InputLimits::default()
             },
             symlinks: SymlinkPolicy::Reject,
+            budget: None,
         },
     )
     .unwrap();

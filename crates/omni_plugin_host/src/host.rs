@@ -91,6 +91,14 @@ pub struct HostMetrics {
     pub graph_builds: u64,
     pub negotiations: u64,
     pub dispatches: u64,
+    /// Inference-cache consultations (one per `cached_records` call).
+    pub inference_lookups: u64,
+    /// Candidates that passed evidence validation and were applied. Counted per
+    /// candidate, so a lookup can contribute more than one outcome.
+    pub inference_hits: u64,
+    /// Candidates that failed validation, plus lookups that returned no usable
+    /// candidate. Counted per candidate, not per lookup.
+    pub inference_misses: u64,
 }
 
 /// A stage outcome carrying the dispositions it produced.
@@ -170,6 +178,28 @@ pub struct Host {
     host_id: u64,
 }
 
+impl Drop for Host {
+    /// Releases staged provisional bytes on every exit path. A published pass
+    /// already released them (`publish_inference_cache` takes the count), so
+    /// this releases nothing twice.
+    fn drop(&mut self) {
+        self.discard_inference_cache();
+    }
+}
+
+/// The effective budget for a pass. The contract limits are authoritative when
+/// configured; the `BudgetConfig` values are the composition-root fallback.
+pub fn resolve_budget_config(config: &HostConfig) -> BudgetConfig {
+    let mut budgets = config.budgets.clone();
+    if let Some(value) = config.limits.get(LimitId::MaxHookAttempts) {
+        budgets.max_attempts = value;
+    }
+    if let Some(value) = config.limits.get(LimitId::MaxSplitDepth) {
+        budgets.max_split_depth = value as u32;
+    }
+    budgets
+}
+
 impl Host {
     /// Start a pass.
     ///
@@ -177,26 +207,31 @@ impl Host {
     /// graph, negotiating or inspecting handlers.
     pub fn start(
         registry: &HostRegistry,
-        mut config: HostConfig,
+        config: HostConfig,
         cancellation: Arc<dyn Cancellation>,
     ) -> Result<Self, HostError> {
+        let budget = Arc::new(Mutex::new(BudgetLedger::new(
+            resolve_budget_config(&config),
+        )));
+        Self::start_with_budget(registry, config, cancellation, budget)
+    }
+
+    /// Start a pass that charges `budget`, a ledger the caller may share
+    /// across attempts of one command so work already spent is not refunded.
+    pub fn start_with_budget(
+        registry: &HostRegistry,
+        mut config: HostConfig,
+        cancellation: Arc<dyn Cancellation>,
+        budget: Arc<Mutex<BudgetLedger>>,
+    ) -> Result<Self, HostError> {
         let mut metrics = HostMetrics::default();
-        // The contract limits are authoritative when configured; the
-        // `BudgetConfig` values are the composition-root fallback.
-        if let Some(value) = config.limits.get(LimitId::MaxHookAttempts) {
-            config.budgets.max_attempts = value;
-        }
-        if let Some(value) = config.limits.get(LimitId::MaxSplitDepth) {
-            config.budgets.max_split_depth = value as u32;
-        }
+        config.budgets = resolve_budget_config(&config);
         let Some(graph) = registry.build_graph()? else {
             return Ok(Self {
                 graph: ActivationGraph::empty(),
                 negotiated: None,
                 scheduled: BTreeSet::new(),
-                budget: Arc::new(Mutex::new(BudgetLedger::new(
-                    config.budgets.clone(),
-                ))),
+                budget,
                 config,
                 committed: CommittedGraph::default(),
                 dispositions: Dispositions::default(),
@@ -226,8 +261,6 @@ impl Host {
         metrics.negotiations += 1;
         let scheduled: BTreeSet<String> =
             negotiation.scheduled.iter().cloned().collect();
-        let budget =
-            Arc::new(Mutex::new(BudgetLedger::new(config.budgets.clone())));
         Ok(Self {
             graph,
             negotiated: Some(negotiation.session),
@@ -371,9 +404,12 @@ impl Host {
             let body = match record.encode() {
                 Ok(body) => body,
                 Err(error) => {
-                    self.cache_warn(
+                    self.cache_warn_at(
                         "plugin_host.inference_cache_write_failed",
                         format!("inference record encoding failed: {error}"),
+                        &record.activation,
+                        record.hook,
+                        record.root.as_ref(),
                     );
                     continue;
                 }
@@ -396,9 +432,12 @@ impl Host {
                 })
                 .await
             {
-                self.cache_warn(
+                self.cache_warn_at(
                     "plugin_host.inference_cache_write_failed",
                     format!("inference cache write failed: {error}"),
+                    &record.activation,
+                    record.hook,
+                    record.root.as_ref(),
                 );
             }
         }
@@ -447,18 +486,37 @@ impl Host {
         &self.provisional
     }
 
-    fn cache_warn(&mut self, code: &'static str, message: impl Into<String>) {
+    fn cache_warn_at(
+        &mut self,
+        code: &'static str,
+        message: impl Into<String>,
+        activation: &str,
+        hook: CachedHook,
+        root: Option<&ProjectRootId>,
+    ) {
+        self.push_cache_warning(crate::inference_cache::CacheWarning {
+            code,
+            message: message.into(),
+            activation: Some(activation.to_owned()),
+            hook: Some(hook.as_str()),
+            root: root.cloned(),
+        });
+    }
+
+    fn push_cache_warning(
+        &mut self,
+        mut warning: crate::inference_cache::CacheWarning,
+    ) {
         if self.cache_warnings.len()
             >= crate::inference_cache::MAX_CACHE_WARNINGS
         {
             return;
         }
-        let mut message = message.into();
-        if message.chars().count() > 256 {
-            message = message.chars().take(256).collect::<String>() + "…";
+        if warning.message.chars().count() > 256 {
+            warning.message =
+                warning.message.chars().take(256).collect::<String>() + "…";
         }
-        self.cache_warnings
-            .push(crate::inference_cache::CacheWarning { code, message });
+        self.cache_warnings.push(warning);
     }
 
     pub fn inference_identity(
@@ -1793,6 +1851,24 @@ impl Host {
         activation: &str,
         root: Option<&ProjectRootId>,
     ) -> Result<Vec<InferenceRecord>, StageError> {
+        self.metrics.inference_lookups += 1;
+        let records = self
+            .lookup_records(runtime, identity, hook, activation, root)
+            .await?;
+        if records.is_empty() {
+            self.metrics.inference_misses += 1;
+        }
+        Ok(records)
+    }
+
+    async fn lookup_records(
+        &mut self,
+        runtime: &crate::inference_cache::InferenceRuntime,
+        identity: &str,
+        hook: CachedHook,
+        activation: &str,
+        root: Option<&ProjectRootId>,
+    ) -> Result<Vec<InferenceRecord>, StageError> {
         if self.cancellation.is_cancelled() {
             return Err(StageError::Cancelled);
         }
@@ -1806,9 +1882,12 @@ impl Host {
             .max_command_lookup_bytes
             .saturating_sub(self.cache_lookup_bytes);
         if remaining == 0 {
-            self.cache_warn(
+            self.cache_warn_at(
                 "plugin_host.inference_cache_lookup_budget_exhausted",
                 "the command inference-cache lookup byte cap was reached",
+                activation,
+                hook,
+                root,
             );
             return Ok(Vec::new());
         }
@@ -1834,9 +1913,12 @@ impl Host {
                     attempted_bytes.load(std::sync::atomic::Ordering::Relaxed);
                 self.cache_lookup_bytes =
                     self.cache_lookup_bytes.saturating_add(attempted);
-                self.cache_warn(
+                self.cache_warn_at(
                     "plugin_host.inference_cache_lookup_failed",
                     format!("inference cache lookup failed: {error}"),
+                    activation,
+                    hook,
+                    root,
                 );
                 return Ok(Vec::new());
             }
@@ -1855,9 +1937,12 @@ impl Host {
         let bytes = attempted.max(returned);
         self.cache_lookup_bytes = self.cache_lookup_bytes.saturating_add(bytes);
         if self.cache_lookup_bytes > runtime.max_command_lookup_bytes {
-            self.cache_warn(
+            self.cache_warn_at(
                 "plugin_host.inference_cache_lookup_budget_exhausted",
                 "the command inference-cache lookup byte cap was reached",
+                activation,
+                hook,
+                root,
             );
             return Ok(Vec::new());
         }
@@ -1865,9 +1950,12 @@ impl Host {
         let mut records = Vec::new();
         for candidate in candidates {
             let Ok(record) = InferenceRecord::decode(&candidate.body) else {
-                self.cache_warn(
+                self.cache_warn_at(
                     "plugin_host.inference_cache_record_corrupt",
                     "an inference cache record could not be decoded",
+                    activation,
+                    hook,
+                    root,
                 );
                 continue;
             };
@@ -1903,9 +1991,13 @@ impl Host {
                 if self.cancellation.is_cancelled() {
                     return Err(StageError::Cancelled);
                 }
+                self.metrics.inference_hits += 1;
                 Ok(true)
             }
-            Ok(EvidenceValidation::Changed { .. }) => Ok(false),
+            Ok(EvidenceValidation::Changed { .. }) => {
+                self.metrics.inference_misses += 1;
+                Ok(false)
+            }
             Err(InputValidationError::Cancelled) => Err(StageError::Cancelled),
             Err(InputValidationError::Budget(_)) => {
                 Err(StageError::BudgetExhausted {
@@ -1915,7 +2007,10 @@ impl Host {
                     observed: 0,
                 })
             }
-            Err(_) => Ok(false),
+            Err(_) => {
+                self.metrics.inference_misses += 1;
+                Ok(false)
+            }
         }
     }
 
@@ -1950,9 +2045,12 @@ impl Host {
             // Staging is optional: a result that no longer fits the memory
             // budget is still valid and must not turn the committed stage
             // into an error.
-            self.cache_warn(
+            self.cache_warn_at(
                 "plugin_host.inference_cache_staging_skipped",
                 "an inference record was not staged: the memory budget is exhausted",
+                &record.activation,
+                record.hook,
+                record.root.as_ref(),
             );
             return Ok(());
         }
@@ -3594,6 +3692,32 @@ mod identity_gate_tests {
             .await
             .expect("publication gate");
         assert_eq!(cache.publishes.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn contract_limits_cap_the_shared_ledger_like_a_fresh_start() {
+        let mut config = HostConfig {
+            budgets: BudgetConfig::new(1000, 1000, 64, 8),
+            ..HostConfig::default()
+        };
+        config.limits.set(LimitId::MaxHookAttempts, 3).unwrap();
+        let registry = HostRegistry::new();
+        let resolved = resolve_budget_config(&config);
+        assert_eq!(resolved.max_attempts, 3);
+        let fresh =
+            Host::start(&registry, config.clone(), Arc::new(NeverCancelled))
+                .expect("starts");
+        assert_eq!(fresh.budget().lock().unwrap().config(), &resolved);
+        let shared = Arc::new(Mutex::new(BudgetLedger::new(resolved)));
+        let host = Host::start_with_budget(
+            &registry,
+            config,
+            Arc::new(NeverCancelled),
+            shared.clone(),
+        )
+        .expect("starts");
+        assert!(Arc::ptr_eq(&host.budget(), &shared));
+        assert_eq!(shared.lock().unwrap().config().max_attempts, 3);
     }
 
     #[tokio::test]

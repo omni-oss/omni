@@ -21,6 +21,11 @@ name = "input_view"
 path = "benches/input_view.rs"
 harness = false
 
+[[bench]]
+name = "plugin_inference"
+path = "benches/plugin_inference.rs"
+harness = false
+
 [features]
 # Expand the scenario matrix with larger scales/shapes. Off by default so the
 # suite stays runnable in a few minutes / in CI.
@@ -38,8 +43,12 @@ omni_tracing_subscriber = { workspace = true }
 system_traits = { workspace = true }
 
 [dev-dependencies]
+omni_cache = { workspace = true }
+blake3 = { workspace = true }
 omni_input_view = { workspace = true }
 omni_path_utils = { workspace = true }
+omni_plugin = { workspace = true }
+omni_plugin_host = { workspace = true }
 criterion = { workspace = true }
 tokio = { workspace = true }
 mimalloc = { workspace = true }

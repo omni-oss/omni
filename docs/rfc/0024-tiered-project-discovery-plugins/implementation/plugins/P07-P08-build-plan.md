@@ -50,28 +50,27 @@ P08 can start after P07 (the rebased base already has P04.2/P04.5).
 - **P08.5:** host-side impact relation implemented in `f51d8244`, membership fix
   `19c4412f`; independent review PASS. The planner/affected-selection adapter
   is not wired yet (P10.7/P11.5 consumer).
-- **P08.1:** partial. Inferred-only/fileless and explicit `Extend` roots run
-  through one host pass; inferred contributions compose beneath the explicit
-  layers, explicit names/tasks survive, virtual roots reach
-  `load_project_config_entries`/`into_loaded` and survive `reload`, and an empty
-  runtime matches the no-plugin path. Independent review PASS for this scope.
-  Open: `defaults`/`applied` are not root-keyed yet (apply must become per
-  root), retained host claims/edges (`RetainedDiscovery`) are not exposed,
-  `<1ms` metrics/task-cache parity is not pinned, and production composition
-  roots (P10/P11) do not exist, so the integration is still test-only.
-- **P08.2:** partial. F10 `observation`/`track_loaded_file`/`track_evidence`/
-  `validate_evidence` APIs and an `InputViewEvidence` adapter exist; bootstrap
-  bytes captured from the loader feed every pass view, declared input scopes
-  are enforced for live reads and cache-hit evidence; a batch may read only its
-  assigned roots, a declaration that omits `inputs` denies all reads, and
-  malformed patterns or unattributable reads fail closed. Each pass gets a fresh
-  view with the latest bootstrap bytes, and the inferred pass rejects on final
-  change. Open: the bounded restart loop was removed rather than ship
-  unshared budgets, so there is no command-scoped `InputBudget` shared across
-  attempts; cancellation is still `NeverCancelled`; structured
-  `input_view.*` diagnostics are stringified into `workspace.plugin_discovery`;
-  cache-hit validation/finalization mutation tests and full bootstrap-layer
-  capture are not complete.
+- **P08.1:** implemented in the P08 completion PR (Slices 3, 4, 6; uncommitted on
+  HEAD `2f9e19bf`). Root-keyed `defaults`/`applied` (exact-root lookup, no
+  fallback), `RetainedDiscovery` claims/edges/diagnostics/metrics exposed through
+  `LoadedContext`, `<1 ms` warm-hit bench guard, and a production builder
+  `with_production_plugin_discovery` (P08 completion Slice 6). Zero-plugin parity
+  and task-cache digest parity are pinned. P10/P11 handler and artifact-identity
+  adapters remain consumer work.
+- **P08.2:** implemented in the P08 completion PR (Slices 1 to 3). Command-scoped
+  `InputBudget` and `BudgetLedger` shared across bounded restarts
+  (`max_restarts` default 0), cancellation through a waker-backed handle,
+  `input_view.*` and `workspace.*` structured causes (no stringified
+  `workspace.plugin_discovery`), bootstrap and apply-file capture through
+  `TrackedApplyRead`, and cache-hit/finalization mutation and membership tests.
+  Apply-file mutation tests and the full bootstrap-layer matrix are covered at
+  the Slice 3 level; see the P08 completion build plan for the accepted skips.
+- **P08.4:** implemented in the P08 completion PR (Slice 5). Publication is
+  prepared and only committed after `ProjectDataExtractor` and
+  `ExtractedDataValidator` succeed (`PreparedDiscovery`/`CommittedDiscovery`);
+  rejected, cancelled and read-only passes publish nothing and release provisional
+  bytes on drop. Accepted-pass notices and cache warnings are exposed through
+  `LoadedContext::discovery_diagnostics()`, deduplicated with counts.
 - **P08.3:** implemented. `TaskOrigin`/`TaskOriginRef`, the versioned
   `omni.task-origin` key leaf, origin propagation from finalized task
   provenance through `CacheInfo.origin`, and the `CacheInfoMeta` split.
@@ -79,14 +78,6 @@ P08 can start after P07 (the rebased base already has P04.2/P04.5).
   `hash` e2e goldens were re-pinned. There is no release note because version 1
   never shipped without the origin leaf; the exception is recorded at the
   constant and in `docs/patterns/cache-keys.md`.
-- **P08.4:** partial. Publication requires a captured input view and happens
-  only after final revalidation; a changed pass discards provisional records
-  and warnings and returns `InputsChanged` before merging projects. Each pass
-  opens a fresh view over the latest captured bootstrap bytes, so a rejection
-  cannot poison a later `reload`. Open:
-  publication still precedes later `Context` alias/edge/task validation, and
-  accepted-pass cache warnings/notices are not surfaced (P12). There is no
-  restart path, so the rejected-pass exhaustion tests do not apply.
 
 ## Assessment
 
@@ -570,19 +561,19 @@ concurrent prune, crash recovery; task cache/remote untouched.
   project edge already connects the pair (RFC “no project edge”), plus project edges.
   Transitive, cycle-safe fixed point; never used for scheduling or cycle validation.
 - API:
-  ```rust
-  pub struct ImpactQuery {
-      pub changed: BTreeSet<ProjectRootId>,
-      pub changed_paths: BTreeSet<WorkspacePath>, // workspace manifests/lockfiles
-      pub selected: BTreeSet<ProjectRootId>,
-      pub excluded: BTreeSet<ProjectRootId>,
-  }
-  pub fn impacted(&self, query: &ImpactQuery) -> Result<BTreeSet<ProjectRootId>, ImpactError>;
-  ```
-  A shared workspace manifest/lockfile change selects every selected member. Conservative
-  fallback: if excluded-root evidence cannot be established, include selected projects
-  related to any excluded root; if even that cannot be computed, fail with an actionable
-  diagnostic.
+    ```rust
+    pub struct ImpactQuery {
+        pub changed: BTreeSet<ProjectRootId>,
+        pub changed_paths: BTreeSet<WorkspacePath>, // workspace manifests/lockfiles
+        pub selected: BTreeSet<ProjectRootId>,
+        pub excluded: BTreeSet<ProjectRootId>,
+    }
+    pub fn impacted(&self, query: &ImpactQuery) -> Result<BTreeSet<ProjectRootId>, ImpactError>;
+    ```
+    A shared workspace manifest/lockfile change selects every selected member. Conservative
+    fallback: if excluded-root evidence cannot be established, include selected projects
+    related to any excluded root; if even that cannot be computed, fail with an actionable
+    diagnostic.
 - Planner input: a plain `BTreeSet<ProjectRootId>` parameter on the affected-selection
   entry point in `omni_execution_plan` (no host dependency); adapters build it from
   `RetainedDiscovery`. The relation lands now; adapter wiring lands with P10.7/P11.5.
@@ -594,24 +585,24 @@ concurrent prune, crash recovery; task cache/remote untouched.
 
 # Risks and guards
 
-| Risk | Guard |
-|---|---|
-| Wrong hit after same-size edit/preserved timestamp | content digest/kind/membership evidence; never mtime/size |
-| Batch/registration order changes a key | encoder excludes both; shuffle/golden tests |
-| Cached result bypasses reduced permissions/limits | permission/limits/input-limits/budget config in identity; restored output revalidated |
-| Hook branches on limits | `Envelope.limits` in identity |
-| Hook branches on claim authorization | assigned-root/authorized-view digest in identity |
-| State of another root changes output | full `StateSnapshot` in identity |
-| Incomplete record visible | record-id includes header+body, hashes verified, record-then-index, sentinel, corruption=miss |
-| Rejected pass leaks notices/entries | provisional state + publish token; P08 tests |
-| Full disk breaks discovery | best-effort writes + bounded warnings; graph accepted |
-| `.inference` grows unbounded | per-scope + global caps, stale-scope reclamation, refs/deps cleanup |
-| Restart multiplies budgets/reads | shared `BudgetLedger` + `InputBudget`; pinned test |
-| Task cache/remote accidentally changed | no task-cache storage edits; separate namespace; origin collector-only; golden/remote tests |
-| P08.3 pre-release key change | origin leaf + re-pinned goldens; `CACHE_KEY_VERSION` stays 1 |
-| Artifact bytes differ under same identity | private `from_captured`; no digest-only constructor |
-| Uncontained plugin reads | hook reads fail closed without F10 |
-| P08.1 built on an unmoved P04 base | rebased to `64b02a86`; P04 commits retained until #237 merges, then retarget to `main` |
+| Risk                                               | Guard                                                                                         |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Wrong hit after same-size edit/preserved timestamp | content digest/kind/membership evidence; never mtime/size                                     |
+| Batch/registration order changes a key             | encoder excludes both; shuffle/golden tests                                                   |
+| Cached result bypasses reduced permissions/limits  | permission/limits/input-limits/budget config in identity; restored output revalidated         |
+| Hook branches on limits                            | `Envelope.limits` in identity                                                                 |
+| Hook branches on claim authorization               | assigned-root/authorized-view digest in identity                                              |
+| State of another root changes output               | full `StateSnapshot` in identity                                                              |
+| Incomplete record visible                          | record-id includes header+body, hashes verified, record-then-index, sentinel, corruption=miss |
+| Rejected pass leaks notices/entries                | provisional state + publish token; P08 tests                                                  |
+| Full disk breaks discovery                         | best-effort writes + bounded warnings; graph accepted                                         |
+| `.inference` grows unbounded                       | per-scope + global caps, stale-scope reclamation, refs/deps cleanup                           |
+| Restart multiplies budgets/reads                   | shared `BudgetLedger` + `InputBudget`; pinned test                                            |
+| Task cache/remote accidentally changed             | no task-cache storage edits; separate namespace; origin collector-only; golden/remote tests   |
+| P08.3 pre-release key change                       | origin leaf + re-pinned goldens; `CACHE_KEY_VERSION` stays 1                                  |
+| Artifact bytes differ under same identity          | private `from_captured`; no digest-only constructor                                           |
+| Uncontained plugin reads                           | hook reads fail closed without F10                                                            |
+| P08.1 built on an unmoved P04 base                 | rebased to `64b02a86`; P04 commits retained until #237 merges, then retarget to `main`        |
 
 # Verification (foreground, at integration)
 

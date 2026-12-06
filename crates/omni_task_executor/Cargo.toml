@@ -92,6 +92,10 @@ criterion = { workspace = true }
 tempfile = { workspace = true }
 omni_test_utils = { workspace = true }
 omni_tracing_subscriber = { workspace = true }
+omni_plugin = { workspace = true }
+omni_plugin_host = { workspace = true }
+omni_plugin_configurations = { workspace = true }
+semver = { workspace = true }
 
 [lints]
 workspace = true

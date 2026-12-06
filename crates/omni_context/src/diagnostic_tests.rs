@@ -377,3 +377,107 @@ mod wrapper_chains {
         assert!(omni_codes::get("workspace.project_not_found").is_some());
     }
 }
+
+#[test]
+fn plugin_discovery_cancellation_and_restart_exhaustion_have_codes() {
+    let r = report(ContextErrorInner::PluginDiscoveryCancelled);
+    assert_eq!(
+        find(&r).expect("diagnostic").code(),
+        "workspace.plugin_discovery_cancelled"
+    );
+    let error = ContextError::from(ContextErrorInner::InputsChanged {
+        changes: Vec::new(),
+        remainder: 0,
+        attempts: 3,
+    });
+    assert!(format!("{error}").contains("after 3 attempt(s)"), "{error}");
+    let r = report(ContextErrorInner::InputsChanged {
+        changes: Vec::new(),
+        remainder: 0,
+        attempts: 3,
+    });
+    let d = find(&r).expect("diagnostic");
+    assert_eq!(d.code(), "workspace.inputs_changed");
+}
+
+#[test]
+fn plugin_discovery_structured_errors_have_codes() {
+    let cause = crate::plugin_discovery::DiscoveryCause {
+        code: "input_view.denied",
+        activation: Some("@omni/javascript".into()),
+        hook: Some("infer-projects"),
+        root: Some("solo".into()),
+        path: Some("solo/a.json".into()),
+        message: "denied".into(),
+    };
+    let r = report(ContextErrorInner::PluginDiscovery {
+        message: "handler failed".into(),
+        causes: vec![cause],
+    });
+    assert_eq!(
+        find(&r).expect("diagnostic").code(),
+        "workspace.plugin_discovery"
+    );
+    let cases = [
+        (
+            ContextErrorInner::PluginApply {
+                root: "solo".into(),
+                message: "missing".into(),
+            },
+            "workspace.plugin_apply",
+        ),
+        (
+            ContextErrorInner::InvalidPluginDefaults {
+                activation: "frontend".into(),
+                message: "unsupported".into(),
+            },
+            "workspace.invalid_plugin_defaults",
+        ),
+        (
+            ContextErrorInner::PluginComposition {
+                activation: None,
+                root: None,
+                message: "needs an id".into(),
+            },
+            "workspace.plugin_composition",
+        ),
+    ];
+    for (inner, code) in cases {
+        let r = report(inner);
+        assert_eq!(find(&r).expect("diagnostic").code(), code);
+        assert!(omni_codes::get(code).is_some(), "{code} is registered");
+    }
+}
+
+#[test]
+fn input_view_failures_keep_their_codes_through_the_context_error() {
+    let path = omni_path_utils::WorkspacePath::parse("a/b").unwrap();
+    let cases = [
+        (
+            omni_input_view::InputError::Denied(omni_input_view::DenyReason {
+                path: path.clone(),
+                cause: omni_input_view::DenyCause::ExplicitDeny,
+            }),
+            "input_view.denied",
+        ),
+        (
+            omni_input_view::InputError::ContainmentUnsupported,
+            "input_view.containment_unsupported",
+        ),
+        (
+            omni_input_view::InputError::Symlink { path: path.clone() },
+            "input_view.symlink",
+        ),
+        (
+            omni_input_view::InputError::CommandBudget(
+                omni_input_view::BudgetKind::Operations,
+            ),
+            "input_view.command_budget_exhausted",
+        ),
+    ];
+    for (error, code) in cases {
+        let r = report(ContextErrorInner::InputView(error));
+        let d = find(&r).expect("diagnostic");
+        assert_eq!(d.code(), code);
+    }
+}

@@ -30,6 +30,7 @@ pub fn to_io_error(error: InputError) -> io::Error {
         | E::InvalidPath(_)
         | E::TooLarge { .. }
         | E::Budget(_)
+        | E::CommandBudget(_)
         | E::SymlinkPolicyUnsupported => K::InvalidInput,
         E::ContainmentUnsupported => K::Unsupported,
         E::Io { kind, .. } => *kind,
@@ -145,6 +146,11 @@ mod tests {
                 InputError::Budget(BudgetKind::Operations),
                 K::InvalidInput,
                 "input_view.budget_exceeded",
+            ),
+            (
+                InputError::CommandBudget(BudgetKind::Operations),
+                K::InvalidInput,
+                "input_view.command_budget_exhausted",
             ),
             (
                 InputError::SymlinkPolicyUnsupported,
