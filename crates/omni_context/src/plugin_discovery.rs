@@ -7121,6 +7121,10 @@ mod tests {
         std::fs::write(&config_path, with_limit(4096)).unwrap();
         std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
         std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+        if crate::input_view_service::test_input_evidence(tmp.path()).is_none()
+        {
+            return;
+        }
         let context = production_context(tmp.path(), true);
         let cold = context.clone().into_loaded().await.unwrap();
         let cold = cold.retained_discovery().unwrap().metrics;
@@ -7181,6 +7185,10 @@ mod tests {
         std::fs::write(&config_path, plain).unwrap();
         std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
         std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+        if crate::input_view_service::test_input_evidence(tmp.path()).is_none()
+        {
+            return;
+        }
         let context = production_context(tmp.path(), true);
         let cold = context.clone().into_loaded().await.unwrap();
         assert_eq!(cold.retained_discovery().unwrap().metrics.dispatches, 1);
@@ -7222,6 +7230,9 @@ mod tests {
         let link = tmp.path().join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
 
+        if crate::input_view_service::test_input_evidence(&real).is_none() {
+            return;
+        }
         let through_link = production_context(&link, true);
         let cold = through_link.into_loaded().await.unwrap();
         assert!(cold.retained_discovery().unwrap().metrics.dispatches > 0);

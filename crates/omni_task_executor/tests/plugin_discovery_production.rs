@@ -272,8 +272,10 @@ async fn cache_enabled_inferred_task_runs_once_across_cold_and_warm() {
         assert_eq!(runs(&counter), 1, "the warm run is a task-cache hit");
     } else {
         // Without contained reads production discovery runs live and writes
-        // no inference records, so the warm load dispatches again.
-        assert_eq!(runs(&counter), 2, "no inference cache without containment");
+        // no inference records, so the warm load dispatches again. The live
+        // pass infers the same task, and task-cache eligibility does not depend
+        // on the inference cache, so the warm run is still a task-cache hit.
+        assert_eq!(runs(&counter), 1, "the live warm run hits the task cache");
         assert_eq!(warm_metrics.inference_hits, 0, "no hits without a view");
         assert!(warm_metrics.dispatches > 0, "the warm load runs live");
     }
