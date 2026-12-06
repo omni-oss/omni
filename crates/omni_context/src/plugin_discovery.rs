@@ -43,6 +43,20 @@ pub type RootCompositionMap =
 
 /// Workspace-derived inputs for one load, rebuilt from the live workspace
 /// configuration on every load. The runtime itself stores none of them.
+/// Re-runs the classification walk's marker selection and returns the selected
+/// marker files relative to the workspace root. Built by the Context, so the
+/// runtime never walks or parses ignore files itself.
+pub type MarkerReselect = std::sync::Arc<
+    dyn Fn() -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<Vec<String>, ContextError>,
+                    > + Send,
+            >,
+        > + Send
+        + Sync,
+>;
+
 pub struct WorkspaceLoadInputs {
     /// Enabled registrations configured from `workspace.plugins`: effective
     /// `id` aliases, options and dependency bindings applied, disabled entries
@@ -68,6 +82,9 @@ pub struct WorkspaceLoadInputs {
     pub unmatched: Vec<String>,
     /// Workspace `fs.read` rules, enforced as deny rules on discovery reads.
     pub capabilities: CapabilityRules<Workspace>,
+    /// Re-selection of the declared markers, used to check ignored markers
+    /// that were recorded as unselected at classification.
+    pub reselect_markers: Option<MarkerReselect>,
 }
 
 /// A structured cause attached to a `workspace.plugin_discovery` error.
@@ -1412,6 +1429,13 @@ impl PluginDiscoveryRuntime {
         if let Some(checkpoint) = &self.finalize_checkpoint {
             checkpoint();
         }
+        check_unselected_markers(
+            roots,
+            workspace,
+            attempt,
+            classification_changed,
+        )
+        .await?;
         if let Some(inputs) = inputs {
             match inputs.view().revalidate(&self.cancellation.input_handle()) {
                 Ok(omni_input_view::Revalidation::Unchanged) => {}
@@ -1527,6 +1551,53 @@ fn membership_error(error: InputError) -> ContextError {
 
 fn cancelled_error() -> ContextError {
     crate::context::ContextErrorInner::PluginDiscoveryCancelled.into()
+}
+
+/// A marker that was ignored at classification is a change once the same walk
+/// selects it, so a stale root is never accepted. The re-selection is lazy: it
+/// runs only when some root recorded an unselected marker.
+#[allow(clippy::result_large_err)]
+async fn check_unselected_markers(
+    roots: &RootIndex,
+    workspace: &WorkspaceLoadInputs,
+    attempt: u32,
+    classification_changed: &std::sync::atomic::AtomicBool,
+) -> Result<(), ContextError> {
+    if roots
+        .roots
+        .iter()
+        .all(|candidate| candidate.unselected_markers.is_empty())
+    {
+        return Ok(());
+    }
+    let Some(reselect) = &workspace.reselect_markers else {
+        return Err(plugin_error_text(
+            "ignored markers cannot be re-selected without the workspace walk"
+                .to_owned(),
+        ));
+    };
+    let selected = reselect().await?;
+    for candidate in &roots.roots {
+        let dir = workspace_dir(&candidate.root)?;
+        for name in &candidate.unselected_markers {
+            let path = if dir.is_root() {
+                name.clone()
+            } else {
+                format!("{}/{name}", dir.as_str())
+            };
+            if selected.contains(&path) {
+                classification_changed
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                return Err(crate::context::ContextErrorInner::InputsChanged {
+                    changes: vec![std::path::PathBuf::from(&path)],
+                    remainder: 0,
+                    attempts: attempt,
+                }
+                .into());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The effective workspace directory of a root (`.` for the workspace root).
@@ -1889,6 +1960,7 @@ pub(crate) fn workspace_load_inputs(
 
     let scopes = declared_scopes(&registry);
     Ok(WorkspaceLoadInputs {
+        reselect_markers: None,
         unmatched,
         registry,
         config,
@@ -7881,9 +7953,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_malformed_ignore_line_causes_no_membership_change() {
+    async fn a_malformed_ignore_line_leaves_a_neighbouring_marker_selected() {
         let tmp = tempfile::tempdir().unwrap();
         solo_workspace(tmp.path());
+        std::fs::write(tmp.path().join("solo/package-lock.json"), "{}")
+            .unwrap();
         std::fs::write(tmp.path().join(".omniignore"), "[z-a]\n").unwrap();
         let Some(inputs) =
             crate::input_view_service::test_input_evidence(tmp.path())
@@ -7897,14 +7971,71 @@ mod tests {
             )
             .with_input_view(Arc::new(inputs)),
         );
+        let context = solo_context(tmp.path(), runtime.clone());
+        let paths = context.discover_project_paths().await.unwrap();
+        assert!(
+            paths
+                .marker_hits()
+                .iter()
+                .any(|hit| hit.file.ends_with("solo/package-lock.json")),
+            "the walk skips the malformed line and selects the lockfile"
+        );
         for _ in 0..2 {
             solo_context(tmp.path(), runtime.clone())
                 .load_project_configurations()
                 .await
                 .expect(
-                    "an unchanged workspace with a malformed ignore line loads",
+                    "the unchanged workspace loads with the lockfile selected",
                 );
         }
+    }
+
+    #[tokio::test]
+    async fn a_marker_ignored_at_classification_that_becomes_selected_rejects_the_pass()
+     {
+        let tmp = tempfile::tempdir().unwrap();
+        solo_workspace(tmp.path());
+        std::fs::write(tmp.path().join("solo/package-lock.json"), "{}")
+            .unwrap();
+        std::fs::create_dir_all(tmp.path().join(".git")).unwrap();
+        std::fs::write(tmp.path().join(".gitignore"), "package-lock.json\n")
+            .unwrap();
+        let Some(inputs) =
+            crate::input_view_service::test_input_evidence(tmp.path())
+        else {
+            return;
+        };
+        let gitignore = tmp.path().join(".gitignore");
+        let attempts = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let seen = attempts.clone();
+        let runtime = Arc::new(
+            PluginDiscoveryRuntime::new(
+                lockfile_registry(Arc::new(Infer::default())),
+                config(),
+            )
+            .with_input_view(Arc::new(inputs))
+            .with_attempt_checkpoint_for_test(Arc::new(
+                move |attempt| {
+                    seen.fetch_max(
+                        attempt,
+                        std::sync::atomic::Ordering::SeqCst,
+                    );
+                    if attempt == 1 {
+                        let _ = std::fs::remove_file(&gitignore);
+                    }
+                },
+            )),
+        );
+        let error = solo_context(tmp.path(), runtime.clone())
+            .load_project_configurations()
+            .await
+            .expect_err("the un-ignored lockfile now selects");
+        assert_eq!(error.kind(), crate::ContextErrorKind::InputsChanged);
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
+        solo_context(tmp.path(), runtime)
+            .load_project_configurations()
+            .await
+            .expect("the reload classifies the lockfile and succeeds");
     }
 
     #[tokio::test]
@@ -8110,6 +8241,11 @@ mod tests {
             .commit()
             .await
             .unwrap();
+        assert_eq!(
+            runtime.input_budget().unwrap().usage().operations,
+            4,
+            "a solo pass costs four view operations"
+        );
         assert_eq!(
             runtime.input_budget().unwrap().limits().max_operations,
             8,

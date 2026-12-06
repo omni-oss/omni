@@ -649,19 +649,37 @@ impl<TSys: ContextSys> Context<TSys> {
     pub(crate) async fn discover_project_paths(
         &self,
     ) -> Result<DiscoveredProjectPaths, ContextError> {
-        let cache_dir = self.canonical_cache_dir();
-        let walker = dir_walker::impls::IgnoreRealDirWalker::new_with_config(
-            dir_walker::impls::IgnoreRealDirWalkerConfig::builder()
-                .standard_filters(true)
-                .custom_ignore_filenames(vec![
-                    constants::OMNI_IGNORE.to_string(),
-                ])
-                .filter_entry(move |entry| {
-                    !entry.path().starts_with(&cache_dir)
-                })
-                .build(),
-        );
+        let walker = project_walker(self.canonical_cache_dir());
         self.discover_project_paths_with(&walker).await
+    }
+
+    /// Re-runs the classification walk's marker selection for revalidation.
+    /// It is the same walker and selection as [`Self::discover_project_paths`],
+    /// returning the selected marker files relative to the workspace root.
+    pub(crate) fn marker_reselect(
+        &self,
+    ) -> crate::plugin_discovery::MarkerReselect {
+        let root_dir = self.root_dir().to_path_buf();
+        let projects = self.workspace.projects.clone().normalize();
+        let markers =
+            omni_plugin_builtins::marker_declarations(&self.workspace.plugins);
+        let cache_dir = self.canonical_cache_dir();
+        std::sync::Arc::new(move || {
+            let root_dir = root_dir.clone();
+            let include = projects.include.clone();
+            let exclude = projects.exclude.clone();
+            let markers = markers.clone();
+            let cache_dir = cache_dir.clone();
+            Box::pin(async move {
+                let walker = project_walker(cache_dir);
+                let discovered =
+                    ProjectDiscovery::new(&root_dir, &include, &exclude)
+                        .with_markers(&markers)
+                        .discover_with_markers(&walker)
+                        .await?;
+                selected_marker_paths(&root_dir, &discovered.marker_hits)
+            })
+        })
     }
 
     /// The one discovery path shared by every `Context` entry point.
@@ -818,13 +836,14 @@ impl<TSys: ContextSys> Context<TSys> {
         if let (Some(runtime), Some(bootstrap)) =
             (&self.plugin_discovery, &bootstrap)
         {
-            let workspace_inputs =
+            let mut workspace_inputs =
                 crate::plugin_discovery::workspace_load_inputs(
                     runtime,
                     Some(&self.workspace),
                     self.root_dir(),
                     &self.workspace_source.0,
                 )?;
+            workspace_inputs.reselect_markers = Some(self.marker_reselect());
             let mut discovered = runtime
                 .inferred_projects(
                     self.root_dir(),
@@ -3167,4 +3186,38 @@ mod marker_tests {
             .unwrap_err();
         assert_eq!(error.code(), "workspace.inference_plugin_not_enabled");
     }
+}
+
+/// The classification walker: ignore-aware, `.omniignore`-aware, and never
+/// descending into the cache directory. Shared by discovery and by
+/// revalidation's re-selection, so both make the same decisions.
+fn project_walker(
+    cache_dir: PathBuf,
+) -> dir_walker::impls::IgnoreRealDirWalker {
+    dir_walker::impls::IgnoreRealDirWalker::new_with_config(
+        dir_walker::impls::IgnoreRealDirWalkerConfig::builder()
+            .standard_filters(true)
+            .custom_ignore_filenames(vec![constants::OMNI_IGNORE.to_string()])
+            .filter_entry(move |entry| !entry.path().starts_with(&cache_dir))
+            .build(),
+    )
+}
+
+/// Workspace-relative paths of the walk's marker hits, `/`-separated.
+#[allow(clippy::result_large_err)]
+fn selected_marker_paths(
+    root_dir: &Path,
+    hits: &[crate::project_discovery::MarkerHit],
+) -> Result<Vec<String>, ContextError> {
+    hits.iter()
+        .map(|hit| {
+            let relative = hit.file.strip_prefix(root_dir).map_err(|_| {
+                ContextErrorInner::Internal(format!(
+                    "marker `{}` is outside the workspace root",
+                    hit.file.display()
+                ))
+            })?;
+            Ok(relative.to_string_lossy().replace('\\', "/"))
+        })
+        .collect()
 }
