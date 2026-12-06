@@ -479,8 +479,12 @@ impl<TSys: ContextSys> Context<TSys> {
     ) -> Result<Vec<ProjectConfigEntry>, ContextError> {
         let start = std::time::Instant::now();
         let project_paths = self.discover_project_paths().await?;
-        let loaded =
-            self.load_discovered_project_configs(project_paths).await?;
+        let loaded = self
+            .load_discovered_project_configs(
+                project_paths,
+                self.default_marker_reselect(),
+            )
+            .await?;
 
         let discovered = crate::project_config_entry::DiscoveredLocations::new(
             loaded.discovered_paths,
@@ -524,12 +528,14 @@ impl<TSys: ContextSys> Context<TSys> {
     ) -> Result<LoadedContext<TSys>, ContextError> {
         let start = std::time::Instant::now();
         let project_paths = self.discover_project_paths().await?;
+        let reselect = self.default_marker_reselect();
 
         let result = self
             .into_loaded_impl(
                 project_paths,
                 LoadEnvironment::Normal,
                 PublicationMode::Publish,
+                reselect,
             )
             .await;
 
@@ -543,18 +549,23 @@ impl<TSys: ContextSys> Context<TSys> {
 
     #[tracing::instrument(level = Level::DEBUG, skip_all)]
     #[allow(clippy::result_large_err)]
-    pub async fn into_loaded_with_walker<TDirWalker: DirWalker>(
+    pub async fn into_loaded_with_walker<TDirWalker>(
         self,
         walker: &TDirWalker,
-    ) -> Result<LoadedContext<TSys>, ContextError> {
+    ) -> Result<LoadedContext<TSys>, ContextError>
+    where
+        TDirWalker: DirWalker + Clone + Send + Sync + 'static,
+    {
         let start = std::time::Instant::now();
         let project_paths = self.discover_project_paths_with(walker).await?;
+        let reselect = self.marker_reselect_with(walker.clone());
 
         let result = self
             .into_loaded_impl(
                 project_paths,
                 LoadEnvironment::Normal,
                 PublicationMode::Publish,
+                reselect,
             )
             .await;
 
@@ -566,13 +577,14 @@ impl<TSys: ContextSys> Context<TSys> {
         result
     }
 
-    #[tracing::instrument(level = Level::DEBUG, skip(self))]
+    #[tracing::instrument(level = Level::DEBUG, skip(self, reselect))]
     #[allow(clippy::result_large_err)]
     async fn into_loaded_impl(
         self,
         project_paths: DiscoveredProjectPaths,
         environment: LoadEnvironment,
         publication: PublicationMode,
+        reselect: crate::plugin_discovery::MarkerReselect,
     ) -> Result<LoadedContext<TSys>, ContextError> {
         let LoadedProjectConfigs {
             configs: project_configs,
@@ -582,7 +594,9 @@ impl<TSys: ContextSys> Context<TSys> {
             extension_graph: xt_graph,
             prepared,
             ..
-        } = self.load_discovered_project_configs(project_paths).await?;
+        } = self
+            .load_discovered_project_configs(project_paths, reselect)
+            .await?;
 
         let mut env_loader = self.create_env_loader();
         if matches!(environment, LoadEnvironment::ReadOnly) {
@@ -653,12 +667,22 @@ impl<TSys: ContextSys> Context<TSys> {
         self.discover_project_paths_with(&walker).await
     }
 
-    /// Re-runs the classification walk's marker selection for revalidation.
-    /// It is the same walker and selection as [`Self::discover_project_paths`],
-    /// returning the selected marker files relative to the workspace root.
-    pub(crate) fn marker_reselect(
+    /// The default walk's marker selection, for revalidation.
+    pub(crate) fn default_marker_reselect(
         &self,
     ) -> crate::plugin_discovery::MarkerReselect {
+        self.marker_reselect_with(project_walker(self.canonical_cache_dir()))
+    }
+
+    /// Re-runs the classification walk's marker selection for revalidation,
+    /// with the same walker the classification used, so both agree.
+    pub(crate) fn marker_reselect_with<W>(
+        &self,
+        walker: W,
+    ) -> crate::plugin_discovery::MarkerReselect
+    where
+        W: DirWalker + Clone + Send + Sync + 'static,
+    {
         let root_dir = self.root_dir().to_path_buf();
         let projects = self.workspace.projects.clone().normalize();
         let markers =
@@ -672,8 +696,8 @@ impl<TSys: ContextSys> Context<TSys> {
             let markers = markers.clone();
             let cache_dir = cache_dir.clone();
             let sys = sys.clone();
+            let walker = walker.clone();
             Box::pin(async move {
-                let walker = project_walker(cache_dir.clone());
                 let mut discovered =
                     ProjectDiscovery::new(&root_dir, &include, &exclude)
                         .with_markers(&markers)
@@ -722,7 +746,12 @@ impl<TSys: ContextSys> Context<TSys> {
         &self,
     ) -> Result<Vec<FinalizedProject>, ContextError> {
         let paths = self.discover_project_paths().await?;
-        let mut loaded = self.load_discovered_project_configs(paths).await?;
+        let mut loaded = self
+            .load_discovered_project_configs(
+                paths,
+                self.default_marker_reselect(),
+            )
+            .await?;
         if let Some(prepared) = loaded.prepared.take() {
             prepared.commit().await?;
         }
@@ -739,6 +768,7 @@ impl<TSys: ContextSys> Context<TSys> {
     async fn load_discovered_project_configs(
         &self,
         project_paths: DiscoveredProjectPaths,
+        reselect: crate::plugin_discovery::MarkerReselect,
     ) -> Result<LoadedProjectConfigs, ContextError> {
         let discovered_paths = project_paths.explicit_files().to_vec();
         let marker_hits = project_paths.marker_hits().to_vec();
@@ -836,7 +866,7 @@ impl<TSys: ContextSys> Context<TSys> {
                     self.root_dir(),
                     &self.workspace_source.0,
                 )?;
-            workspace_inputs.reselect_markers = Some(self.marker_reselect());
+            workspace_inputs.reselect_markers = Some(reselect);
             let mut discovered = runtime
                 .inferred_projects(
                     self.root_dir(),
@@ -937,10 +967,12 @@ impl<TSys: ContextSys> Context<TSys> {
         } else {
             LoadEnvironment::DefinitionsOnly
         };
+        let reselect = self.default_marker_reselect();
         self.into_loaded_impl(
             project_paths,
             environment,
             PublicationMode::ReadOnly,
+            reselect,
         )
         .await
     }
@@ -952,10 +984,12 @@ impl<TSys: ContextSys> Context<TSys> {
         self,
     ) -> Result<LoadedContext<TSys>, ContextError> {
         let project_paths = self.discover_project_paths().await?;
+        let reselect = self.default_marker_reselect();
         self.into_loaded_impl(
             project_paths,
             LoadEnvironment::DefinitionsOnly,
             PublicationMode::ReadOnly,
+            reselect,
         )
         .await
     }
@@ -3214,8 +3248,11 @@ fn retain_outside_cache<TSys: ContextSys>(
     discovered.marker_hits.retain(|hit| outside(&hit.file));
 }
 
-/// Workspace-relative paths of the walk's marker hits, `/`-separated. Hits
-/// whose path is not UTF-8 are skipped: they can never equal a declared marker.
+/// Workspace-relative paths of the walk's marker hits, `/`-separated, under
+/// the same rule classification applies. A path that is not a valid workspace
+/// path is a non-UTF-8 or unrepresentable hit: a project marker there is the
+/// `ProjectRootNotRepresentable` error, and an evidence hit is dropped, as
+/// classification drops it. Backslashes are separators only on Windows.
 #[allow(clippy::result_large_err)]
 pub(crate) fn selected_marker_paths(
     root_dir: &Path,
@@ -3229,11 +3266,18 @@ pub(crate) fn selected_marker_paths(
                 hit.file.display()
             ))
         })?;
-        match relative.to_str() {
-            Some(text) => paths.push(text.replace('\\', "/")),
-            // Classification rejects a non-UTF-8 project marker, so a new one
-            // must fail here too. Evidence hits are dropped by classification,
-            // so they are skipped: a declared name never equals such a path.
+        let text = relative.to_str().map(|text| {
+            if cfg!(windows) {
+                text.replace('\\', "/")
+            } else {
+                text.to_owned()
+            }
+        });
+        match text
+            .as_deref()
+            .and_then(|text| omni_path_utils::WorkspacePath::parse(text).ok())
+        {
+            Some(path) => paths.push(path.as_str().to_owned()),
             None if hit.kind
                 == omni_plugin_configurations::MarkerKind::Project =>
             {

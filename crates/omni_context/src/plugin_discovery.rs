@@ -8043,6 +8043,75 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_custom_walk_reselects_with_its_own_selection_policy() {
+        let tmp = tempfile::tempdir().unwrap();
+        solo_workspace(tmp.path());
+        std::fs::write(tmp.path().join("solo/package-lock.json"), "{}")
+            .unwrap();
+        let walker = dir_walker::impls::IgnoreRealDirWalker::new_with_config(
+            dir_walker::impls::IgnoreRealDirWalkerConfig::builder()
+                .standard_filters(true)
+                .custom_ignore_filenames(vec![
+                    crate::constants::OMNI_IGNORE.to_string(),
+                ])
+                .filter_entry(|entry| {
+                    !entry.path().ends_with("solo/package-lock.json")
+                })
+                .build(),
+        );
+        let runtime = Arc::new(PluginDiscoveryRuntime::new(
+            lockfile_registry(Arc::new(Infer::default())),
+            config(),
+        ));
+        solo_context(tmp.path(), runtime)
+            .into_loaded_with_walker(&walker)
+            .await
+            .expect("the walker that excludes the lockfile is consistent on both walks");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_backslash_directory_does_not_match_a_real_marker_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        std::fs::write(
+            root.join("workspace.omni.yaml"),
+            "projects:\n  - \"**\"\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("solo/sub")).unwrap();
+        std::fs::write(root.join("solo/sub/package.json"), "{}").unwrap();
+        std::fs::write(root.join("solo/sub/package-lock.json"), "{}").unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".gitignore"), "solo/sub/package-lock.json\n")
+            .unwrap();
+        let literal = root.join("solo\\sub");
+        std::fs::create_dir_all(&literal).unwrap();
+        std::fs::write(literal.join("package-lock.json"), "{}").unwrap();
+        let runtime = Arc::new(PluginDiscoveryRuntime::new(
+            lockfile_registry(Arc::new(Infer::default())),
+            config(),
+        ));
+        crate::Context::new(
+            RealSys,
+            "dev",
+            &root,
+            false,
+            ".omni",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_plugin_discovery(runtime)
+        .load_project_configurations()
+        .await
+        .expect(
+            "a literal backslash directory is not the real solo/sub marker",
+        );
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_non_utf8_marker_hit_never_matches_a_declared_marker_path() {
         use std::os::unix::ffi::OsStrExt;
@@ -8352,6 +8421,9 @@ mod tests {
     async fn input_budget_is_sized_from_the_pinned_limits_on_first_load() {
         let tmp = tempfile::tempdir().unwrap();
         let marker = solo_workspace(tmp.path());
+        let supported =
+            crate::input_view_service::test_input_evidence(tmp.path())
+                .is_some();
         let runtime = Arc::new(
             PluginDiscoveryRuntime::new(
                 javascript_registry(Arc::new(Infer::default())),
@@ -8387,16 +8459,19 @@ mod tests {
             .commit()
             .await
             .unwrap();
-        assert_eq!(
-            runtime.input_budget().unwrap().usage().operations,
-            4,
-            "a solo pass costs four view operations"
-        );
-        assert_eq!(
-            runtime.input_budget().unwrap().limits().max_operations,
-            8,
-            "the command budget uses the resolved limits, not the defaults"
-        );
+        // Without containment the pass runs live and charges no view budget.
+        if supported {
+            assert_eq!(
+                runtime.input_budget().unwrap().usage().operations,
+                4,
+                "a solo pass costs four view operations"
+            );
+            assert_eq!(
+                runtime.input_budget().unwrap().limits().max_operations,
+                8,
+                "the command budget uses the resolved limits, not the defaults"
+            );
+        }
     }
 
     #[tokio::test]

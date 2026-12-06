@@ -454,6 +454,9 @@ impl Host {
         self.pass_accepted = false;
         self.publish_generation = self.publish_generation.wrapping_add(1);
         let released = std::mem::take(&mut self.provisional_bytes);
+        if released == 0 {
+            return;
+        }
         self.budget
             .lock()
             .expect("budget ledger poisoned")
