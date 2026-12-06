@@ -664,19 +664,22 @@ impl<TSys: ContextSys> Context<TSys> {
         let markers =
             omni_plugin_builtins::marker_declarations(&self.workspace.plugins);
         let cache_dir = self.canonical_cache_dir();
+        let sys = self.sys.clone();
         std::sync::Arc::new(move || {
             let root_dir = root_dir.clone();
             let include = projects.include.clone();
             let exclude = projects.exclude.clone();
             let markers = markers.clone();
             let cache_dir = cache_dir.clone();
+            let sys = sys.clone();
             Box::pin(async move {
-                let walker = project_walker(cache_dir);
-                let discovered =
+                let walker = project_walker(cache_dir.clone());
+                let mut discovered =
                     ProjectDiscovery::new(&root_dir, &include, &exclude)
                         .with_markers(&markers)
                         .discover_with_markers(&walker)
                         .await?;
+                retain_outside_cache(&sys, &cache_dir, &mut discovered);
                 selected_marker_paths(&root_dir, &discovered.marker_hits)
             })
         })
@@ -703,21 +706,11 @@ impl<TSys: ContextSys> Context<TSys> {
         .await?;
 
         // A caller-supplied walker may not exclude the cache directory.
-        let cache_dir = self.canonical_cache_dir();
-        discovered.explicit_files.retain(|file| {
-            let target = self
-                .sys
-                .fs_canonicalize(file)
-                .unwrap_or_else(|_| file.clone());
-            !target.starts_with(&cache_dir)
-        });
-        discovered.marker_hits.retain(|hit| {
-            let target = self
-                .sys
-                .fs_canonicalize(&hit.file)
-                .unwrap_or_else(|_| hit.file.clone());
-            !target.starts_with(&cache_dir)
-        });
+        retain_outside_cache(
+            &self.sys,
+            &self.canonical_cache_dir(),
+            &mut discovered,
+        );
         Ok(discovered)
     }
 
@@ -3203,7 +3196,26 @@ fn project_walker(
     )
 }
 
-/// Workspace-relative paths of the walk's marker hits, `/`-separated.
+/// Drops explicit files and marker hits whose canonical target lies under the
+/// cache directory. Classification and revalidation both use this, so a file
+/// reached through a link into the cache is unselected in both.
+fn retain_outside_cache<TSys: ContextSys>(
+    sys: &TSys,
+    cache_dir: &Path,
+    discovered: &mut DiscoveredProjectPaths,
+) {
+    let outside = |path: &Path| {
+        let target = sys
+            .fs_canonicalize(path)
+            .unwrap_or_else(|_| path.to_path_buf());
+        !target.starts_with(cache_dir)
+    };
+    discovered.explicit_files.retain(|file| outside(file));
+    discovered.marker_hits.retain(|hit| outside(&hit.file));
+}
+
+/// Workspace-relative paths of the walk's marker hits, `/`-separated. A path
+/// that is not UTF-8 is an error, never a lossy comparison.
 #[allow(clippy::result_large_err)]
 fn selected_marker_paths(
     root_dir: &Path,
@@ -3217,7 +3229,13 @@ fn selected_marker_paths(
                     hit.file.display()
                 ))
             })?;
-            Ok(relative.to_string_lossy().replace('\\', "/"))
+            let text = relative.to_str().ok_or_else(|| {
+                ContextErrorInner::Internal(format!(
+                    "marker `{}` is not a UTF-8 path",
+                    hit.file.display()
+                ))
+            })?;
+            Ok(text.replace('\\', "/"))
         })
         .collect()
 }

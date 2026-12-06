@@ -1429,13 +1429,17 @@ impl PluginDiscoveryRuntime {
         if let Some(checkpoint) = &self.finalize_checkpoint {
             checkpoint();
         }
-        check_unselected_markers(
+        if let Err(error) = check_unselected_markers(
             roots,
             workspace,
             attempt,
             classification_changed,
         )
-        .await?;
+        .await
+        {
+            host.discard_inference_cache();
+            return Err(error);
+        }
         if let Some(inputs) = inputs {
             match inputs.view().revalidate(&self.cancellation.input_handle()) {
                 Ok(omni_input_view::Revalidation::Unchanged) => {}
@@ -7990,6 +7994,58 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_marker_linked_into_the_cache_stays_unselected_on_the_first_load()
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        solo_workspace(&root);
+        std::fs::create_dir_all(root.join("cache")).unwrap();
+        std::fs::write(root.join("cache/lock.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(
+            root.join("cache/lock.json"),
+            root.join("solo/package-lock.json"),
+        )
+        .unwrap();
+        let Some(inputs) =
+            crate::input_view_service::test_input_evidence(&root)
+        else {
+            return;
+        };
+        let runtime = Arc::new(
+            PluginDiscoveryRuntime::new(
+                lockfile_registry(Arc::new(Infer::default())),
+                config(),
+            )
+            .with_input_view(Arc::new(inputs)),
+        );
+        let context = crate::Context::new_with_cache_dir(
+            RealSys,
+            "dev",
+            &root,
+            false,
+            ".omni",
+            None,
+            &TracingConfig::disabled(),
+            Some(root.join("cache")),
+        )
+        .unwrap()
+        .with_plugin_discovery(runtime);
+        let paths = context.discover_project_paths().await.unwrap();
+        assert!(
+            paths
+                .marker_hits()
+                .iter()
+                .all(|hit| !hit.file.ends_with("package-lock.json")),
+            "a marker whose target is in the cache is not selected"
+        );
+        context
+            .load_project_configurations()
+            .await
+            .expect("the unchanged workspace loads on the first try");
+    }
+
     #[tokio::test]
     async fn a_marker_ignored_at_classification_that_becomes_selected_rejects_the_pass()
      {
@@ -8032,6 +8088,11 @@ mod tests {
             .expect_err("the un-ignored lockfile now selects");
         assert_eq!(error.kind(), crate::ContextErrorKind::InputsChanged);
         assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            runtime.budget().lock().unwrap().retained_bytes(),
+            0,
+            "the rejected pass releases its provisional records"
+        );
         solo_context(tmp.path(), runtime)
             .load_project_configurations()
             .await
