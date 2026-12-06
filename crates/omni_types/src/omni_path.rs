@@ -182,6 +182,16 @@ impl<TRoot: OmniPathRoot> OmniPath<TRoot> {
         }
     }
 
+    /// Rewrites a resolved glob pattern with `/` separators so its persisted
+    /// form is portable. This matches the normalization `omni_glob` applies
+    /// when it compiles a path pattern.
+    pub fn normalize_glob_separators(&mut self) {
+        let rendered = self.path.to_string_lossy();
+        if rendered.contains('\\') {
+            self.path = PathBuf::from(rendered.replace('\\', "/"));
+        }
+    }
+
     #[inline(always)]
     pub fn resolve_in_place(&mut self, base: &EnumMap<TRoot, &StdPath>) {
         if let Some(root) = self.root {
@@ -677,6 +687,13 @@ mod tests {
         } else {
             assert_eq!(path.resolve(&base), Path::new("/workspace/foo"));
         }
+    }
+
+    #[test]
+    fn normalize_glob_separators_rewrites_backslashes() {
+        let mut path = OmniPath::<Root>::new("a\\b\\c");
+        path.normalize_glob_separators();
+        assert_eq!(path.to_string(), "a/b/c");
     }
 
     #[test]

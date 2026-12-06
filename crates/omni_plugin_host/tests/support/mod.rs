@@ -136,6 +136,10 @@ pub fn host_config() -> HostConfig {
             max_bytes: 1 << 20,
             max_concurrency: 2,
         },
+        identity: omni_plugin_host::identity::HostIdentityInputs {
+            permission_profile: Some("test-permissions".into()),
+            input_limits: "test-input-limits".into(),
+        },
     }
 }
 
@@ -200,6 +204,25 @@ pub fn activation_with_id(
     let registered: &RegisteredProjectDiscovery =
         registry.project_discovery().expect("registered");
     ActivationRegistration::with_declared_id(registered, id)
+}
+
+/// The common mock activation used by scheduling and budget tests.
+pub fn infer_activation(
+    name: &str,
+    handler: Arc<InferFn>,
+) -> ActivationRegistration {
+    activation(
+        name,
+        module(
+            &["infer-projects"],
+            &["cargo"],
+            &[],
+            &["package-identity"],
+            &[],
+            serde_json::json!({}),
+        ),
+        Mock::with_infer(handler).handlers(),
+    )
 }
 
 pub type FilterFn =

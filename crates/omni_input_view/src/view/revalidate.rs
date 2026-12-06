@@ -118,6 +118,46 @@ impl InputView {
         Ok(Revalidation::Changed { changes, remainder })
     }
 
+    /// Validate externally persisted evidence against the current filesystem,
+    /// using the same authorization/containment path as a live read. The live
+    /// view is not mutated; the caller tracks validated evidence separately.
+    pub fn validate_evidence(
+        &self,
+        evidence: &crate::evidence::Evidence,
+        cx: &Cancellation,
+    ) -> Result<Revalidation, InputError> {
+        if cx.is_cancelled() {
+            return Err(InputError::Cancelled);
+        }
+        let meter = Mutex::new(Meter::default());
+        let mut changes = Vec::new();
+        let mut detected = 0u64;
+        for (path, entry) in &evidence.paths {
+            if cx.is_cancelled() {
+                return Err(InputError::Cancelled);
+            }
+            let found = self.revalidate_path(&meter, path, entry, cx)?;
+            if cx.is_cancelled() {
+                return Err(InputError::Cancelled);
+            }
+            let Some(kind) = found else {
+                continue;
+            };
+            detected += 1;
+            if changes.len() < self.limits.max_reported_changes {
+                changes.push(Change {
+                    path: path.clone(),
+                    kind,
+                });
+            }
+        }
+        if detected == 0 {
+            return Ok(Revalidation::Unchanged);
+        }
+        let remainder = detected - changes.len() as u64;
+        Ok(Revalidation::Changed { changes, remainder })
+    }
+
     fn revalidate_path(
         &self,
         meter: &Mutex<Meter>,

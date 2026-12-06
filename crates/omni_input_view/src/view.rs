@@ -78,7 +78,7 @@ struct Meter {
     total_dir_entries: usize,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct State {
     captured: HashMap<WorkspacePath, Arc<[u8]>>,
     evidence: Evidence,
@@ -144,6 +144,56 @@ impl InputView {
     /// Everything observed so far, ordered by path.
     pub fn evidence(&self) -> Evidence {
         self.lock().evidence.clone()
+    }
+
+    /// One path's current observation, if it has been observed.
+    pub fn observation(&self, path: &WorkspacePath) -> Option<PathEvidence> {
+        self.lock().evidence.paths.get(path).cloned()
+    }
+
+    /// Record bytes loaded outside the view (workspace config/bootstrap
+    /// layers), so final revalidation covers them.
+    pub fn track_loaded_file(
+        &self,
+        path: WorkspacePath,
+        bytes: &[u8],
+    ) -> Result<(), InputError> {
+        let mut hasher = crate::digest::Blake3Digest::new();
+        hasher.update(bytes);
+        let observation = Observation::File {
+            len: bytes.len() as u64,
+            digest: hasher.finalize(),
+            id: None,
+        };
+        self.track_observation(path, observation)
+    }
+
+    /// Record one observation without touching the filesystem.
+    pub fn track_observation(
+        &self,
+        path: WorkspacePath,
+        observation: Observation,
+    ) -> Result<(), InputError> {
+        let mut state = self.lock();
+        self.record_locked(&mut state, &path, observation)
+    }
+
+    /// Merge already-validated evidence into the pass view.
+    pub fn track_evidence(
+        &self,
+        evidence: &Evidence,
+    ) -> Result<(), InputError> {
+        // Stage the import: a bound failure part-way through must leave no
+        // observations from the rejected record in the pass view.
+        let mut state = self.lock();
+        let mut staged = state.clone();
+        for (path, entry) in &evidence.paths {
+            for observation in &entry.observations {
+                self.record_locked(&mut staged, path, observation.clone())?;
+            }
+        }
+        *state = staged;
+        Ok(())
     }
 
     pub fn read(

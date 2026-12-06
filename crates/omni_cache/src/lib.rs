@@ -2,6 +2,7 @@
 
 mod cache;
 mod exts;
+pub mod inference;
 pub mod storage;
 
 pub use cache::*;

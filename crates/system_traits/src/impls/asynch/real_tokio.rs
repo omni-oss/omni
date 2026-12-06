@@ -6,10 +6,10 @@ use crate::{
     BaseEnvSetCurrentDirAsync, BaseFsAppendAsync, BaseFsCanonicalizeAsync,
     BaseFsCopyAsync, BaseFsCreateDirAsync, BaseFsCreateJunctionAsync,
     BaseFsHardLinkAsync, BaseFsMetadataAsync, BaseFsReadAsync,
-    BaseFsReadDirAsync, BaseFsReadLinkAsync, BaseFsReflinkAsync,
-    BaseFsRemoveDirAllAsync, BaseFsRemoveDirAsync, BaseFsRemoveFileAsync,
-    BaseFsRenameAsync, BaseFsSymlinkDirAsync, BaseFsSymlinkFileAsync,
-    BaseFsWriteAsync, EnvCurrentDirAsync, auto_impl,
+    BaseFsReadAtAsync, BaseFsReadDirAsync, BaseFsReadLinkAsync,
+    BaseFsReflinkAsync, BaseFsRemoveDirAllAsync, BaseFsRemoveDirAsync,
+    BaseFsRemoveFileAsync, BaseFsRenameAsync, BaseFsSymlinkDirAsync,
+    BaseFsSymlinkFileAsync, BaseFsWriteAsync, EnvCurrentDirAsync, auto_impl,
     impls::{RealFsMetadata, RealSys},
 };
 
@@ -59,6 +59,28 @@ impl BaseFsReadAsync for RealSys {
         path: &std::path::Path,
     ) -> io::Result<Cow<'static, [u8]>> {
         tokio::fs::read(path).await.map(Cow::Owned)
+    }
+}
+
+#[async_trait]
+impl BaseFsReadAtAsync for RealSys {
+    async fn base_fs_read_at_async(
+        &self,
+        path: &std::path::Path,
+        offset: u64,
+        max_len: u64,
+    ) -> io::Result<Vec<u8>> {
+        use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+
+        let mut file = tokio::fs::File::open(path).await?;
+        if offset > 0 {
+            file.seek(std::io::SeekFrom::Start(offset)).await?;
+        }
+        let mut bytes = Vec::new();
+        file.take(max_len.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .await?;
+        Ok(bytes)
     }
 }
 
@@ -324,7 +346,7 @@ impl BaseFsAppendAsync for RealSys {
 mod tests {
     use super::*;
     use crate::{
-        FsCreateJunctionAsync, FsMetadataAsync, FsReadLinkAsync,
+        FsCreateJunctionAsync, FsMetadataAsync, FsReadAtAsync, FsReadLinkAsync,
         FsSymlinkDirAsync, FsSymlinkFileAsync,
     };
 
@@ -354,6 +376,21 @@ mod tests {
 
         assert!(sys.fs_is_symlink_async(&link).await.unwrap());
         assert_eq!(sys.fs_read_link_async(&link).await.unwrap(), target);
+    }
+
+    #[tokio::test]
+    async fn read_at_returns_a_bounded_window_and_one_extra_byte() {
+        let sys = RealSys;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data");
+        std::fs::write(&path, b"0123456789").unwrap();
+
+        assert_eq!(sys.fs_read_at_async(&path, 3, 4).await.unwrap(), b"34567");
+        // A larger file returns one byte past the limit so callers can
+        // distinguish exact-size reads from oversized ones.
+        assert_eq!(sys.fs_read_at_async(&path, 8, 4).await.unwrap(), b"89");
+        assert_eq!(sys.fs_read_at_async(&path, 8, 1).await.unwrap(), b"89");
+        assert!(sys.fs_read_at_async(&path, 20, 4).await.unwrap().is_empty());
     }
 
     #[tokio::test]

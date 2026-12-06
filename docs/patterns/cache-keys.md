@@ -24,7 +24,9 @@ contribution of `TaskExecutionInfo`) is a **key change**. A PR that makes one:
     both are mandatory in every key, also with `cache.key.defaults: false`. **Bump
     `CACHE_KEY_VERSION` when any key input or the key construction changes**, besides the
     leaf you touch, and move the golden vectors with it (a test pins the constant so the
-    bump is a deliberate edit).
+    bump is a deliberate edit). The one recorded exception is the `omni.task-origin`
+    leaf, added while version 1 was still unreleased; do not copy that exception once
+    version 1 has shipped.
 
 2. **Is a cold start, never a migration.** Old entries become unreachable; they are not
    rewritten, promoted, dual-read or probed for under the old key. A fallback read is safe

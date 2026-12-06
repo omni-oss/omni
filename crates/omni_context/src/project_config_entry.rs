@@ -17,6 +17,7 @@ pub(crate) struct DiscoveredLocations {
 }
 
 impl DiscoveredLocations {
+    #[allow(dead_code)]
     pub fn from_files(files: Vec<PathBuf>) -> Self {
         Self {
             files: files.into_iter().collect(),

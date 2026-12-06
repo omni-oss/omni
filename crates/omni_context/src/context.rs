@@ -24,7 +24,8 @@ use crate::{
     },
     project_config_entry::{ProjectConfigEntry, is_discovered},
     project_config_loader::{
-        LoadedProjects, ProjectConfigLoader, ProjectConfigLoaderError,
+        CaptureRead, ConfigReadCapture, LoadedProjects, ProjectConfigLoader,
+        ProjectConfigLoaderError,
     },
     project_data_extractor::{ProjectDataExtractor, ProjectDataExtractorError},
     project_discovery::{
@@ -48,6 +49,8 @@ pub struct Context<TSys: ContextSys = RealSysSync> {
     override_env_files: Option<Vec<PathBuf>>,
     inherit_env_vars: bool,
     workspace: WorkspaceConfiguration,
+    /// The workspace configuration file and the exact bytes parsed from it.
+    workspace_source: (PathBuf, Vec<u8>),
     remote_cache: Option<RemoteCacheConfiguration>,
     root_dir: PathBuf,
     working_dir: Option<PathBuf>,
@@ -62,10 +65,15 @@ pub struct Context<TSys: ContextSys = RealSysSync> {
     sources:
         std::sync::OnceLock<Result<(PathBuf, SourcesDirectorySource), String>>,
     tracing_config: TracingConfig,
+    plugin_discovery:
+        Option<std::sync::Arc<crate::plugin_discovery::PluginDiscoveryRuntime>>,
     sys: TSys,
 }
 
 pub type UnloadedContext<TSys = RealSysSync> = Context<TSys>;
+
+type CapturedWorkspaceSource =
+    std::sync::Arc<std::sync::Mutex<Option<(PathBuf, Vec<u8>)>>>;
 
 #[derive(Clone, Copy, Debug)]
 enum LoadEnvironment {
@@ -223,7 +231,8 @@ impl<TSys: ContextSys> Context<TSys> {
         let (cache_dir, cache_source) =
             cache_resolution.resolve(&root_dir, &sys)?;
 
-        let workspace = get_workspace_configuration(&env, &root_dir, &sys)?;
+        let (workspace, workspace_source) =
+            get_workspace_configuration(&env, &root_dir, &sys)?;
         let omni_dir = root_dir.join(OMNI_DIR);
         let remote_cache = get_remote_cache_configuration(&cache_dir, &sys)?;
         let context = Self {
@@ -231,6 +240,7 @@ impl<TSys: ContextSys> Context<TSys> {
             inherit_env_vars,
             override_env_files,
             workspace,
+            workspace_source,
             remote_cache,
             root_dir,
             working_dir,
@@ -243,6 +253,7 @@ impl<TSys: ContextSys> Context<TSys> {
             env_root_dir_marker: root_marker.to_string(),
             sys,
             tracing_config: tracing_config.clone(),
+            plugin_discovery: None,
         };
 
         tracing::trace!(
@@ -266,7 +277,7 @@ impl<TSys: ContextSys> Context<TSys> {
     /// re-reading the workspace and remote cache configurations.
     #[allow(clippy::result_large_err)]
     pub fn reload(&self) -> Result<Self, ContextError> {
-        Self::new_with_cache_resolution(
+        let mut context = Self::new_with_cache_resolution(
             self.sys.clone(),
             self.env.clone(),
             &self.root_dir,
@@ -277,7 +288,9 @@ impl<TSys: ContextSys> Context<TSys> {
             self.cache_resolution.clone(),
             self.sources_explicit.clone(),
             self.working_dir.clone(),
-        )
+        )?;
+        context.plugin_discovery = self.plugin_discovery.clone();
+        Ok(context)
     }
 
     /// Captures the size and modification time of every file that
@@ -367,6 +380,18 @@ impl<TSys: ContextSys> Context<TSys> {
         &self.workspace
     }
 
+    /// Supply the plugin discovery runtime. Without it the ordinary loader
+    /// path is unchanged.
+    pub fn with_plugin_discovery(
+        mut self,
+        runtime: std::sync::Arc<
+            crate::plugin_discovery::PluginDiscoveryRuntime,
+        >,
+    ) -> Self {
+        self.plugin_discovery = Some(runtime);
+        self
+    }
+
     pub fn remote_cache_configuration(
         &self,
     ) -> Option<&RemoteCacheConfiguration> {
@@ -395,10 +420,10 @@ impl<TSys: ContextSys> Context<TSys> {
         let loaded =
             self.load_discovered_project_configs(project_paths).await?;
 
-        let discovered =
-            crate::project_config_entry::DiscoveredLocations::from_files(
-                loaded.discovered_paths,
-            );
+        let discovered = crate::project_config_entry::DiscoveredLocations::new(
+            loaded.discovered_paths,
+            loaded.virtual_roots,
+        );
 
         let entries = loaded
             .configs
@@ -474,6 +499,7 @@ impl<TSys: ContextSys> Context<TSys> {
         let LoadedProjectConfigs {
             configs: project_configs,
             discovered_paths: project_paths,
+            virtual_roots,
             root_index,
             extension_graph: xt_graph,
             ..
@@ -505,10 +531,10 @@ impl<TSys: ContextSys> Context<TSys> {
             } else {
                 extractor
             };
-        let discovered =
-            crate::project_config_entry::DiscoveredLocations::from_files(
-                project_paths,
-            );
+        let discovered = crate::project_config_entry::DiscoveredLocations::new(
+            project_paths,
+            virtual_roots,
+        );
         let extractions =
             extractor.extract_all(&project_configs, &discovered, &xt_graph)?;
 
@@ -526,7 +552,7 @@ impl<TSys: ContextSys> Context<TSys> {
     }
 
     #[allow(clippy::result_large_err)]
-    async fn discover_project_paths(
+    pub(crate) async fn discover_project_paths(
         &self,
     ) -> Result<DiscoveredProjectPaths, ContextError> {
         let cache_dir = self.canonical_cache_dir();
@@ -607,6 +633,10 @@ impl<TSys: ContextSys> Context<TSys> {
     ) -> Result<LoadedProjectConfigs, ContextError> {
         let discovered_paths = project_paths.explicit_files().to_vec();
         let marker_hits = project_paths.marker_hits().to_vec();
+        let bootstrap = self
+            .plugin_discovery
+            .as_ref()
+            .map(|runtime| runtime.begin_load());
 
         crate::project_discovery::validate_project_roots(
             &discovered_paths,
@@ -624,23 +654,105 @@ impl<TSys: ContextSys> Context<TSys> {
             &self.sys,
         )?;
 
-        let LoadedProjects {
-            projects,
-            extension_graph,
-        } = ProjectConfigLoader::<TSys>::new(&self.sys, self.root_dir())
-            .load_project_configs(&discovered_paths)
-            .await?;
+        if let (Some(runtime), Some(bootstrap)) =
+            (&self.plugin_discovery, &bootstrap)
+        {
+            runtime.capture_loaded_file(
+                bootstrap,
+                &self.workspace_source.0,
+                &self.workspace_source.1,
+            );
+        }
+        let capture_runtime = self.plugin_discovery.clone();
+        let capture_bootstrap = bootstrap.clone();
+        let mut loader =
+            ProjectConfigLoader::<TSys>::new(&self.sys, self.root_dir());
+        if let (Some(runtime), Some(bootstrap)) =
+            (capture_runtime, capture_bootstrap)
+        {
+            loader = loader.with_capture(std::sync::Arc::new(
+                move |path: &std::path::Path, bytes: &[u8]| {
+                    runtime.capture_loaded_file(&bootstrap, path, bytes);
+                },
+            ));
+        }
+        let loaded = loader.load_project_configs(&discovered_paths).await?;
 
         crate::project_discovery::validate_inference_allowlists(
-            &projects,
+            &loaded.projects,
             &discovered_paths,
             &enabled_activations,
         )?;
-        let root_index = classify_roots(raw, &projects, &self.sys)?;
+        let root_index = classify_roots(raw, &loaded.projects, &self.sys)?;
+        let mut explicit_layers = std::collections::BTreeMap::new();
+        for candidate in &root_index.roots {
+            if candidate.kind != crate::project_discovery::RootKind::Extend {
+                continue;
+            }
+            let Some(file) = &candidate.explicit_file else {
+                continue;
+            };
+            let layers = loaded
+                .raw_layers(file)
+                .map_err(|error| {
+                    crate::context::ContextErrorInner::Internal(format!(
+                        "failed to read explicit layers for {}: {error}",
+                        file.display()
+                    ))
+                })?
+                .into_iter()
+                .cloned()
+                .collect();
+            explicit_layers.insert(candidate.root.clone(), layers);
+        }
+        let LoadedProjects {
+            mut projects,
+            extension_graph,
+        } = loaded;
+        let mut virtual_roots = Vec::new();
+        if let (Some(runtime), Some(bootstrap)) =
+            (&self.plugin_discovery, &bootstrap)
+        {
+            let inferred = runtime
+                .inferred_projects(
+                    self.root_dir(),
+                    &root_index,
+                    bootstrap,
+                    &explicit_layers,
+                )
+                .await?;
+            for project in inferred {
+                if project.file.is_none() {
+                    // A fileless inferred project at a directory that also
+                    // hosts an extendee is a separate project: keep it and
+                    // register its virtual root even when the directory is
+                    // already present.
+                    if let Ok(root) = project.dir.path() {
+                        let root = root.to_path_buf();
+                        if !virtual_roots.contains(&root) {
+                            virtual_roots.push(root);
+                        }
+                    }
+                    projects.push(project);
+                    continue;
+                }
+                // An explicit Extend result replaces the project selected by
+                // the same config file, never an unrelated project at the same
+                // directory.
+                if let Some(existing) = projects.iter_mut().find(|existing| {
+                    existing.file.is_some() && existing.file == project.file
+                }) {
+                    *existing = project;
+                } else {
+                    projects.push(project);
+                }
+            }
+        }
 
         Ok(LoadedProjectConfigs {
             configs: projects,
             discovered_paths,
+            virtual_roots,
             root_index,
             extension_graph,
         })
@@ -912,7 +1024,7 @@ fn get_workspace_configuration(
     env: &str,
     root_dir: &Path,
     sys: &impl ContextSys,
-) -> Result<WorkspaceConfiguration, ContextError> {
+) -> Result<(WorkspaceConfiguration, (PathBuf, Vec<u8>)), ContextError> {
     let workspace_files = constants::SUPPORTED_EXTENSIONS
         .iter()
         .map(|ext| constants::WORKSPACE_OMNI.replace("{ext}", ext));
@@ -930,13 +1042,32 @@ fn get_workspace_configuration(
     let ws_path =
         ws_path.ok_or(ContextErrorInner::FailedToFindWorkspaceConfiguration)?;
 
-    let mut w =
-        WorkspaceConfiguration::load(ws_path.as_path(), sys).map_err(|e| {
+    let captured: CapturedWorkspaceSource =
+        std::sync::Arc::new(std::sync::Mutex::new(None));
+    let selected = ws_path.clone();
+    let captured_for_read = std::sync::Arc::clone(&captured);
+    let capture: std::sync::Arc<ConfigReadCapture> =
+        std::sync::Arc::new(move |path, bytes| {
+            if path == selected {
+                *captured_for_read
+                    .lock()
+                    .expect("workspace capture poisoned") =
+                    Some((path.to_path_buf(), bytes.to_vec()));
+            }
+        });
+    let reader = CaptureRead::new(sys, Some(capture.as_ref()));
+    let mut w = WorkspaceConfiguration::load(ws_path.as_path(), &reader)
+        .map_err(|e| {
             ContextErrorInner::FailedToLoadWorkspaceConfiguration(
                 ws_path.clone(),
                 e,
             )
         })?;
+    let source = captured
+        .lock()
+        .expect("workspace capture poisoned")
+        .take()
+        .expect("workspace configuration was read through the capture");
 
     w.env.files.iter_mut().for_each(|x| {
         let string = x.to_string_lossy();
@@ -949,7 +1080,7 @@ fn get_workspace_configuration(
         .fs_read_limits()
         .map_err(ContextErrorInner::Containment)?;
 
-    Ok(w)
+    Ok((w, source))
 }
 
 // Resolve the existing prefix even before setup creates the cache directory.
@@ -1021,6 +1152,7 @@ fn get_remote_cache_configuration(
 struct LoadedProjectConfigs {
     configs: Vec<FinalizedProject>,
     discovered_paths: Vec<PathBuf>,
+    virtual_roots: Vec<PathBuf>,
     root_index: RootIndex,
     extension_graph: ExtensionGraph<LoadedLayer>,
 }
@@ -1117,6 +1249,27 @@ pub(crate) enum ContextErrorInner {
     #[error("internal project discovery error: {0}")]
     #[diagnostic(skip)]
     Internal(String),
+
+    /// A plugin discovery pass failed. The message carries the host/stage
+    /// failure; later slices add per-activation/root diagnostic fields.
+    #[error("plugin discovery failed: {0}")]
+    #[diagnostic(
+        code = "workspace.plugin_discovery",
+        hint = "inspect the plugin's activation, hook output and captured inputs"
+    )]
+    PluginDiscovery(String),
+
+    /// Captured discovery inputs changed during a pass.
+    #[error("inputs changed during the discovery pass ({} listed, {remainder} more)", changes.len())]
+    #[diagnostic(
+        code = "workspace.inputs_changed",
+        hint = "retry the command; the pass was rejected rather than accepting an inconsistent graph"
+    )]
+    InputsChanged {
+        #[diagnostic(detail)]
+        changes: Vec<PathBuf>,
+        remainder: u64,
+    },
 
     /// The cache directory configuration is invalid or unsafe.
     #[error("{0}")]

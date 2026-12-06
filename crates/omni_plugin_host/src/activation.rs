@@ -24,6 +24,7 @@ pub struct ActivationRegistration {
     effective_id: String,
     options: BTreeMap<String, serde_json::Value>,
     dependency_bindings: BTreeMap<String, String>,
+    artifact_identity: Option<crate::identity::ArtifactIdentity>,
     enabled: bool,
 }
 
@@ -51,6 +52,7 @@ impl ActivationRegistration {
             effective_id,
             options: BTreeMap::new(),
             dependency_bindings: BTreeMap::new(),
+            artifact_identity: None,
             enabled: true,
         }
     }
@@ -69,6 +71,24 @@ impl ActivationRegistration {
     ) -> Self {
         self.dependency_bindings = bindings;
         self
+    }
+
+    /// Supply the verified artifact identity used for inference caching.
+    ///
+    /// Without one the activation still runs; its hooks are simply never
+    /// reused from the inference cache.
+    pub fn with_artifact_identity(
+        mut self,
+        identity: crate::identity::ArtifactIdentity,
+    ) -> Self {
+        self.artifact_identity = Some(identity);
+        self
+    }
+
+    pub fn artifact_identity(
+        &self,
+    ) -> Option<&crate::identity::ArtifactIdentity> {
+        self.artifact_identity.as_ref()
     }
 
     /// A disabled entry reserves no id and does no work.
@@ -129,6 +149,7 @@ pub struct Activation {
     pub handlers: ProjectDiscoveryHandlers,
     pub options: BTreeMap<String, serde_json::Value>,
     pub bindings: BTreeMap<String, ProducerBinding>,
+    pub artifact_identity: Option<crate::identity::ArtifactIdentity>,
 }
 
 impl Activation {
@@ -432,6 +453,7 @@ pub fn build_activation_graph(
                 handlers: registration.handlers().clone(),
                 options: registration.options().clone(),
                 bindings,
+                artifact_identity: registration.artifact_identity().cloned(),
             },
         );
     }

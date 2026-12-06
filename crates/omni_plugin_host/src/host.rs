@@ -12,13 +12,14 @@ use std::sync::{Arc, Mutex};
 use futures::StreamExt;
 use futures::future::Either;
 use omni_plugin::{
-    Cancellation, CandidateContext, CandidateRoot, Claim,
-    ClaimQueryAuthorization, Envelope, InferProjectsRequest, InferenceContext,
-    InferenceOutcome, InferenceRoot, LimitId, Limits, ModuleId,
-    ObservationContext, ObserveRequest, OnWorkspaceRequest, OnWorkspaceResult,
-    OutputError, ProjectContribution, ProjectRootId, QueryStage,
-    ResolutionContext, ResolveDependenciesRequest, WorkspaceContext,
-    WorkspacePath, validate_claim_owner_set, validate_claim_package_system,
+    Cancellation, CandidateContext, CandidateDisposition, CandidateRoot, Claim,
+    ClaimQueryAuthorization, Envelope, InferProjectsRequest,
+    InferProjectsResult, InferenceContext, InferenceOutcome, InferenceRoot,
+    InputPath, InputScope, LimitId, Limits, ModuleId, ObservationContext,
+    ObserveRequest, OnWorkspaceRequest, OnWorkspaceResult, OutputError,
+    ProjectContribution, ProjectRootId, QueryStage, ResolutionContext,
+    ResolveDependenciesRequest, WorkspaceContext, WorkspacePath,
+    validate_claim_owner_set, validate_claim_package_system,
     validate_root_coverage,
 };
 use omni_plugin_configurations::PluginHook;
@@ -30,8 +31,10 @@ use crate::budget::{BatchConfig, BudgetConfig, BudgetLedger, bounded_batches};
 use crate::claims::{ClaimStage, add_row_subjects, build_authorization};
 use crate::dispositions::Dispositions;
 use crate::error::{HostError, StageError};
-use crate::identity::{
-    InferenceCacheIdentity, grant_identity, producer_contribution_identity,
+use crate::identity::grant_identity;
+use crate::inference_cache::{
+    CachedHook, CachedOutcome, EvidenceValidation, InferenceRecord,
+    InputValidationError,
 };
 use crate::negotiation::{negotiate_graph, validate_hook_sets};
 use crate::registry::HostRegistry;
@@ -51,6 +54,9 @@ pub struct HostConfig {
     pub limits: Limits,
     pub budgets: BudgetConfig,
     pub batches: BatchConfig,
+    /// Identity inputs supplied by the composition root (permissions, input
+    /// limits and service snapshots). Absent permissions disable caching.
+    pub identity: crate::identity::HostIdentityInputs,
 }
 
 impl Default for HostConfig {
@@ -64,6 +70,7 @@ impl Default for HostConfig {
             limits: Limits::new(),
             budgets: BudgetConfig::default(),
             batches: BatchConfig::default(),
+            identity: crate::identity::HostIdentityInputs::default(),
         }
     }
 }
@@ -113,6 +120,27 @@ pub struct ObserveStageOutcome {
     pub inspection_count: usize,
 }
 
+/// A pass-local publication authorization.
+///
+/// `accept_pass` drains the provisional records into the token; `publish`
+/// accepts only the token minted by this host generation. It still relies on
+/// the composition root calling `accept_pass` only after final input
+/// revalidation (P08.4): the token proves commit-point intent, not that the
+/// filesystem did not change.
+#[derive(Debug)]
+pub struct PublishToken {
+    host_id: u64,
+    generation: u64,
+    records: Vec<crate::inference_cache::InferenceRecord>,
+}
+
+static NEXT_HOST_ID: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+
+fn next_host_id() -> u64 {
+    NEXT_HOST_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The scheduler.
 pub struct Host {
     graph: ActivationGraph,
@@ -129,6 +157,17 @@ pub struct Host {
     explicit_roots: BTreeSet<ProjectRootId>,
     inference_identities: BTreeMap<(String, ProjectRootId), String>,
     inference_ran: bool,
+    inference: Option<crate::inference_cache::InferenceRuntime>,
+    input_attribution: Option<Arc<dyn crate::inference_cache::InferenceInputs>>,
+    tracked_inputs: Option<Arc<dyn omni_plugin::TrackedInputs>>,
+    filter_extra_inputs: BTreeMap<(String, ProjectRootId), Vec<InputPath>>,
+    provisional: Vec<crate::inference_cache::InferenceRecord>,
+    provisional_bytes: u64,
+    cache_warnings: Vec<crate::inference_cache::CacheWarning>,
+    cache_lookup_bytes: u64,
+    publish_generation: u64,
+    pass_accepted: bool,
+    host_id: u64,
 }
 
 impl Host {
@@ -168,6 +207,17 @@ impl Host {
                 explicit_roots: BTreeSet::new(),
                 inference_identities: BTreeMap::new(),
                 inference_ran: false,
+                inference: None,
+                input_attribution: None,
+                tracked_inputs: None,
+                filter_extra_inputs: BTreeMap::new(),
+                provisional: Vec::new(),
+                provisional_bytes: 0,
+                cache_warnings: Vec::new(),
+                cache_lookup_bytes: 0,
+                publish_generation: 0,
+                pass_accepted: false,
+                host_id: next_host_id(),
             });
         };
         metrics.graph_builds += 1;
@@ -193,6 +243,17 @@ impl Host {
             explicit_roots: BTreeSet::new(),
             inference_identities: BTreeMap::new(),
             inference_ran: false,
+            inference: None,
+            input_attribution: None,
+            tracked_inputs: None,
+            filter_extra_inputs: BTreeMap::new(),
+            provisional: Vec::new(),
+            provisional_bytes: 0,
+            cache_warnings: Vec::new(),
+            cache_lookup_bytes: 0,
+            publish_generation: 0,
+            pass_accepted: false,
+            host_id: next_host_id(),
         })
     }
 
@@ -232,6 +293,172 @@ impl Host {
 
     pub fn set_final_projects(&mut self, projects: StaticFinalProjects) {
         self.final_projects = projects;
+    }
+
+    /// Supply the inference cache. Without it every hook runs live.
+    pub fn with_inference(
+        mut self,
+        runtime: crate::inference_cache::InferenceRuntime,
+    ) -> Self {
+        self.inference = Some(runtime);
+        self
+    }
+
+    /// Attribute hook reads to the dispatched activation/root batch even when
+    /// no inference cache runtime is configured.
+    pub fn with_input_attribution(
+        mut self,
+        inputs: Arc<dyn crate::inference_cache::InferenceInputs>,
+    ) -> Self {
+        self.input_attribution = Some(inputs);
+        self
+    }
+
+    pub fn filter_extra_inputs(
+        &self,
+        activation: &str,
+        root: &ProjectRootId,
+    ) -> &[InputPath] {
+        self.filter_extra_inputs
+            .get(&(activation.to_owned(), root.clone()))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// End a successful pass and authorize cache publication.
+    ///
+    /// P08 produces the token only after final input revalidation. The token
+    /// has no public constructor, so a caller cannot publish a provisional
+    /// record from a rejected pass by accident.
+    pub fn accept_pass(&mut self) -> PublishToken {
+        self.publish_generation = self.publish_generation.wrapping_add(1);
+        self.pass_accepted = true;
+        PublishToken {
+            host_id: self.host_id,
+            generation: self.publish_generation,
+            records: std::mem::take(&mut self.provisional),
+        }
+    }
+
+    /// Publish provisional records. Best-effort: failures become bounded
+    /// warnings and never fail an accepted discovery result.
+    pub async fn publish_inference_cache(
+        &mut self,
+        token: PublishToken,
+    ) -> Result<(), StageError> {
+        if !self.pass_accepted
+            || token.host_id != self.host_id
+            || token.generation != self.publish_generation
+        {
+            return Err(StageError::InvalidParticipation {
+                message: "stale or rejected pass publication token".into(),
+            });
+        }
+        let released = std::mem::take(&mut self.provisional_bytes);
+        self.budget
+            .lock()
+            .expect("budget ledger poisoned")
+            .release_bytes(released);
+        let Some(runtime) = self.inference.clone() else {
+            return Ok(());
+        };
+        if !runtime.inputs.is_available()
+            || !crate::identity::host_build_identity_available()
+        {
+            return Ok(());
+        }
+        for record in token.records {
+            let body = match record.encode() {
+                Ok(body) => body,
+                Err(error) => {
+                    self.cache_warn(
+                        "plugin_host.inference_cache_write_failed",
+                        format!("inference record encoding failed: {error}"),
+                    );
+                    continue;
+                }
+            };
+            let header = record.header(&record.identity, &body);
+            let evidence_paths: Vec<String> = record
+                .evidence
+                .paths
+                .iter()
+                .map(|path| path.path.clone())
+                .collect();
+            if let Err(error) = runtime
+                .cache
+                .publish(omni_cache::inference::PublishRequest {
+                    scope: &runtime.scope,
+                    lookup_hash: &record.identity,
+                    header: &header,
+                    body: &body,
+                    evidence_paths: &evidence_paths,
+                })
+                .await
+            {
+                self.cache_warn(
+                    "plugin_host.inference_cache_write_failed",
+                    format!("inference cache write failed: {error}"),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Drop every provisional record. Called on rejection or restart.
+    pub fn discard_inference_cache(&mut self) {
+        self.provisional.clear();
+        self.cache_warnings.clear();
+        self.pass_accepted = false;
+        self.publish_generation = self.publish_generation.wrapping_add(1);
+        let released = std::mem::take(&mut self.provisional_bytes);
+        self.budget
+            .lock()
+            .expect("budget ledger poisoned")
+            .release_bytes(released);
+    }
+
+    /// Supply the captured input service used by inference handlers.
+    pub fn with_tracked_inputs(
+        mut self,
+        inputs: Arc<dyn omni_plugin::TrackedInputs>,
+    ) -> Self {
+        self.tracked_inputs = Some(inputs);
+        self
+    }
+
+    fn input_attribution(
+        &self,
+    ) -> Option<Arc<dyn crate::inference_cache::InferenceInputs>> {
+        self.inference
+            .as_ref()
+            .filter(|runtime| runtime.inputs.is_available())
+            .map(|runtime| Arc::clone(&runtime.inputs))
+            .or_else(|| self.input_attribution.clone())
+    }
+
+    pub fn cache_warnings(&self) -> &[crate::inference_cache::CacheWarning] {
+        &self.cache_warnings
+    }
+
+    pub fn provisional_records(
+        &self,
+    ) -> &[crate::inference_cache::InferenceRecord] {
+        &self.provisional
+    }
+
+    fn cache_warn(&mut self, code: &'static str, message: impl Into<String>) {
+        if self.cache_warnings.len()
+            >= crate::inference_cache::MAX_CACHE_WARNINGS
+        {
+            return;
+        }
+        let mut message = message.into();
+        if message.chars().count() > 256 {
+            message = message.chars().take(256).collect::<String>() + "…";
+        }
+        self.cache_warnings
+            .push(crate::inference_cache::CacheWarning { code, message });
     }
 
     pub fn inference_identity(
@@ -317,6 +544,13 @@ impl Host {
         }
     }
 
+    fn charge_host_work(&self, units: u64) -> Result<(), StageError> {
+        self.budget
+            .lock()
+            .expect("budget ledger poisoned")
+            .charge_host_work(units)
+    }
+
     fn charge_attempt(
         &self,
         activation: &str,
@@ -355,7 +589,7 @@ impl Host {
 
     // --------------------------------------------------------- on-workspace
 
-    pub async fn run_on_workspace_stage(
+    async fn run_on_workspace_stage_inner(
         &mut self,
     ) -> Result<usize, StageError> {
         if self.is_idle() {
@@ -382,9 +616,7 @@ impl Host {
             .expect("participant exists")
             .clone();
         let stage = self.committed.snapshot();
-        let mut pending = PendingCommit::default();
-        let mut notices = 0usize;
-
+        let runtime = self.inference.clone();
         let discovery = activation.module.discovery.clone();
         let scopes: Vec<omni_plugin::InputScope> = match &discovery {
             Some(discovery) => {
@@ -436,6 +668,113 @@ impl Host {
                 .collect::<Result<Vec<_>, _>>()?,
             None => Vec::new(),
         };
+
+        let identity = activation
+            .artifact_identity
+            .as_ref()
+            .filter(|_| self.config.identity.cache_enabled())
+            .map(|artifact| {
+                crate::identity::HookIdentityInputs {
+                    hook: CachedHook::OnWorkspace.as_str(),
+                    activation: &activation.effective_id,
+                    canonical_name: &activation.canonical_name,
+                    artifact,
+                    options: &activation.options,
+                    protocol: self
+                        .negotiated
+                        .as_ref()
+                        .map(|session| &session.envelope)
+                        .unwrap_or(&Version::new(0, 1, 0)),
+                    api: self
+                        .negotiated
+                        .as_ref()
+                        .map(|session| &session.api)
+                        .unwrap_or(&Version::new(0, 1, 0)),
+                    features: self
+                        .negotiated
+                        .as_ref()
+                        .map(|session| session.features.as_slice())
+                        .unwrap_or(&[]),
+                    limits: &self.config.limits,
+                    budget: &self.config.budgets,
+                    identity: &self.config.identity,
+                    grants: &grant_identity(&self.graph, &activation),
+                    authorization: "",
+                    claim_view: "",
+                    producer_contributions: &[],
+                    input_scopes: &scopes,
+                    state: &stage.state.snapshot(&activation.effective_id),
+                    target: None,
+                    markers: &markers,
+                    index_snapshot: None,
+                    catalog_snapshot: None,
+                }
+                .fingerprint()
+            });
+
+        if let (Some(runtime), Some(identity)) = (&runtime, &identity) {
+            for record in self
+                .cached_records(
+                    runtime,
+                    identity,
+                    CachedHook::OnWorkspace,
+                    &activation.effective_id,
+                    None,
+                )
+                .await?
+            {
+                if record.matches_hook(CachedHook::OnWorkspace) {
+                    if !self
+                        .validate_candidate(
+                            runtime,
+                            CachedHook::OnWorkspace,
+                            &activation.effective_id,
+                            None,
+                            &record,
+                        )
+                        .await?
+                    {
+                        continue;
+                    }
+                    let result = on_workspace_result_from_record(&record);
+                    match runtime
+                        .inputs
+                        .track_validated(
+                            &activation.effective_id,
+                            CachedHook::OnWorkspace,
+                            None,
+                            &record.evidence,
+                        )
+                        .await
+                    {
+                        Ok(()) => {
+                            if self
+                                .apply_on_workspace_result(
+                                    &activation.effective_id,
+                                    &result,
+                                )
+                                .is_ok()
+                            {
+                                return Ok(result.notices.len());
+                            }
+                        }
+                        Err(InputValidationError::Cancelled) => {
+                            return Err(StageError::Cancelled);
+                        }
+                        Err(InputValidationError::Budget(_)) => {
+                            return Err(StageError::BudgetExhausted {
+                                scope: "host",
+                                activation: None,
+                                configured: 0,
+                                observed: 0,
+                            });
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+        }
+
         self.charge_attempt(&activation.effective_id, 1)?;
         let envelope = self.envelope(
             &activation,
@@ -488,33 +827,90 @@ impl Host {
             &response_notices,
             &self.config.limits,
         )?;
-        notices += response_notices.len();
-        pending.workspace_state = Some(workspace_state);
-        pending
-            .notices
-            .extend(response_notices.into_iter().map(|notice| StoredNotice {
+        let notices = response_notices.len();
+        let evidence = runtime.as_ref().map(|runtime| {
+            runtime.inputs.evidence_for(
+                &activation.effective_id,
+                CachedHook::OnWorkspace,
+                None,
+            )
+        });
+        let record = identity.zip(evidence).map(|(identity, evidence)| {
+            InferenceRecord {
+                format: crate::inference_cache::INFERENCE_RECORD_FORMAT_VERSION,
+                hook: CachedHook::OnWorkspace,
+                activation: activation.effective_id.clone(),
+                root: None,
+                identity,
+                outcome: CachedOutcome::OnWorkspace {},
+                state: workspace_state.clone(),
+                claims: Vec::new(),
+                notices: response_notices.clone(),
+                dependencies: Vec::new(),
+                extra_inputs: Vec::new(),
+                evidence,
+            }
+        });
+        let mut pending = PendingCommit {
+            workspace_state: Some(workspace_state),
+            ..PendingCommit::default()
+        };
+        for notice in response_notices {
+            pending.push_notice(StoredNotice {
                 activation: activation.effective_id.clone(),
                 stage: "on-workspace".into(),
                 notice,
-            }));
+            });
+        }
         pending.apply(&mut self.committed);
+        if let Some(record) = record {
+            self.cache_record(record)?;
+        }
         Ok(notices)
+    }
+
+    fn apply_on_workspace_result(
+        &mut self,
+        activation: &str,
+        result: &OnWorkspaceResult,
+    ) -> Result<(), StageError> {
+        validate_state_update(&result.workspace_state, &self.config.limits)?;
+        validate_notice_count(
+            activation,
+            result.notices.len(),
+            &self.config.limits,
+        )?;
+        validate_notices(activation, &result.notices, &self.config.limits)?;
+        let mut pending = PendingCommit {
+            workspace_state: Some(result.workspace_state.clone()),
+            ..PendingCommit::default()
+        };
+        for notice in &result.notices {
+            pending.push_notice(StoredNotice {
+                activation: activation.to_owned(),
+                stage: "on-workspace".into(),
+                notice: notice.clone(),
+            });
+        }
+        pending.apply(&mut self.committed);
+        Ok(())
     }
 
     // --------------------------------------------------------------- filter
 
-    pub async fn run_filter_stage(
+    async fn run_filter_stage_inner(
         &mut self,
         assignments: &Assignments,
     ) -> Result<FilterStageOutcome, StageError> {
         if self.is_idle() {
             return Ok(FilterStageOutcome::default());
         }
+        let assignments = &normalize_assignments(assignments);
         let stage = self.committed.snapshot();
-        let mut pending = PendingCommit::default();
-        let mut declined: BTreeMap<String, BTreeSet<ProjectRootId>> =
+        let mut state = FilterStageState::default();
+        let runtime = self.inference.clone();
+        let mut identities: BTreeMap<(String, ProjectRootId), String> =
             BTreeMap::new();
-        let mut notice_count = 0usize;
 
         let participants: Vec<Activation> = self
             .graph
@@ -535,8 +931,147 @@ impl Host {
                 continue;
             }
             let state_snapshot = stage.state.snapshot(&activation.effective_id);
+            let handler = activation
+                .handlers
+                .filter_candidates
+                .clone()
+                .expect("declared hook has a handler");
+            let grant_identity = grant_identity(&self.graph, activation);
+            let input_scopes = activation_input_scopes(activation).ok();
+            let mut live_roots = Vec::new();
+            for root in roots {
+                let identity = match (
+                    &activation.artifact_identity,
+                    &input_scopes,
+                ) {
+                    (Some(artifact), Some(scopes))
+                        if self.config.identity.cache_enabled() =>
+                    {
+                        Some(
+                            crate::identity::HookIdentityInputs {
+                                hook: CachedHook::FilterCandidates.as_str(),
+                                activation: &activation.effective_id,
+                                canonical_name: &activation.canonical_name,
+                                artifact,
+                                options: &activation.options,
+                                protocol: self
+                                    .negotiated
+                                    .as_ref()
+                                    .map(|session| &session.envelope)
+                                    .unwrap_or(&Version::new(0, 1, 0)),
+                                api: self
+                                    .negotiated
+                                    .as_ref()
+                                    .map(|session| &session.api)
+                                    .unwrap_or(&Version::new(0, 1, 0)),
+                                features: self
+                                    .negotiated
+                                    .as_ref()
+                                    .map(|session| session.features.as_slice())
+                                    .unwrap_or(&[]),
+                                limits: &self.config.limits,
+                                budget: &self.config.budgets,
+                                identity: &self.config.identity,
+                                grants: &grant_identity,
+                                authorization: "",
+                                claim_view: "",
+                                producer_contributions: &[],
+                                input_scopes: scopes,
+                                state: &state_snapshot,
+                                target: Some(&root.root),
+                                markers: &root.markers,
+                                index_snapshot: Some(
+                                    crate::services::EmptyIndex::fingerprint(),
+                                ),
+                                catalog_snapshot: None,
+                            }
+                            .fingerprint(),
+                        )
+                    }
+                    _ => None,
+                };
+                if let Some(identity) = &identity {
+                    identities.insert(
+                        (activation.effective_id.clone(), root.root.clone()),
+                        identity.clone(),
+                    );
+                }
+                let mut hit = false;
+                if let (Some(runtime), Some(identity)) = (&runtime, &identity) {
+                    for record in self
+                        .cached_records(
+                            runtime,
+                            identity,
+                            CachedHook::FilterCandidates,
+                            &activation.effective_id,
+                            Some(&root.root),
+                        )
+                        .await?
+                    {
+                        if !self
+                            .validate_candidate(
+                                runtime,
+                                CachedHook::FilterCandidates,
+                                &activation.effective_id,
+                                Some(&root.root),
+                                &record,
+                            )
+                            .await?
+                        {
+                            continue;
+                        }
+                        let mut trial = state.clone();
+                        let result =
+                            filter_result_from_record(&root.root, &record);
+                        if trial
+                            .apply_result(
+                                &activation.effective_id,
+                                result,
+                                &self.config.limits,
+                            )
+                            .is_ok()
+                        {
+                            match runtime
+                                .inputs
+                                .track_validated(
+                                    &activation.effective_id,
+                                    CachedHook::FilterCandidates,
+                                    Some(&root.root),
+                                    &record.evidence,
+                                )
+                                .await
+                            {
+                                Ok(()) => {
+                                    state = trial;
+                                    hit = true;
+                                    break;
+                                }
+                                Err(InputValidationError::Cancelled) => {
+                                    return Err(StageError::Cancelled);
+                                }
+                                Err(InputValidationError::Budget(_)) => {
+                                    return Err(StageError::BudgetExhausted {
+                                        scope: "host",
+                                        activation: None,
+                                        configured: 0,
+                                        observed: 0,
+                                    });
+                                }
+                                Err(_) => {}
+                            }
+                        }
+                    }
+                }
+                if !hit {
+                    live_roots.push(root);
+                }
+            }
+            if live_roots.is_empty() {
+                continue;
+            }
+
             let batches = bounded_batches(
-                roots
+                live_roots
                     .iter()
                     .map(|root| {
                         (
@@ -551,16 +1086,10 @@ impl Host {
                     .collect(),
                 &self.config.batches,
             );
-            let by_root: BTreeMap<ProjectRootId, AssignedRoot> = roots
+            let by_root: BTreeMap<ProjectRootId, AssignedRoot> = live_roots
                 .into_iter()
                 .map(|root| (root.root.clone(), root))
                 .collect();
-            let handler = activation
-                .handlers
-                .filter_candidates
-                .clone()
-                .expect("declared hook has a handler");
-
             let mut requests = Vec::with_capacity(batches.len());
             for batch in batches {
                 let request_roots: Vec<CandidateRoot> = batch
@@ -590,6 +1119,14 @@ impl Host {
             }
             let activation_id = activation.effective_id.clone();
             let limits = self.config.limits.clone();
+            let staging = self.inference.as_ref().map(|runtime| {
+                (
+                    runtime.max_provisional_records,
+                    runtime.max_provisional_bytes,
+                )
+            });
+            let mut live_records = Vec::new();
+            let mut staged_bytes = 0u64;
             let mut validate =
                 |batch: Vec<ProjectRootId>,
                  response: omni_plugin::FilterCandidatesResponse|
@@ -617,36 +1154,62 @@ impl Host {
                         &limits,
                     )?;
                     for result in response.results {
-                        validate_state_update(&result.state, &limits)?;
-                        validate_notices(
-                            &activation_id,
-                            &result.notices,
-                            &limits,
-                        )?;
-                        notice_count += result.notices.len();
-                        pending.record_root_state(
-                            &activation_id,
-                            result.root.clone(),
-                            result.state,
-                        )?;
-                        pending.notices.extend(result.notices.into_iter().map(
-                            |notice| StoredNotice {
+                        let root = result.root.clone();
+                        let evidence = runtime.as_ref().map(|runtime| {
+                            runtime.inputs.evidence_for(
+                                &activation_id,
+                                CachedHook::FilterCandidates,
+                                Some(&root),
+                            )
+                        });
+                        let record = identities
+                            .get(&(activation_id.clone(), root.clone()))
+                            .zip(evidence)
+                            .map(|(identity, evidence)| InferenceRecord {
+                                format:
+                                    crate::inference_cache::INFERENCE_RECORD_FORMAT_VERSION,
+                                hook: CachedHook::FilterCandidates,
                                 activation: activation_id.clone(),
-                                stage: "filter-candidates".into(),
-                                notice,
-                            },
-                        ));
-                        if result.disposition
-                            == omni_plugin::CandidateDisposition::Declined
+                                root: Some(root.clone()),
+                                identity: identity.clone(),
+                                outcome: CachedOutcome::FilterCandidates {
+                                    disposition: result.disposition,
+                                },
+                                state: result.state.clone(),
+                                claims: Vec::new(),
+                                notices: result.notices.clone(),
+                                dependencies: Vec::new(),
+                                extra_inputs: result.extra_inputs.clone(),
+                                evidence,
+                            });
+                        state.apply_result(&activation_id, result, &limits)?;
+                        if let Some(record) = record
+                            && let Some((max_records, max_bytes)) = staging
                         {
-                            declined
-                                .entry(activation_id.clone())
-                                .or_default()
-                                .insert(result.root);
+                            let size = serde_json::to_vec(&record)
+                                .map(|bytes| bytes.len() as u64)
+                                .unwrap_or(u64::MAX);
+                            if live_records.len() < max_records
+                                && staged_bytes.saturating_add(size)
+                                    <= max_bytes
+                            {
+                                staged_bytes =
+                                    staged_bytes.saturating_add(size);
+                                live_records.push(record);
+                            }
                         }
                     }
                     Ok(())
                 };
+            if let Some(inputs) = self.input_attribution() {
+                for (batch, _) in &requests {
+                    inputs.begin_batch(
+                        &activation.effective_id,
+                        CachedHook::FilterCandidates,
+                        batch,
+                    );
+                }
+            }
             dispatch_filter_batches(
                 handler,
                 requests,
@@ -660,24 +1223,28 @@ impl Host {
                 &mut validate,
             )
             .await?;
+            for record in live_records {
+                self.cache_record(record)?;
+            }
         }
 
-        pending.apply(&mut self.committed);
-        for (activation, roots) in &declined {
+        for (activation, roots) in &state.declined {
             for root in roots {
                 self.dispositions
                     .mark_filter_declined(activation, root.clone());
             }
         }
+        state.pending.apply(&mut self.committed);
+        self.filter_extra_inputs.extend(state.extra_inputs);
         Ok(FilterStageOutcome {
-            declined,
-            notice_count,
+            declined: state.declined,
+            notice_count: state.notice_count,
         })
     }
 
     // ------------------------------------------------------------ inference
 
-    pub async fn run_inference_stage(
+    async fn run_inference_stage_inner(
         &mut self,
         assignments: &Assignments,
     ) -> Result<InferenceStageOutcome, StageError> {
@@ -691,23 +1258,12 @@ impl Host {
         }
         self.inference_ran = true;
         let stage = self.committed.snapshot();
-        let mut pending = PendingCommit::default();
-        let mut dispositions = self.dispositions.clone();
-        let mut accepted: BTreeMap<
-            String,
-            BTreeMap<ProjectRootId, ProjectContribution>,
-        > = BTreeMap::new();
-        let mut declined_outputs: BTreeMap<String, BTreeSet<ProjectRootId>> =
-            BTreeMap::new();
-        let mut producer_claims: BTreeMap<String, Vec<StoredClaim>> =
-            BTreeMap::new();
-        let mut identity_claims: BTreeMap<
-            (String, String, String),
-            (String, Option<String>),
-        > = BTreeMap::new();
+        let mut state = InferenceStageState::new(
+            stage.claims.len(),
+            self.dispositions.clone(),
+        );
         let mut identities = BTreeMap::new();
-        let mut notice_count = 0usize;
-        let mut claim_count = 0usize;
+        let runtime = self.inference.clone();
 
         for activation_id in assignments.keys() {
             let Some(activation) = self.graph.get(activation_id) else {
@@ -737,7 +1293,7 @@ impl Host {
         }
 
         let assigned_roots = assignment_roots(assignments);
-
+        let assignments = &normalize_assignments(assignments);
         let participants: Vec<Activation> =
             self.graph.inference_order().into_iter().cloned().collect();
         for activation in &participants {
@@ -760,7 +1316,7 @@ impl Host {
                 requested
                     .iter()
                     .filter(|root| {
-                        dispositions.inference_eligible(
+                        state.dispositions.inference_eligible(
                             &activation.effective_id,
                             &root.root,
                         )
@@ -787,7 +1343,7 @@ impl Host {
                 if producer_id == &activation.effective_id {
                     break;
                 }
-                if let Some(claims) = producer_claims.get(producer_id) {
+                if let Some(claims) = state.producer_claims.get(producer_id) {
                     raw_rows.extend(claims.iter().map(map_stored_claim));
                 }
             }
@@ -832,6 +1388,9 @@ impl Host {
                 self.config.limits.clone(),
             )
             .with_budget(self.budget.clone());
+            let authorization = claims_stage.authorization_digest();
+            let grant_identity = grant_identity(&self.graph, activation);
+            let input_scopes = activation_input_scopes(activation).ok();
 
             let mut prior_by_root: BTreeMap<
                 ProjectRootId,
@@ -841,37 +1400,156 @@ impl Host {
                 .bindings
                 .values()
                 .any(|binding| binding.read_contributions);
+            let mut live_roots = Vec::new();
             for root in &roots {
                 let prior = if has_contributions {
                     materialize_prior_contributions(
                         &self.graph,
                         activation,
                         &root.root,
-                        &accepted,
-                        &declined_outputs,
+                        &state.accepted,
+                        &state.declined_outputs,
                         &self.config.limits,
                     )?
                 } else {
                     Vec::new()
                 };
-                let identity = InferenceCacheIdentity {
-                    grants: grant_identity(&self.graph, activation),
-                    claim_view: claims_stage.snapshot_id.clone(),
-                    producer_contributions: producer_contribution_identity(
-                        &prior,
-                    ),
-                };
-                identities.insert(
-                    (activation.effective_id.clone(), root.root.clone()),
-                    identity.fingerprint(),
-                );
                 if has_contributions {
-                    prior_by_root.insert(root.root.clone(), prior);
+                    prior_by_root.insert(root.root.clone(), prior.clone());
+                }
+                let identity = match (&activation.artifact_identity, &input_scopes)
+                {
+                    (Some(artifact), Some(scopes))
+                    if self.config.identity.cache_enabled() =>
+                Some(
+                        crate::identity::HookIdentityInputs {
+                            hook: CachedHook::InferProjects.as_str(),
+                            activation: &activation.effective_id,
+                            canonical_name: &activation.canonical_name,
+                            artifact,
+                            options: &activation.options,
+                            protocol: self
+                                .negotiated
+                                .as_ref()
+                                .map(|session| &session.envelope)
+                                .unwrap_or(&Version::new(0, 1, 0)),
+                            api: self
+                                .negotiated
+                                .as_ref()
+                                .map(|session| &session.api)
+                                .unwrap_or(&Version::new(0, 1, 0)),
+                            features: self
+                                .negotiated
+                                .as_ref()
+                                .map(|session| session.features.as_slice())
+                                .unwrap_or(&[]),
+                            limits: &self.config.limits,
+                            budget: &self.config.budgets,
+                            identity: &self.config.identity,
+                            grants: &grant_identity,
+                            authorization: &authorization,
+                            claim_view: &claims_stage.snapshot_id,
+                            producer_contributions:
+                                &crate::identity::producer_contribution_identity(
+                                    &prior,
+                                ),
+                            input_scopes: scopes,
+                            state: &state_snapshot,
+                            target: Some(&root.root),
+                            markers: &root.markers,
+                            index_snapshot: Some(
+                                crate::services::EmptyIndex::fingerprint(),
+                            ),
+                            catalog_snapshot: None,
+                        }
+                        .fingerprint(),
+                    ),
+                    _ => None,
+                };
+                if let Some(identity) = &identity {
+                    identities.insert(
+                        (activation.effective_id.clone(), root.root.clone()),
+                        identity.clone(),
+                    );
+                }
+
+                let mut hit = None;
+                if let (Some(runtime), Some(identity)) = (&runtime, &identity) {
+                    for record in self
+                        .cached_records(
+                            runtime,
+                            identity,
+                            CachedHook::InferProjects,
+                            &activation.effective_id,
+                            Some(&root.root),
+                        )
+                        .await?
+                    {
+                        if !self
+                            .validate_candidate(
+                                runtime,
+                                CachedHook::InferProjects,
+                                &activation.effective_id,
+                                Some(&root.root),
+                                &record,
+                            )
+                            .await?
+                        {
+                            continue;
+                        }
+                        let mut trial = state.clone();
+                        let result =
+                            infer_result_from_record(&root.root, &record);
+                        if trial
+                            .apply_result(
+                                activation,
+                                result,
+                                &self.config.limits,
+                            )
+                            .is_ok()
+                        {
+                            match runtime
+                                .inputs
+                                .track_validated(
+                                    &activation.effective_id,
+                                    CachedHook::InferProjects,
+                                    Some(&root.root),
+                                    &record.evidence,
+                                )
+                                .await
+                            {
+                                Ok(()) => {
+                                    state = trial;
+                                    hit = Some(record);
+                                    break;
+                                }
+                                Err(InputValidationError::Cancelled) => {
+                                    return Err(StageError::Cancelled);
+                                }
+                                Err(InputValidationError::Budget(_)) => {
+                                    return Err(StageError::BudgetExhausted {
+                                        scope: "host",
+                                        activation: None,
+                                        configured: 0,
+                                        observed: 0,
+                                    });
+                                }
+                                Err(_) => {}
+                            }
+                        }
+                    }
+                }
+                if hit.is_none() {
+                    live_roots.push(root.clone());
                 }
             }
 
+            if live_roots.is_empty() {
+                continue;
+            }
+
             let batches = bounded_batches(
-                roots
+                live_roots
                     .iter()
                     .map(|root| {
                         let prior_bytes = prior_by_root
@@ -895,7 +1573,7 @@ impl Host {
                     .collect(),
                 &self.config.batches,
             );
-            let by_root: BTreeMap<ProjectRootId, AssignedRoot> = roots
+            let by_root: BTreeMap<ProjectRootId, AssignedRoot> = live_roots
                 .into_iter()
                 .map(|root| (root.root.clone(), root))
                 .collect();
@@ -909,6 +1587,13 @@ impl Host {
                     &activation.effective_id,
                     batch.len() as u64,
                 )?;
+                if let Some(inputs) = self.input_attribution() {
+                    inputs.begin_batch(
+                        &activation.effective_id,
+                        CachedHook::InferProjects,
+                        &batch,
+                    );
+                }
                 let inference_roots: Vec<InferenceRoot> = batch
                     .iter()
                     .filter_map(|root| by_root.get(root))
@@ -954,9 +1639,11 @@ impl Host {
                 );
                 let invocation_claims = claims_stage.fresh_invocation();
                 let response = {
-                    let inputs = UnavailableInputs;
+                    let unavailable = UnavailableInputs;
+                    let inputs: &dyn omni_plugin::TrackedInputs =
+                        self.tracked_inputs.as_deref().unwrap_or(&unavailable);
                     let context = InferenceContext {
-                        inputs: &inputs,
+                        inputs,
                         claims: &invocation_claims,
                         state: &state_snapshot,
                         limits: &limits,
@@ -1032,7 +1719,6 @@ impl Host {
                         source,
                     },
                 )?;
-
                 validate_notice_count(
                     &activation.effective_id,
                     response
@@ -1042,142 +1728,242 @@ impl Host {
                         .sum(),
                     &limits,
                 )?;
-                for result in response.results {
-                    validate_state_update(&result.state, &limits)?;
-                    validate_notices(
-                        &activation.effective_id,
-                        &result.notices,
-                        &limits,
-                    )?;
-                    notice_count += result.notices.len();
-                    pending.record_root_state(
-                        &activation.effective_id,
-                        result.root.clone(),
-                        result.state,
-                    )?;
-                    pending.notices.extend(result.notices.into_iter().map(
-                        |notice| StoredNotice {
+                let response_results = response.results;
+                for result in response_results {
+                    let root = result.root.clone();
+                    let evidence = runtime.as_ref().map(|runtime| {
+                        runtime.inputs.evidence_for(
+                            &activation.effective_id,
+                            CachedHook::InferProjects,
+                            Some(&root),
+                        )
+                    });
+                    let record = identity_for(&identities, activation, &root)
+                        .zip(evidence)
+                        .map(|(identity, evidence)| InferenceRecord {
+                            format:
+                                crate::inference_cache::INFERENCE_RECORD_FORMAT_VERSION,
+                            hook: CachedHook::InferProjects,
                             activation: activation.effective_id.clone(),
-                            stage: "infer-projects".into(),
-                            notice,
-                        },
-                    ));
-
-                    let published = validate_inference_claims(
-                        &activation.effective_id,
-                        activation,
-                        &result.root,
-                        &result.claims,
-                        &limits,
-                        stage.claims.len() + pending.claims.len(),
-                    )?;
-                    for claim in &published {
-                        if let Claim::PackageIdentity {
-                            package_system,
-                            name,
-                            project_root,
-                            version,
-                        } = claim
-                        {
-                            let key = (
-                                activation.effective_id.clone(),
-                                package_system.as_str().to_owned(),
-                                project_root.as_str().to_owned(),
-                            );
-                            let value = (name.clone(), version.clone());
-                            if let Some(existing) = identity_claims.get(&key) {
-                                if existing != &value {
-                                    return Err(StageError::InvalidOutput {
-                                        activation: activation
-                                            .effective_id
-                                            .clone(),
-                                        hook: "infer-projects",
-                                        message: format!(
-                                            "conflicting package identities for `{}` in `{}`",
-                                            project_root.as_str(),
-                                            package_system.as_str()
-                                        ),
-                                    });
-                                }
-                            } else {
-                                identity_claims.insert(key, value);
-                            }
-                        }
-                    }
-                    claim_count += published.len();
-                    let stored: Vec<StoredClaim> = published
-                        .into_iter()
-                        .map(|claim| StoredClaim {
-                            activation: activation.effective_id.clone(),
-                            root: result.root.clone(),
-                            claim,
-                        })
-                        .collect();
-                    pending.claims.extend(stored.clone());
-                    producer_claims
-                        .entry(activation.effective_id.clone())
-                        .or_default()
-                        .extend(stored);
-
-                    match result.outcome {
-                        InferenceOutcome::Accepted { project } => {
-                            project.validate().map_err(|error| {
-                                StageError::InvalidContribution {
-                                    activation: activation.effective_id.clone(),
-                                    message: error.to_string(),
-                                }
-                            })?;
-                            accepted
-                                .entry(activation.effective_id.clone())
-                                .or_default()
-                                .insert(result.root.clone(), *project);
-                            dispositions.mark_accepted(
-                                &activation.effective_id,
-                                result.root,
-                            );
-                        }
-                        InferenceOutcome::Declined {} => {
-                            declined_outputs
-                                .entry(activation.effective_id.clone())
-                                .or_default()
-                                .insert(result.root.clone());
-                            dispositions.mark_declined(
-                                &activation.effective_id,
-                                result.root,
-                            );
-                        }
+                            root: Some(root.clone()),
+                            identity,
+                            outcome: CachedOutcome::InferProjects {
+                                outcome: result.outcome.clone(),
+                            },
+                            state: result.state.clone(),
+                            claims: result.claims.clone(),
+                            notices: result.notices.clone(),
+                            dependencies: Vec::new(),
+                            extra_inputs: Vec::new(),
+                            evidence,
+                        });
+                    state.apply_result(activation, result, &limits)?;
+                    if let Some(record) = record {
+                        self.cache_record(record)?;
                     }
                 }
             }
         }
 
-        for (activation, roots) in accepted {
+        for (activation, roots) in std::mem::take(&mut state.accepted) {
             for (root, contribution) in roots {
-                pending.record_contribution(
+                state.pending.record_contribution(
                     root,
                     activation.clone(),
                     contribution,
                 );
             }
         }
-        let accepted_outcome: BTreeMap<String, BTreeSet<ProjectRootId>> =
-            dispositions.accepted.clone();
-        let declined_outcome: BTreeMap<String, BTreeSet<ProjectRootId>> =
-            dispositions.inference_declined.clone();
-        pending.apply(&mut self.committed);
-        self.dispositions = dispositions;
+        state.pending.apply(&mut self.committed);
+        self.dispositions = state.dispositions;
         self.inference_identities.extend(identities);
         Ok(InferenceStageOutcome {
-            accepted: accepted_outcome,
-            declined: declined_outcome,
-            notice_count,
-            claim_count,
+            accepted: self.dispositions.accepted.clone(),
+            declined: self.dispositions.inference_declined.clone(),
+            notice_count: state.notice_count,
+            claim_count: state.claim_count,
         })
+    }
+
+    async fn cached_records(
+        &mut self,
+        runtime: &crate::inference_cache::InferenceRuntime,
+        identity: &str,
+        hook: CachedHook,
+        activation: &str,
+        root: Option<&ProjectRootId>,
+    ) -> Result<Vec<InferenceRecord>, StageError> {
+        if self.cancellation.is_cancelled() {
+            return Err(StageError::Cancelled);
+        }
+        if !runtime.inputs.is_available()
+            || !crate::identity::host_build_identity_available()
+        {
+            return Ok(Vec::new());
+        }
+        runtime.inputs.begin_invocation(activation, hook, root);
+        let remaining = runtime
+            .max_command_lookup_bytes
+            .saturating_sub(self.cache_lookup_bytes);
+        if remaining == 0 {
+            self.cache_warn(
+                "plugin_host.inference_cache_lookup_budget_exhausted",
+                "the command inference-cache lookup byte cap was reached",
+            );
+            return Ok(Vec::new());
+        }
+        let attempted_bytes =
+            std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let candidates = match runtime
+            .cache
+            .lookup(omni_cache::inference::LookupRequest {
+                scope: &runtime.scope,
+                format: crate::identity::INFERENCE_CACHE_FORMAT_VERSION,
+                host_impl: &crate::identity::host_build_id(),
+                lookup_hash: identity,
+                max_candidates: runtime.max_candidates,
+                max_body_bytes: runtime.max_body_bytes,
+                max_total_bytes: runtime.max_total_bytes.min(remaining),
+                attempted_bytes: std::sync::Arc::clone(&attempted_bytes),
+            })
+            .await
+        {
+            Ok(candidates) => candidates,
+            Err(error) => {
+                let attempted =
+                    attempted_bytes.load(std::sync::atomic::Ordering::Relaxed);
+                self.cache_lookup_bytes =
+                    self.cache_lookup_bytes.saturating_add(attempted);
+                self.cache_warn(
+                    "plugin_host.inference_cache_lookup_failed",
+                    format!("inference cache lookup failed: {error}"),
+                );
+                return Ok(Vec::new());
+            }
+        };
+        if self.cancellation.is_cancelled() {
+            return Err(StageError::Cancelled);
+        }
+        let returned: u64 = candidates
+            .iter()
+            .map(|candidate| candidate.body.len() as u64 + 256)
+            .sum();
+        let attempted =
+            attempted_bytes.load(std::sync::atomic::Ordering::Relaxed);
+        // Stores report bodies they attempted to read (including corrupt or
+        // rejected ones); fall back to returned bytes for other stores.
+        let bytes = attempted.max(returned);
+        self.cache_lookup_bytes = self.cache_lookup_bytes.saturating_add(bytes);
+        if self.cache_lookup_bytes > runtime.max_command_lookup_bytes {
+            self.cache_warn(
+                "plugin_host.inference_cache_lookup_budget_exhausted",
+                "the command inference-cache lookup byte cap was reached",
+            );
+            return Ok(Vec::new());
+        }
+        self.charge_host_work(bytes / 4096 + 1)?;
+        let mut records = Vec::new();
+        for candidate in candidates {
+            let Ok(record) = InferenceRecord::decode(&candidate.body) else {
+                self.cache_warn(
+                    "plugin_host.inference_cache_record_corrupt",
+                    "an inference cache record could not be decoded",
+                );
+                continue;
+            };
+            if record
+                .validate_target(hook, activation, root, identity)
+                .is_err()
+            {
+                continue;
+            }
+            records.push(record);
+        }
+        Ok(records)
+    }
+
+    /// Charge and validate one candidate immediately before the stage applies
+    /// it. Callers stop at the first applied candidate, so alternatives are
+    /// never charged.
+    async fn validate_candidate(
+        &mut self,
+        runtime: &crate::inference_cache::InferenceRuntime,
+        hook: CachedHook,
+        activation: &str,
+        root: Option<&ProjectRootId>,
+        record: &InferenceRecord,
+    ) -> Result<bool, StageError> {
+        self.charge_host_work(1 + record.evidence.paths.len() as u64)?;
+        match runtime
+            .inputs
+            .validate_evidence(activation, hook, root, &record.evidence)
+            .await
+        {
+            Ok(EvidenceValidation::Unchanged) => {
+                if self.cancellation.is_cancelled() {
+                    return Err(StageError::Cancelled);
+                }
+                Ok(true)
+            }
+            Ok(EvidenceValidation::Changed { .. }) => Ok(false),
+            Err(InputValidationError::Cancelled) => Err(StageError::Cancelled),
+            Err(InputValidationError::Budget(_)) => {
+                Err(StageError::BudgetExhausted {
+                    scope: "host",
+                    activation: None,
+                    configured: 0,
+                    observed: 0,
+                })
+            }
+            Err(_) => Ok(false),
+        }
+    }
+
+    fn cache_record(
+        &mut self,
+        record: InferenceRecord,
+    ) -> Result<(), StageError> {
+        let Some(runtime) = &self.inference else {
+            return Ok(());
+        };
+        if !runtime.inputs.is_available()
+            || !crate::identity::host_build_identity_available()
+        {
+            return Ok(());
+        }
+        let size = serde_json::to_vec(&record)
+            .map(|bytes| bytes.len() as u64)
+            .unwrap_or(u64::MAX);
+        if self.provisional.len() >= runtime.max_provisional_records
+            || self.provisional_bytes.saturating_add(size)
+                > runtime.max_provisional_bytes
+        {
+            return Ok(());
+        }
+        if self
+            .budget
+            .lock()
+            .expect("budget ledger poisoned")
+            .retain_bytes(size)
+            .is_err()
+        {
+            // Staging is optional: a result that no longer fits the memory
+            // budget is still valid and must not turn the committed stage
+            // into an error.
+            self.cache_warn(
+                "plugin_host.inference_cache_staging_skipped",
+                "an inference record was not staged: the memory budget is exhausted",
+            );
+            return Ok(());
+        }
+        self.provisional_bytes = self.provisional_bytes.saturating_add(size);
+        self.provisional.push(record);
+        Ok(())
     }
 
     // ----------------------------------------------------------- resolution
 
-    pub async fn run_resolution_stage(
+    async fn run_resolution_stage_inner(
         &mut self,
         assignments: &Assignments,
     ) -> Result<ResolutionStageOutcome, StageError> {
@@ -1185,8 +1971,10 @@ impl Host {
             return Ok(ResolutionStageOutcome::default());
         }
         let stage = self.committed.snapshot();
-        let mut pending = PendingCommit::default();
-        let mut notice_count = 0usize;
+        let mut state = ResolutionStageState::default();
+        let runtime = self.inference.clone();
+        let mut identities: BTreeMap<(String, ProjectRootId), String> =
+            BTreeMap::new();
         let assigned_roots = assignment_roots(assignments);
 
         let participants: Vec<Activation> =
@@ -1268,8 +2056,144 @@ impl Host {
                 self.config.limits.clone(),
             )
             .with_budget(self.budget.clone());
+            let authorization = claims_stage.authorization_digest();
+            let grant_identity = grant_identity(&self.graph, activation);
+            let input_scopes = activation_input_scopes(activation).ok();
+            let catalog_fingerprint = self.catalog.fingerprint();
+            let mut live_roots = Vec::new();
+            for root in roots {
+                let identity =
+                    match (&activation.artifact_identity, &input_scopes) {
+                        (Some(artifact), Some(scopes))
+                            if self.config.identity.cache_enabled() =>
+                        {
+                            Some(
+                                crate::identity::HookIdentityInputs {
+                                    hook: CachedHook::ResolveDependencies
+                                        .as_str(),
+                                    activation: &activation.effective_id,
+                                    canonical_name: &activation.canonical_name,
+                                    artifact,
+                                    options: &activation.options,
+                                    protocol: self
+                                        .negotiated
+                                        .as_ref()
+                                        .map(|session| &session.envelope)
+                                        .unwrap_or(&Version::new(0, 1, 0)),
+                                    api: self
+                                        .negotiated
+                                        .as_ref()
+                                        .map(|session| &session.api)
+                                        .unwrap_or(&Version::new(0, 1, 0)),
+                                    features: self
+                                        .negotiated
+                                        .as_ref()
+                                        .map(|session| {
+                                            session.features.as_slice()
+                                        })
+                                        .unwrap_or(&[]),
+                                    limits: &self.config.limits,
+                                    budget: &self.config.budgets,
+                                    identity: &self.config.identity,
+                                    grants: &grant_identity,
+                                    authorization: &authorization,
+                                    claim_view: &claims_stage.snapshot_id,
+                                    producer_contributions: &[],
+                                    input_scopes: scopes,
+                                    state: &state_snapshot,
+                                    target: Some(&root.root),
+                                    markers: &[],
+                                    index_snapshot: None,
+                                    catalog_snapshot: Some(
+                                        &catalog_fingerprint,
+                                    ),
+                                }
+                                .fingerprint(),
+                            )
+                        }
+                        _ => None,
+                    };
+                if let Some(identity) = &identity {
+                    identities.insert(
+                        (activation.effective_id.clone(), root.root.clone()),
+                        identity.clone(),
+                    );
+                }
+                let mut hit = false;
+                if let (Some(runtime), Some(identity)) = (&runtime, &identity) {
+                    for record in self
+                        .cached_records(
+                            runtime,
+                            identity,
+                            CachedHook::ResolveDependencies,
+                            &activation.effective_id,
+                            Some(&root.root),
+                        )
+                        .await?
+                    {
+                        if !self
+                            .validate_candidate(
+                                runtime,
+                                CachedHook::ResolveDependencies,
+                                &activation.effective_id,
+                                Some(&root.root),
+                                &record,
+                            )
+                            .await?
+                        {
+                            continue;
+                        }
+                        let mut trial = state.clone();
+                        let result =
+                            resolve_result_from_record(&root.root, &record);
+                        if trial
+                            .apply_result(
+                                &activation.effective_id,
+                                result,
+                                &self.config.limits,
+                            )
+                            .is_ok()
+                        {
+                            match runtime
+                                .inputs
+                                .track_validated(
+                                    &activation.effective_id,
+                                    CachedHook::ResolveDependencies,
+                                    Some(&root.root),
+                                    &record.evidence,
+                                )
+                                .await
+                            {
+                                Ok(()) => {
+                                    state = trial;
+                                    hit = true;
+                                    break;
+                                }
+                                Err(InputValidationError::Cancelled) => {
+                                    return Err(StageError::Cancelled);
+                                }
+                                Err(InputValidationError::Budget(_)) => {
+                                    return Err(StageError::BudgetExhausted {
+                                        scope: "host",
+                                        activation: None,
+                                        configured: 0,
+                                        observed: 0,
+                                    });
+                                }
+                                Err(_) => {}
+                            }
+                        }
+                    }
+                }
+                if !hit {
+                    live_roots.push(root);
+                }
+            }
+            if live_roots.is_empty() {
+                continue;
+            }
             let batches = bounded_batches(
-                roots
+                live_roots
                     .iter()
                     .map(|root| {
                         (
@@ -1284,15 +2208,30 @@ impl Host {
                     .collect(),
                 &self.config.batches,
             );
-            let by_root: BTreeMap<ProjectRootId, AssignedRoot> = roots
+            let by_root: BTreeMap<ProjectRootId, AssignedRoot> = live_roots
                 .into_iter()
                 .map(|root| (root.root.clone(), root))
                 .collect();
+            let staging = self.inference.as_ref().map(|runtime| {
+                (
+                    runtime.max_provisional_records,
+                    runtime.max_provisional_bytes,
+                )
+            });
+            let mut live_records = Vec::new();
+            let mut staged_bytes = 0u64;
             for batch in batches {
                 self.charge_attempt(
                     &activation.effective_id,
                     batch.len() as u64,
                 )?;
+                if let Some(inputs) = self.input_attribution() {
+                    inputs.begin_batch(
+                        &activation.effective_id,
+                        CachedHook::ResolveDependencies,
+                        &batch,
+                    );
+                }
                 let request_roots: Vec<omni_plugin::ResolutionRoot> = batch
                     .iter()
                     .filter_map(|root| by_root.get(root))
@@ -1374,50 +2313,62 @@ impl Host {
                     &limits,
                 )?;
                 for result in response.results {
-                    validate_state_update(&result.state, &limits)?;
-                    validate_notices(
+                    let root = result.root.clone();
+                    let evidence = runtime.as_ref().map(|runtime| {
+                        runtime.inputs.evidence_for(
+                            &activation.effective_id,
+                            CachedHook::ResolveDependencies,
+                            Some(&root),
+                        )
+                    });
+                    let record = identities
+                        .get(&(activation.effective_id.clone(), root.clone()))
+                        .zip(evidence)
+                        .map(|(identity, evidence)| InferenceRecord {
+                            format:
+                                crate::inference_cache::INFERENCE_RECORD_FORMAT_VERSION,
+                            hook: CachedHook::ResolveDependencies,
+                            activation: activation.effective_id.clone(),
+                            root: Some(root.clone()),
+                            identity: identity.clone(),
+                            outcome: CachedOutcome::ResolveDependencies {},
+                            state: result.state.clone(),
+                            claims: Vec::new(),
+                            notices: result.notices.clone(),
+                            dependencies: result.dependencies.clone(),
+                            extra_inputs: Vec::new(),
+                            evidence,
+                        });
+                    state.apply_result(
                         &activation.effective_id,
-                        &result.notices,
+                        result,
                         &limits,
                     )?;
-                    notice_count += result.notices.len();
-                    pending.record_root_state(
-                        &activation.effective_id,
-                        result.root.clone(),
-                        result.state,
-                    )?;
-                    pending.notices.extend(result.notices.into_iter().map(
-                        |notice| StoredNotice {
-                            activation: activation.effective_id.clone(),
-                            stage: "resolve-dependencies".into(),
-                            notice,
-                        },
-                    ));
-                    for dependency in result.dependencies {
-                        let target = ProjectRootId::try_from(
-                            dependency.project_root.as_str().to_owned(),
-                        )
-                        .map_err(|error| StageError::Output {
-                            activation: activation.effective_id.clone(),
-                            hook: "resolve-dependencies",
-                            source: OutputError::InvalidProjectRoot {
-                                source: error,
-                            },
-                        })?;
-                        pending
-                            .edges
-                            .entry(result.root.clone())
-                            .or_default()
-                            .insert(target);
+                    if let Some(record) = record
+                        && let Some((max_records, max_bytes)) = staging
+                    {
+                        let size = serde_json::to_vec(&record)
+                            .map(|bytes| bytes.len() as u64)
+                            .unwrap_or(u64::MAX);
+                        if live_records.len() < max_records
+                            && staged_bytes.saturating_add(size) <= max_bytes
+                        {
+                            staged_bytes = staged_bytes.saturating_add(size);
+                            live_records.push(record);
+                        }
                     }
                 }
             }
+            for record in live_records {
+                self.cache_record(record)?;
+            }
         }
-        let edges = pending.edges.clone();
-        pending.apply(&mut self.committed);
+
+        let edges = state.pending.edges.clone();
+        state.pending.apply(&mut self.committed);
         Ok(ResolutionStageOutcome {
             resolved: edges,
-            notice_count,
+            notice_count: state.notice_count,
         })
     }
 
@@ -1427,7 +2378,7 @@ impl Host {
     ///
     /// `subjects` maps each activation to the accepted roots that survive as
     /// runnable projects. Observe never sees a root another activation accepted.
-    pub async fn run_observe_stage(
+    async fn run_observe_stage_inner(
         &mut self,
         subjects: &BTreeMap<String, BTreeSet<ProjectRootId>>,
     ) -> Result<ObserveStageOutcome, StageError> {
@@ -1612,6 +2563,407 @@ impl Host {
             inspection_count,
         })
     }
+}
+
+#[derive(Clone)]
+struct InferenceStageState {
+    pending: PendingCommit,
+    dispositions: Dispositions,
+    accepted: BTreeMap<String, BTreeMap<ProjectRootId, ProjectContribution>>,
+    declined_outputs: BTreeMap<String, BTreeSet<ProjectRootId>>,
+    producer_claims: BTreeMap<String, Vec<StoredClaim>>,
+    identity_claims:
+        BTreeMap<(String, String, String), (String, Option<String>)>,
+    base_claims: usize,
+    notice_count: usize,
+    claim_count: usize,
+}
+
+impl InferenceStageState {
+    fn new(base_claims: usize, dispositions: Dispositions) -> Self {
+        Self {
+            pending: PendingCommit::default(),
+            dispositions,
+            accepted: BTreeMap::new(),
+            declined_outputs: BTreeMap::new(),
+            producer_claims: BTreeMap::new(),
+            identity_claims: BTreeMap::new(),
+            base_claims,
+            notice_count: 0,
+            claim_count: 0,
+        }
+    }
+
+    fn apply_result(
+        &mut self,
+        activation: &Activation,
+        result: InferProjectsResult,
+        limits: &Limits,
+    ) -> Result<(), StageError> {
+        validate_state_update(&result.state, limits)?;
+        validate_notice_count(
+            &activation.effective_id,
+            result.notices.len(),
+            limits,
+        )?;
+        validate_notices(&activation.effective_id, &result.notices, limits)?;
+        self.notice_count += result.notices.len();
+        self.pending.record_root_state(
+            &activation.effective_id,
+            result.root.clone(),
+            result.state,
+        )?;
+        self.pending
+            .notices
+            .extend(result.notices.into_iter().map(|notice| StoredNotice {
+                activation: activation.effective_id.clone(),
+                stage: "infer-projects".into(),
+                notice,
+            }));
+
+        let published = validate_inference_claims(
+            &activation.effective_id,
+            activation,
+            &result.root,
+            &result.claims,
+            limits,
+            self.base_claims + self.pending.claims.len(),
+        )?;
+        for claim in &published {
+            if let Claim::PackageIdentity {
+                package_system,
+                name,
+                project_root,
+                version,
+            } = claim
+            {
+                let key = (
+                    activation.effective_id.clone(),
+                    package_system.as_str().to_owned(),
+                    project_root.as_str().to_owned(),
+                );
+                let value = (name.clone(), version.clone());
+                if let Some(existing) = self.identity_claims.get(&key) {
+                    if existing != &value {
+                        return Err(StageError::InvalidOutput {
+                            activation: activation.effective_id.clone(),
+                            hook: "infer-projects",
+                            message: format!(
+                                "conflicting package identities for `{}` in `{}`",
+                                project_root.as_str(),
+                                package_system.as_str()
+                            ),
+                        });
+                    }
+                } else {
+                    self.identity_claims.insert(key, value);
+                }
+            }
+        }
+        self.claim_count += published.len();
+        let stored: Vec<StoredClaim> = published
+            .into_iter()
+            .map(|claim| StoredClaim {
+                activation: activation.effective_id.clone(),
+                root: result.root.clone(),
+                claim,
+            })
+            .collect();
+        self.pending.claims.extend(stored.clone());
+        self.producer_claims
+            .entry(activation.effective_id.clone())
+            .or_default()
+            .extend(stored);
+
+        match result.outcome {
+            InferenceOutcome::Accepted { project } => {
+                project.validate().map_err(|error| {
+                    StageError::InvalidContribution {
+                        activation: activation.effective_id.clone(),
+                        message: error.to_string(),
+                    }
+                })?;
+                self.accepted
+                    .entry(activation.effective_id.clone())
+                    .or_default()
+                    .insert(result.root.clone(), *project);
+                self.dispositions
+                    .mark_accepted(&activation.effective_id, result.root);
+            }
+            InferenceOutcome::Declined {} => {
+                self.declined_outputs
+                    .entry(activation.effective_id.clone())
+                    .or_default()
+                    .insert(result.root.clone());
+                self.dispositions
+                    .mark_declined(&activation.effective_id, result.root);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Default)]
+struct ResolutionStageState {
+    pending: PendingCommit,
+    notice_count: usize,
+}
+
+impl ResolutionStageState {
+    fn apply_result(
+        &mut self,
+        activation: &str,
+        result: omni_plugin::ResolveDependenciesResult,
+        limits: &Limits,
+    ) -> Result<(), StageError> {
+        validate_state_update(&result.state, limits)?;
+        validate_notice_count(activation, result.notices.len(), limits)?;
+        validate_notices(activation, &result.notices, limits)?;
+        self.notice_count += result.notices.len();
+        self.pending.record_root_state(
+            activation,
+            result.root.clone(),
+            result.state,
+        )?;
+        self.pending
+            .notices
+            .extend(result.notices.into_iter().map(|notice| StoredNotice {
+                activation: activation.to_owned(),
+                stage: "resolve-dependencies".into(),
+                notice,
+            }));
+        for dependency in result.dependencies {
+            let target = ProjectRootId::try_from(
+                dependency.project_root.as_str().to_owned(),
+            )
+            .map_err(|error| StageError::Output {
+                activation: activation.to_owned(),
+                hook: "resolve-dependencies",
+                source: OutputError::InvalidProjectRoot { source: error },
+            })?;
+            self.pending
+                .edges
+                .entry(result.root.clone())
+                .or_default()
+                .insert(target);
+        }
+        Ok(())
+    }
+}
+
+fn resolve_result_from_record(
+    root: &ProjectRootId,
+    record: &InferenceRecord,
+) -> omni_plugin::ResolveDependenciesResult {
+    omni_plugin::ResolveDependenciesResult {
+        root: root.clone(),
+        dependencies: record.dependencies.clone(),
+        state: record.state.clone(),
+        notices: record.notices.clone(),
+    }
+}
+
+#[derive(Clone, Default)]
+struct FilterStageState {
+    pending: PendingCommit,
+    declined: BTreeMap<String, BTreeSet<ProjectRootId>>,
+    extra_inputs: BTreeMap<(String, ProjectRootId), Vec<InputPath>>,
+    notice_count: usize,
+}
+
+impl FilterStageState {
+    fn apply_result(
+        &mut self,
+        activation: &str,
+        result: omni_plugin::FilterCandidatesResult,
+        limits: &Limits,
+    ) -> Result<(), StageError> {
+        validate_state_update(&result.state, limits)?;
+        validate_notice_count(activation, result.notices.len(), limits)?;
+        validate_notices(activation, &result.notices, limits)?;
+        self.notice_count += result.notices.len();
+        self.pending.record_root_state(
+            activation,
+            result.root.clone(),
+            result.state,
+        )?;
+        self.pending
+            .notices
+            .extend(result.notices.into_iter().map(|notice| StoredNotice {
+                activation: activation.to_owned(),
+                stage: "filter-candidates".into(),
+                notice,
+            }));
+        if !result.extra_inputs.is_empty() {
+            self.extra_inputs.insert(
+                (activation.to_owned(), result.root.clone()),
+                result.extra_inputs,
+            );
+        }
+        if result.disposition == CandidateDisposition::Declined {
+            self.declined
+                .entry(activation.to_owned())
+                .or_default()
+                .insert(result.root);
+        }
+        Ok(())
+    }
+}
+
+fn on_workspace_result_from_record(
+    record: &InferenceRecord,
+) -> OnWorkspaceResult {
+    OnWorkspaceResult {
+        workspace_state: record.state.clone(),
+        notices: record.notices.clone(),
+    }
+}
+
+fn filter_result_from_record(
+    root: &ProjectRootId,
+    record: &InferenceRecord,
+) -> omni_plugin::FilterCandidatesResult {
+    let disposition = match &record.outcome {
+        CachedOutcome::FilterCandidates { disposition } => *disposition,
+        _ => CandidateDisposition::Kept,
+    };
+    omni_plugin::FilterCandidatesResult {
+        root: root.clone(),
+        disposition,
+        extra_inputs: record.extra_inputs.clone(),
+        state: record.state.clone(),
+        notices: record.notices.clone(),
+    }
+}
+
+fn infer_result_from_record(
+    root: &ProjectRootId,
+    record: &InferenceRecord,
+) -> InferProjectsResult {
+    let outcome = match &record.outcome {
+        CachedOutcome::InferProjects { outcome } => outcome.clone(),
+        _ => InferenceOutcome::Declined {},
+    };
+    InferProjectsResult {
+        root: root.clone(),
+        outcome,
+        state: record.state.clone(),
+        claims: record.claims.clone(),
+        notices: record.notices.clone(),
+    }
+}
+
+fn identity_for(
+    identities: &BTreeMap<(String, ProjectRootId), String>,
+    activation: &Activation,
+    root: &ProjectRootId,
+) -> Option<String> {
+    identities
+        .get(&(activation.effective_id.clone(), root.clone()))
+        .cloned()
+}
+
+fn activation_input_scopes(
+    activation: &Activation,
+) -> Result<Vec<InputScope>, StageError> {
+    let Some(discovery) = &activation.module.discovery else {
+        return Ok(Vec::new());
+    };
+    let include = discovery
+        .inputs
+        .include
+        .iter()
+        .map(|pattern| {
+            omni_plugin::PathPattern::parse(pattern).map_err(|error| {
+                StageError::InvalidParticipation {
+                    message: format!(
+                        "invalid inference include pattern `{pattern}`: {error}"
+                    ),
+                }
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let exclude = discovery
+        .inputs
+        .exclude
+        .iter()
+        .map(|pattern| {
+            omni_plugin::PathPattern::parse(pattern).map_err(|error| {
+                StageError::InvalidParticipation {
+                    message: format!(
+                        "invalid inference exclude pattern `{pattern}`: {error}"
+                    ),
+                }
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(vec![InputScope { include, exclude }])
+}
+
+impl Host {
+    pub async fn run_on_workspace_stage(
+        &mut self,
+    ) -> Result<usize, StageError> {
+        let result = self.run_on_workspace_stage_inner().await;
+        self.settle_stage(&result);
+        result
+    }
+
+    pub async fn run_filter_stage(
+        &mut self,
+        assignments: &Assignments,
+    ) -> Result<FilterStageOutcome, StageError> {
+        let result = self.run_filter_stage_inner(assignments).await;
+        self.settle_stage(&result);
+        result
+    }
+
+    pub async fn run_inference_stage(
+        &mut self,
+        assignments: &Assignments,
+    ) -> Result<InferenceStageOutcome, StageError> {
+        let result = self.run_inference_stage_inner(assignments).await;
+        self.settle_stage(&result);
+        result
+    }
+
+    pub async fn run_resolution_stage(
+        &mut self,
+        assignments: &Assignments,
+    ) -> Result<ResolutionStageOutcome, StageError> {
+        let result = self.run_resolution_stage_inner(assignments).await;
+        self.settle_stage(&result);
+        result
+    }
+
+    pub async fn run_observe_stage(
+        &mut self,
+        subjects: &BTreeMap<String, BTreeSet<ProjectRootId>>,
+    ) -> Result<ObserveStageOutcome, StageError> {
+        let result = self.run_observe_stage_inner(subjects).await;
+        self.settle_stage(&result);
+        result
+    }
+
+    fn settle_stage<T>(&mut self, result: &Result<T, StageError>) {
+        if result.is_err() {
+            self.discard_inference_cache();
+            self.cache_warnings.clear();
+        }
+    }
+}
+
+/// Marker order is not semantically meaningful, but a plugin may observe it.
+/// Canonicalize before both keying and dispatch so the two always agree.
+fn normalize_assignments(assignments: &Assignments) -> Assignments {
+    let mut out = assignments.clone();
+    for roots in out.values_mut() {
+        for root in roots {
+            root.markers.sort();
+            root.markers.dedup();
+        }
+    }
+    out
 }
 
 fn hook_label(hook: PluginHook) -> &'static str {
@@ -2042,4 +3394,271 @@ fn validate_inspection(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod identity_gate_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use async_trait::async_trait;
+    use omni_cache::inference::{
+        CacheCandidate, CacheIoError, CacheScope, InferenceCache,
+        LookupRequest, PruneReport, PublishRequest,
+    };
+    use omni_plugin::{NeverCancelled, ProjectRootId, StateUpdate};
+
+    use super::*;
+    use crate::inference_cache::{
+        CachedOutcome, EvidenceRecord, EvidenceValidation, InferenceInputs,
+        InferenceRecord, InferenceRuntime, InputValidationError,
+    };
+
+    #[derive(Default)]
+    struct CountingCache {
+        lookups: AtomicUsize,
+        publishes: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl InferenceCache for CountingCache {
+        async fn lookup(
+            &self,
+            _request: LookupRequest<'_>,
+        ) -> Result<Vec<CacheCandidate>, CacheIoError> {
+            self.lookups.fetch_add(1, Ordering::SeqCst);
+            Ok(Vec::new())
+        }
+
+        async fn publish(
+            &self,
+            _request: PublishRequest<'_>,
+        ) -> Result<(), CacheIoError> {
+            self.publishes.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        async fn prune(
+            &self,
+            _scope: Option<&CacheScope>,
+        ) -> Result<PruneReport, CacheIoError> {
+            Ok(PruneReport::default())
+        }
+
+        async fn touch(&self, _scope: &CacheScope) -> Result<(), CacheIoError> {
+            Ok(())
+        }
+    }
+
+    struct Inputs;
+
+    #[async_trait]
+    impl InferenceInputs for Inputs {
+        fn begin_invocation(
+            &self,
+            _activation: &str,
+            _hook: CachedHook,
+            _root: Option<&ProjectRootId>,
+        ) {
+        }
+
+        fn evidence_for(
+            &self,
+            _activation: &str,
+            _hook: CachedHook,
+            _root: Option<&ProjectRootId>,
+        ) -> EvidenceRecord {
+            EvidenceRecord::default()
+        }
+
+        async fn validate_evidence(
+            &self,
+            _activation: &str,
+            _hook: CachedHook,
+            _root: Option<&ProjectRootId>,
+            _evidence: &EvidenceRecord,
+        ) -> Result<EvidenceValidation, InputValidationError> {
+            Ok(EvidenceValidation::Unchanged)
+        }
+
+        async fn track_validated(
+            &self,
+            _activation: &str,
+            _hook: CachedHook,
+            _root: Option<&ProjectRootId>,
+            _evidence: &EvidenceRecord,
+        ) -> Result<(), InputValidationError> {
+            Ok(())
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn real_unreadable_executable_skips_lookup_staging_and_publication() {
+        use std::os::unix::fs::PermissionsExt;
+        let child =
+            std::env::var_os("OMNI_IDENTITY_UNREADABLE_CHILD").is_some();
+        if !child {
+            let exe = std::env::current_exe().expect("current exe");
+            let dir = tempfile::tempdir().expect("tempdir");
+            let isolated = dir.path().join("identity-probe");
+            std::fs::copy(&exe, &isolated).expect("copy executable");
+            std::fs::set_permissions(
+                &isolated,
+                std::fs::Permissions::from_mode(0o100),
+            )
+            .expect("chmod copy");
+            let root = std::process::Command::new("id")
+                .arg("-u")
+                .output()
+                .map(|output| {
+                    String::from_utf8_lossy(&output.stdout).trim() == "0"
+                })
+                .unwrap_or(false);
+            if root {
+                // Root ignores mode bits; the failure cannot be caused.
+                return;
+            }
+            assert!(
+                std::fs::read(&isolated).is_err(),
+                "unprivileged execute-only copy must not be readable"
+            );
+            let status = std::process::Command::new(&isolated)
+                .args([
+                    "--exact",
+                    "host::identity_gate_tests::real_unreadable_executable_skips_lookup_staging_and_publication",
+                    "--nocapture",
+                ])
+                .env("OMNI_IDENTITY_UNREADABLE_CHILD", "1")
+                .status()
+                .expect("spawn unreadable child");
+            assert!(status.success(), "fresh unreadable process failed");
+            return;
+        }
+
+        // Fresh child process: current_exe is an execute-only copy, so the
+        // real identity read fails and no cached result exists yet.
+        assert!(
+            !crate::identity::host_build_identity_available(),
+            "failed read must initialize availability false"
+        );
+        let cache = Arc::new(CountingCache::default());
+        let runtime = InferenceRuntime {
+            cache: cache.clone(),
+            inputs: Arc::new(Inputs),
+            scope: CacheScope::from_canonical_root(std::path::Path::new("/w")),
+            max_candidates: 4,
+            max_body_bytes: 1 << 20,
+            max_total_bytes: 4 << 20,
+            max_command_lookup_bytes: 64 << 20,
+            max_provisional_records: 8,
+            max_provisional_bytes: 1 << 20,
+        };
+        let mut host = Host::start(
+            &HostRegistry::new(),
+            HostConfig::default(),
+            Arc::new(NeverCancelled),
+        )
+        .expect("starts")
+        .with_inference(runtime.clone());
+        let records = host
+            .cached_records(
+                &runtime,
+                "identity",
+                CachedHook::OnWorkspace,
+                "a",
+                None,
+            )
+            .await
+            .expect("lookup gate");
+        assert!(records.is_empty());
+        assert_eq!(cache.lookups.load(Ordering::SeqCst), 0);
+        let record = InferenceRecord {
+            format: crate::inference_cache::INFERENCE_RECORD_FORMAT_VERSION,
+            hook: CachedHook::OnWorkspace,
+            activation: "a".into(),
+            root: None,
+            identity: "identity".into(),
+            outcome: CachedOutcome::OnWorkspace {},
+            state: StateUpdate::Keep {},
+            claims: Vec::new(),
+            notices: Vec::new(),
+            dependencies: Vec::new(),
+            extra_inputs: Vec::new(),
+            evidence: EvidenceRecord::default(),
+        };
+        host.cache_record(record).expect("staging gate");
+        assert!(host.provisional_records().is_empty());
+        let token = host.accept_pass();
+        host.publish_inference_cache(token)
+            .await
+            .expect("publication gate");
+        assert_eq!(cache.publishes.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn unavailable_identity_skips_lookup_staging_and_publication() {
+        crate::identity::set_test_identity_available(Some(false));
+        let cache = Arc::new(CountingCache::default());
+        let runtime = InferenceRuntime {
+            cache: cache.clone(),
+            inputs: Arc::new(Inputs),
+            scope: CacheScope::from_canonical_root(std::path::Path::new("/w")),
+            max_candidates: 4,
+            max_body_bytes: 1 << 20,
+            max_total_bytes: 4 << 20,
+            max_command_lookup_bytes: 64 << 20,
+            max_provisional_records: 8,
+            max_provisional_bytes: 1 << 20,
+        };
+        let mut host = Host::start(
+            &HostRegistry::new(),
+            HostConfig::default(),
+            Arc::new(NeverCancelled),
+        )
+        .expect("starts")
+        .with_inference(runtime.clone());
+        let records = host
+            .cached_records(
+                &runtime,
+                "identity",
+                CachedHook::OnWorkspace,
+                "a",
+                None,
+            )
+            .await
+            .expect("lookup gate");
+        assert!(records.is_empty());
+        assert_eq!(cache.lookups.load(Ordering::SeqCst), 0);
+
+        let record = InferenceRecord {
+            format: crate::inference_cache::INFERENCE_RECORD_FORMAT_VERSION,
+            hook: CachedHook::OnWorkspace,
+            activation: "a".into(),
+            root: None,
+            identity: "identity".into(),
+            outcome: CachedOutcome::OnWorkspace {},
+            state: StateUpdate::Keep {},
+            claims: Vec::new(),
+            notices: Vec::new(),
+            dependencies: Vec::new(),
+            extra_inputs: Vec::new(),
+            evidence: EvidenceRecord::default(),
+        };
+        host.cache_record(record.clone()).expect("staging gate");
+        assert!(host.provisional_records().is_empty());
+
+        // Stage one record while identity is available, then fail the gate
+        // before accepting/publishing; the token must not write it.
+        crate::identity::set_test_identity_available(Some(true));
+        host.cache_record(record).expect("staging gate");
+        assert_eq!(host.provisional_records().len(), 1);
+        crate::identity::set_test_identity_available(Some(false));
+        let token = host.accept_pass();
+        host.publish_inference_cache(token)
+            .await
+            .expect("publication gate");
+        assert_eq!(cache.publishes.load(Ordering::SeqCst), 0);
+        crate::identity::set_test_identity_available(None);
+    }
 }

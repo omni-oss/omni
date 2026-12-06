@@ -1,8 +1,12 @@
 use std::{
+    borrow::Cow,
     collections::HashSet,
+    io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
+use async_trait::async_trait;
 use derive_new::new;
 use enum_map::enum_map;
 use omni_configurations::{
@@ -14,17 +18,57 @@ use omni_core::{ExtensionGraph, ExtensionGraphError};
 use omni_types::{OmniPath, Root};
 use path_clean::clean;
 use strum::{EnumDiscriminants, IntoDiscriminant as _};
+use system_traits::{BaseFsRead, BaseFsReadAsync};
 use thiserror::Error;
 use tracing::Level;
 
 use crate::ContextSys;
 
-#[derive(Debug, Clone, Copy, new)]
+pub type ConfigReadCapture = dyn Fn(&Path, &[u8]) + Send + Sync + 'static;
+
+pub struct CaptureRead<'a, TSys: ContextSys> {
+    inner: &'a TSys,
+    capture: Option<&'a ConfigReadCapture>,
+}
+
+impl<'a, TSys: ContextSys> CaptureRead<'a, TSys> {
+    pub(crate) fn new(
+        inner: &'a TSys,
+        capture: Option<&'a ConfigReadCapture>,
+    ) -> Self {
+        Self { inner, capture }
+    }
+}
+
+impl<TSys: ContextSys> BaseFsRead for CaptureRead<'_, TSys> {
+    fn base_fs_read(&self, path: &Path) -> io::Result<Cow<'static, [u8]>> {
+        let bytes = self.inner.fs_read(path)?;
+        if let Some(capture) = self.capture {
+            capture(path, &bytes);
+        }
+        Ok(bytes)
+    }
+}
+
+#[async_trait]
+impl<TSys: ContextSys> BaseFsReadAsync for CaptureRead<'_, TSys> {
+    async fn base_fs_read_async(
+        &self,
+        path: &Path,
+    ) -> io::Result<Cow<'static, [u8]>> {
+        let bytes = self.inner.fs_read_async(path).await?;
+        if let Some(capture) = self.capture {
+            capture(path, &bytes);
+        }
+        Ok(bytes)
+    }
+}
+
+#[derive(Clone)]
 pub struct ProjectConfigLoader<'a, TSys: ContextSys> {
-    #[new(into)]
     sys: &'a TSys,
-    #[new(into)]
     root_dir: &'a Path,
+    capture: Option<Arc<ConfigReadCapture>>,
 }
 
 #[derive(new, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Clone)]
@@ -34,6 +78,19 @@ struct RelatedPath {
 }
 
 impl<'a, TSys: ContextSys> ProjectConfigLoader<'a, TSys> {
+    pub fn new(sys: &'a TSys, root_dir: &'a Path) -> Self {
+        Self {
+            sys,
+            root_dir,
+            capture: None,
+        }
+    }
+
+    pub fn with_capture(mut self, capture: Arc<ConfigReadCapture>) -> Self {
+        self.capture = Some(capture);
+        self
+    }
+
     #[tracing::instrument(level = Level::DEBUG, skip(self))]
     #[allow(clippy::result_large_err)]
     pub async fn load_project_layers(
@@ -59,8 +116,11 @@ impl<'a, TSys: ContextSys> ProjectConfigLoader<'a, TSys> {
 
             let start_time = std::time::SystemTime::now();
 
-            let mut layer = ProjectLayer::load(&conf.path as &Path, self.sys)
-                .await
+            let capture_read =
+                CaptureRead::new(self.sys, self.capture.as_deref());
+            let mut layer =
+                ProjectLayer::load(&conf.path as &Path, &capture_read)
+                    .await
                 .map_err(|e| {
                     if e.kind() == LoadConfigErrorKind::FileNotFound {
                         if let Some(extendee_path) = &conf.extender {
