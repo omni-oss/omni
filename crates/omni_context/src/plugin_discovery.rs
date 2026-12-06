@@ -802,7 +802,7 @@ impl PluginDiscoveryRuntime {
             return Ok(PreparedDiscovery::unpublished(Vec::new()));
         }
         let mut attempt = 1;
-        let classification_changed = std::cell::Cell::new(false);
+        let classification_changed = std::sync::atomic::AtomicBool::new(false);
         loop {
             match self
                 .inferred_projects_attempt(
@@ -818,7 +818,8 @@ impl PluginDiscoveryRuntime {
             {
                 Err(error)
                     if attempt <= self.max_restarts
-                        && !classification_changed.get()
+                        && !classification_changed
+                            .load(std::sync::atomic::Ordering::SeqCst)
                         && error.kind()
                             == crate::ContextErrorKind::InputsChanged =>
                 {
@@ -841,7 +842,7 @@ impl PluginDiscoveryRuntime {
         >,
         workspace: &WorkspaceLoadInputs,
         attempt: u32,
-        classification_changed: &std::cell::Cell<bool>,
+        classification_changed: &std::sync::atomic::AtomicBool,
     ) -> Result<PreparedDiscovery, ContextError> {
         #[cfg(test)]
         if let Some(checkpoint) = &self.attempt_checkpoint {
@@ -976,7 +977,10 @@ impl PluginDiscoveryRuntime {
                             Ok(omni_input_view::Read::Missing) => {
                                 // The marker is gone, so the classified roots
                                 // are stale: a retry would reuse them.
-                                classification_changed.set(true);
+                                classification_changed.store(
+                                    true,
+                                    std::sync::atomic::Ordering::SeqCst,
+                                );
                                 return Err(
                                     crate::context::ContextErrorInner::InputsChanged {
                                         changes: vec![std::path::PathBuf::from(
@@ -3295,6 +3299,16 @@ mod tests {
             "rule 3: nothing is enabled unless a workspace entry names it"
         );
         assert!(inputs.unmatched.is_empty());
+    }
+
+    #[test]
+    fn the_load_futures_are_send() {
+        fn assert_send<T: Send>(_: &T) {}
+        let tmp = tempfile::tempdir().unwrap();
+        solo_workspace(tmp.path());
+        let context = production_context(tmp.path(), true);
+        assert_send(&context.load_project_configurations());
+        assert_send(&context.clone().into_loaded());
     }
 
     fn named_javascript_workspace()
