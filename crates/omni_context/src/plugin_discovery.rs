@@ -907,6 +907,7 @@ impl PluginDiscoveryRuntime {
                                     None,
                                     false,
                                     attempt,
+                                    classification_changed,
                                 )
                                 .await;
                         }
@@ -1073,6 +1074,7 @@ impl PluginDiscoveryRuntime {
             inputs.as_ref(),
             true,
             attempt,
+            classification_changed,
         )
         .await
     }
@@ -1090,6 +1092,7 @@ impl PluginDiscoveryRuntime {
         inputs: Option<&Arc<crate::input_view_service::InputViewEvidence>>,
         allow_inference: bool,
         attempt: u32,
+        classification_changed: &std::sync::atomic::AtomicBool,
     ) -> Result<PreparedDiscovery, ContextError> {
         let infer_capable: BTreeSet<String> = workspace
             .registry
@@ -1308,6 +1311,12 @@ impl PluginDiscoveryRuntime {
                     remainder,
                 }) => {
                     host.discard_inference_cache();
+                    if changes.iter().any(|change| {
+                        is_classification_change(change, workspace, roots)
+                    }) {
+                        classification_changed
+                            .store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
                     return Err(
                         crate::context::ContextErrorInner::InputsChanged {
                             changes: changes
@@ -1518,6 +1527,54 @@ async fn prepare_root_apply(
         }
         .into()
     })
+}
+
+/// Whether a revalidation change can change how roots are classified. A
+/// membership change of a classified root directory may be a new or removed
+/// manifest or marker, so it counts. Otherwise a project manifest or a declared
+/// marker counts when it appears, disappears or changes kind; a content edit of
+/// a marker that stays in place does not.
+fn is_classification_change(
+    change: &omni_input_view::Change,
+    workspace: &WorkspaceLoadInputs,
+    roots: &RootIndex,
+) -> bool {
+    if change.kind == omni_input_view::ChangeKind::MembershipChanged {
+        return roots.roots.iter().any(|root| {
+            let dir = root.root.path();
+            if dir.is_root() {
+                change.path.is_root()
+            } else {
+                change.path.as_str() == dir.as_str()
+            }
+        });
+    }
+    if !matches!(
+        change.kind,
+        omni_input_view::ChangeKind::Created
+            | omni_input_view::ChangeKind::Deleted
+            | omni_input_view::ChangeKind::KindChanged
+    ) {
+        return false;
+    }
+    let path = change.path.as_str();
+    let name = path.rsplit('/').next().unwrap_or(path);
+    if name.starts_with("project.omni.") {
+        return true;
+    }
+    workspace
+        .registry
+        .registrations()
+        .iter()
+        .any(|registration| {
+            registration
+                .module()
+                .discovery
+                .as_ref()
+                .is_some_and(|discovery| {
+                    discovery.markers.iter().any(|marker| marker == name)
+                })
+        })
 }
 
 /// Live apply reads (no contained view) cannot enforce the workspace `fs.read`
@@ -3158,6 +3215,54 @@ mod tests {
         let context = solo_context(tmp.path(), runtime);
         let error = context.load_project_configurations().await.unwrap_err();
         assert_eq!(error.kind(), crate::ContextErrorKind::InputsChanged);
+    }
+
+    #[tokio::test]
+    async fn a_manifest_appearing_under_a_classified_root_is_not_retried() {
+        let tmp = tempfile::tempdir().unwrap();
+        solo_workspace(tmp.path());
+        let Some(inputs) =
+            crate::input_view_service::test_input_evidence(tmp.path())
+        else {
+            return;
+        };
+        let manifest = tmp.path().join("solo/project.omni.yaml");
+        let runtime =
+            Arc::new(
+                PluginDiscoveryRuntime::new(
+                    javascript_registry(Arc::new(Infer::default())),
+                    config(),
+                )
+                .with_input_view(Arc::new(inputs))
+                .with_max_restarts_for_test(1)
+                .with_finalize_checkpoint_for_test(checkpoint(move || {
+                    if !manifest.exists() {
+                        std::fs::write(
+                            &manifest,
+                            "name: authored\ninference:\n  mode: replace\n",
+                        )
+                        .unwrap();
+                    }
+                })),
+            );
+        let context = solo_context(tmp.path(), runtime);
+        let error = context.load_project_configurations().await.unwrap_err();
+        assert_eq!(error.kind(), crate::ContextErrorKind::InputsChanged);
+        assert!(
+            format!("{error}").contains("after 1 attempt"),
+            "a classification change is rejected on the first attempt: {error}"
+        );
+
+        let projects = context
+            .reload()
+            .unwrap()
+            .load_project_configurations()
+            .await
+            .expect("reload classifies the new manifest");
+        assert!(
+            projects.iter().any(|project| project.name == "authored"),
+            "the reloaded set includes the authored project"
+        );
     }
 
     #[tokio::test]
