@@ -8062,8 +8062,29 @@ mod tests {
             root,
             &[hit("/ws/solo/package-lock.json"), non_utf8_hit],
         )
-        .expect("a non-UTF-8 hit is skipped, not an error");
+        .expect("a non-UTF-8 evidence hit is skipped, not an error");
         assert_eq!(paths, vec!["solo/package-lock.json".to_owned()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_project_marker_hit_fails_the_reselect() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = Path::new("/ws");
+        let project_hit = crate::project_discovery::MarkerHit {
+            activation: "@omni/javascript".into(),
+            marker: "package.json".into(),
+            kind: omni_plugin_configurations::MarkerKind::Project,
+            file: root
+                .join(std::ffi::OsStr::from_bytes(b"bad\xff"))
+                .join("package.json"),
+        };
+        let error = crate::context::selected_marker_paths(root, &[project_hit])
+            .expect_err("a non-UTF-8 project marker fails the reselect");
+        assert_eq!(
+            error.kind(),
+            crate::ContextErrorKind::ProjectRootNotRepresentable
+        );
     }
 
     #[cfg(unix)]

@@ -3229,9 +3229,20 @@ pub(crate) fn selected_marker_paths(
                 hit.file.display()
             ))
         })?;
-        // A declared marker name is UTF-8, so a non-UTF-8 path never equals one.
-        if let Some(text) = relative.to_str() {
-            paths.push(text.replace('\\', "/"));
+        match relative.to_str() {
+            Some(text) => paths.push(text.replace('\\', "/")),
+            // Classification rejects a non-UTF-8 project marker, so a new one
+            // must fail here too. Evidence hits are dropped by classification,
+            // so they are skipped: a declared name never equals such a path.
+            None if hit.kind
+                == omni_plugin_configurations::MarkerKind::Project =>
+            {
+                return Err(ContextErrorInner::ProjectRootNotRepresentable {
+                    path: hit.file.clone(),
+                }
+                .into());
+            }
+            None => {}
         }
     }
     Ok(paths)
