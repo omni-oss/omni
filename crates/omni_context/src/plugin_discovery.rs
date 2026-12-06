@@ -1089,10 +1089,12 @@ impl PluginDiscoveryRuntime {
                     if observed_dirs.insert(dir.as_str().to_owned()) {
                         // A declared marker that appeared after classification
                         // is baselined as present, so revalidation cannot see
-                        // it. Compare what discovery would list, with its
-                        // ignore rules, against the classification: an ignored
-                        // marker is absent, not a change.
-                        let names = visible_membership(&view, &dir)?;
+                        // it. The charged listing is compared with what the
+                        // classification walk selected or recorded as
+                        // unselected, so no ignore rule is re-derived here.
+                        let names = view
+                            .observe_membership(&dir)
+                            .map_err(membership_error)?;
                         let classified = candidate
                             .markers
                             .iter()
@@ -1121,7 +1123,11 @@ impl PluginDiscoveryRuntime {
                             } else {
                                 format!("{}/{name}", dir.as_str())
                             };
-                            if classified.contains(&path) {
+                            if classified.contains(&path)
+                                || candidate
+                                    .unselected_markers
+                                    .contains(name.as_str())
+                            {
                                 continue;
                             }
                             classification_changed.store(
@@ -1521,123 +1527,6 @@ fn membership_error(error: InputError) -> ContextError {
 
 fn cancelled_error() -> ContextError {
     crate::context::ContextErrorInner::PluginDiscoveryCancelled.into()
-}
-
-/// The entry names discovery would see directly in `dir`: the view's charged
-/// listing, filtered through the same ignore sources discovery uses from the
-/// workspace root down to `dir` (`.gitignore` inside a git repository,
-/// `.ignore`, `.omniignore`), with hidden entries skipped. Ignore files are read
-/// through the view, so the reads are charged and cancellable. A malformed
-/// ignore source is an error, never an empty set, so the pass fails closed.
-#[allow(clippy::result_large_err)]
-fn visible_membership(
-    view: &crate::input_view_service::InputViewEvidence,
-    dir: &omni_path_utils::WorkspacePath,
-) -> Result<Vec<String>, ContextError> {
-    let root = view.root().to_path_buf();
-    let mut chain = vec![omni_path_utils::WorkspacePath::root()];
-    let mut prefix = String::new();
-    if !dir.is_root() {
-        for part in dir.as_str().split('/') {
-            if !prefix.is_empty() {
-                prefix.push('/');
-            }
-            prefix.push_str(part);
-            chain.push(
-                omni_path_utils::WorkspacePath::parse(&prefix)
-                    .map_err(|error| plugin_error_text(error.to_string()))?,
-            );
-        }
-    }
-    let mut matchers = Vec::new();
-    let mut in_git_repo = false;
-    let mut names = Vec::new();
-    for ancestor in &chain {
-        let listing = view
-            .observe_membership(ancestor)
-            .map_err(membership_error)?;
-        in_git_repo |= listing.iter().any(|name| name == ".git");
-        for file in [".gitignore", ".ignore", ".omniignore"] {
-            if file == ".gitignore" && !in_git_repo {
-                continue;
-            }
-            let relative = if ancestor.is_root() {
-                file.to_owned()
-            } else {
-                format!("{}/{file}", ancestor.as_str())
-            };
-            let path = omni_path_utils::WorkspacePath::parse(&relative)
-                .map_err(|error| plugin_error_text(error.to_string()))?;
-            let bytes = match view
-                .read_workspace_file(&path)
-                .map_err(membership_error)?
-            {
-                omni_input_view::Read::Found(bytes) => bytes,
-                omni_input_view::Read::Missing => continue,
-            };
-            let base = if ancestor.is_root() {
-                root.clone()
-            } else {
-                root.join(ancestor.as_str())
-            };
-            matchers.push(ignore_matcher(&base, &relative, &bytes)?);
-        }
-        if ancestor == dir || (dir.is_root() && ancestor.is_root()) {
-            names = listing;
-        }
-    }
-    let dir_base = if dir.is_root() {
-        root.clone()
-    } else {
-        root.join(dir.as_str())
-    };
-    let mut visible: Vec<String> = names
-        .into_iter()
-        .filter(|name| !name.starts_with('.'))
-        .filter(|name| {
-            let path = dir_base.join(name);
-            !matchers
-                .iter()
-                .rev()
-                .find_map(
-                    |matcher: &ignore::gitignore::Gitignore| match matcher
-                        .matched_path_or_any_parents(&path, false)
-                    {
-                        ignore::Match::Ignore(_) => Some(true),
-                        ignore::Match::Whitelist(_) => Some(false),
-                        ignore::Match::None => None,
-                    },
-                )
-                .unwrap_or(false)
-        })
-        .collect();
-    visible.sort();
-    Ok(visible)
-}
-
-/// One ignore file's matcher, rooted at the directory that holds it.
-#[allow(clippy::result_large_err)]
-fn ignore_matcher(
-    base: &Path,
-    relative: &str,
-    bytes: &[u8],
-) -> Result<ignore::gitignore::Gitignore, ContextError> {
-    let malformed = |detail: String| {
-        plugin_error_text(format!(
-            "ignore file `{relative}` is malformed: {detail}"
-        ))
-    };
-    let text = std::str::from_utf8(bytes)
-        .map_err(|error| malformed(error.to_string()))?;
-    let mut builder = ignore::gitignore::GitignoreBuilder::new(base);
-    for line in text.lines() {
-        builder
-            .add_line(None, line)
-            .map_err(|error| malformed(error.to_string()))?;
-    }
-    builder
-        .build()
-        .map_err(|error| malformed(error.to_string()))
 }
 
 /// The effective workspace directory of a root (`.` for the workspace root).
@@ -3021,6 +2910,7 @@ mod tests {
                 eligible_activations: BTreeSet::from([
                     "@omni/javascript".to_owned()
                 ]),
+                unselected_markers: BTreeSet::new(),
             }],
             unindexed_explicit_files: Vec::new(),
         };
@@ -3086,6 +2976,7 @@ mod tests {
                 eligible_activations: BTreeSet::from([
                     "@omni/javascript".to_owned()
                 ]),
+                unselected_markers: BTreeSet::new(),
             }],
             unindexed_explicit_files: Vec::new(),
         };
@@ -3374,6 +3265,7 @@ mod tests {
                 eligible_activations: BTreeSet::from([
                     "@omni/javascript".to_owned()
                 ]),
+                unselected_markers: BTreeSet::new(),
             }],
             unindexed_explicit_files: Vec::new(),
         }
@@ -7952,6 +7844,7 @@ mod tests {
                 eligible_activations: BTreeSet::from([
                     "@omni/javascript".to_owned()
                 ]),
+                unselected_markers: BTreeSet::new(),
             }],
             unindexed_explicit_files: Vec::new(),
         }
@@ -7988,37 +7881,84 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_malformed_ignore_source_fails_the_membership_pass() {
+    async fn a_malformed_ignore_line_causes_no_membership_change() {
         let tmp = tempfile::tempdir().unwrap();
-        let marker = solo_workspace(tmp.path());
+        solo_workspace(tmp.path());
         std::fs::write(tmp.path().join(".omniignore"), "[z-a]\n").unwrap();
-        let Some(runtime) = runtime_with_test_inputs(
-            tmp.path(),
-            javascript_registry_for_test(Arc::new(Infer::default())),
-        ) else {
+        let Some(inputs) =
+            crate::input_view_service::test_input_evidence(tmp.path())
+        else {
             return;
         };
-        let roots = solo_roots(&marker);
-        let bootstrap = runtime.begin_load();
-        let Err(error) = runtime
-            .inferred_projects(
-                tmp.path(),
-                &roots,
-                &bootstrap,
-                &BTreeMap::new(),
-                &workspace_load_inputs(
-                    &runtime,
-                    Some(&named_javascript_workspace()),
-                    Path::new("."),
-                    Path::new("."),
-                )
-                .unwrap(),
+        let runtime = Arc::new(
+            PluginDiscoveryRuntime::new(
+                lockfile_registry(Arc::new(Infer::default())),
+                config(),
             )
-            .await
+            .with_input_view(Arc::new(inputs)),
+        );
+        for _ in 0..2 {
+            solo_context(tmp.path(), runtime.clone())
+                .load_project_configurations()
+                .await
+                .expect(
+                    "an unchanged workspace with a malformed ignore line loads",
+                );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_marker_ignored_by_git_exclude_causes_no_persistent_change() {
+        marker_ignored_by_an_ignore_source_loads(|tmp| {
+            std::fs::create_dir_all(tmp.join(".git/info")).unwrap();
+            std::fs::write(
+                tmp.join(".git/info/exclude"),
+                "package-lock.json\n",
+            )
+            .unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_marker_ignored_by_a_parent_gitignore_causes_no_persistent_change()
+     {
+        marker_ignored_by_an_ignore_source_loads(|tmp| {
+            std::fs::create_dir_all(tmp.join(".git")).unwrap();
+            std::fs::write(tmp.join(".gitignore"), "package-lock.json\n")
+                .unwrap();
+        })
+        .await;
+    }
+
+    /// The declared lockfile is ignored by the classification walk, so it is
+    /// recorded as unselected. An unchanged workspace must load on every try.
+    async fn marker_ignored_by_an_ignore_source_loads(
+        setup: impl FnOnce(&Path),
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        solo_workspace(tmp.path());
+        std::fs::write(tmp.path().join("solo/package-lock.json"), "{}")
+            .unwrap();
+        setup(tmp.path());
+        let Some(inputs) =
+            crate::input_view_service::test_input_evidence(tmp.path())
         else {
-            panic!("a malformed ignore source must not read as no change");
+            return;
         };
-        assert!(format!("{error}").contains("is malformed"), "{error}");
+        let runtime = Arc::new(
+            PluginDiscoveryRuntime::new(
+                lockfile_registry(Arc::new(Infer::default())),
+                config(),
+            )
+            .with_input_view(Arc::new(inputs)),
+        );
+        for _ in 0..2 {
+            solo_context(tmp.path(), runtime.clone())
+                .load_project_configurations()
+                .await
+                .expect("an ignored declared marker is not a change");
+        }
     }
 
     #[tokio::test]
@@ -8062,7 +8002,7 @@ mod tests {
         let root = tmp.path().join(".omni/sources/acme/app");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("package.json"), "{}").unwrap();
-        std::fs::write(tmp.path().join(".gitignore"), "*.log\n").unwrap();
+        std::fs::write(tmp.path().join(".gitignore"), ".omni/\n").unwrap();
         let Some(inputs) =
             crate::input_view_service::test_input_evidence(tmp.path())
         else {
@@ -8144,7 +8084,7 @@ mod tests {
                 std::fs::canonicalize(tmp.path()).unwrap(),
             )
             .with_input_limits(InputLimits {
-                max_operations: 32,
+                max_operations: 8,
                 ..InputLimits::default()
             }),
         );
@@ -8172,7 +8112,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             runtime.input_budget().unwrap().limits().max_operations,
-            32,
+            8,
             "the command budget uses the resolved limits, not the defaults"
         );
     }

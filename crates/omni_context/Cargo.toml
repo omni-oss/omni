@@ -17,7 +17,6 @@ name = "omni_context_benchmarks"
 harness = false
 
 [dependencies]
-ignore = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 eyre = { workspace = true }

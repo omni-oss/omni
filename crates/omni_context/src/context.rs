@@ -743,12 +743,18 @@ impl<TSys: ContextSys> Context<TSys> {
 
         let enabled_activations =
             enabled_activation_ids(&self.workspace.plugins);
+        let declared_markers: Vec<String> =
+            omni_plugin_builtins::marker_declarations(&self.workspace.plugins)
+                .into_iter()
+                .map(|declaration| declaration.marker)
+                .collect();
         let raw = build_root_index(
             DiscoveredProjectPaths {
                 explicit_files: discovered_paths.clone(),
                 marker_hits,
             },
             self.root_dir(),
+            &declared_markers,
             &self.sys,
         )?;
 

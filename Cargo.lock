@@ -7308,7 +7308,6 @@ dependencies = [
  "env_loader",
  "eyre",
  "globset",
- "ignore",
  "maps",
  "merge",
  "omni_cache",
