@@ -2,7 +2,7 @@ use std::{
     future::poll_fn,
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     task::{Poll, Waker},
 };
@@ -10,7 +10,8 @@ use std::{
 #[derive(Debug, Default)]
 struct Inner {
     cancelled: AtomicBool,
-    waiters: Mutex<Vec<Waker>>,
+    next_id: AtomicU64,
+    waiters: Mutex<Vec<(u64, Waker)>>,
 }
 
 /// Cooperative cancellation shared between clones. [`Cancellation::cancelled`]
@@ -29,7 +30,7 @@ impl Cancellation {
             self.0.cancelled.store(true, Ordering::SeqCst);
             std::mem::take(&mut *waiters)
         };
-        for waker in waiters {
+        for (_, waker) in waiters {
             waker.wake();
         }
     }
@@ -41,13 +42,29 @@ impl Cancellation {
     /// Resolves once the handle is cancelled. Each pending waiter is woken by
     /// `cancel` and no waiter polls in a loop.
     pub async fn cancelled(&self) {
+        let mut registration = Registration {
+            inner: &self.0,
+            id: None,
+        };
         poll_fn(|cx| {
             let mut waiters = lock(&self.0.waiters);
             if self.is_cancelled() {
                 return Poll::Ready(());
             }
-            if !waiters.iter().any(|waker| waker.will_wake(cx.waker())) {
-                waiters.push(cx.waker().clone());
+            match registration.id {
+                Some(id) => {
+                    if let Some(entry) =
+                        waiters.iter_mut().find(|(entry_id, _)| *entry_id == id)
+                        && !entry.1.will_wake(cx.waker())
+                    {
+                        entry.1 = cx.waker().clone();
+                    }
+                }
+                None => {
+                    let id = self.0.next_id.fetch_add(1, Ordering::SeqCst);
+                    waiters.push((id, cx.waker().clone()));
+                    registration.id = Some(id);
+                }
             }
             Poll::Pending
         })
@@ -55,7 +72,20 @@ impl Cancellation {
     }
 }
 
-fn lock(mutex: &Mutex<Vec<Waker>>) -> MutexGuard<'_, Vec<Waker>> {
+struct Registration<'a> {
+    inner: &'a Inner,
+    id: Option<u64>,
+}
+
+impl Drop for Registration<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.id {
+            lock(&self.inner.waiters).retain(|(entry_id, _)| *entry_id != id);
+        }
+    }
+}
+
+fn lock(mutex: &Mutex<Vec<(u64, Waker)>>) -> MutexGuard<'_, Vec<(u64, Waker)>> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -107,6 +137,19 @@ mod tests {
         let mut cx = Context::from_waker(waker);
         let mut future = pin!(cancel.cancelled());
         assert!(matches!(future.as_mut().poll(&mut cx), Poll::Ready(())));
+    }
+
+    #[test]
+    fn dropping_a_pending_wait_removes_its_waker() {
+        let cancel = Cancellation::new();
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        {
+            let mut future = pin!(cancel.cancelled());
+            assert!(matches!(future.as_mut().poll(&mut cx), Poll::Pending));
+            assert_eq!(cancel.0.waiters.lock().unwrap().len(), 1);
+        }
+        assert!(cancel.0.waiters.lock().unwrap().is_empty());
     }
 
     #[test]

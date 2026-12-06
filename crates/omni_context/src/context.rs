@@ -298,6 +298,11 @@ impl<TSys: ContextSys> Context<TSys> {
             self.working_dir.clone(),
         )?;
         context.plugin_discovery = self.plugin_discovery.clone();
+        if let Some(runtime) = &context.plugin_discovery
+            && context.cache_dir != self.cache_dir
+        {
+            runtime.rebind_inference_cache_dir(&context.cache_dir);
+        }
         Ok(context)
     }
 

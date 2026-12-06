@@ -247,25 +247,36 @@ async fn cache_enabled_inferred_task_runs_once_across_cold_and_warm() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let counter = tmp.path().join("runs.txt");
     write_workspace(tmp.path(), true);
+    let contained =
+        omni_context::input_view_service::InputViewEvidence::open(tmp.path())
+            .is_ok();
     let ctx = context(tmp.path(), &counter, true);
 
     let cold = ctx.clone().into_loaded().await.expect("cold load");
     let cold_metrics = cold.retained_discovery().expect("retained").metrics;
     assert!(cold_metrics.dispatches > 0, "the cold load dispatches");
     let cold_digests = run_build(&cold).await;
-    assert_eq!(runs(&counter), 1, "the cold run executes once");
     assert!(!cold_digests.is_empty(), "the task ran");
 
     let warm = ctx.into_loaded().await.expect("warm load");
     let warm_metrics = warm.retained_discovery().expect("retained").metrics;
-    assert!(warm_metrics.inference_hits > 0, "the warm load hits");
-    assert_eq!(
-        warm_metrics.dispatches, 0,
-        "the warm load does not dispatch"
-    );
     let warm_digests = run_build(&warm).await;
-    assert_eq!(runs(&counter), 1, "the warm run is a task-cache hit");
     assert_eq!(cold_digests, warm_digests, "equal task digests");
+    if contained {
+        assert_eq!(runs(&counter), 1, "the cold run executes once");
+        assert!(warm_metrics.inference_hits > 0, "the warm load hits");
+        assert_eq!(
+            warm_metrics.dispatches, 0,
+            "the warm load does not dispatch"
+        );
+        assert_eq!(runs(&counter), 1, "the warm run is a task-cache hit");
+    } else {
+        // Without contained reads production discovery runs live and writes
+        // no inference records, so the warm load dispatches again.
+        assert_eq!(runs(&counter), 2, "no inference cache without containment");
+        assert_eq!(warm_metrics.inference_hits, 0, "no hits without a view");
+        assert!(warm_metrics.dispatches > 0, "the warm load runs live");
+    }
 }
 
 #[tokio::test]

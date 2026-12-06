@@ -11,7 +11,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use omni_configurations::{FinalizedProject, LoadedLayer};
+use omni_capabilities::CapabilityRules;
+use omni_configurations::{FinalizedProject, LoadedLayer, Workspace};
 use omni_input_view::{InputBudget, InputError, InputLimits};
 use omni_plugin::WorkspacePath;
 use omni_plugin_configurations::PluginHook;
@@ -65,6 +66,8 @@ pub struct WorkspaceLoadInputs {
     /// Workspace `plugins` entries that matched no registration; each one is a
     /// `workspace.plugin_unmatched` warning once per load.
     pub unmatched: Vec<String>,
+    /// Workspace `fs.read` rules, enforced as deny rules on discovery reads.
+    pub capabilities: CapabilityRules<Workspace>,
 }
 
 /// A structured cause attached to a `workspace.plugin_discovery` error.
@@ -328,6 +331,12 @@ pub(crate) const PRODUCTION_INFERENCE_LIMITS: (
 /// The production inference runtime: the disk store at `cache_dir` (layout
 /// `<cache_dir>/.inference/v1`) scoped to the canonical root. Inputs are
 /// replaced per pass by the captured view.
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 pub(crate) fn production_inference(
     cache_dir: &Path,
     canonical_root: &Path,
@@ -364,7 +373,7 @@ pub struct PluginDiscoveryRuntime {
     pub registry: HostRegistry,
     /// Base host config. Its identity is recomputed per load.
     pub config: HostConfig,
-    pub inference: Option<InferenceRuntime>,
+    pub inference: Mutex<Option<InferenceRuntime>>,
     input_root: Option<std::path::PathBuf>,
     inputs: Option<Arc<crate::input_view_service::InputViewEvidence>>,
     /// Command-scoped host ledger shared by every attempt of every load.
@@ -431,7 +440,7 @@ impl PluginDiscoveryRuntime {
         Self {
             registry,
             config,
-            inference: None,
+            inference: Mutex::new(None),
             input_root: None,
             inputs: None,
             budget,
@@ -572,8 +581,36 @@ impl PluginDiscoveryRuntime {
     }
 
     pub fn with_inference(mut self, inference: InferenceRuntime) -> Self {
-        self.inference = Some(inference);
+        self.inference = Mutex::new(Some(inference));
         self
+    }
+
+    /// Rebinds the production inference store to `cache_dir`. Budgets, limits
+    /// and cancellation are unchanged; the store is replaced only when the
+    /// runtime already has one.
+    pub(crate) fn rebind_inference_cache_dir(&self, cache_dir: &Path) {
+        let Some(canonical_root) = self.input_root.as_deref() else {
+            return;
+        };
+        let mut inference = lock_unpoisoned(&self.inference);
+        if let Some(current) = inference.as_mut() {
+            current.cache = Arc::new(
+                omni_cache::inference::DiskInferenceCache::new(cache_dir),
+            );
+            current.scope =
+                omni_cache::inference::CacheScope::from_canonical_root(
+                    canonical_root,
+                );
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inference_cache_for_test(
+        &self,
+    ) -> Option<Arc<dyn omni_cache::inference::InferenceCache>> {
+        lock_unpoisoned(&self.inference)
+            .as_ref()
+            .map(|inference| Arc::clone(&inference.cache))
     }
 
     /// Test-only: allow pass-time retries after `InputsChanged`.
@@ -677,7 +714,7 @@ impl fmt::Debug for PluginDiscoveryRuntime {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PluginDiscoveryRuntime")
             .field("activations", &self.registry.enabled_count())
-            .field("inference", &self.inference.is_some())
+            .field("inference", &lock_unpoisoned(&self.inference).is_some())
             .finish()
     }
 }
@@ -765,6 +802,7 @@ impl PluginDiscoveryRuntime {
             return Ok(PreparedDiscovery::unpublished(Vec::new()));
         }
         let mut attempt = 1;
+        let classification_changed = std::cell::Cell::new(false);
         loop {
             match self
                 .inferred_projects_attempt(
@@ -774,11 +812,13 @@ impl PluginDiscoveryRuntime {
                     explicit_layers,
                     workspace,
                     attempt,
+                    &classification_changed,
                 )
                 .await
             {
                 Err(error)
                     if attempt <= self.max_restarts
+                        && !classification_changed.get()
                         && error.kind()
                             == crate::ContextErrorKind::InputsChanged =>
                 {
@@ -789,7 +829,7 @@ impl PluginDiscoveryRuntime {
         }
     }
 
-    #[allow(clippy::result_large_err)]
+    #[allow(clippy::result_large_err, clippy::too_many_arguments)]
     async fn inferred_projects_attempt(
         &self,
         root_dir: &Path,
@@ -801,6 +841,7 @@ impl PluginDiscoveryRuntime {
         >,
         workspace: &WorkspaceLoadInputs,
         attempt: u32,
+        classification_changed: &std::cell::Cell<bool>,
     ) -> Result<PreparedDiscovery, ContextError> {
         #[cfg(test)]
         if let Some(checkpoint) = &self.attempt_checkpoint {
@@ -818,6 +859,7 @@ impl PluginDiscoveryRuntime {
                         workspace.input_limits.clone(),
                         Some(budget),
                         self.cancellation.input_handle(),
+                        workspace.capabilities.clone(),
                     ) {
                         #[cfg(test)]
                         Ok(view) => match &self.chunk_hook {
@@ -857,6 +899,7 @@ impl PluginDiscoveryRuntime {
                     };
                 view.set_scopes(workspace.scopes.clone());
                 self.replay_bootstrap(bootstrap, &view)?;
+                let mut observed_dirs = BTreeSet::<String>::new();
                 // Marker hits are part of selection; observe them so a
                 // deletion/change after discovery rejects the pass.
                 let canonical_root = root_dir
@@ -918,14 +961,11 @@ impl PluginDiscoveryRuntime {
                     }) {
                         // `hit.file` is the concrete marker file; `hit.marker`
                         // is only its declared name.
-                        let relative = hit
-                            .file
-                            .strip_prefix(root_dir)
-                            .or_else(|_| hit.file.strip_prefix(&canonical_root))
-                            .map(|path| path.to_path_buf())
-                            .unwrap_or_else(|_| hit.file.clone());
-                        let relative =
-                            relative.to_string_lossy().replace('\\', "/");
+                        let relative = relative_to_root(
+                            &hit.file,
+                            root_dir,
+                            &canonical_root,
+                        )?;
                         let path =
                             omni_path_utils::WorkspacePath::parse(&relative)
                                 .map_err(|error| {
@@ -934,6 +974,9 @@ impl PluginDiscoveryRuntime {
                         match view.read_workspace_file(&path) {
                             Ok(omni_input_view::Read::Found(_)) => {}
                             Ok(omni_input_view::Read::Missing) => {
+                                // The marker is gone, so the classified roots
+                                // are stale: a retry would reuse them.
+                                classification_changed.set(true);
                                 return Err(
                                     crate::context::ContextErrorInner::InputsChanged {
                                         changes: vec![std::path::PathBuf::from(
@@ -963,7 +1006,10 @@ impl PluginDiscoveryRuntime {
                         RootKind::InferredOnly | RootKind::Extend
                     )
                 }) {
-                    view.observe_membership(&workspace_dir(&candidate.root)?)?;
+                    let dir = workspace_dir(&candidate.root)?;
+                    if observed_dirs.insert(dir.as_str().to_owned()) {
+                        view.observe_membership(&dir)?;
+                    }
                     for hit in &candidate.markers {
                         let relative = relative_to_root(
                             &hit.file,
@@ -973,12 +1019,14 @@ impl PluginDiscoveryRuntime {
                         let parent = relative
                             .rsplit_once('/')
                             .map_or(".", |(parent, _)| parent);
-                        view.observe_membership(
-                            &omni_path_utils::WorkspacePath::parse(parent)
+                        let parent =
+                            omni_path_utils::WorkspacePath::parse(parent)
                                 .map_err(|error| {
                                     plugin_error_text(error.to_string())
-                                })?,
-                        )?;
+                                })?;
+                        if observed_dirs.insert(parent.as_str().to_owned()) {
+                            view.observe_membership(&parent)?;
+                        }
                     }
                 }
                 Some(Arc::new(view))
@@ -1085,7 +1133,8 @@ impl PluginDiscoveryRuntime {
             host = host.with_input_attribution(Arc::clone(inputs)
                 as Arc<dyn omni_plugin_host::InferenceInputs>);
         }
-        if allow_inference && let Some(inference) = &self.inference {
+        let inference = lock_unpoisoned(&self.inference).clone();
+        if allow_inference && let Some(inference) = &inference {
             // A cache hit must be validated against captured inputs. Refuse to
             // read or publish records without a view rather than publishing
             // from an ungated pass.
@@ -1339,12 +1388,25 @@ fn relative_to_root(
     root_dir: &Path,
     canonical_root: &Path,
 ) -> Result<String, ContextError> {
-    let relative = file
-        .strip_prefix(root_dir)
-        .or_else(|_| file.strip_prefix(canonical_root))
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|_| file.to_path_buf());
-    Ok(relative.to_string_lossy().replace('\\', "/"))
+    let relative = |path: &Path| path.to_string_lossy().replace('\\', "/");
+    if let Ok(path) = file.strip_prefix(root_dir) {
+        return Ok(relative(path));
+    }
+    if let Ok(path) = file.strip_prefix(canonical_root) {
+        return Ok(relative(path));
+    }
+    // The walker may spell the same file in another form (short names, or
+    // the verbatim prefix on Windows); compare the resolved path instead.
+    if let Ok(resolved) = file.canonicalize()
+        && let Ok(path) = resolved.strip_prefix(canonical_root)
+    {
+        return Ok(relative(path));
+    }
+    Err(plugin_error_text(format!(
+        "`{}` is outside the workspace root `{}`",
+        file.display(),
+        canonical_root.display()
+    )))
 }
 
 /// The qualified inferred task names each activation contributed to a root.
@@ -1453,18 +1515,17 @@ pub(crate) fn workspace_load_inputs(
     let mut defaults = BTreeMap::new();
     let mut selections = Vec::new();
     let mut unmatched = Vec::new();
+    let mut configured = Vec::new();
     for entry in entries {
         let Some(canonical) = entry.canonical_name() else {
             unmatched.push("an external source".to_owned());
             continue;
         };
-        let Some(index) =
-            base.registry.registrations().iter().enumerate().position(
-                |(index, registration)| {
-                    registration.manifest().name == canonical
-                        && !matched.contains(&index)
-                },
-            )
+        let Some(index) = base
+            .registry
+            .registrations()
+            .iter()
+            .position(|registration| registration.manifest().name == canonical)
         else {
             unmatched.push(canonical.to_owned());
             continue;
@@ -1473,6 +1534,7 @@ pub(crate) fn workspace_load_inputs(
         if !entry.is_enabled() {
             continue;
         }
+        configured.push(entry);
         let effective = entry.effective_id().unwrap_or(canonical);
         let mut registration = base.registry.registrations()[index]
             .clone()
@@ -1486,15 +1548,8 @@ pub(crate) fn workspace_load_inputs(
         }
         registry.register(registration);
     }
-    for (index, registration) in
-        base.registry.registrations().iter().enumerate()
-    {
-        if !matched.contains(&index) && registration.enabled() {
-            registry.register(registration.clone());
-        }
-    }
 
-    for entry in entries.iter().filter(|entry| entry.is_enabled()) {
+    for entry in configured {
         let Some(module) = entry.base().modules.project_discovery.as_ref()
         else {
             continue;
@@ -1593,6 +1648,9 @@ pub(crate) fn workspace_load_inputs(
         declaring_file: declaring_file.to_path_buf(),
         defaults,
         selections,
+        capabilities: workspace
+            .map(|workspace| workspace.capabilities.rules.clone())
+            .unwrap_or_default(),
     })
 }
 
@@ -2473,7 +2531,7 @@ mod tests {
                 &BTreeMap::new(),
                 &workspace_load_inputs(
                     &runtime,
-                    None,
+                    Some(&named_javascript_workspace()),
                     Path::new("."),
                     Path::new("."),
                 )
@@ -2550,7 +2608,7 @@ mod tests {
                 &BTreeMap::new(),
                 &workspace_load_inputs(
                     &runtime,
-                    None,
+                    Some(&named_javascript_workspace()),
                     Path::new("."),
                     Path::new("."),
                 )
@@ -2616,7 +2674,7 @@ mod tests {
                 &BTreeMap::new(),
                 &workspace_load_inputs(
                     &runtime,
-                    None,
+                    Some(&named_javascript_workspace()),
                     Path::new("."),
                     Path::new("."),
                 )
@@ -3049,6 +3107,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn marker_removed_mid_pass_is_not_retried_with_stale_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = solo_workspace(tmp.path());
+        let Some(inputs) =
+            crate::input_view_service::test_input_evidence(tmp.path())
+        else {
+            return;
+        };
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = attempts.clone();
+        let runtime = Arc::new(
+            PluginDiscoveryRuntime::new(
+                javascript_registry(Arc::new(Infer::default())),
+                config(),
+            )
+            .with_input_view(Arc::new(inputs))
+            .with_max_restarts_for_test(2)
+            .with_attempt_checkpoint_for_test(Arc::new(
+                move |attempt| {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if attempt == 1 {
+                        std::fs::remove_file(&marker).unwrap();
+                    }
+                },
+            )),
+        );
+        let error = solo_context(tmp.path(), runtime)
+            .load_project_configurations()
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), crate::ContextErrorKind::InputsChanged);
+        assert_eq!(
+            attempts.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "a classification change is not retried with the stale roots"
+        );
+    }
+
+    #[tokio::test]
     async fn apply_file_edit_during_the_pass_recovers_with_one_restart() {
         let tmp = tempfile::tempdir().unwrap();
         let apply = apply_workspace(tmp.path());
@@ -3145,6 +3242,66 @@ mod tests {
         assert_eq!(error.kind(), crate::ContextErrorKind::InputsChanged);
     }
 
+    #[test]
+    fn marker_paths_map_to_workspace_relative_through_an_alias_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canonical = std::fs::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(canonical.join("solo")).unwrap();
+        let file = canonical.join("solo/package.json");
+        std::fs::write(&file, "{}").unwrap();
+        let alias = Path::new("/no/such/alias/root");
+        assert_eq!(
+            relative_to_root(&file, alias, &canonical).unwrap(),
+            "solo/package.json"
+        );
+        let outside = tempfile::tempdir().unwrap();
+        let stray = outside.path().join("package.json");
+        std::fs::write(&stray, "{}").unwrap();
+        assert!(relative_to_root(&stray, alias, &canonical).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_differently_spelled_marker_path_resolves_to_the_same_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canonical = std::fs::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(canonical.join("solo")).unwrap();
+        std::fs::write(canonical.join("solo/package.json"), "{}").unwrap();
+        let link_dir = tempfile::tempdir().unwrap();
+        let link = link_dir.path().join("ws");
+        std::os::unix::fs::symlink(&canonical, &link).unwrap();
+        let spelled = link.join("solo/package.json");
+        assert_eq!(
+            relative_to_root(&spelled, Path::new("/no/such/root"), &canonical)
+                .unwrap(),
+            "solo/package.json"
+        );
+    }
+
+    #[test]
+    fn an_empty_plugins_list_disables_unnamed_registrations() {
+        let runtime =
+            javascript_runtime(javascript_registry(Arc::new(Infer::default())));
+        let workspace = workspace("[]");
+        let inputs = workspace_load_inputs(
+            &runtime,
+            Some(&workspace),
+            Path::new("/ws"),
+            Path::new("/ws/workspace.omni.yaml"),
+        )
+        .unwrap();
+        assert!(
+            inputs.registry.registrations().is_empty(),
+            "rule 3: nothing is enabled unless a workspace entry names it"
+        );
+        assert!(inputs.unmatched.is_empty());
+    }
+
+    fn named_javascript_workspace()
+    -> omni_configurations::WorkspaceConfiguration {
+        workspace(r#"[{"source":"builtin","name":"@omni/javascript"}]"#)
+    }
+
     fn workspace(plugins: &str) -> omni_configurations::WorkspaceConfiguration {
         serde_json::from_str(&format!(
             r#"{{"projects":[],"plugins":{plugins}}}"#
@@ -3233,21 +3390,81 @@ mod tests {
     }
 
     #[test]
-    fn apply_on_an_external_entry_without_an_id_is_a_composition_error() {
+    fn malformed_defaults_on_an_unmatched_entry_do_not_fail_the_load() {
+        let runtime =
+            javascript_runtime(javascript_registry(Arc::new(Infer::default())));
+        let workspace = workspace(
+            r#"[{"id":"ghost","source":"builtin","name":"@omni/missing","modules":{"project_discovery":{"defaults":{"bogus":true}}}}]"#,
+        );
+        let inputs = workspace_load_inputs(
+            &runtime,
+            Some(&workspace),
+            Path::new("/ws"),
+            Path::new("/ws/workspace.omni.yaml"),
+        )
+        .expect("an unmatched entry is skipped before its defaults are parsed");
+        assert_eq!(inputs.unmatched, vec!["@omni/missing".to_owned()]);
+        assert!(inputs.defaults.is_empty());
+    }
+
+    #[test]
+    fn enabled_aliases_of_one_builtin_each_configure_a_registration() {
+        let runtime =
+            javascript_runtime(javascript_registry(Arc::new(Infer::default())));
+        let workspace = workspace(
+            r#"[{"id":"frontend","source":"builtin","name":"@omni/javascript"},{"id":"backend","source":"builtin","name":"@omni/javascript"}]"#,
+        );
+        let inputs = workspace_load_inputs(
+            &runtime,
+            Some(&workspace),
+            Path::new("/ws"),
+            Path::new("/ws/workspace.omni.yaml"),
+        )
+        .unwrap();
+        let ids: Vec<String> = inputs
+            .registry
+            .registrations()
+            .iter()
+            .map(|registration| registration.effective_id().to_owned())
+            .collect();
+        assert_eq!(ids, ["frontend", "backend"]);
+        assert!(inputs.unmatched.is_empty());
+    }
+
+    #[test]
+    fn a_disabled_only_builtin_is_not_configured_as_unconfigured() {
+        let runtime =
+            javascript_runtime(javascript_registry(Arc::new(Infer::default())));
+        let workspace = workspace(
+            r#"[{"id":"frontend","source":"builtin","name":"@omni/javascript","enabled":false}]"#,
+        );
+        let inputs = workspace_load_inputs(
+            &runtime,
+            Some(&workspace),
+            Path::new("/ws"),
+            Path::new("/ws/workspace.omni.yaml"),
+        )
+        .unwrap();
+        assert!(inputs.registry.registrations().is_empty());
+        assert!(inputs.unmatched.is_empty());
+    }
+
+    #[test]
+    fn apply_on_an_external_entry_without_an_id_is_listed_as_unmatched() {
         let runtime =
             javascript_runtime(javascript_registry(Arc::new(Infer::default())));
         let workspace = workspace(
             r#"[{"source":"local","path":"./plugin","modules":{"project_discovery":{"apply":["./a.omni.yaml"]}}}]"#,
         );
-        let Err(error) = workspace_load_inputs(
+        let inputs = workspace_load_inputs(
             &runtime,
             Some(&workspace),
             Path::new("/ws"),
             Path::new("/ws/workspace.omni.yaml"),
-        ) else {
-            panic!("an id-less external apply must be rejected");
-        };
-        assert_eq!(error.kind(), crate::ContextErrorKind::PluginComposition);
+        )
+        .expect("an external entry is skipped before its apply is read");
+        assert_eq!(inputs.unmatched, vec!["an external source".to_owned()]);
+        assert!(inputs.selections.is_empty());
     }
 
     /// Accepts `build` for every root and adds `test` for `solo/child` only.
@@ -3509,15 +3726,13 @@ mod tests {
 
     /// One cold pass publishes; the second pass hits the cache and `action`
     /// runs after the hit validates. The second pass must reject, not publish.
+    /// Returns `None` without running anything when containment is unsupported.
     async fn cache_hit_mutation_rejects(
         root: &Path,
         action: impl Fn() + Send + Sync + 'static,
-    ) -> crate::ContextError {
+    ) -> Option<crate::ContextError> {
         let cache = Arc::new(CountingCache::default());
-        let Some(inputs) = crate::input_view_service::test_input_evidence(root)
-        else {
-            panic!("containment is supported on this platform");
-        };
+        let inputs = crate::input_view_service::test_input_evidence(root)?;
         let runtime = Arc::new(
             PluginDiscoveryRuntime::new(
                 cached_javascript_registry(Arc::new(Infer::default())),
@@ -3541,7 +3756,7 @@ mod tests {
             )
             .with_input_view(Arc::new(
                 crate::input_view_service::test_input_evidence(root)
-                    .expect("containment supported"),
+                    .expect("containment supported for the first pass"),
             ))
             .with_inference(cached_runtime(root, cache.clone()))
             .with_inference_inputs_wrapper_for_test(Arc::new(move |inner| {
@@ -3565,7 +3780,53 @@ mod tests {
             published,
             "a rejected pass publishes nothing"
         );
-        error
+        Some(error)
+    }
+
+    #[tokio::test]
+    async fn marker_deleted_after_cache_validation_rejects_the_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        solo_workspace(tmp.path());
+        let marker = tmp.path().join("solo/package.json");
+        let Some(error) = cache_hit_mutation_rejects(tmp.path(), move || {
+            std::fs::remove_file(&marker).unwrap();
+        })
+        .await
+        else {
+            return;
+        };
+        assert_eq!(error.kind(), crate::ContextErrorKind::InputsChanged);
+    }
+
+    #[tokio::test]
+    async fn membership_created_after_cache_validation_rejects_the_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        solo_workspace(tmp.path());
+        let created = tmp.path().join("solo/created.txt");
+        let Some(error) = cache_hit_mutation_rejects(tmp.path(), move || {
+            std::fs::write(&created, "new").unwrap();
+        })
+        .await
+        else {
+            return;
+        };
+        assert_eq!(error.kind(), crate::ContextErrorKind::InputsChanged);
+    }
+
+    #[tokio::test]
+    async fn membership_deleted_after_cache_validation_rejects_the_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        solo_workspace(tmp.path());
+        let extra = tmp.path().join("solo/extra.txt");
+        std::fs::write(&extra, "old").unwrap();
+        let Some(error) = cache_hit_mutation_rejects(tmp.path(), move || {
+            std::fs::remove_file(&extra).unwrap();
+        })
+        .await
+        else {
+            return;
+        };
+        assert_eq!(error.kind(), crate::ContextErrorKind::InputsChanged);
     }
 
     #[tokio::test]
@@ -3670,43 +3931,6 @@ mod tests {
         let reloaded = context.reload().unwrap();
         let projects = reloaded.load_project_configurations().await.unwrap();
         assert!(projects.iter().any(|project| project.name == "app"));
-    }
-
-    #[tokio::test]
-    async fn marker_deleted_after_cache_validation_rejects_the_pass() {
-        let tmp = tempfile::tempdir().unwrap();
-        solo_workspace(tmp.path());
-        let marker = tmp.path().join("solo/package.json");
-        let error = cache_hit_mutation_rejects(tmp.path(), move || {
-            std::fs::remove_file(&marker).unwrap();
-        })
-        .await;
-        assert_eq!(error.kind(), crate::ContextErrorKind::InputsChanged);
-    }
-
-    #[tokio::test]
-    async fn membership_created_after_cache_validation_rejects_the_pass() {
-        let tmp = tempfile::tempdir().unwrap();
-        solo_workspace(tmp.path());
-        let created = tmp.path().join("solo/created.txt");
-        let error = cache_hit_mutation_rejects(tmp.path(), move || {
-            std::fs::write(&created, "new").unwrap();
-        })
-        .await;
-        assert_eq!(error.kind(), crate::ContextErrorKind::InputsChanged);
-    }
-
-    #[tokio::test]
-    async fn membership_deleted_after_cache_validation_rejects_the_pass() {
-        let tmp = tempfile::tempdir().unwrap();
-        solo_workspace(tmp.path());
-        let extra = tmp.path().join("solo/extra.txt");
-        std::fs::write(&extra, "old").unwrap();
-        let error = cache_hit_mutation_rejects(tmp.path(), move || {
-            std::fs::remove_file(&extra).unwrap();
-        })
-        .await;
-        assert_eq!(error.kind(), crate::ContextErrorKind::InputsChanged);
     }
 
     #[tokio::test]
@@ -4274,7 +4498,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn marker_missing_before_observation_restarts_the_pass() {
+    async fn marker_missing_before_observation_is_not_retried_then_reload_recovers()
+     {
         let tmp = tempfile::tempdir().unwrap();
         let marker = solo_workspace(tmp.path());
         let Some(inputs) =
@@ -4282,6 +4507,7 @@ mod tests {
         else {
             return;
         };
+        let removed = std::sync::atomic::AtomicBool::new(false);
         let runtime = Arc::new(
             PluginDiscoveryRuntime::new(
                 javascript_registry(Arc::new(Infer::default())),
@@ -4290,20 +4516,25 @@ mod tests {
             .with_input_view(Arc::new(inputs))
             .with_max_restarts_for_test(1)
             .with_attempt_checkpoint_for_test(Arc::new(
-                move |attempt| {
-                    if attempt == 1 {
+                move |_| {
+                    if !removed.swap(true, std::sync::atomic::Ordering::SeqCst)
+                    {
                         std::fs::remove_file(&marker).unwrap();
-                    } else {
-                        std::fs::write(&marker, "{}").unwrap();
                     }
                 },
             )),
         );
         let context = solo_context(tmp.path(), runtime);
+        let error = context.load_project_configurations().await.unwrap_err();
+        assert_eq!(error.kind(), crate::ContextErrorKind::InputsChanged);
+
+        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
         context
+            .reload()
+            .unwrap()
             .load_project_configurations()
             .await
-            .expect("the restart observes the restored marker");
+            .expect("reload recovers once the marker is back");
     }
 
     #[tokio::test]
@@ -4517,6 +4748,8 @@ mod tests {
         }
         let cancellation = DiscoveryCancellation::default();
         let trigger = cancellation.clone();
+        let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fired_in_hook = fired.clone();
         let cache = Arc::new(CountingCache::default());
         let runtime = Arc::new(
             PluginDiscoveryRuntime::new(
@@ -4526,18 +4759,32 @@ mod tests {
             .with_input_root_for_test(tmp.path().to_path_buf())
             .with_chunk_hook_for_test(
                 "solo/package.json",
-                Arc::new(move || trigger.cancel()),
+                Arc::new(move || {
+                    fired_in_hook
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    trigger.cancel();
+                }),
             )
             .with_cancellation(cancellation)
             .with_inference(cached_runtime(tmp.path(), cache.clone())),
         );
-        let error = solo_context(tmp.path(), runtime)
+        let result = solo_context(tmp.path(), runtime)
             .load_project_configurations()
-            .await
-            .unwrap_err();
+            .await;
+        let Err(error) = result else {
+            panic!(
+                "the load must be cancelled; chunk hook fired: {}",
+                fired.load(std::sync::atomic::Ordering::SeqCst)
+            );
+        };
+        assert!(
+            fired.load(std::sync::atomic::Ordering::SeqCst),
+            "the chunk hook never fired, so the cancel path was not exercised; load error: {error:?}"
+        );
         assert_eq!(
             error.kind(),
-            crate::ContextErrorKind::PluginDiscoveryCancelled
+            crate::ContextErrorKind::PluginDiscoveryCancelled,
+            "load error: {error:?} ({error})"
         );
         assert_eq!(
             cache.publishes.load(std::sync::atomic::Ordering::SeqCst),
@@ -4566,7 +4813,7 @@ mod tests {
                 &BTreeMap::new(),
                 &workspace_load_inputs(
                     &runtime,
-                    None,
+                    Some(&named_javascript_workspace()),
                     Path::new("."),
                     Path::new("."),
                 )
@@ -4587,7 +4834,7 @@ mod tests {
                 &BTreeMap::new(),
                 &workspace_load_inputs(
                     &runtime,
-                    None,
+                    Some(&named_javascript_workspace()),
                     Path::new("."),
                     Path::new("."),
                 )
@@ -6153,7 +6400,7 @@ mod tests {
                 &BTreeMap::new(),
                 &workspace_load_inputs(
                     &runtime,
-                    None,
+                    Some(&named_javascript_workspace()),
                     Path::new("."),
                     Path::new("."),
                 )
@@ -6212,6 +6459,30 @@ mod tests {
                         && contains_inference_dir(&entry.path()))
             })
         })
+    }
+
+    #[test]
+    fn rebinding_the_inference_store_swaps_the_cache_and_keeps_the_runtime() {
+        let tmp = tempfile::tempdir().unwrap();
+        let runtime =
+            PluginDiscoveryRuntime::new(HostRegistry::new(), config())
+                .with_production_root(tmp.path().to_path_buf())
+                .with_inference(production_inference(
+                    &tmp.path().join("first"),
+                    tmp.path(),
+                ));
+        let before = runtime.inference_cache_for_test().unwrap();
+        runtime.rebind_inference_cache_dir(&tmp.path().join("second"));
+        let after = runtime.inference_cache_for_test().unwrap();
+        assert!(
+            !Arc::ptr_eq(&before, &after),
+            "the store follows the new dir"
+        );
+
+        let unbound =
+            PluginDiscoveryRuntime::new(HostRegistry::new(), config());
+        unbound.rebind_inference_cache_dir(&tmp.path().join("third"));
+        assert!(unbound.inference_cache_for_test().is_none());
     }
 
     #[tokio::test]
@@ -6605,7 +6876,7 @@ mod tests {
                 &BTreeMap::new(),
                 &workspace_load_inputs(
                     &runtime,
-                    None,
+                    Some(&named_javascript_workspace()),
                     Path::new("."),
                     Path::new("."),
                 )
@@ -6650,7 +6921,7 @@ mod tests {
                 &BTreeMap::new(),
                 &workspace_load_inputs(
                     &runtime,
-                    None,
+                    Some(&named_javascript_workspace()),
                     Path::new("."),
                     Path::new("."),
                 )

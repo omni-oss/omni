@@ -1,14 +1,19 @@
 //! P08.2: an `InferenceInputs`/`TrackedInputs` adapter over F10's `InputView`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use omni_capabilities::{CapabilityRules, PathRoots, Root};
+use omni_capability_sys::EvaluatingAuthorizer;
+use omni_configurations::Workspace;
+use omni_contained_read::CapabilityInputAuthorizer;
 use omni_diagnostic::Diagnostic as _;
 use omni_input_view::{
-    AuthDecision, AuthError, Cancellation, Digest, DigestSink, EntryKind,
-    Evidence, Exists, InputAuthorizer, InputBudget, InputError, InputLimits,
-    InputView, InputViewOptions, Observation, Read, SymlinkPolicy,
+    AuthDecision, AuthError, Cancellation, DenyCause, Digest, DigestSink,
+    EntryKind, Evidence, Exists, InputAuthorizer, InputBudget, InputError,
+    InputLimits, InputView, InputViewOptions, Observation, Read, SymlinkPolicy,
 };
 use omni_plugin::{
     ExistsRequest, InputPath, InputRoot, ProjectDiscoveryError, ProjectRootId,
@@ -19,17 +24,43 @@ use omni_plugin_host::{
     InputValidationError, ObservationRecord,
 };
 
-/// The default discovery authorizer. Input scopes are enforced by the
-/// composition root; this adapter only proves the F10 containment/read path.
-#[derive(Debug, Default)]
-pub struct AllowAllInputs;
+/// The discovery read policy: the workspace `fs.read` rules, enforced as deny
+/// rules. Only an explicit deny blocks a read; a path no rule mentions stays
+/// readable, and with no workspace rules nothing is checked. Declared input
+/// scopes are enforced separately.
+pub struct WorkspaceReadPolicy(
+    Option<CapabilityInputAuthorizer<EvaluatingAuthorizer<Workspace>>>,
+);
 
-impl InputAuthorizer for AllowAllInputs {
+impl WorkspaceReadPolicy {
+    pub fn new(rules: CapabilityRules<Workspace>, root: PathBuf) -> Self {
+        if rules.is_empty() {
+            return Self(None);
+        }
+        let roots = PathRoots::new().with(Root::Workspace, root.clone());
+        Self(Some(CapabilityInputAuthorizer::new(
+            EvaluatingAuthorizer::new(rules, roots, ()),
+            root,
+        )))
+    }
+}
+
+impl InputAuthorizer for WorkspaceReadPolicy {
     fn authorize_read(
         &self,
-        _path: &omni_path_utils::WorkspacePath,
+        path: &omni_path_utils::WorkspacePath,
     ) -> Result<AuthDecision, AuthError> {
-        Ok(AuthDecision::Allow)
+        let Some(policy) = &self.0 else {
+            return Ok(AuthDecision::Allow);
+        };
+        match policy.authorize_read(path)? {
+            AuthDecision::Deny(reason)
+                if reason.cause == DenyCause::NoMatch =>
+            {
+                Ok(AuthDecision::Allow)
+            }
+            decision => Ok(decision),
+        }
     }
 }
 
@@ -106,7 +137,13 @@ struct FailureLog {
 impl InputViewEvidence {
     #[allow(clippy::result_large_err)]
     pub fn open(root: &std::path::Path) -> Result<Self, InputError> {
-        Self::open_with(root, InputLimits::default(), None, Cancellation::new())
+        Self::open_with(
+            root,
+            InputLimits::default(),
+            None,
+            Cancellation::new(),
+            CapabilityRules::default(),
+        )
     }
 
     /// Opens a pass view that charges `budget` (shared by the command) and
@@ -117,6 +154,7 @@ impl InputViewEvidence {
         limits: InputLimits,
         budget: Option<Arc<InputBudget>>,
         cancellation: Cancellation,
+        rules: CapabilityRules<Workspace>,
     ) -> Result<Self, InputError> {
         #[cfg(test)]
         if TEST_CONTAINMENT_UNSUPPORTED.with(|cell| cell.get()) {
@@ -125,7 +163,10 @@ impl InputViewEvidence {
         let view = InputView::open(
             root,
             InputViewOptions {
-                authorizer: Arc::new(AllowAllInputs),
+                authorizer: Arc::new(WorkspaceReadPolicy::new(
+                    rules,
+                    root.to_path_buf(),
+                )),
                 limits,
                 symlinks: SymlinkPolicy::Reject,
                 budget,
@@ -825,6 +866,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn discovery_reads_honor_the_workspace_fs_read_denies() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("app/secret")).unwrap();
+        std::fs::write(tmp.path().join("app/secret/key"), b"k").unwrap();
+        std::fs::write(tmp.path().join("app/open.txt"), b"o").unwrap();
+        let rules = serde_json::from_str(
+            r#"[{"access":"deny","domain":"fs.read","patterns":["@workspace/app/secret/**"]}]"#,
+        )
+        .unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let inputs = match InputViewEvidence::open_with(
+            &root,
+            InputLimits::default(),
+            None,
+            Cancellation::new(),
+            rules,
+        ) {
+            Ok(inputs) => inputs,
+            Err(InputError::ContainmentUnsupported) => return,
+            Err(error) => panic!("open: {error}"),
+        };
+        let root = ProjectRootId::try_from("app".to_owned()).unwrap();
+        let secret = InputPath::parse("@workspace/app/secret/key").unwrap();
+        assert!(
+            inputs
+                .read(ReadRequest {
+                    root: root.clone(),
+                    path: secret.clone(),
+                })
+                .await
+                .is_err()
+        );
+        let (failures, _) = inputs.take_input_failures();
+        assert_eq!(failures.first().map(|f| f.code), Some("input_view.denied"));
+        assert!(
+            inputs
+                .exists(ExistsRequest {
+                    root: root.clone(),
+                    path: secret,
+                })
+                .await
+                .is_err()
+        );
+        let open = inputs
+            .read(ReadRequest {
+                root,
+                path: InputPath::parse("@workspace/app/open.txt").unwrap(),
+            })
+            .await;
+        assert!(matches!(open, Ok(ReadObservation::Found { .. })));
+    }
+
+    #[tokio::test]
     async fn read_evidence_round_trips_and_detects_content_change() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("a.txt"), b"one").unwrap();
@@ -1204,6 +1298,7 @@ mod tests {
             InputLimits::default(),
             budget,
             cancellation,
+            CapabilityRules::default(),
         ) {
             Ok(inputs) => Some(inputs),
             Err(InputError::ContainmentUnsupported) => None,

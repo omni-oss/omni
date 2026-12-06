@@ -813,6 +813,7 @@ impl Host {
                                 )
                                 .is_ok()
                             {
+                                self.metrics.inference_hits += 1;
                                 return Ok(result.notices.len());
                             }
                         }
@@ -827,7 +828,9 @@ impl Host {
                                 observed: 0,
                             });
                         }
-                        Err(_) => {}
+                        Err(_) => {
+                            self.metrics.inference_misses += 1;
+                        }
                     }
                 }
             }
@@ -1101,6 +1104,7 @@ impl Host {
                             {
                                 Ok(()) => {
                                     state = trial;
+                                    self.metrics.inference_hits += 1;
                                     hit = true;
                                     break;
                                 }
@@ -1115,7 +1119,9 @@ impl Host {
                                         observed: 0,
                                     });
                                 }
-                                Err(_) => {}
+                                Err(_) => {
+                                    self.metrics.inference_misses += 1;
+                                }
                             }
                         }
                     }
@@ -1578,6 +1584,7 @@ impl Host {
                             {
                                 Ok(()) => {
                                     state = trial;
+                                    self.metrics.inference_hits += 1;
                                     hit = Some(record);
                                     break;
                                 }
@@ -1592,7 +1599,9 @@ impl Host {
                                         observed: 0,
                                     });
                                 }
-                                Err(_) => {}
+                                Err(_) => {
+                                    self.metrics.inference_misses += 1;
+                                }
                             }
                         }
                     }
@@ -1991,7 +2000,6 @@ impl Host {
                 if self.cancellation.is_cancelled() {
                     return Err(StageError::Cancelled);
                 }
-                self.metrics.inference_hits += 1;
                 Ok(true)
             }
             Ok(EvidenceValidation::Changed { .. }) => {
@@ -2264,6 +2272,7 @@ impl Host {
                             {
                                 Ok(()) => {
                                     state = trial;
+                                    self.metrics.inference_hits += 1;
                                     hit = true;
                                     break;
                                 }
@@ -2278,7 +2287,9 @@ impl Host {
                                         observed: 0,
                                     });
                                 }
-                                Err(_) => {}
+                                Err(_) => {
+                                    self.metrics.inference_misses += 1;
+                                }
                             }
                         }
                     }

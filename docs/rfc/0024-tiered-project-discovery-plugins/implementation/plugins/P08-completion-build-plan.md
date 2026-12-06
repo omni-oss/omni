@@ -418,7 +418,8 @@ way plugin work starts). Deterministic guards:
 
 The `<1 ms` target is a **benchmark guard**, not a measurement-only result:
 `omni_bench/benches/plugin_inference.rs` runs the warm hit path against
-`MemoryInferenceCache` with a fixed record, measures a min-of-N warm lookup+validation,
+`MemoryInferenceCache` with a fixed encoded `InferenceRecord`, measures a min-of-N warm
+lookup, record decode, target check and evidence validation,
 and the bench target (`harness = false`) exits non-zero via an explicit assertion if the calibrated bound exceeds 1 ms. The deterministic counters
 above pin the work bound; the bench pins the latency. The bench is listed in the
 verification commands.
@@ -704,8 +705,9 @@ Windows `omni_generator` AppContainer.
 
 ## Rollback
 
-- Each slice is a separate commit with its own reviewed SHA; revert that slice in
-  reverse order.
+- The P08 range `2f9e19bf..f2a5646e` is one commit (`f2a5646e`) containing all slices;
+  roll back that commit as a whole. Reverting a single slice is not a supported rollback
+  and needs a validated patch.
 - The production builder is opt-in; reverting it restores the low-level
   `with_plugin_discovery` path without changing zero-plugin discovery.
 - `.inference` is dot-prefixed and deletable; task-cache storage, remote protocol and
@@ -872,7 +874,10 @@ Slice 3 reviewed PASS by an independent haiku reviewer; same scope as Slice 1 (u
 - Id alias and options are not observable through a reload test: the fixtures' handlers see no activation id or options. The alias and options are applied in `workspace_load_inputs`, and the identity change from containment is only unit-tested, not through a reload with a cache miss.
 - Order test does not cover authored `replace`/`append` or the defaults layer.
 - Cache-hit mutation tests cover marker and directory membership; a non-marker file delete after validation is not added (membership delete covers the same final-revalidation path).
-- Registrations that no workspace entry names keep the caller's configuration (they are not disabled). Workspace entries with no matching registration (and external sources, which are P09 work) emit one `workspace.plugin_unmatched` warning per load and are skipped; the load succeeds. The earlier "skipped without a structured warning" text is superseded.
+- Registrations that no workspace entry names are not registered: `workspace_load_inputs`
+  builds the registry only from named entries, so `plugins: []` (or no `plugins` key) leaves
+  no active registration, takes the zero-plugin short-circuit and runs no inference. This
+  follows rule 3 of `plugins/README.md` (explicit activation only). Workspace entries with no matching registration (and external sources, which are P09 work) emit one `workspace.plugin_unmatched` warning per load and are skipped; the load succeeds. The earlier "skipped without a structured warning" text is superseded.
 - `HostConfig.identity` uses `Debug` formatting of the containment, capabilities and resolved fs limits (not a versioned canonical encoding). A format change alters identity, which is safe (misses only).
 - ~~The pass's input view still uses `InputLimits::default()`; the identity records the containment-resolved limits but does not yet drive the view's limits.~~ Superseded: the view takes live containment limits per load (Slice 3 round 3).
 - Membership observation is host-owned and not attributed to a per-record evidence entry; only the final revalidation gates it.
