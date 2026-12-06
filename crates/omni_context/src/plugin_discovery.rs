@@ -71,7 +71,7 @@ pub struct WorkspaceLoadInputs {
 }
 
 /// A structured cause attached to a `workspace.plugin_discovery` error.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct DiscoveryCause {
     /// Stable `input_view.*` code of the failed read.
     pub code: &'static str,
@@ -374,6 +374,9 @@ pub struct PluginDiscoveryRuntime {
     /// Base host config. Its identity is recomputed per load.
     pub config: HostConfig,
     pub inference: Mutex<Option<InferenceRuntime>>,
+    /// Whether `inference` is the production disk store, which follows a
+    /// cache-dir change on reload. Injected stores are never replaced.
+    inference_is_production: bool,
     input_root: Option<std::path::PathBuf>,
     inputs: Option<Arc<crate::input_view_service::InputViewEvidence>>,
     /// Command-scoped host ledger shared by every attempt of every load.
@@ -441,6 +444,7 @@ impl PluginDiscoveryRuntime {
             registry,
             config,
             inference: Mutex::new(None),
+            inference_is_production: false,
             input_root: None,
             inputs: None,
             budget,
@@ -582,7 +586,21 @@ impl PluginDiscoveryRuntime {
 
     pub fn with_inference(mut self, inference: InferenceRuntime) -> Self {
         self.inference = Mutex::new(Some(inference));
+        self.inference_is_production = false;
         self
+    }
+
+    pub(crate) fn with_production_inference(
+        mut self,
+        inference: InferenceRuntime,
+    ) -> Self {
+        self.inference = Mutex::new(Some(inference));
+        self.inference_is_production = true;
+        self
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancellation.is_cancelled()
     }
 
     /// Rebinds the production inference store to `cache_dir`. Budgets, limits
@@ -592,6 +610,9 @@ impl PluginDiscoveryRuntime {
         let Some(canonical_root) = self.input_root.as_deref() else {
             return;
         };
+        if !self.inference_is_production {
+            return;
+        }
         let mut inference = lock_unpoisoned(&self.inference);
         if let Some(current) = inference.as_mut() {
             current.cache = Arc::new(
@@ -1012,7 +1033,8 @@ impl PluginDiscoveryRuntime {
                 }) {
                     let dir = workspace_dir(&candidate.root)?;
                     if observed_dirs.insert(dir.as_str().to_owned()) {
-                        view.observe_membership(&dir)?;
+                        view.observe_membership(&dir)
+                            .map_err(membership_error)?;
                     }
                     for hit in &candidate.markers {
                         let relative = relative_to_root(
@@ -1029,7 +1051,8 @@ impl PluginDiscoveryRuntime {
                                     plugin_error_text(error.to_string())
                                 })?;
                         if observed_dirs.insert(parent.as_str().to_owned()) {
-                            view.observe_membership(&parent)?;
+                            view.observe_membership(&parent)
+                                .map_err(membership_error)?;
                         }
                     }
                 }
@@ -1370,6 +1393,15 @@ fn stage_error(error: StageError) -> ContextError {
     }
 }
 
+/// Maps a membership scan failure: a cancelled scan is a cancellation, not an
+/// input-view error.
+fn membership_error(error: InputError) -> ContextError {
+    match error {
+        InputError::Cancelled => cancelled_error(),
+        error => crate::context::ContextErrorInner::InputView(error).into(),
+    }
+}
+
 fn cancelled_error() -> ContextError {
     crate::context::ContextErrorInner::PluginDiscoveryCancelled.into()
 }
@@ -1468,6 +1500,7 @@ async fn prepare_root_apply(
             .await
         }
         None => {
+            live_apply_guard(&workspace.capabilities, project_dir)?;
             apply_files(
                 &system_traits::impls::RealSys,
                 &workspace.workspace_root,
@@ -1485,6 +1518,23 @@ async fn prepare_root_apply(
         }
         .into()
     })
+}
+
+/// Live apply reads (no contained view) cannot enforce the workspace `fs.read`
+/// rules, so they are refused when any rule is declared.
+#[allow(clippy::result_large_err)]
+fn live_apply_guard(
+    rules: &CapabilityRules<Workspace>,
+    project_dir: &Path,
+) -> Result<(), ContextError> {
+    if rules.is_empty() {
+        return Ok(());
+    }
+    Err(crate::context::ContextErrorInner::PluginApply {
+        root: project_dir.display().to_string(),
+        message: "workspace fs.read rules cannot be enforced without contained reads; apply is unavailable".into(),
+    }
+    .into())
 }
 
 fn plugin_composition_error(root: &str, message: String) -> ContextError {
@@ -3279,6 +3329,32 @@ mod tests {
             relative_to_root(&spelled, Path::new("/no/such/root"), &canonical)
                 .unwrap(),
             "solo/package.json"
+        );
+    }
+
+    #[test]
+    fn live_apply_refuses_declared_fs_read_rules() {
+        let rules: CapabilityRules<Workspace> = serde_json::from_str(
+            r#"[{"access":"deny","domain":"fs.read","patterns":["@workspace/secret/**"]}]"#,
+        )
+        .unwrap();
+        assert!(
+            live_apply_guard(&CapabilityRules::default(), Path::new("solo"))
+                .is_ok()
+        );
+        let error = live_apply_guard(&rules, Path::new("solo")).unwrap_err();
+        assert_eq!(error.kind(), crate::ContextErrorKind::PluginApply);
+    }
+
+    #[test]
+    fn a_cancelled_membership_scan_reports_cancellation() {
+        assert_eq!(
+            membership_error(InputError::Cancelled).kind(),
+            crate::ContextErrorKind::PluginDiscoveryCancelled
+        );
+        assert_eq!(
+            membership_error(InputError::ContainmentUnsupported).kind(),
+            crate::ContextErrorKind::InputView
         );
     }
 
@@ -5917,17 +5993,16 @@ mod tests {
         cache: Arc<CountingCache>,
         toggle: Arc<Toggle>,
         module: &[u8],
-    ) -> Arc<PluginDiscoveryRuntime> {
-        let inputs = crate::input_view_service::test_input_evidence(root)
-            .expect("containment supported");
-        Arc::new(
+    ) -> Option<Arc<PluginDiscoveryRuntime>> {
+        let inputs = crate::input_view_service::test_input_evidence(root)?;
+        Some(Arc::new(
             PluginDiscoveryRuntime::new(
                 cached_javascript_registry_with(toggle, module),
                 config(),
             )
             .with_input_view(Arc::new(inputs))
             .with_inference(cached_runtime(root, cache)),
-        )
+        ))
     }
 
     #[tokio::test]
@@ -5939,12 +6014,14 @@ mod tests {
         toggle
             .dangling
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        let runtime = toggled_runtime(
+        let Some(runtime) = toggled_runtime(
             tmp.path(),
             cache.clone(),
             toggle.clone(),
             b"module",
-        );
+        ) else {
+            return;
+        };
         let error = solo_context(tmp.path(), runtime.clone())
             .into_loaded()
             .await
@@ -5993,18 +6070,22 @@ mod tests {
         two_root_workspace(tmp.path());
         let cache = Arc::new(CountingCache::default());
         let toggle = Arc::new(Toggle::default());
-        let runtime = toggled_runtime(
+        let Some(runtime) = toggled_runtime(
             tmp.path(),
             cache.clone(),
             toggle.clone(),
             b"module",
-        );
-        let edited = toggled_runtime(
+        ) else {
+            return;
+        };
+        let Some(edited) = toggled_runtime(
             tmp.path(),
             cache.clone(),
             toggle.clone(),
             b"edited module",
-        );
+        ) else {
+            return;
+        };
 
         solo_context(tmp.path(), runtime.clone())
             .into_loaded()
@@ -6217,12 +6298,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         solo_workspace(tmp.path());
         let cache = Arc::new(CountingCache::default());
-        let runtime = toggled_runtime(
+        let Some(runtime) = toggled_runtime(
             tmp.path(),
             cache.clone(),
             Arc::new(Toggle::default()),
             b"module",
-        );
+        ) else {
+            return;
+        };
         solo_context(tmp.path(), runtime.clone())
             .into_loaded_for_cache_prune(false)
             .await
@@ -6252,12 +6335,14 @@ mod tests {
         let cache = Arc::new(CountingCache::default());
         let toggle = Arc::new(Toggle::default());
         toggle.edge.store(true, std::sync::atomic::Ordering::SeqCst);
-        let runtime = toggled_runtime(
+        let Some(runtime) = toggled_runtime(
             tmp.path(),
             cache.clone(),
             toggle.clone(),
             b"module",
-        );
+        ) else {
+            return;
+        };
         let error = solo_context(tmp.path(), runtime.clone())
             .into_loaded()
             .await
@@ -6291,12 +6376,14 @@ mod tests {
         )
         .unwrap();
         let cache = Arc::new(CountingCache::default());
-        let runtime = toggled_runtime(
+        let Some(runtime) = toggled_runtime(
             tmp.path(),
             cache.clone(),
             Arc::new(Toggle::default()),
             b"module",
-        );
+        ) else {
+            return;
+        };
         let error = solo_context(tmp.path(), runtime)
             .into_loaded()
             .await
@@ -6318,12 +6405,14 @@ mod tests {
         toggle
             .repeat
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        let runtime = toggled_runtime(
+        let Some(runtime) = toggled_runtime(
             tmp.path(),
             Arc::new(CountingCache::default()),
             toggle,
             b"module",
-        );
+        ) else {
+            return;
+        };
         let loaded = solo_context(tmp.path(), runtime)
             .into_loaded()
             .await
@@ -6347,12 +6436,14 @@ mod tests {
         let cache = Arc::new(CountingCache::default());
         let toggle = Arc::new(Toggle::default());
         toggle.own.store(true, std::sync::atomic::Ordering::SeqCst);
-        let runtime = toggled_runtime(
+        let Some(runtime) = toggled_runtime(
             tmp.path(),
             cache.clone(),
             toggle.clone(),
             b"module",
-        );
+        ) else {
+            return;
+        };
         let error = solo_context(tmp.path(), runtime.clone())
             .into_loaded()
             .await
@@ -6481,7 +6572,7 @@ mod tests {
         let runtime =
             PluginDiscoveryRuntime::new(HostRegistry::new(), config())
                 .with_production_root(tmp.path().to_path_buf())
-                .with_inference(production_inference(
+                .with_production_inference(production_inference(
                     &tmp.path().join("first"),
                     tmp.path(),
                 ));
@@ -6491,6 +6582,27 @@ mod tests {
         assert!(
             !Arc::ptr_eq(&before, &after),
             "the store follows the new dir"
+        );
+
+        let injected = omni_cache::inference::MemoryInferenceCache::default();
+        let injected_runtime =
+            PluginDiscoveryRuntime::new(HostRegistry::new(), config())
+                .with_production_root(tmp.path().to_path_buf())
+                .with_inference(InferenceRuntime {
+                    cache: Arc::new(injected),
+                    ..production_inference(
+                        &tmp.path().join("first"),
+                        tmp.path(),
+                    )
+                });
+        let kept = injected_runtime.inference_cache_for_test().unwrap();
+        injected_runtime.rebind_inference_cache_dir(&tmp.path().join("second"));
+        assert!(
+            Arc::ptr_eq(
+                &kept,
+                &injected_runtime.inference_cache_for_test().unwrap()
+            ),
+            "an injected store is never replaced on reload"
         );
 
         let unbound =

@@ -439,7 +439,7 @@ impl<TSys: ContextSys> Context<TSys> {
             runtime = runtime.with_cancellation((*cancellation).clone());
         }
         if options.enable_inference_cache {
-            runtime = runtime.with_inference(
+            runtime = runtime.with_production_inference(
                 crate::plugin_discovery::production_inference(
                     &self.cache_dir,
                     &canonical_root,
@@ -627,6 +627,15 @@ impl<TSys: ContextSys> Context<TSys> {
         // read-only pass drops `prepared`, which discards its records.
         let retained = match (prepared, publication) {
             (Some(prepared), PublicationMode::Publish) => {
+                if self
+                    .plugin_discovery
+                    .as_ref()
+                    .is_some_and(|runtime| runtime.is_cancelled())
+                {
+                    return Err(
+                        ContextErrorInner::PluginDiscoveryCancelled.into()
+                    );
+                }
                 Some(prepared.commit().await?.retained)
             }
             _ => None,
@@ -1377,6 +1386,7 @@ pub(crate) enum ContextErrorInner {
     )]
     PluginDiscovery {
         message: String,
+        #[diagnostic(detail)]
         causes: Vec<crate::plugin_discovery::DiscoveryCause>,
     },
 
@@ -1622,6 +1632,28 @@ mod tests {
         let loaded = reloaded.into_loaded().await.unwrap();
         assert_eq!(loaded.current_dir().unwrap(), dir);
         assert_eq!(std::env::current_dir().unwrap(), cwd_before);
+    }
+
+    #[test]
+    fn plugin_discovery_details_carry_the_structured_input_cause() {
+        use omni_diagnostic::Diagnostic as _;
+        let error = ContextErrorInner::PluginDiscovery {
+            message: "read denied".into(),
+            causes: vec![crate::plugin_discovery::DiscoveryCause {
+                code: "input_view.denied",
+                activation: Some("@omni/javascript".into()),
+                hook: Some("infer-projects"),
+                root: Some("solo".into()),
+                path: Some("secret/key".into()),
+                message: "outside the input scope".into(),
+            }],
+        };
+        let details = error.details().expect("causes are details");
+        let cause = &details["causes"][0];
+        assert_eq!(cause["code"], "input_view.denied");
+        assert_eq!(cause["path"], "secret/key");
+        assert_eq!(cause["activation"], "@omni/javascript");
+        assert_eq!(cause["root"], "solo");
     }
 
     #[test]
