@@ -3453,14 +3453,86 @@ mod tests {
 
     #[test]
     fn a_cancelled_membership_scan_reports_cancellation() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
+        let cancellation = omni_input_view::Cancellation::new();
+        cancellation.cancel();
+        let inputs =
+            match crate::input_view_service::InputViewEvidence::open_with(
+                tmp.path(),
+                InputLimits::default(),
+                None,
+                cancellation,
+                CapabilityRules::default(),
+            ) {
+                Ok(inputs) => inputs,
+                Err(InputError::ContainmentUnsupported) => return,
+                Err(error) => panic!("open: {error}"),
+            };
+        let dir = omni_path_utils::WorkspacePath::parse("solo").unwrap();
+        let input_error = inputs
+            .observe_membership(&dir)
+            .expect_err("a cancelled scan fails");
+        assert!(matches!(input_error, InputError::Cancelled));
         assert_eq!(
-            membership_error(InputError::Cancelled).kind(),
+            membership_error(input_error).kind(),
             crate::ContextErrorKind::PluginDiscoveryCancelled
         );
         assert_eq!(
             membership_error(InputError::ContainmentUnsupported).kind(),
             crate::ContextErrorKind::InputView
         );
+    }
+
+    #[tokio::test]
+    async fn a_denied_tracked_read_reports_its_cause_in_the_rendered_details() {
+        use omni_diagnostic::Diagnostic as _;
+        let tmp = tempfile::tempdir().unwrap();
+        solo_workspace(tmp.path());
+        std::fs::write(tmp.path().join("solo/secret.txt"), "s").unwrap();
+        std::fs::write(
+            tmp.path().join("workspace.omni.yaml"),
+            "projects:\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\ncapabilities:\n  rules:\n    - access: deny\n      domain: fs.read\n      patterns: [\"@workspace/solo/secret.txt\"]\n",
+        )
+        .unwrap();
+        if crate::input_view_service::test_input_evidence(tmp.path()).is_none()
+        {
+            return;
+        }
+        let handler = Arc::new(ReadThenInfer {
+            inner: Infer::default(),
+            path: "@project/secret.txt",
+        });
+        let context = crate::Context::new(
+            RealSys,
+            "dev",
+            tmp.path(),
+            false,
+            ".omni",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_production_plugin_discovery(
+            production_registrations(handler),
+            config(),
+            ProductionDiscoveryOptions::default(),
+        )
+        .unwrap();
+        let error = context
+            .load_project_configurations()
+            .await
+            .expect_err("the denied read fails the pass");
+        let details = error
+            .0
+            .details()
+            .unwrap_or_else(|| panic!("no details: {error:?} {error}"));
+        let cause = &details["causes"][0];
+        assert_eq!(cause["code"], "input_view.denied");
+        assert_eq!(cause["path"], "@project/secret.txt");
+        assert_eq!(cause["activation"], "@omni/javascript");
+        assert_eq!(cause["hook"], "infer-projects");
+        assert_eq!(cause["root"], "solo");
     }
 
     #[test]
@@ -3753,6 +3825,30 @@ mod tests {
                         "@project/package.json",
                     )
                     .expect("valid input path"),
+                })
+                .await?;
+            self.inner.infer_projects(ctx, req).await
+        }
+    }
+
+    /// Reads `path` through the plugin's tracked inputs, then infers normally.
+    struct ReadThenInfer {
+        inner: Infer,
+        path: &'static str,
+    }
+
+    #[async_trait]
+    impl InferProjectsHandler for ReadThenInfer {
+        async fn infer_projects(
+            &self,
+            ctx: &InferenceContext<'_>,
+            req: InferProjectsRequest,
+        ) -> Result<InferProjectsResponse, ProjectDiscoveryError> {
+            ctx.inputs
+                .read(omni_plugin::ReadRequest {
+                    root: req.roots[0].root.clone(),
+                    path: omni_plugin::InputPath::parse(self.path)
+                        .expect("valid input path"),
                 })
                 .await?;
             self.inner.infer_projects(ctx, req).await
