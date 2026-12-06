@@ -263,8 +263,29 @@ async fn cache_enabled_inferred_task_runs_once_across_cold_and_warm() {
     let cold = ctx.clone().into_loaded().await.expect("cold load");
     let cold_metrics = cold.retained_discovery().expect("retained").metrics;
     assert!(cold_metrics.dispatches > 0, "the cold load dispatches");
-    let cold_digests = run_build(&cold).await;
+    let cold_results = run_build_results(&cold).await;
+    let cold_digests: BTreeMap<String, DefaultHash> = cold_results
+        .iter()
+        .filter_map(|result| {
+            let hash = result.hash()?;
+            Some((result.task().project_name().to_string(), hash))
+        })
+        .collect();
     assert!(!cold_digests.is_empty(), "the task ran");
+    let [cold_result] = cold_results.as_slice() else {
+        panic!("one cold result: {cold_results:?}");
+    };
+    assert!(
+        matches!(
+            cold_result,
+            TaskExecutionResult::Completed {
+                exit_code: 0,
+                cache_hit: false,
+                ..
+            }
+        ),
+        "the cold result is a completed task run, not a cache hit: {cold_result:?}"
+    );
 
     let warm = ctx.into_loaded().await.expect("warm load");
     let warm_metrics = warm.retained_discovery().expect("retained").metrics;
