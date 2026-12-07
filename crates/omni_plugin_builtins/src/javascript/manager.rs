@@ -264,7 +264,6 @@ fn validate_lockfile(
                 Some(Value::Number(number)) => {
                     number.as_f64().is_some_and(|version| {
                         (5.0..6.0).contains(&version)
-                            || (6.0..7.0).contains(&version)
                             || version == 6.0
                             || version == 9.0
                     })
@@ -585,6 +584,29 @@ mod tests {
             .await
             .is_err(),
             "an unknown yarn format fails"
+        );
+        assert!(
+            select(
+                &[(
+                    "@project/package-lock.json",
+                    r#"{"lockfileVersion":3,"lockfileVersion":4}"#,
+                )],
+                None,
+                options(None),
+            )
+            .await
+            .is_err(),
+            "duplicate JSON keys are malformed"
+        );
+        assert!(
+            select(
+                &[("@project/pnpm-lock.yaml", "lockfileVersion: 6.1\n")],
+                None,
+                options(None),
+            )
+            .await
+            .is_err(),
+            "pnpm 6.1 is outside the supported set"
         );
     }
 
