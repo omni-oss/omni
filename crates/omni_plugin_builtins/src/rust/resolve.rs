@@ -88,21 +88,22 @@ impl ResolveDependenciesHandler for Resolve {
                                 project_root: project_root.clone(),
                             });
                         }
-                    } else if noticed.insert(project_root.clone())
-                        && notice_count < notice_budget
-                    {
-                        notices.push(Notice {
-                            code: "plugin_builtins_partial_workspace".to_owned(),
-                            severity: NoticeSeverity::Warning,
-                            message: format!(
-                                "dependency `{dependency_name}` resolves to `{}`, which is not a selected project",
-                                project_root.as_str()
-                            ),
-                            path: Some(root.root.path().clone()),
-                        });
-                        notice_count += 1;
-                    } else {
-                        truncated += 1;
+                    } else if noticed.insert(project_root.clone()) {
+                        if notice_count < notice_budget {
+                            notices.push(Notice {
+                                code: "plugin_builtins_partial_workspace"
+                                    .to_owned(),
+                                severity: NoticeSeverity::Warning,
+                                message: format!(
+                                    "dependency `{dependency_name}` resolves to `{}`, which is not a selected project",
+                                    project_root.as_str()
+                                ),
+                                path: Some(root.root.path().clone()),
+                            });
+                            notice_count += 1;
+                        } else {
+                            truncated += 1;
+                        }
                     }
                 }
             }
@@ -227,7 +228,7 @@ async fn own_dependency_claims(
 
 fn discovery_error(message: String) -> ProjectDiscoveryError {
     ProjectDiscoveryError {
-        kind: omni_plugin::ErrorKind::Internal,
+        kind: omni_plugin::ErrorKind::UnsupportedInput,
         message,
         root: None,
         path: None,
