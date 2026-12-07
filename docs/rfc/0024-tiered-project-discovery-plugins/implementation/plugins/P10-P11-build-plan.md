@@ -27,11 +27,11 @@ full feature-matrix/CI work beyond the feature name and its production call site
 | P10.5 | JS project edges (no category-only policy) | implemented | dca0dd6f |
 | P10.6 | JS script tasks and manifest cache inputs | implemented | fab48593 |
 | P10.7 | JS conformance, impact and no-execution proofs | implemented | ea9c5a96 |
-| P11.1 | Rust adapter (`@omni/rust`) package/aggregate classification and naming | implemented, awaiting review | |
-| P11.2 | Rust identity and dependency claims | implemented, awaiting review | |
-| P11.3 | Rust project edges and dev-only claims | implemented, awaiting review | |
-| P11.4 | Rust build/check/test tasks and cache inputs | implemented, awaiting review | |
-| P11.5 | Rust conformance, impact and no-execution proofs | implemented, awaiting review | |
+| P11.1 | Rust adapter (`@omni/rust`) package/aggregate classification and naming | implemented | 033238fe |
+| P11.2 | Rust identity and dependency claims | implemented | 033238fe |
+| P11.3 | Rust project edges and dev-only claims | implemented | 033238fe |
+| P11.4 | Rust build/check/test tasks and cache inputs | implemented | 033238fe |
+| P11.5 | Rust conformance, impact and no-execution proofs | implemented | 033238fe |
 
 Reviewed SHAs are recorded here as each slice passes its independent review.
 
