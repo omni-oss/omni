@@ -227,6 +227,32 @@ mod tests {
                 literal: "--".into()
             }
         );
+        for manager in [Manager::Npm, Manager::Bun] {
+            let (tasks, _) =
+                build(manager, &scripts, &JsOptions::default(), &Limits::new());
+            let Presence::Value(Some(Command::Argv { argv })) =
+                &tasks[&LocalTaskName::parse("--watch").unwrap()].exec
+            else {
+                panic!("argv");
+            };
+            assert_eq!(
+                argv,
+                &vec![
+                    Operand::Literal {
+                        literal: manager.as_str().into()
+                    },
+                    Operand::Literal {
+                        literal: "run".into()
+                    },
+                    Operand::Literal {
+                        literal: "--".into()
+                    },
+                    Operand::Literal {
+                        literal: "--watch".into()
+                    },
+                ]
+            );
+        }
         let (pnpm, notices) = build(
             Manager::Pnpm,
             &scripts,

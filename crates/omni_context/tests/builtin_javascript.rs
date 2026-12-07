@@ -1007,4 +1007,155 @@ async fn js04_an_explicit_only_project_is_a_valid_edge_target() {
         .find(|project| project.name == "app")
         .expect("app");
     assert_eq!(app.dependencies, vec!["tools-explicit".to_owned()]);
+    let claims = &loaded.retained_discovery().expect("runtime").claims;
+    assert!(
+        !claims.iter().any(|stored| matches!(
+            &stored.claim,
+            Claim::PackageIdentity { project_root, .. }
+                if project_root.as_str() == "tools/explicit"
+        )),
+        "the target stayed marker-less and explicit-only"
+    );
+    let explicit = loaded
+        .projects()
+        .iter()
+        .find(|project| project.name == "tools-explicit")
+        .expect("explicit project");
+    assert!(explicit.tasks.is_empty());
+}
+
+#[tokio::test]
+async fn js02_standalone_under_an_unrelated_ancestor_is_not_owned() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - packages/app/**");
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"workspaces":["other/*"],"packageManager":"pnpm@9.1.0"}"#,
+    );
+    write(
+        tmp.path(),
+        "pnpm-lock.yaml",
+        "lockfileVersion: '9.0'\nimporters:\n  other/pkg: {}\n",
+    );
+    write(tmp.path(), "packages/app/package.json", r#"{"name":"app"}"#);
+    let loaded = load(tmp.path()).await;
+    assert_eq!(loaded.projects()[0].name, "app");
+    let claims = &loaded.retained_discovery().expect("runtime").claims;
+    assert!(
+        !claims.iter().any(|stored| matches!(
+            &stored.claim,
+            Claim::WorkspaceMembership { .. }
+        )),
+        "an unrelated ancestor declaration is not ownership evidence"
+    );
+}
+
+#[tokio::test]
+async fn js11_excluded_tail_without_a_root_candidate_still_selects_app() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - packages/app/**");
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"workspaces":["packages/*"],"packageManager":"pnpm@9.1.0"}"#,
+    );
+    write(
+        tmp.path(),
+        "pnpm-lock.yaml",
+        "lockfileVersion: '9.0'\nimporters:\n  packages/app:\n    dependencies:\n      app-lib: {version: link:../app-lib}\n",
+    );
+    write(
+        tmp.path(),
+        "packages/app/package.json",
+        r#"{"name":"app","dependencies":{"app-lib":"^1"}}"#,
+    );
+    write(
+        tmp.path(),
+        "packages/app-lib/package.json",
+        r#"{"name":"app-lib"}"#,
+    );
+    std::fs::create_dir_all(tmp.path().join("packages/core/src")).unwrap();
+    write(
+        tmp.path(),
+        "packages/core/src/x.ts",
+        "export const x = 1;\n",
+    );
+    let loaded = load(tmp.path()).await;
+    let impacted = loaded
+        .impacted_projects(&[std::path::PathBuf::from(
+            "packages/core/src/x.ts",
+        )])
+        .unwrap()
+        .expect("plugin evidence");
+    assert!(impacted.contains("app"), "{impacted:?}");
+}
+
+#[tokio::test]
+async fn js12_explicit_only_member_is_selected_from_a_shared_manifest() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "workspace.omni.yaml",
+        "projects:\n  - packages/*\n  - tools/explicit/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+    );
+    write(tmp.path(), ".omniignore", "tools/explicit/package.json\n");
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"workspaces":["packages/*"],"packageManager":"pnpm@9.1.0"}"#,
+    );
+    write(tmp.path(), "packages/app/package.json", r#"{"name":"app"}"#);
+    write(
+        tmp.path(),
+        "tools/explicit/project.omni.yaml",
+        "name: tools-explicit\n",
+    );
+    write(
+        tmp.path(),
+        "tools/explicit/package.json",
+        r#"{"name":"@tools/explicit"}"#,
+    );
+    let loaded = load(tmp.path()).await;
+    let impacted = loaded
+        .impacted_projects(&[std::path::PathBuf::from("package.json")])
+        .unwrap()
+        .expect("plugin evidence");
+    assert!(impacted.contains("app"), "{impacted:?}");
+    assert!(impacted.contains("tools-explicit"), "{impacted:?}");
+}
+
+#[tokio::test]
+async fn js12_cyclic_retained_evidence_terminates() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - packages/*");
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"workspaces":["packages/*"],"packageManager":"pnpm@9.1.0"}"#,
+    );
+    write(
+        tmp.path(),
+        "pnpm-lock.yaml",
+        "lockfileVersion: '9.0'\nimporters:\n  packages/a:\n    dependencies:\n      b: {version: link:../b}\n  packages/b:\n    dependencies:\n      a: {version: link:../a}\n",
+    );
+    write(
+        tmp.path(),
+        "packages/a/package.json",
+        r#"{"name":"a","dependencies":{"b":"^1"}}"#,
+    );
+    write(
+        tmp.path(),
+        "packages/b/package.json",
+        r#"{"name":"b","dependencies":{"a":"^1"}}"#,
+    );
+    let loaded = load(tmp.path()).await;
+    let impacted = loaded
+        .impacted_projects(&[std::path::PathBuf::from(
+            "packages/a/package.json",
+        )])
+        .unwrap()
+        .expect("plugin evidence");
+    assert!(impacted.contains("a"), "{impacted:?}");
+    assert!(impacted.contains("b"), "{impacted:?}");
 }
