@@ -86,7 +86,7 @@ pub fn registrations() -> Result<Vec<ActivationRegistration>, BuiltinError> {
 fn handlers(name: &str) -> omni_plugin::ProjectDiscoveryHandlers {
     match name {
         "@omni/javascript" => javascript::handlers(),
-        "@omni/rust" => cargo::handlers(),
+        "@omni/rust" => rust::handlers(),
         other => {
             debug_assert!(false, "unregistered builtin {other}");
             omni_plugin::ProjectDiscoveryHandlers::default()
@@ -231,7 +231,7 @@ const LIMITS: &[(LimitId, u64)] = &[
 ];
 
 #[cfg(feature = "plugin-native-builtins")]
-use crate::{cargo, javascript};
+use crate::{javascript, rust};
 
 #[cfg(test)]
 mod tests {

@@ -170,6 +170,109 @@ async fn pnpm_workspace_declarations_and_object_workspaces_are_recognized() {
 }
 
 #[tokio::test]
+async fn star_patterns_do_not_cross_directory_separators() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - packages/group/app/**");
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"workspaces":["packages/*"]}"#,
+    );
+    write(
+        tmp.path(),
+        "packages/group/app/package.json",
+        r#"{"name":"nested"}"#,
+    );
+    let loaded = load(tmp.path()).await;
+    assert_eq!(loaded.projects()[0].name, "nested");
+    let claims = &loaded.retained_discovery().expect("builtin runtime").claims;
+    assert!(
+        !claims.iter().any(|stored| matches!(
+            &stored.claim,
+            Claim::WorkspaceMembership { .. }
+        )),
+        "packages/* must not own packages/group/app"
+    );
+}
+
+#[tokio::test]
+async fn pnpm_and_package_json_lists_are_both_checked() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - packages/*");
+    write(tmp.path(), "package.json", r#"{"workspaces":["other/*"]}"#);
+    write(
+        tmp.path(),
+        "pnpm-workspace.yaml",
+        "catalog: {}\npackages:\n  - packages/*\n",
+    );
+    write(tmp.path(), "packages/app/package.json", r#"{"name":"app"}"#);
+    let loaded = load(tmp.path()).await;
+    let claims = &loaded.retained_discovery().expect("builtin runtime").claims;
+    assert!(claims.iter().any(|stored| matches!(
+        &stored.claim,
+        Claim::WorkspaceMembership { workspace_root, member_root, .. }
+            if workspace_root.as_str() == "." && member_root.as_str() == "packages/app"
+    )));
+}
+
+#[tokio::test]
+async fn pnpm_negation_excludes_a_member() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - packages/*");
+    write(
+        tmp.path(),
+        "pnpm-workspace.yaml",
+        "packages:\n  - packages/*\n  - \"!packages/legacy\"\n",
+    );
+    write(tmp.path(), "packages/app/package.json", r#"{"name":"app"}"#);
+    write(
+        tmp.path(),
+        "packages/legacy/package.json",
+        r#"{"name":"legacy"}"#,
+    );
+    let loaded = load(tmp.path()).await;
+    let claims = &loaded.retained_discovery().expect("builtin runtime").claims;
+    let members: Vec<&str> = claims
+        .iter()
+        .filter_map(|stored| match &stored.claim {
+            Claim::WorkspaceMembership { member_root, .. } => {
+                Some(member_root.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(members, vec!["packages/app"]);
+}
+
+#[tokio::test]
+async fn a_non_string_declared_name_is_fatal() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - packages/*");
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"workspaces":["packages/*"]}"#,
+    );
+    write(tmp.path(), "packages/app/package.json", r#"{"name":42}"#);
+    let error = Context::new(
+        RealSys,
+        "dev",
+        tmp.path(),
+        false,
+        ".omni",
+        None,
+        &TracingConfig::disabled(),
+    )
+    .unwrap()
+    .with_builtin_plugin_discovery()
+    .unwrap()
+    .into_loaded()
+    .await
+    .expect_err("non-string name fails the root");
+    assert!(format!("{error}").contains("must be a string"), "{error}");
+}
+
+#[tokio::test]
 async fn an_invalid_declared_name_is_fatal_not_a_fallback() {
     let tmp = tempfile::tempdir().unwrap();
     workspace(tmp.path(), "  - packages/*");

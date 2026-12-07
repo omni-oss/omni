@@ -17,10 +17,10 @@ use omni_plugin_configurations::{
 };
 
 #[cfg(feature = "plugin-native-builtins")]
-mod cargo;
-#[cfg(feature = "plugin-native-builtins")]
 mod javascript;
 mod registration;
+#[cfg(feature = "plugin-native-builtins")]
+mod rust;
 
 pub use registration::{BuiltinError, host_config, registrations};
 

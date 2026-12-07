@@ -27,11 +27,11 @@ full feature-matrix/CI work beyond the feature name and its production call site
 | P10.5 | JS project edges and dependency-category state | planned | |
 | P10.6 | JS script tasks and manifest cache inputs | planned | |
 | P10.7 | JS conformance, impact and no-execution proofs | planned | |
-| P11.1 | Cargo package/aggregate classification and naming | planned | |
-| P11.2 | Cargo identity and dependency claims | planned | |
-| P11.3 | Cargo project edges and dev-only claims | planned | |
-| P11.4 | Cargo build/check/test tasks and cache inputs | planned | |
-| P11.5 | Cargo conformance, impact and no-execution proofs | planned | |
+| P11.1 | Rust adapter (`@omni/rust`) package/aggregate classification and naming | planned | |
+| P11.2 | Rust identity and dependency claims | planned | |
+| P11.3 | Rust project edges and dev-only claims | planned | |
+| P11.4 | Rust build/check/test tasks and cache inputs | planned | |
+| P11.5 | Rust conformance, impact and no-execution proofs | planned | |
 
 Reviewed SHAs are recorded here as each slice passes its independent review.
 
@@ -514,7 +514,7 @@ can be read, as a name-to-path map. A Bun workspace dependency with no
 inventing an edge. This is recorded as a consumer residual; the manager/task
 fixtures still pass for Bun.
 
-### 9. Cargo semantics (P11)
+### 9. Rust adapter semantics (P11, Cargo package system)
 
 **Classification and naming.** A `Cargo.toml` with `[package]` is a package
 candidate; with both `[package]` and `[workspace]` it is a package and a workspace
@@ -614,6 +614,8 @@ This is the riskiest part and comes first, before any adapter code.
 
 - Add `plugin-native-builtins` (default on) to `omni_plugin_builtins` and the
   composition-root crates; add the dependencies and `project.omni.yaml` entries.
+  Plugin-facing module/option names use `rust`; `cargo` remains the package
+  system and the Cargo file/command vocabulary.
 - Add static manifests, marker lists (shared with the existing marker table),
   host config, artifact identities, registration helper, the `on-workspace`
   option validator and the `validate_enabled_support` call.
@@ -719,7 +721,7 @@ P11 starts only after the P10.7 review returns PASS. It reuses the registration,
 catalog, edge, final-name and impact wiring without editing it except for
 Cargo-specific needs found by review.
 
-### P11.1 Cargo package/aggregate classification and naming
+### P11.1 Rust package/aggregate classification and naming
 
 - Parse `Cargo.toml` with the workspace `toml` crate; reject duplicate keys.
 - Accept package roots, decline virtual workspace roots with membership claims,
@@ -728,13 +730,13 @@ Cargo-specific needs found by review.
 - Install the Cargo `on-workspace` option validator (closed record,
   `tasks.append` narrowing, `infer_project_edges`) before any root is accepted.
 - Add Cargo.lock v3/v4 parser tests, read/validate the lock in inference, add the
-  v4 case to CG10, and update the Cargo adapter spec.
+  v4 case to CG10, and update the Rust adapter spec (Cargo package system).
 - Publish membership claims for confirmed owners and path-declared members.
 
 **Fixtures:** CG01, CG10. **Check:** classification unit tests and a `Context`
 load for virtual, package+workspace, nested and renamed roots.
 
-### P11.2 Cargo identity and dependency claims
+### P11.2 Rust identity and dependency claims
 
 - Publish `package-identity` (cargo), versions with workspace inheritance, and
   `package-dependency` claims for normal/build/dev/target-specific/optional/
@@ -746,7 +748,7 @@ load for virtual, package+workspace, nested and renamed roots.
 **Fixtures:** CG02 (claims), CG08, CG09. **Check:** claim golden snapshots and
 version+path/inheritance tests.
 
-### P11.3 Cargo project edges
+### P11.3 Rust project edges
 
 - `resolve-dependencies` reads private category state and emits normal/build
   workspace-local edges only to selected targets; dev-only stays a claim;
@@ -757,7 +759,7 @@ version+path/inheritance tests.
 **Fixtures:** CG02 (edges), CG03, CG06, CG09. **Check:** host/composition/Context
 tests.
 
-### P11.4 Cargo build/check/test tasks
+### P11.4 Rust build/check/test tasks
 
 - Exactly `build`, `check`, `test` with literal argv, `--manifest-path
   Cargo.toml`, `--package <cargo-name>`, no workspace flags, no task edges, no
@@ -768,7 +770,7 @@ tests.
 **Fixtures:** CG04, CG05, CG10. **Check:** argv/literal/cache tests and a
 `Context` load for a renamed package.
 
-### P11.5 Cargo end-to-end conformance and impact
+### P11.5 Rust end-to-end conformance and impact
 
 - Add the CG01-CG10 matrix and an end-to-end suite.
 - Test impact: dev-dependency change selects the consumer's `test`, transitive dev

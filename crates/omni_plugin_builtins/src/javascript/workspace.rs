@@ -1,6 +1,6 @@
 //! JavaScript workspace ownership and naming.
 
-use globset::Glob;
+use globset::GlobBuilder;
 use noyalib::{DuplicateKeyPolicy, ParserConfig};
 use omni_plugin::{
     Claim, ErrorKind, InferenceContext, InferenceOutcome, InferenceRoot,
@@ -51,11 +51,12 @@ pub(crate) async fn own_root(
     ctx: &InferenceContext<'_>,
     root: &ProjectRootId,
 ) -> Result<OwnedRoot, ProjectDiscoveryError> {
-    let package = read_package_json(ctx, root, root, "@project/package.json")
-        .await?
-        .ok_or_else(|| {
-            malformed(root, "package.json", "the root has no package.json")
-        })?;
+    let package =
+        read_package_json(ctx, root, root, "@project/package.json", true)
+            .await?
+            .ok_or_else(|| {
+                malformed(root, "package.json", "the root has no package.json")
+            })?;
     let own_pnpm =
         read_pnpm_workspaces(ctx, root, "@project/pnpm-workspace.yaml").await?;
     let own_is_workspace = package.workspaces.is_some() || own_pnpm.is_some();
@@ -73,6 +74,7 @@ pub(crate) async fn own_root(
                 root,
                 &ancestor_root,
                 &workspace_input(&ancestor, "package.json"),
+                false,
             )
             .await?;
             let ancestor_pnpm = read_pnpm_workspaces(
@@ -81,15 +83,23 @@ pub(crate) async fn own_root(
                 &workspace_input(&ancestor, "pnpm-workspace.yaml"),
             )
             .await?;
-            let patterns = ancestor_package
+            let package_patterns = ancestor_package
                 .as_ref()
-                .and_then(|package| package.workspaces.clone())
-                .or(ancestor_pnpm);
-            let Some(patterns) = patterns else {
+                .and_then(|package| package.workspaces.as_deref());
+            let pnpm_patterns = ancestor_pnpm.as_deref();
+            if package_patterns.is_none() && pnpm_patterns.is_none() {
                 continue;
-            };
+            }
             let member = member_relative(&ancestor, &root_path);
-            if matches_member(&patterns, member)? {
+            let owned = package_patterns
+                .map(|patterns| matches_member(patterns, member))
+                .transpose()?
+                .unwrap_or(false)
+                || pnpm_patterns
+                    .map(|patterns| matches_member(patterns, member))
+                    .transpose()?
+                    .unwrap_or(false);
+            if owned {
                 // The member manifest is confirmed by the read above.
                 owner = Some(ancestor);
                 break;
@@ -138,6 +148,7 @@ async fn read_package_json(
     authorizing_root: &ProjectRootId,
     read_root: &ProjectRootId,
     path: &str,
+    strict_name: bool,
 ) -> Result<Option<PackageJson>, ProjectDiscoveryError> {
     let Some(value) = read_json(ctx, authorizing_root, read_root, path).await?
     else {
@@ -149,6 +160,7 @@ async fn read_package_json(
     let name = match object.get("name") {
         None => None,
         Some(Value::String(name)) => Some(name.clone()),
+        Some(_) if !strict_name => None,
         Some(_) => {
             return Err(malformed(
                 read_root,
@@ -164,6 +176,7 @@ async fn read_package_json(
     let package_manager = match object.get("packageManager") {
         None => None,
         Some(Value::String(value)) => Some(value.clone()),
+        Some(_) if !strict_name => None,
         Some(_) => {
             return Err(malformed(
                 read_root,
@@ -234,7 +247,6 @@ async fn read_pnpm_workspaces(
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct PnpmWorkspace {
     packages: Vec<String>,
 }
@@ -327,8 +339,10 @@ fn matches_member(
             Some(rest) => (true, rest),
             None => (false, pattern.as_str()),
         };
-        let glob =
-            Glob::new(pattern).map_err(|error| ProjectDiscoveryError {
+        let glob = GlobBuilder::new(pattern)
+            .literal_separator(true)
+            .build()
+            .map_err(|error| ProjectDiscoveryError {
                 kind: ErrorKind::UnsupportedInput,
                 message: format!(
                     "invalid workspace pattern `{pattern}`: {error}"

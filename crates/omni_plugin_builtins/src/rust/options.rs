@@ -9,7 +9,7 @@ use serde_json::Value;
 #[allow(dead_code)]
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct CargoOptions {
+pub(crate) struct RustOptions {
     #[serde(default)]
     pub tasks: Option<TasksOptions>,
     #[serde(default)]
@@ -20,13 +20,13 @@ pub(crate) struct CargoOptions {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TasksOptions {
-    pub append: Vec<CargoTask>,
+    pub append: Vec<RustTask>,
 }
 
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub(crate) enum CargoTask {
+pub(crate) enum RustTask {
     Build,
     Check,
     Test,
@@ -35,7 +35,7 @@ pub(crate) enum CargoTask {
 #[allow(clippy::result_large_err)]
 pub(crate) fn parse(
     options: &BTreeMap<String, Value>,
-) -> Result<CargoOptions, ProjectDiscoveryError> {
+) -> Result<RustOptions, ProjectDiscoveryError> {
     let value = Value::Object(options.clone().into_iter().collect());
     serde_json::from_value(value).map_err(|error| ProjectDiscoveryError {
         kind: ErrorKind::UnsupportedInput,
