@@ -198,7 +198,7 @@ async fn own_dependency_claims(
 
 fn discovery_error(message: String) -> ProjectDiscoveryError {
     ProjectDiscoveryError {
-        kind: omni_plugin::ErrorKind::UnsupportedInput,
+        kind: omni_plugin::ErrorKind::Internal,
         message,
         root: None,
         path: None,

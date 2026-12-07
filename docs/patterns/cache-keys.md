@@ -100,8 +100,9 @@ reads is the safe direction.
 
 - `CACHE_KEY_VERSION` stays `1` (`crates/omni_collector/src/collector.rs:45`): the
   collector and key-construction code are unchanged.
-- The manifest input (`@project/package.json`, `@project/Cargo.toml`, and the owning
-  workspace manifest/lockfile) is attached to **new inferred task identities** only.
+- The manifest input is attached to **new inferred task identities** only:
+  `@project/package.json` for JavaScript, and `@project/Cargo.toml` plus the owning
+  workspace manifest/lockfile for Rust.
   Enabling a builtin on an `Extend` root does not add a collector input to an
   existing explicit task; `extend_root_explicit_task_keeps_its_key_when_the_builtin_is_enabled`
   pins that its key inputs and effective key stay unchanged.

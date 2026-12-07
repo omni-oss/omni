@@ -564,7 +564,7 @@ concurrent prune, crash recovery; task cache/remote untouched.
     ```rust
     pub struct ImpactQuery {
         pub changed: BTreeSet<ProjectRootId>,
-        pub changed_paths: BTreeSet<WorkspacePath>, // workspace manifests/lockfiles
+        pub changed_shared_roots: BTreeSet<WorkspacePath>, // workspace manifests/lockfiles
         pub selected: BTreeSet<ProjectRootId>,
         pub excluded: BTreeSet<ProjectRootId>,
     }
