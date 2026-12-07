@@ -174,6 +174,7 @@ impl ImpactRelation {
             return Ok(BTreeSet::new());
         }
         let mut visited = BTreeSet::new();
+        let mut shared_touched_excluded = false;
         let mut queue: VecDeque<ProjectRootId> =
             query.changed.iter().cloned().collect();
         for shared in &query.changed_shared_roots {
@@ -197,6 +198,9 @@ impl ImpactRelation {
                 // rather than miss its members.
                 matched.extend(query.selected.iter().cloned());
             }
+            if matched.iter().any(|root| query.excluded.contains(root)) {
+                shared_touched_excluded = true;
+            }
             queue.extend(matched);
         }
         while let Some(root) = queue.pop_front() {
@@ -212,9 +216,9 @@ impl ImpactRelation {
             }
         }
         let mut out = BTreeSet::new();
-        for root in visited {
-            if query.selected.contains(&root) {
-                out.insert(root);
+        for root in &visited {
+            if query.selected.contains(root) {
+                out.insert(root.clone());
             }
         }
         if query.excluded_evidence_complete || query.excluded.is_empty() {
@@ -250,10 +254,27 @@ impl ImpactRelation {
                 out.insert(root);
             }
         }
-        if !query.changed.is_disjoint(&query.excluded) {
-            for source in &self.unresolved_sources {
-                if query.selected.contains(source) {
-                    out.insert(source.clone());
+        let conservative_unresolved =
+            !query.changed.is_disjoint(&query.excluded)
+                || shared_touched_excluded;
+        if conservative_unresolved {
+            let mut queue: VecDeque<ProjectRootId> = self
+                .unresolved_sources
+                .iter()
+                .filter(|source| query.selected.contains(*source))
+                .cloned()
+                .collect();
+            while let Some(root) = queue.pop_front() {
+                if !visited.insert(root.clone()) {
+                    continue;
+                }
+                if let Some(dependents) = self.dependents.get(&root) {
+                    queue.extend(dependents.iter().cloned());
+                }
+            }
+            for root in &visited {
+                if query.selected.contains(root) {
+                    out.insert(root.clone());
                 }
             }
         }
@@ -596,6 +617,77 @@ mod tests {
         query.excluded.insert(root("lib"));
         let out = relation.impacted(&query).unwrap();
         assert!(out.contains(&root("app")), "{out:?}");
+    }
+
+    #[test]
+    fn shared_root_change_covers_an_unresolved_excluded_dependent() {
+        let relation = ImpactRelation::new(
+            &[
+                membership("packages", "lib"),
+                StoredClaim {
+                    activation: "a".into(),
+                    root: root("app"),
+                    claim: Claim::PackageDependency {
+                        package_system: PackageSystem::Core(
+                            PackageSystemCore::Npm,
+                        ),
+                        source_root: WorkspacePath::parse("app").unwrap(),
+                        dependency_name: "lib".into(),
+                        requested: RequestedDependency {
+                            package_name: None,
+                            version: Some("*".into()),
+                            source: Some(
+                                omni_plugin::SourceDescriptor::Workspace {},
+                            ),
+                        },
+                        resolution: DependencyResolution::Unresolved {
+                            reason: Some("no link".into()),
+                        },
+                    },
+                },
+            ],
+            &BTreeMap::new(),
+            &roots(&["app", "lib"]),
+        );
+        let mut query = query(&[], &["app"]);
+        query
+            .changed_shared_roots
+            .insert(WorkspacePath::parse("packages").unwrap());
+        query.excluded.insert(root("lib"));
+        let out = relation.impacted(&query).unwrap();
+        assert!(out.contains(&root("app")), "{out:?}");
+    }
+
+    #[test]
+    fn unresolved_source_dependents_are_selected_conservatively() {
+        let relation = ImpactRelation::new(
+            &[StoredClaim {
+                activation: "a".into(),
+                root: root("app"),
+                claim: Claim::PackageDependency {
+                    package_system: PackageSystem::Core(PackageSystemCore::Npm),
+                    source_root: WorkspacePath::parse("app").unwrap(),
+                    dependency_name: "lib".into(),
+                    requested: RequestedDependency {
+                        package_name: None,
+                        version: Some("*".into()),
+                        source: Some(
+                            omni_plugin::SourceDescriptor::Workspace {},
+                        ),
+                    },
+                    resolution: DependencyResolution::Unresolved {
+                        reason: Some("no link".into()),
+                    },
+                },
+            }],
+            &BTreeMap::from([(root("consumer"), roots(&["app"]))]),
+            &roots(&["app", "consumer", "lib"]),
+        );
+        let mut query = query(&["lib"], &["app", "consumer"]);
+        query.excluded.insert(root("lib"));
+        let out = relation.impacted(&query).unwrap();
+        assert!(out.contains(&root("app")), "{out:?}");
+        assert!(out.contains(&root("consumer")), "{out:?}");
     }
 
     #[test]

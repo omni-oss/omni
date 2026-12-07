@@ -96,10 +96,7 @@ pub(crate) async fn inspect(
             "Cargo.toml has neither a [package] nor a [workspace] table",
         ));
     }
-    let lockfile_owner = owner
-        .as_deref()
-        .or_else(|| context.as_ref().map(|context| context.owner.as_str()));
-    let lockfile = read_lockfile(ctx, root, lockfile_owner).await?;
+    let lockfile = read_lockfile(ctx, root, owner.as_deref()).await?;
     Ok(CargoRoot {
         manifest,
         package,

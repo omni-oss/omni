@@ -1258,3 +1258,59 @@ async fn literal_workspace_names_invalidate_member_tasks() {
         assert_ne!(before, after_lock, "lock edit, owner {owner}");
     }
 }
+
+#[tokio::test]
+async fn an_excluded_package_uses_its_own_lockfile_and_keeps_ancestor_inputs() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "workspace.omni.yaml",
+        "projects:\n  - tools/tool/**\nplugins:\n  - source: builtin\n    name: \"@omni/rust\"\n    modules:\n      project_discovery:\n        apply:\n          - ./configs/apply.omni.yaml\n",
+    );
+    write(
+        tmp.path(),
+        "configs/apply.omni.yaml",
+        "tasks:\n  build:\n    cache:\n      enabled: true\n      key:\n        defaults: false\n",
+    );
+    write(
+        tmp.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"apps/*\"]\nexclude = [\"tools/tool\"]\n",
+    );
+    write(tmp.path(), "Cargo.lock", "version = 2\n");
+    write(
+        tmp.path(),
+        "tools/tool/Cargo.toml",
+        "[package]\nname = \"tool\"\nversion = \"0.1.0\"\n",
+    );
+    write(tmp.path(), "tools/tool/Cargo.lock", "version = 4\n");
+    let loaded = load(tmp.path()).await;
+    let cache = loaded
+        .get_cache_info("tool", "@omni/rust::build")
+        .expect("cache info");
+    let include: Vec<String> = cache
+        .key_input_files
+        .include
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(include.iter().any(|path| path == "@project/Cargo.lock"));
+    assert!(include.iter().any(|path| path == "@workspace/Cargo.toml"));
+    assert!(include.iter().any(|path| path == "@workspace/Cargo.lock"));
+    let selector = [TaskSelector::exact("@omni/rust::build")];
+    let before = loaded
+        .get_project_hash_string("tool", &selector)
+        .await
+        .unwrap();
+    write(
+        tmp.path(),
+        "tools/tool/Cargo.lock",
+        "version = 4\n# changed\n",
+    );
+    let reloaded = load(tmp.path()).await;
+    let after = reloaded
+        .get_project_hash_string("tool", &selector)
+        .await
+        .unwrap();
+    assert_ne!(before, after, "the package lockfile stays a key input");
+}

@@ -52,17 +52,18 @@ pub(crate) fn build(
                 .push(pattern(root, &workspace_pattern(owner, "Cargo.toml"))?);
             include
                 .push(pattern(root, &workspace_pattern(owner, "Cargo.lock"))?);
-        } else if let Some(context) = &cargo.context {
-            include.push(pattern(
-                root,
-                &workspace_pattern(&context.owner, "Cargo.toml"),
-            )?);
-            include.push(pattern(
-                root,
-                &workspace_pattern(&context.owner, "Cargo.lock"),
-            )?);
         } else {
             include.push(pattern(root, "@project/Cargo.lock")?);
+            if let Some(context) = &cargo.context {
+                include.push(pattern(
+                    root,
+                    &workspace_pattern(&context.owner, "Cargo.toml"),
+                )?);
+                include.push(pattern(
+                    root,
+                    &workspace_pattern(&context.owner, "Cargo.lock"),
+                )?);
+            }
         }
         out.insert(
             LocalTaskName::parse(&name).expect("known task name"),

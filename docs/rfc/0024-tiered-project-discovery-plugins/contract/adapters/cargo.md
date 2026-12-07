@@ -40,8 +40,9 @@ anything outside the rules below fails closed.
   own declarations, literals listed in `members`, and the path dependencies of
   those literal member manifests that resolve under the workspace root. An
   inferred glob member publishes membership for its path targets; a target
-  inferred separately keeps the nearest ancestor workspace manifest and
-  `Cargo.lock` as conservative cache inputs even when it has no owner.
+  inferred separately keeps its own `Cargo.lock` plus the nearest ancestor
+  workspace manifest and `Cargo.lock` as conservative cache inputs even when it
+  has no owner; only a real owner's lockfile is authoritative.
 - Membership is published as one `workspace-membership` claim per
   `(cargo, workspace_root, member_root)` pair ([Claims](../project-discovery-v0.md#claims)).
 - `default-members` never enrolls a root that `members`/`exclude` did not, and never

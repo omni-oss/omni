@@ -227,9 +227,12 @@ fn parse_pnpm_table(
             };
             let local = version
                 .strip_prefix("link:")
-                .or_else(|| version.strip_prefix("file:"));
-            if let Some(link) = local {
-                if is_archive(link) {
+                .map(|link| (link, false))
+                .or_else(|| {
+                    version.strip_prefix("file:").map(|file| (file, true))
+                });
+            if let Some((link, is_file)) = local {
+                if is_file && is_archive(link) {
                     continue;
                 }
                 let importer_path = join_relative(base, importer)
@@ -544,6 +547,17 @@ mod additional_tests {
         assert_eq!(
             index.workspace("lib").map(WorkspacePath::as_str),
             Some("packages/lib")
+        );
+    }
+
+    #[test]
+    fn pnpm_link_paths_are_directories_even_with_archive_suffixes() {
+        let bytes = b"lockfileVersion: 9.0\nimporters:\n  packages/app:\n    dependencies:\n      lib:\n        version: link:../lib.zip\n";
+        let mut index = LockfileIndex::default();
+        parse_pnpm(bytes, ".", "packages/app", &mut index).unwrap();
+        assert_eq!(
+            index.workspace("lib").map(WorkspacePath::as_str),
+            Some("packages/lib.zip")
         );
     }
 
