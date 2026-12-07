@@ -5,8 +5,8 @@
 use std::{path::Path, process::Command};
 
 use omni_configurations::{
-    GitSource, LocalSource, PackSourceConfiguration, ProjectionId,
-    ProjectionRoutes, SourceConfig, types::SingleOrMany,
+    GitSource, LocalSource, PackSourceConfiguration, PluginSourceConfiguration,
+    ProjectionId, ProjectionRoutes, SourceConfig, types::SingleOrMany,
 };
 use omni_remote_source::{
     InstallOptions, RemoteSource, RemoteSourceContributor,
@@ -16,7 +16,8 @@ use omni_remote_source::{
     },
 };
 use omni_remote_source_contributors::{
-    GeneratorRemoteContributor, ProjectionRemoteContributor, expand_packs,
+    GeneratorRemoteContributor, MAX_PLUGIN_SOURCES, PluginRemoteContributor,
+    ProjectionRemoteContributor, expand_packs,
 };
 use system_traits::impls::RealSys;
 use tempfile::TempDir;
@@ -457,4 +458,107 @@ async fn expanded_packs_hold_leases_on_every_git_root_they_read() {
     let removed = manager.prune_store(&all, false).await.unwrap();
     assert_eq!(removed.len(), 1);
     assert!(!root.exists());
+}
+
+fn plugin_entries(value: serde_json::Value) -> Vec<PluginSourceConfiguration> {
+    serde_json::from_value(value).expect("valid plugin entries")
+}
+
+#[tokio::test]
+async fn plugin_contributor_materializes_enabled_git_sources() {
+    if !git_available() {
+        eprintln!("skipping: `git` is not available on PATH");
+        return;
+    }
+
+    let (_src, url, commit) = build_repo(&[("plugin.omni.yaml", "name: x\n")]);
+    let (_ws, sources_root) = workspace();
+    let manager = manager(&sources_root).await;
+    let contributor =
+        PluginRemoteContributor::new(plugin_entries(serde_json::json!([{
+            "source": "git",
+            "uri": url,
+            "rev": "main",
+            "subdir": "plugins/frontend"
+        }])));
+
+    let refs = contributor
+        .contribute(&manager, &InstallOptions::default(), &LeaseSet::new())
+        .await
+        .expect("contribute");
+
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0].pin, commit);
+    assert_eq!(
+        manager
+            .locked_pin(&RemoteSource::Git {
+                uri: url,
+                rev: "main".to_string()
+            })
+            .await,
+        Some(commit)
+    );
+}
+
+#[tokio::test]
+async fn plugin_contributor_deduplicates_one_repo_across_subdirs() {
+    if !git_available() {
+        eprintln!("skipping: `git` is not available on PATH");
+        return;
+    }
+
+    let (_src, url, commit) = build_repo(&[("plugin.omni.yaml", "name: x\n")]);
+    let (_ws, sources_root) = workspace();
+    let manager = manager(&sources_root).await;
+    let contributor =
+        PluginRemoteContributor::new(plugin_entries(serde_json::json!([
+            {"source": "git", "uri": url, "rev": "main", "subdir": "one"},
+            {"source": "git", "uri": url, "rev": "main", "subdir": "two"}
+        ])));
+
+    let refs = contributor
+        .contribute(&manager, &InstallOptions::default(), &LeaseSet::new())
+        .await
+        .expect("contribute");
+
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0].pin, commit);
+}
+
+#[tokio::test]
+async fn plugin_contributor_cap_counts_only_git_sources() {
+    if !git_available() {
+        eprintln!("skipping: `git` is not available on PATH");
+        return;
+    }
+
+    let (_src, url, commit) = build_repo(&[("plugin.omni.yaml", "name: x\n")]);
+    let (_ws, sources_root) = workspace();
+    let manager = manager(&sources_root).await;
+    let mut list = Vec::new();
+    for index in 0..MAX_PLUGIN_SOURCES {
+        list.push(serde_json::json!({
+            "source": "builtin",
+            "name": format!("@omni/plugin-{index}")
+        }));
+        list.push(serde_json::json!({
+            "source": "local",
+            "path": format!("./missing-{index}")
+        }));
+    }
+    list.push(serde_json::json!({
+        "source": "git",
+        "uri": url,
+        "rev": "main"
+    }));
+    let contributor = PluginRemoteContributor::new(plugin_entries(
+        serde_json::Value::Array(list),
+    ));
+
+    let refs = contributor
+        .contribute(&manager, &InstallOptions::default(), &LeaseSet::new())
+        .await
+        .expect("contribute");
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0].pin, commit);
 }

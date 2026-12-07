@@ -127,7 +127,7 @@ pub struct RemoteSourcesInstallArgs {
 
     #[arg(
         long,
-        help = "Process enabled local/git plugin sources",
+        help = "Process enabled git plugin sources",
         default_value_t = false,
         action = clap::ArgAction::SetTrue
     )]

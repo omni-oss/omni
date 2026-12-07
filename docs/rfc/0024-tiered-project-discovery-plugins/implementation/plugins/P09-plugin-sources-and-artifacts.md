@@ -1,6 +1,8 @@
 # P09: Plugin sources, manifests and captured artifacts
 
-**Size:** L · **Depends on:** F08, F02, P02 · **Unblocks:** P13
+**Size:** L · **Depends on:** F08, F02, P02, F10.2 · **Unblocks:** P13
+
+**Status:** implementing. P09.1 is committed and under independent review; P09.2-P09.3 follow. The captured-artifact half is P09.3; the runtime loader repeats it in P13.
 
 ## Goal
 

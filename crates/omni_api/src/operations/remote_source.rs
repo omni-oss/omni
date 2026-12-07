@@ -252,6 +252,7 @@ impl SubsystemSelection {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
 pub struct RemoteSourcesInstallRequest {
     /// Advance mutable refs by re-resolving branches or tags and re-pinning
     /// them.
@@ -768,6 +769,36 @@ mod tests {
         .unwrap();
         assert_eq!(generator["sources"], serde_json::json!({}));
         assert_eq!(std::fs::read(root.join("tool.json")).unwrap(), tool);
+    }
+
+    #[test]
+    fn an_install_request_without_fields_means_all_subsystems() {
+        let req: RemoteSourcesInstallRequest =
+            serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(!req.update);
+        assert!(!req.select.generators);
+        let resolved = req.select.resolve();
+        assert!(resolved.generators);
+        assert!(resolved.tools);
+        assert!(resolved.projections);
+        assert!(resolved.plugins);
+    }
+
+    #[tokio::test]
+    async fn empty_plugin_contributor_reports_zero_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = temp_manager(dir.path()).await;
+        let response = run_contributors(
+            &manager,
+            vec![Box::new(PluginRemoteContributor::new(Vec::new()))],
+            &InstallOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.subsystems.len(), 1);
+        assert_eq!(response.subsystems[0].subsystem, "plugin");
+        assert_eq!(response.subsystems[0].materialized, 0);
+        assert_eq!(response.subsystems[0].deduplicated, 0);
     }
 
     #[tokio::test]

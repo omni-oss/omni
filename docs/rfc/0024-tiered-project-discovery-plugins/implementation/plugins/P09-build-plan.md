@@ -2,7 +2,7 @@
 
 **Baseline:** `origin/main` at `9ef81d89` (merged P08 completion `8744c157`, PR #239, and the plugin-discovery builder rename, PR #240).
 **Branch:** `feat/plugin-p09-sources` (rebased on `9ef81d89`).
-**Status:** plan approved by two independent reviews; awaiting explicit user build approval. No implementation code yet.
+**Status:** building. Plan revision 7 passed two independent reviews and the user approved. P09.1 implemented and under re-review; P09.2-P09.3 follow.
 **Risk:** High. P09 touches source materialization, garbage-collection leases,
 artifact identity and path containment. The repo's High-risk rules apply even
 though the touched crates are not under the cache/dir-walker/capabilities
@@ -552,7 +552,8 @@ Behavior:
 
 - `#[serde(default)]` on `SubsystemSelection`; add `plugins`; `resolve()` includes
   `!plugins` in the empty-selection test.
-- `--plugins` flag; plugin-only selection processes only plugins.
+- `--plugins` flag; plugin-only selection processes only plugin contributors
+  (packs remain unconditional as today for every partial selection).
 - MCP `remote_sources_install` tool and shared-mode parsing.
 - Plugin contributor materializes enabled git sources and returns refs. Local
   and builtin entries are enabled no-ops in this slice. Disabled entries are
@@ -576,8 +577,13 @@ Tests:
   advanced; do not assert lockfile equality).
 - builtin-only/disabled-only entries make no materialize/invalidate/fetch call
   (assert via a manager/driver seam or source-text guard, not "no manager call").
-- more than `MAX_PLUGIN_SOURCES` unique enabled git sources fails before fetch;
-  a list of many builtins does not hit the cap.
+- an enabled git entry contributes through the real manager with one ref/pin and
+  one checkout; two entries on one repo deduplicate through `contribute`.
+- many builtins/local entries plus one git entry succeeds and the cap counts only
+  unique git sources; more than `MAX_PLUGIN_SOURCES` unique enabled git sources
+  fails before fetch.
+- `run_contributors` with the real empty plugin contributor reports `plugin`
+  with zero materialized/deduplicated counts.
 - cross-version note: an older server receiving `{"plugins":true}` treats all
   false as "all"; record as an accepted mixed-version residual.
 
@@ -863,15 +869,17 @@ reference pages.
 
 Plan reviewers: revision 1 returned FAIL (two reviews); revisions 2-6 returned
 FAIL (two delta reviews each); revision 7 returned PASS from both independent
-reviewers. Build approval pending.
+reviewers. Build approved by the user.
 
 | Review | Revision 1 | Revision 2 | Revision 3 | Revision 4 | Revision 5 | Revision 6 | Revision 7 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 1 | FAIL | FAIL | FAIL | FAIL | FAIL | FAIL | PASS |
 | 2 | FAIL | FAIL | FAIL | FAIL | FAIL | FAIL | PASS |
 
-Slice review SHAs: pending.
+Slice review SHAs: P09.1 implementation `0c1449b3`; independent review BLOCKED,
+fixes in progress (tests, MCP defaults, generated reference). Re-review pending.
 
 ## Status
 
-Slice P09.1: planned. Slice P09.2: planned. Slice P09.3: planned.
+Slice P09.1: implemented, review fixes in progress. Slice P09.2: planned.
+Slice P09.3: planned.
