@@ -8,6 +8,7 @@
 
 mod generator;
 mod locality;
+mod materialize;
 mod pack;
 mod plugin;
 mod projection;
@@ -30,11 +31,13 @@ pub use plugin::{
 pub use projection::ProjectionRemoteContributor;
 pub use tool::ToolRemoteContributor;
 
-use omni_configurations::{GitSource, SourceConfig, SourceConfigProfile};
-use omni_remote_source::{
-    InstallOptions, RemoteSource, RemoteSourceRef, lease::LeaseSet,
-    manager::RemoteSourceManager, sys::RemoteSourceSys,
+pub(crate) use materialize::{
+    MaterializedSource, StoreKey, materialize_flat_remote, materialize_source,
+    store_key,
 };
+
+use omni_configurations::{GitSource, SourceConfig, SourceConfigProfile};
+use omni_remote_source::RemoteSource;
 
 /// The remote source a configured source names, or `None` for a local one.
 /// The only place a [`SourceConfig`] becomes a [`RemoteSource`].
@@ -58,38 +61,4 @@ pub fn remote_source_for_git<P: SourceConfigProfile>(
         uri: git.uri.clone(),
         rev: git.rev.clone(),
     }
-}
-
-/// Materialize every remote source in a flat source list, invalidating locked
-/// commits first when the caller asked to advance mutable refs. Shared by the
-/// generator and tool contributors, whose source lists carry no extra fields.
-/// Each checkout is leased into `leases`.
-async fn materialize_flat_remote<TSys, P>(
-    manager: &RemoteSourceManager<TSys>,
-    sources: &[SourceConfig<P>],
-    options: &InstallOptions,
-    leases: &LeaseSet,
-) -> eyre::Result<Vec<RemoteSourceRef>>
-where
-    TSys: RemoteSourceSys,
-    P: SourceConfigProfile,
-{
-    let mut refs = Vec::new();
-
-    for source in sources {
-        if let Some(remote) = remote_source_for(source) {
-            if options.update {
-                manager.invalidate(&remote).await?;
-            }
-
-            let materialized =
-                manager.materialize_into(&remote, leases).await?;
-            refs.push(RemoteSourceRef {
-                source: remote,
-                pin: materialized.pin,
-            });
-        }
-    }
-
-    Ok(refs)
 }
