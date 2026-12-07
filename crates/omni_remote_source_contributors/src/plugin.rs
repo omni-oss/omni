@@ -1002,20 +1002,28 @@ fn is_plugin_manifest(name: &str) -> bool {
         .any(|candidate| candidate == name)
 }
 
-#[cfg(all(test, any(target_os = "linux", windows)))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
     fn containment_supported() -> bool {
         let dir = tempfile::tempdir().unwrap();
-        InputView::open(
+        let available = match InputView::open(
             dir.path(),
             view_options(
                 InputLimits::default(),
                 Arc::new(InputBudget::new(InputLimits::default())),
             ),
+        ) {
+            Ok(_) => true,
+            Err(InputError::ContainmentUnsupported) => false,
+            Err(error) => panic!("containment probe failed: {error}"),
+        };
+        omni_test_capabilities::gate(
+            "containment",
+            available,
+            "plugin artifact capture",
         )
-        .is_ok()
     }
 
     fn entries(value: serde_json::Value) -> Vec<PluginSourceConfiguration> {
@@ -1811,10 +1819,6 @@ mod tests {
 
     #[tokio::test]
     async fn disabled_broken_local_entries_are_not_read() {
-        if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
-            return;
-        }
         let workspace = tempfile::tempdir().unwrap();
         let sources = resolve_local(
             workspace.path(),
@@ -1948,11 +1952,12 @@ mod tests {
         .unwrap();
         let error = resolve_local(workspace.path(), local_entries("./plugin"))
             .await
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("symlink") || error.contains("contain"),
-            "{error}"
+            .unwrap_err();
+        assert_eq!(
+            omni_diagnostic::find(&eyre::Report::new(error))
+                .unwrap()
+                .code(),
+            "input_view.symlink"
         );
 
         let workspace = tempfile::tempdir().unwrap();
@@ -1973,20 +1978,17 @@ mod tests {
         .unwrap();
         let error = resolve_local(workspace.path(), local_entries("./plugin"))
             .await
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("symlink") || error.contains("contain"),
-            "{error}"
+            .unwrap_err();
+        assert_eq!(
+            omni_diagnostic::find(&eyre::Report::new(error))
+                .unwrap()
+                .code(),
+            "input_view.symlink"
         );
     }
 
     #[tokio::test]
     async fn path_escapes_and_duplicate_ids_keep_their_diagnostic_codes() {
-        if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
-            return;
-        }
         use omni_diagnostic::find;
 
         let workspace = tempfile::tempdir().unwrap();
@@ -2158,11 +2160,12 @@ mod tests {
         .unwrap();
         let error = resolve_local(workspace.path(), local_entries("./plugin"))
             .await
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("symlink") || error.contains("contain"),
-            "{error}"
+            .unwrap_err();
+        assert_eq!(
+            omni_diagnostic::find(&eyre::Report::new(error))
+                .unwrap()
+                .code(),
+            "input_view.symlink"
         );
     }
 
@@ -2286,10 +2289,6 @@ mod tests {
 
     #[tokio::test]
     async fn disabled_and_builtin_entries_fetch_nothing() {
-        if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
-            return;
-        }
         let dir = tempfile::tempdir().unwrap();
         let manager = temp_manager(dir.path()).await;
         let plugin = contributor(entries(serde_json::json!([
@@ -2322,10 +2321,6 @@ mod tests {
 
     #[tokio::test]
     async fn too_many_git_sources_fails_before_fetching() {
-        if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
-            return;
-        }
         let dir = tempfile::tempdir().unwrap();
         let manager = temp_manager(dir.path()).await;
         let mut list = Vec::new();

@@ -432,8 +432,8 @@ where
 mod tests {
     use super::*;
     use omni_input_view::{
-        AuthDecision, AuthError, InputAuthorizer, InputBudget, InputLimits,
-        InputView, InputViewOptions, SymlinkPolicy,
+        AuthDecision, AuthError, InputAuthorizer, InputBudget, InputError,
+        InputLimits, InputView, InputViewOptions, SymlinkPolicy,
     };
     use omni_path_utils::WorkspacePath;
     use omni_remote_source::manager::PruneFailure;
@@ -451,7 +451,7 @@ mod tests {
 
     fn containment_supported() -> bool {
         let dir = tempfile::tempdir().unwrap();
-        InputView::open(
+        let available = match InputView::open(
             dir.path(),
             InputViewOptions {
                 authorizer: Arc::new(AllowAll),
@@ -461,8 +461,16 @@ mod tests {
                     InputBudget::new(InputLimits::default()),
                 )),
             },
+        ) {
+            Ok(_) => true,
+            Err(InputError::ContainmentUnsupported) => false,
+            Err(error) => panic!("containment probe failed: {error}"),
+        };
+        omni_test_capabilities::gate(
+            "containment",
+            available,
+            "plugin artifact capture",
         )
-        .is_ok()
     }
 
     /// Operations that read store checkouts after materializing them must take a
@@ -1207,7 +1215,6 @@ mod tests {
         Some((repo, url))
     }
 
-    #[cfg(any(target_os = "linux", windows))]
     fn local_plugin_git_repo() -> Option<(tempfile::TempDir, url::Url)> {
         let git = |dir: &std::path::Path, args: &[&str]| {
             std::process::Command::new("git")
@@ -1253,7 +1260,6 @@ mod tests {
         Some((repo, url))
     }
 
-    #[cfg(any(target_os = "linux", windows))]
     #[tokio::test]
     async fn empty_plugin_set_releases_an_old_checkout_to_unused_prune() {
         if !containment_supported() {
@@ -1309,10 +1315,13 @@ mod tests {
         assert!(report.skipped_referenced.is_empty());
     }
 
-    #[cfg(any(target_os = "linux", windows))]
     #[tokio::test]
     async fn concurrent_plugin_installs_publish_one_complete_reference_document()
      {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let Some((_repo, url)) = local_plugin_git_repo() else {
             eprintln!("skipping: `git` is not available on PATH");
             return;
@@ -1353,7 +1362,6 @@ mod tests {
         assert_eq!(selectors.len(), 1);
     }
 
-    #[cfg(any(target_os = "linux", windows))]
     #[tokio::test]
     async fn two_subdirectories_on_one_repo_report_one_materialized_ref() {
         if !containment_supported() {

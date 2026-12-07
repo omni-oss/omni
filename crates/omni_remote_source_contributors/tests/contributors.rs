@@ -479,7 +479,7 @@ impl InputAuthorizer for AllowAll {
 
 fn containment_supported() -> bool {
     let dir = tempfile::tempdir().unwrap();
-    InputView::open(
+    let available = match InputView::open(
         dir.path(),
         InputViewOptions {
             authorizer: Arc::new(AllowAll),
@@ -487,16 +487,22 @@ fn containment_supported() -> bool {
             symlinks: SymlinkPolicy::Reject,
             budget: Some(Arc::new(InputBudget::new(InputLimits::default()))),
         },
+    ) {
+        Ok(_) => true,
+        Err(omni_input_view::InputError::ContainmentUnsupported) => false,
+        Err(error) => panic!("containment probe failed: {error}"),
+    };
+    omni_test_capabilities::gate(
+        "containment",
+        available,
+        "plugin artifact capture",
     )
-    .is_ok()
 }
 
-#[cfg(any(target_os = "linux", windows))]
 fn plugin_entries(value: serde_json::Value) -> Vec<PluginSourceConfiguration> {
     serde_json::from_value(value).expect("valid plugin entries")
 }
 
-#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn plugin_contributor_materializes_enabled_git_sources() {
     if !containment_supported() {
@@ -546,7 +552,6 @@ async fn plugin_contributor_materializes_enabled_git_sources() {
     );
 }
 
-#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn plugin_contributor_deduplicates_one_repo_across_subdirs() {
     if !containment_supported() {
@@ -590,7 +595,6 @@ async fn plugin_contributor_deduplicates_one_repo_across_subdirs() {
     assert_eq!(refs[0].pin, commit);
 }
 
-#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn plugin_contributor_cap_counts_only_git_sources() {
     if !containment_supported() {
@@ -650,7 +654,6 @@ async fn plugin_contributor_cap_counts_only_git_sources() {
     assert_eq!(refs[0].pin, commit);
 }
 
-#[cfg(any(target_os = "linux", windows))]
 fn plugin_git_entry(url: &Url) -> PluginSourceConfiguration {
     plugin_entries(serde_json::json!([{
         "source": "git",
@@ -662,7 +665,6 @@ fn plugin_git_entry(url: &Url) -> PluginSourceConfiguration {
     .unwrap()
 }
 
-#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn plugin_contributor_reuses_a_locked_pin_without_the_source() {
     if !containment_supported() {
@@ -717,7 +719,6 @@ async fn plugin_contributor_reuses_a_locked_pin_without_the_source() {
     assert_eq!(refs[0].pin, commit);
 }
 
-#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn plugin_contributor_update_advances_a_mutable_ref() {
     if !containment_supported() {
@@ -781,7 +782,6 @@ async fn plugin_contributor_update_advances_a_mutable_ref() {
     assert_eq!(refs[0].pin, second, "explicit update advances the pin");
 }
 
-#[cfg(any(target_os = "linux", windows))]
 #[cfg(unix)]
 #[tokio::test]
 async fn plugin_contributor_rejects_a_symlinked_subdir() {
@@ -826,23 +826,15 @@ async fn plugin_contributor_rejects_a_symlinked_subdir() {
     let error = contributor
         .contribute(&manager, &InstallOptions::default(), &LeaseSet::new())
         .await
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("symlink")
-            || error.contains("contain")
-            || error.contains("reparse"),
-        "{error}"
+        .unwrap_err();
+    assert_eq!(
+        omni_diagnostic::find(&error).unwrap().code(),
+        "input_view.symlink"
     );
 }
 
-#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn plugin_contributor_missing_source_reports_locator_and_hint() {
-    if !containment_supported() {
-        eprintln!("skipping: containment is unsupported");
-        return;
-    }
     if !git_available() {
         eprintln!("skipping: `git` is not available on PATH");
         return;
@@ -888,7 +880,6 @@ async fn plugin_contributor_missing_source_reports_locator_and_hint() {
     );
 }
 
-#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn two_concurrent_plugin_resolves_share_one_checkout() {
     if !containment_supported() {
@@ -953,7 +944,6 @@ async fn two_concurrent_plugin_resolves_share_one_checkout() {
     assert_eq!(sources.len(), 1);
 }
 
-#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn resolved_git_subdir_is_normalized_for_identity() {
     if !containment_supported() {
