@@ -178,9 +178,51 @@ pub(super) fn excluded(
         })
 }
 
-/// Path targets declared by a manifest's dependency tables.
-fn path_targets(manifest: &toml::Value) -> Vec<String> {
-    let mut tables = Vec::new();
+/// Path targets declared by a manifest's dependency tables. `workspace = true`
+/// dependencies resolve from the workspace table, whose paths are relative to
+/// the workspace root rather than to the declaring member.
+fn dependency_targets(
+    manifest: &toml::Value,
+    workspace: &toml::Table,
+    member_base: &str,
+    workspace_base: &str,
+) -> Vec<String> {
+    let inherited = workspace
+        .get("dependencies")
+        .and_then(toml::Value::as_table);
+    let mut out = Vec::new();
+    for (name, value) in dependency_declarations(manifest) {
+        let Some(table) = value.as_table() else {
+            continue;
+        };
+        if let Some(path) = table.get("path").and_then(toml::Value::as_str) {
+            if let Some(target) = join_relative(member_base, path) {
+                out.push(target);
+            }
+            continue;
+        }
+        if table.get("workspace").and_then(toml::Value::as_bool) != Some(true) {
+            continue;
+        }
+        let Some(path) = inherited
+            .and_then(|dependencies| dependencies.get(name))
+            .and_then(toml::Value::as_table)
+            .and_then(|declaration| declaration.get("path"))
+            .and_then(toml::Value::as_str)
+        else {
+            continue;
+        };
+        if let Some(target) = join_relative(workspace_base, path) {
+            out.push(target);
+        }
+    }
+    out
+}
+
+fn dependency_declarations(
+    manifest: &toml::Value,
+) -> Vec<(&str, &toml::Value)> {
+    let mut tables: Vec<&toml::Table> = Vec::new();
     for key in DEPENDENCY_TABLES {
         if let Some(table) = manifest.get(key).and_then(toml::Value::as_table) {
             tables.push(table);
@@ -199,29 +241,16 @@ fn path_targets(manifest: &toml::Value) -> Vec<String> {
             }
         }
     }
-    table_paths(tables)
+    tables
+        .into_iter()
+        .flat_map(|table| {
+            table.iter().map(|(name, value)| (name.as_str(), value))
+        })
+        .collect()
 }
 
 const DEPENDENCY_TABLES: [&str; 3] =
     ["dependencies", "build-dependencies", "dev-dependencies"];
-
-fn table_paths<'a>(
-    tables: impl IntoIterator<Item = &'a toml::Table>,
-) -> Vec<String> {
-    let mut out = Vec::new();
-    for table in tables {
-        for value in table.values() {
-            if let Some(path) = value
-                .as_table()
-                .and_then(|value| value.get("path"))
-                .and_then(toml::Value::as_str)
-            {
-                out.push(path.to_owned());
-            }
-        }
-    }
-    out
-}
 
 /// Cargo enrols path dependencies under the workspace root as implicit
 /// members. Only tracked manifests can confirm that: the workspace manifest's
@@ -240,7 +269,10 @@ async fn implicit_workspace_member(
     if declared_targets(ctx, workspace, workspace_manifest, owner, root)
         .await?
         .iter()
-        .any(|target| target.path().as_str() == root.path().as_str())
+        .any(|target| {
+            target.path().as_str() == root.path().as_str()
+                && contains(owner, target.path().as_str())
+        })
     {
         return Ok(true);
     }
@@ -256,23 +288,11 @@ async fn declared_targets(
     root: &ProjectRootId,
 ) -> Result<Vec<ProjectRootId>, ProjectDiscoveryError> {
     let mut targets: Vec<ProjectRootId> = Vec::new();
-    for target in path_targets(workspace_manifest) {
-        if let Some(target) = join_relative(owner, &target)
-            && let Ok(target) = ProjectRootId::try_from(target)
-        {
-            targets.push(target);
-        }
-    }
-    if let Some(dependencies) = workspace
-        .get("dependencies")
-        .and_then(toml::Value::as_table)
+    for target in
+        dependency_targets(workspace_manifest, workspace, owner, owner)
     {
-        for target in table_paths([dependencies]) {
-            if let Some(target) = join_relative(owner, &target)
-                && let Ok(target) = ProjectRootId::try_from(target)
-            {
-                targets.push(target);
-            }
+        if let Ok(target) = ProjectRootId::try_from(target) {
+            targets.push(target);
         }
     }
     let Some(members) =
@@ -302,10 +322,10 @@ async fn declared_targets(
         else {
             continue;
         };
-        for target in path_targets(&manifest) {
-            if let Some(target) = join_relative(&member_path, &target)
-                && let Ok(target) = ProjectRootId::try_from(target)
-            {
+        for target in
+            dependency_targets(&manifest, workspace, &member_path, owner)
+        {
+            if let Ok(target) = ProjectRootId::try_from(target) {
                 targets.push(target);
             }
         }
@@ -481,6 +501,9 @@ pub(crate) async fn virtual_membership_claims(
     }
     let mut claims = Vec::new();
     for target in targets {
+        if !contains(root.path().as_str(), target.path().as_str()) {
+            continue;
+        }
         let relative =
             member_relative(root.path().as_str(), target.path().as_str());
         if is_excluded(workspace, relative) {
@@ -556,6 +579,15 @@ fn malformed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn containment_respects_path_segments() {
+        assert!(contains(".", "crates/app"));
+        assert!(contains("crates", "crates/app"));
+        assert!(contains("crates", "crates"));
+        assert!(!contains("crates", "crates2/app"));
+        assert!(!contains("crates", "other"));
+    }
 
     #[test]
     fn workspace_globs_do_not_cross_separators_and_honor_exclude() {

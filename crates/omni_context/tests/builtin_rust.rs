@@ -932,3 +932,107 @@ async fn cg02_different_version_normal_and_dev_declarations_keep_the_edge() {
         "{diagnostics:?}"
     );
 }
+
+#[tokio::test]
+async fn a_path_dependency_leaving_the_workspace_root_is_not_a_member() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - crates/**\n  - other/**");
+    write(
+        tmp.path(),
+        "crates/Cargo.toml",
+        "[workspace]\nmembers = [\"app\"]\n",
+    );
+    write(
+        tmp.path(),
+        "crates/app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nother = { path = \"../../other\" }\n",
+    );
+    write(
+        tmp.path(),
+        "other/Cargo.toml",
+        "[package]\nname = \"other\"\nversion = \"0.1.0\"\n",
+    );
+    let loaded = load(tmp.path()).await;
+    let claims = &loaded.retained_discovery().expect("runtime").claims;
+    assert!(
+        !claims.iter().any(|stored| matches!(
+            &stored.claim,
+            Claim::WorkspaceMembership { workspace_root, member_root, .. }
+                if workspace_root.as_str() == "crates"
+                    && member_root.as_str() == "other"
+        )),
+        "`other` is outside the `crates` workspace root"
+    );
+    let impacted = loaded
+        .impacted_projects(&[std::path::PathBuf::from("crates/Cargo.toml")])
+        .unwrap()
+        .expect("plugin evidence");
+    assert!(!impacted.contains("other"), "{impacted:?}");
+    let app = loaded
+        .projects()
+        .iter()
+        .find(|project| project.name == "app")
+        .expect("app");
+    assert_eq!(app.dependencies, vec!["other".to_owned()]);
+}
+
+#[tokio::test]
+async fn an_unused_workspace_dependency_does_not_enroll_a_member() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - crates/app/**\n  - crates/lib/**");
+    write(
+        tmp.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/app\"]\n\n[workspace.dependencies]\nlib = { path = \"crates/lib\" }\n",
+    );
+    write(tmp.path(), "Cargo.lock", "version = 3\n");
+    write(
+        tmp.path(),
+        "crates/app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        tmp.path(),
+        "crates/lib/Cargo.toml",
+        "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n",
+    );
+    let loaded = load(tmp.path()).await;
+    let claims = &loaded.retained_discovery().expect("runtime").claims;
+    assert!(
+        !claims.iter().any(|stored| matches!(
+            &stored.claim,
+            Claim::WorkspaceMembership { member_root, .. }
+                if member_root.as_str() == "crates/lib"
+        )),
+        "an unused workspace dependency is not a member"
+    );
+}
+
+#[tokio::test]
+async fn an_inherited_workspace_dependency_enrolls_its_path_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - crates/app/**\n  - crates/lib/**");
+    write(
+        tmp.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/app\"]\n\n[workspace.dependencies]\nlib = { path = \"crates/lib\" }\n",
+    );
+    write(tmp.path(), "Cargo.lock", "version = 3\n");
+    write(
+        tmp.path(),
+        "crates/app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nlib = { workspace = true }\n",
+    );
+    write(
+        tmp.path(),
+        "crates/lib/Cargo.toml",
+        "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n",
+    );
+    let loaded = load(tmp.path()).await;
+    let claims = &loaded.retained_discovery().expect("runtime").claims;
+    assert!(claims.iter().any(|stored| matches!(
+        &stored.claim,
+        Claim::WorkspaceMembership { workspace_root, member_root, .. }
+            if workspace_root.as_str() == "." && member_root.as_str() == "crates/lib"
+    )));
+}
