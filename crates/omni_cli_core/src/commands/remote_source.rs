@@ -124,6 +124,14 @@ pub struct RemoteSourcesInstallArgs {
         action = clap::ArgAction::SetTrue
     )]
     pub projections: bool,
+
+    #[arg(
+        long,
+        help = "Process enabled local/git plugin sources",
+        default_value_t = false,
+        action = clap::ArgAction::SetTrue
+    )]
+    pub plugins: bool,
 }
 
 pub async fn run(
@@ -282,6 +290,7 @@ async fn run_install(
                 generators: args.generators,
                 tools: args.tools,
                 projections: args.projections,
+                plugins: args.plugins,
             },
         })
         .await?;
@@ -410,6 +419,7 @@ mod tests {
         assert!(!args.generators);
         assert!(!args.tools);
         assert!(!args.projections);
+        assert!(!args.plugins);
     }
 
     #[test]
@@ -421,17 +431,26 @@ mod tests {
             "--generators",
             "--tools",
             "--projections",
+            "--plugins",
         ]);
         assert!(args.update);
         assert!(args.generators);
         assert!(args.tools);
         assert!(args.projections);
+        assert!(args.plugins);
     }
 
     #[test]
     fn install_parses_a_single_subsystem_flag() {
         let args = parse(&["omni", "install", "--generators"]);
         assert!(args.generators);
+        assert!(!args.tools);
+        assert!(!args.projections);
+        assert!(!args.plugins);
+
+        let args = parse(&["omni", "install", "--plugins"]);
+        assert!(args.plugins);
+        assert!(!args.generators);
         assert!(!args.tools);
         assert!(!args.projections);
     }

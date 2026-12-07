@@ -5,6 +5,7 @@ pub mod hash;
 pub mod ignore;
 pub mod project;
 pub mod projection;
+pub mod remote_source;
 pub mod task;
 pub mod tool;
 pub mod workspace;
@@ -127,6 +128,11 @@ pub fn tool_list_for_mode(shared: bool) -> Vec<rmcp::model::Tool> {
         schemas.typed::<ProjectionPruneParams>(
             "projection_prune",
             "Remove ledger-recorded links whose destinations have become dangling",
+            false,
+        ),
+        schemas.typed::<RemoteSourcesInstallParams>(
+            "remote_sources_install",
+            "Prefetch and pin every remote source declared in the workspace across the selected subsystems, including enabled local/git plugin sources",
             false,
         ),
         schemas.typed::<IgnoreSyncParams>(
@@ -327,6 +333,30 @@ mod tests {
         };
         assert_eq!(read_only(&by_name("ignore_sync")), Some(false));
         assert_eq!(read_only(&by_name("ignore_clean")), Some(false));
+    }
+
+    #[test]
+    fn remote_sources_install_lists_plugins_and_is_not_read_only() {
+        let tool = tool_list()
+            .into_iter()
+            .find(|t| t.name == "remote_sources_install")
+            .expect("remote_sources_install is listed");
+        assert_eq!(
+            tool.annotations.as_ref().and_then(|a| a.read_only_hint),
+            Some(false)
+        );
+        let plugins = &tool.input_schema["$defs"]["SubsystemSelection"]["properties"]
+            ["plugins"];
+        assert_eq!(plugins["type"], "boolean");
+        let required =
+            tool.input_schema["$defs"]["SubsystemSelection"]["required"]
+                .as_array();
+        assert!(
+            required.is_none_or(|required| !required
+                .iter()
+                .any(|v| v == "plugins")),
+            "plugins must be optional: {required:?}"
+        );
     }
 
     #[test]

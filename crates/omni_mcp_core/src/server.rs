@@ -133,6 +133,7 @@ where
         + FsSys
         + ProcSys
         + omni_api::ProjectionSys
+        + omni_api::operations::remote_source::RemoteSourceInstallSys
         + Clone
         + Send
         + Sync
@@ -226,6 +227,7 @@ where
         + FsSys
         + ProcSys
         + omni_api::ProjectionSys
+        + omni_api::operations::remote_source::RemoteSourceInstallSys
         + Clone
         + Send
         + Sync
@@ -353,6 +355,9 @@ where
             "projection_prune" => {
                 call1(args, |p| self.tool_projection_prune(p)).await
             }
+            "remote_sources_install" => {
+                call1(args, |p| self.tool_remote_sources_install(p)).await
+            }
             "ignore_sync" => call1(args, |p| self.tool_ignore_sync(p)).await,
             "ignore_clean" => call1(args, |p| self.tool_ignore_clean(p)).await,
             "code_list" => call1(args, |p| self.tool_code_list(p)).await,
@@ -400,6 +405,7 @@ fn shared_working_dir(
         "projection_status" => parse::<ProjectionStatusParams>(args),
         "projection_unlink" => parse::<ProjectionUnlinkParams>(args),
         "projection_prune" => parse::<ProjectionPruneParams>(args),
+        "remote_sources_install" => parse::<RemoteSourcesInstallParams>(args),
         "ignore_sync" => parse::<IgnoreSyncParams>(args),
         "ignore_clean" => parse::<IgnoreCleanParams>(args),
         "code_list" => parse::<CodeListParams>(args),

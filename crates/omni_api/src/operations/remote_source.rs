@@ -14,7 +14,7 @@ use omni_remote_source::{
     sys::RemoteSourceSys,
 };
 use omni_remote_source_contributors::{
-    GeneratorRemoteContributor, PackRemoteContributor,
+    GeneratorRemoteContributor, PackRemoteContributor, PluginRemoteContributor,
     ProjectionRemoteContributor, ToolRemoteContributor,
 };
 use schemars::JsonSchema;
@@ -224,20 +224,26 @@ fn prune_response(
 
 /// Which subsystems an install pass processes. No flag set means all of them.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
 pub struct SubsystemSelection {
     pub generators: bool,
     pub tools: bool,
     pub projections: bool,
+    /// Enabled local/git plugin sources. Added after the original three-field
+    /// wire shape; `#[serde(default)]` keeps older payloads readable.
+    pub plugins: bool,
 }
 
 impl SubsystemSelection {
     /// Resolve an empty selection to "all subsystems".
     pub fn resolve(self) -> Self {
-        if !self.generators && !self.tools && !self.projections {
+        if !self.generators && !self.tools && !self.projections && !self.plugins
+        {
             Self {
                 generators: true,
                 tools: true,
                 projections: true,
+                plugins: true,
             }
         } else {
             self
@@ -318,6 +324,10 @@ where
     if select.tools {
         contributors
             .push(Box::new(ToolRemoteContributor::new(ws.tools.clone())));
+    }
+    if select.plugins {
+        contributors
+            .push(Box::new(PluginRemoteContributor::new(ws.plugins.clone())));
     }
     if !ws.packs.is_empty() {
         contributors.push(Box::new(PackRemoteContributor::new(
@@ -412,6 +422,12 @@ mod tests {
                 "pack contributor",
                 include_str!(
                     "../../../omni_remote_source_contributors/src/pack.rs"
+                ),
+            ),
+            (
+                "plugin contributor",
+                include_str!(
+                    "../../../omni_remote_source_contributors/src/plugin.rs"
                 ),
             ),
             (
@@ -571,6 +587,7 @@ mod tests {
         assert!(resolved.generators);
         assert!(resolved.tools);
         assert!(resolved.projections);
+        assert!(resolved.plugins);
     }
 
     #[test]
@@ -583,6 +600,42 @@ mod tests {
         assert!(resolved.generators);
         assert!(!resolved.tools);
         assert!(!resolved.projections);
+        assert!(!resolved.plugins);
+
+        let plugins_only = SubsystemSelection {
+            plugins: true,
+            ..Default::default()
+        }
+        .resolve();
+        assert!(plugins_only.plugins);
+        assert!(!plugins_only.generators);
+        assert!(!plugins_only.tools);
+        assert!(!plugins_only.projections);
+    }
+
+    #[test]
+    fn older_three_field_selection_payloads_deserialize_without_plugins() {
+        let selection: SubsystemSelection =
+            serde_json::from_value(serde_json::json!({
+                "generators": true,
+                "tools": true,
+                "projections": true
+            }))
+            .unwrap();
+        assert!(!selection.plugins);
+        assert!(
+            selection.generators && selection.tools && selection.projections
+        );
+
+        let resolved =
+            serde_json::from_value::<SubsystemSelection>(serde_json::json!({
+                "generators": false,
+                "tools": false,
+                "projections": false
+            }))
+            .unwrap()
+            .resolve();
+        assert!(resolved.plugins);
     }
 
     #[test]
@@ -608,6 +661,7 @@ mod tests {
             id_of(&ProjectionRemoteContributor::new(Vec::new(), ".")),
             "projection"
         );
+        assert_eq!(id_of(&PluginRemoteContributor::new(Vec::new())), "plugin");
     }
 
     struct StubContributor {
@@ -714,6 +768,34 @@ mod tests {
         .unwrap();
         assert_eq!(generator["sources"], serde_json::json!({}));
         assert_eq!(std::fs::read(root.join("tool.json")).unwrap(), tool);
+    }
+
+    #[tokio::test]
+    async fn empty_plugin_contributor_releases_an_old_plugin_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = temp_manager(dir.path()).await;
+        let old = [git_ref("https://example.com/old.git", "main", "p0")];
+        manager
+            .update_refs("plugin", RefUpdate::ReplaceComplete, &old)
+            .await
+            .unwrap();
+        let plugin_path = dir.path().join(".omni/sources/refs/plugin.json");
+
+        run_contributors(
+            &manager,
+            vec![Box::new(StubContributor {
+                id: "plugin",
+                refs: vec![],
+            })],
+            &InstallOptions::default(),
+        )
+        .await
+        .unwrap();
+
+        let plugin: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(plugin_path).unwrap())
+                .unwrap();
+        assert_eq!(plugin["sources"], serde_json::json!({}));
     }
 
     #[async_trait::async_trait]

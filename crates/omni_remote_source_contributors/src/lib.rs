@@ -7,6 +7,7 @@
 mod generator;
 mod locality;
 mod pack;
+mod plugin;
 mod projection;
 mod tool;
 
@@ -16,6 +17,7 @@ pub use pack::{
     ExpandedPackNode, ExpandedPacks, PackContributedSource,
     PackRemoteContributor, expand_packs,
 };
+pub use plugin::{MAX_PLUGIN_SOURCES, PluginRemoteContributor};
 pub use projection::ProjectionRemoteContributor;
 pub use tool::ToolRemoteContributor;
 
