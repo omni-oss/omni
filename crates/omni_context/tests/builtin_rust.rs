@@ -1036,3 +1036,35 @@ async fn an_inherited_workspace_dependency_enrolls_its_path_target() {
             if workspace_root.as_str() == "." && member_root.as_str() == "crates/lib"
     )));
 }
+
+#[tokio::test]
+async fn a_path_dependency_above_the_project_root_is_unresolved() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - crates/app/**");
+    write(
+        tmp.path(),
+        "crates/app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\noutside = { path = \"../../../outside\" }\n",
+    );
+    let loaded = load(tmp.path()).await;
+    let root = loaded
+        .projects()
+        .iter()
+        .find(|project| project.name == "app")
+        .expect("app");
+    assert!(root.dependencies.is_empty());
+    let claims = &loaded.retained_discovery().expect("runtime").claims;
+    assert!(claims.iter().any(|stored| matches!(
+        &stored.claim,
+        Claim::PackageDependency {
+            dependency_name,
+            resolution: omni_plugin::DependencyResolution::Unresolved { reason: Some(reason) },
+            ..
+        } if dependency_name == "outside" && reason.contains("escapes")
+    )));
+    assert!(!claims.iter().any(|stored| matches!(
+        &stored.claim,
+        Claim::WorkspaceMembership { member_root, .. }
+            if member_root.as_str() == "outside"
+    )));
+}

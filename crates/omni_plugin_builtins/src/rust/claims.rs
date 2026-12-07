@@ -245,42 +245,47 @@ async fn claim(
         (base, source, requested)
     };
     let resolution = if let SourceDescriptor::Path { .. } = &source {
-        let target = join_relative(&base, declaration_path(&source))
-            .ok_or_else(|| {
-                malformed(root, "path dependency escapes the workspace")
-            })?;
-        let target_path = WorkspacePath::parse(&target)
-            .map_err(|error| malformed(root, error.to_string()))?;
-        let target_root = ProjectRootId::try_from(target.clone())
-            .map_err(|error| malformed(root, error.to_string()))?;
-        let manifest = read_manifest(
-            ctx,
-            root,
-            &target_root,
-            &workspace_input(&target, "Cargo.toml"),
-        )
-        .await?;
-        match &manifest {
-            Some(manifest)
-                if manifest
-                    .get("package")
-                    .and_then(toml::Value::as_table)
-                    .is_some() =>
-            {
-                DependencyResolution::Workspace {
-                    project_root: target_path,
+        match join_relative(&base, declaration_path(&source)) {
+            None => DependencyResolution::Unresolved {
+                reason: Some(
+                    "path dependency escapes the workspace root".to_owned(),
+                ),
+            },
+            Some(target) => {
+                let target_path = WorkspacePath::parse(&target)
+                    .map_err(|error| malformed(root, error.to_string()))?;
+                let target_root = ProjectRootId::try_from(target.clone())
+                    .map_err(|error| malformed(root, error.to_string()))?;
+                let manifest = read_manifest(
+                    ctx,
+                    root,
+                    &target_root,
+                    &workspace_input(&target, "Cargo.toml"),
+                )
+                .await?;
+                match &manifest {
+                    Some(manifest)
+                        if manifest
+                            .get("package")
+                            .and_then(toml::Value::as_table)
+                            .is_some() =>
+                    {
+                        DependencyResolution::Workspace {
+                            project_root: target_path,
+                        }
+                    }
+                    Some(_) => DependencyResolution::Unresolved {
+                        reason: Some(format!(
+                            "path target `{target}` is not a Cargo package"
+                        )),
+                    },
+                    None => DependencyResolution::Unresolved {
+                        reason: Some(format!(
+                            "path target `{target}` has no Cargo.toml"
+                        )),
+                    },
                 }
             }
-            Some(_) => DependencyResolution::Unresolved {
-                reason: Some(format!(
-                    "path target `{target}` is not a Cargo package"
-                )),
-            },
-            None => DependencyResolution::Unresolved {
-                reason: Some(format!(
-                    "path target `{target}` has no Cargo.toml"
-                )),
-            },
         }
     } else {
         match category {

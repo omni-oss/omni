@@ -63,7 +63,9 @@ pub(crate) async fn select_manager(
     options: &JsOptions,
 ) -> Result<Manager, ProjectDiscoveryError> {
     if let Some(manager) = options.package_manager {
-        return Ok(manager.into());
+        let manager = Manager::from(manager);
+        validate_selected_lockfile(ctx, root, owner, manager).await?;
+        return Ok(manager);
     }
 
     let mut declarations = Vec::new();
@@ -85,6 +87,7 @@ pub(crate) async fn select_manager(
         }
     }
     if let Some(manager) = resolve_declarations(root, &declarations)? {
+        validate_selected_lockfile(ctx, root, owner, manager).await?;
         return Ok(manager);
     }
 
@@ -190,6 +193,40 @@ fn resolve_declarations(
 struct LockfileEvidence {
     path: String,
     manager: Manager,
+}
+
+/// Validate the selected manager's lockfile even when an option or a
+/// `packageManager` declaration chose it before lockfile evidence was read.
+async fn validate_selected_lockfile(
+    ctx: &InferenceContext<'_>,
+    root: &ProjectRootId,
+    owner: Option<&str>,
+    selected: Manager,
+) -> Result<(), ProjectDiscoveryError> {
+    let mut sources: Vec<(bool, Option<&str>)> = vec![(true, None)];
+    if let Some(owner) = owner
+        && owner != root.path().as_str()
+    {
+        sources.push((false, Some(owner)));
+    }
+    for (project, owner) in sources {
+        for (file, manager) in LOCKFILES {
+            if *manager != selected {
+                continue;
+            }
+            let path = match owner {
+                Some(owner) => workspace_input(owner, file),
+                None if project => format!("@project/{file}"),
+                None => format!("@workspace/{file}"),
+            };
+            if let Some(bytes) =
+                read_bytes_for_root(ctx, root, root, &path).await?
+            {
+                validate_lockfile(root, &path, file, &bytes)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn lockfiles(
@@ -468,6 +505,50 @@ mod tests {
             &[("@project/pnpm-lock.yaml", "lockfileVersion: '9.0'\n")],
             Some("pnpm@9.1.0"),
             options(Some(PackageManager::Npm)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(manager, Manager::Npm);
+    }
+
+    #[tokio::test]
+    async fn an_explicit_option_still_validates_the_selected_lockfile() {
+        let error = select(
+            &[("@project/package-lock.json", "{\"lockfileVersion\":4}")],
+            None,
+            options(Some(PackageManager::Npm)),
+        )
+        .await
+        .expect_err("unsupported package-lock");
+        assert!(format!("{error}").contains("lockfileVersion"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_declaration_still_validates_the_selected_lockfile() {
+        let error = select(
+            &[(
+                "@project/pnpm-lock.yaml",
+                "lockfileVersion: '7.0'
+",
+            )],
+            Some("pnpm@9.1.0"),
+            options(None),
+        )
+        .await
+        .expect_err("unsupported pnpm lock");
+        assert!(format!("{error}").contains("pnpm-lock"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_declaration_ignores_other_managers_lockfiles() {
+        let manager = select(
+            &[(
+                "@project/pnpm-lock.yaml",
+                "lockfileVersion: '7.0'
+",
+            )],
+            Some("npm@10.0.0"),
+            options(None),
         )
         .await
         .unwrap();

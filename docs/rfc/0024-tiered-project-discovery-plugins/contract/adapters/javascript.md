@@ -87,6 +87,13 @@ fail with an actionable diagnostic naming the conflicts. Detection never falls
 through to `npm` after an unsupported selected declaration or an unreadable required
 input. `JS01` pins the matrix; `JS08` pins read-only detection.
 
+An unsupported selected lockfile version is `unsupported_input`, including when a
+`package_manager` option or `packageManager` declaration chose the manager before
+lockfile evidence was scanned; it never falls back to another manager. Duplicate
+keys in `pnpm-workspace.yaml` or `pnpm-lock.yaml` are `malformed_input`. P10 parses
+`bun.lock` as selection evidence only: local name-to-path resolution from its map is
+not implemented, so local Bun dependencies stay unresolved with a bounded notice.
+
 ## Manifests and lockfiles
 
 | File                | Format                                                                                   | Accepted set                                                       |
@@ -96,8 +103,8 @@ input. `JS01` pins the matrix; `JS08` pins read-only detection.
 | `package-lock.json` | JSON with `lockfileVersion`; v1 (flat), v2 (npm 7-8), v3 (npm 9+)                        | `candidate; parser tests decide`: {1, 2, 3}                        |
 | `pnpm-lock.yaml`    | YAML with `lockfileVersion` and `importers`                                              | `candidate; parser tests decide`: majors 5.x (pnpm 7), 6.0 (pnpm 8), 9.0 (pnpm 9+) |
 | `yarn.lock`         | classic v1 (custom format) or berry v2+ (YAML with `__metadata`)                         | `candidate; parser tests decide`: classic v1 and one berry metadata major |
-| `bun.lock`          | text (Bun's current lockfile)                                                            | `candidate; parser tests decide`                                   |
-| `bun.lockb`         | binary (legacy Bun lockfile)                                                             | `candidate; parser tests decide`; may be declared unsupported       |
+| `bun.lock`          | text (Bun's current lockfile)                                                            | `candidate; parser tests decide`; selection evidence only in P10    |
+| `bun.lockb`         | binary (legacy Bun lockfile)                                                             | declared unsupported (`unsupported_input`; use `bun.lock`)          |
 
 Sources and retrieval date (retrieved **2026-11-29**; every accepted set above is
 still `candidate; parser tests decide`, not a compatibility promise):
@@ -189,10 +196,13 @@ never a guessed local edge. A bare name match alone is never evidence.
 
 | Manager | Candidate argv form                          |
 | ------- | -------------------------------------------- |
-| npm     | `npm run <script>`                           |
-| yarn    | `yarn run <script>`                          |
-| pnpm    | `pnpm run <script>`                          |
-| bun     | `bun run <script>`                           |
+| npm     | `npm run <script>`; `npm run -- <script>` when the name begins with `-` |
+| yarn    | `yarn run <script>`; `yarn run -- <script>` when the name begins with `-` |
+| pnpm    | `pnpm run <script>`; a name beginning with `-` is rejected (no unambiguous form) |
+| bun     | `bun run <script>`; `bun run -- <script>` when the name begins with `-` |
+
+The `--` separator keeps an option-looking script name literal; pnpm emits no task
+for such a name and reports `plugin_builtins_unsupported_script` instead.
 
 - Inferred tasks are emitted in long form with no automatic upstream `build`
   dependency and no implicit shorthand sugar. Upstream wiring is a workspace choice

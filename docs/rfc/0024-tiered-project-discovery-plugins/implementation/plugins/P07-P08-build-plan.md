@@ -48,8 +48,8 @@ P08 can start after P07 (the rebased base already has P04.2/P04.5).
   `0f9d007e` + `b6f2d0ed`; filter/resolution/workspace `e30ccd57`; publication
   `cb2492aa` + `7c7ef7fc`. All six slice reviews returned PASS after fixes.
 - **P08.5:** host-side impact relation implemented in `f51d8244`, membership fix
-  `19c4412f`; independent review PASS. The planner/affected-selection adapter
-  is not wired yet (P10.7/P11.5 consumer).
+  `19c4412f`; independent review PASS. The planner/affected-selection adapter is
+  wired by the P10/P11 consumer (not merged).
 - **P08.1:** implemented in the P08 completion PR (Slices 3, 4, 6; uncommitted on
   HEAD `2f9e19bf`). Root-keyed `defaults`/`applied` (exact-root lookup, no
   fallback), `RetainedDiscovery` claims/edges/diagnostics/metrics exposed through

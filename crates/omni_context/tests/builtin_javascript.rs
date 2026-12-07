@@ -1159,3 +1159,138 @@ async fn js12_cyclic_retained_evidence_terminates() {
     assert!(impacted.contains("a"), "{impacted:?}");
     assert!(impacted.contains("b"), "{impacted:?}");
 }
+
+#[tokio::test]
+async fn extend_root_explicit_task_keeps_its_key_when_the_builtin_is_enabled() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "workspace.omni.yaml",
+        "projects:\n  - packages/*\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n    modules:\n      project_discovery:\n        options:\n          infer_project_edges: false\n",
+    );
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"workspaces":["packages/*"],"packageManager":"npm@10.0.0"}"#,
+    );
+    write(
+        tmp.path(),
+        "packages/app/package.json",
+        r#"{"name":"app","scripts":{"build":"echo app"}}"#,
+    );
+    write(
+        tmp.path(),
+        "packages/app/project.omni.yaml",
+        "name: app\ntasks:\n  lint:\n    exec: echo explicit\n    cache:\n      key:\n        defaults: false\n",
+    );
+    let loaded = load(tmp.path()).await;
+    let cache = loaded
+        .get_cache_info("app", "lint")
+        .expect("explicit task cache info");
+    assert!(!cache.key_defaults);
+    assert!(
+        !cache
+            .key_input_files
+            .include
+            .iter()
+            .any(|path| path.to_string() == "@project/package.json"),
+        "the explicit task does not gain the inferred manifest input: {:?}",
+        cache.key_input_files.include
+    );
+    let selector = [TaskSelector::exact("lint")];
+    let before = loaded
+        .get_project_hash_string("app", &selector)
+        .await
+        .unwrap();
+    write(
+        tmp.path(),
+        "packages/app/package.json",
+        r#"{"name":"app","scripts":{"build":"echo changed"}}"#,
+    );
+    let reloaded = load(tmp.path()).await;
+    let after = reloaded
+        .get_project_hash_string("app", &selector)
+        .await
+        .unwrap();
+    assert_eq!(before, after, "an unrelated manifest edit keeps the key");
+}
+
+#[tokio::test]
+async fn inferred_edges_do_not_add_a_collector_input_to_an_explicit_task() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "workspace.omni.yaml",
+        "projects:\n  - packages/*\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+    );
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"workspaces":["packages/*"],"packageManager":"npm@10.0.0"}"#,
+    );
+    write(
+        tmp.path(),
+        "packages/app/package.json",
+        r#"{"name":"app","version":"1.0.0","dependencies":{"lib":"link:../lib"},"scripts":{"build":"echo a"}}"#,
+    );
+    write(
+        tmp.path(),
+        "packages/app/project.omni.yaml",
+        "name: app\ntasks:\n  lint:\n    exec: echo explicit\n    cache:\n      key:\n        defaults: false\n",
+    );
+    write(
+        tmp.path(),
+        "packages/lib/package.json",
+        r#"{"name":"lib","version":"1.0.0"}"#,
+    );
+    let loaded = load(tmp.path()).await;
+    let app = loaded
+        .projects()
+        .iter()
+        .find(|project| project.name == "app")
+        .expect("app");
+    assert_eq!(app.dependencies, vec!["lib".to_owned()]);
+    let cache = loaded
+        .get_cache_info("app", "lint")
+        .expect("explicit task cache info");
+    assert!(
+        !cache
+            .key_input_files
+            .include
+            .iter()
+            .any(|path| path.to_string() == "@project/package.json"),
+        "the inferred manifest input stays on the inferred task: {:?}",
+        cache.key_input_files.include
+    );
+    let inferred = loaded
+        .get_cache_info("app", "@omni/javascript::build")
+        .expect("the inferred task still exists");
+    assert!(
+        inferred
+            .key_input_files
+            .include
+            .iter()
+            .any(|path| path.to_string() == "@project/package.json"),
+        "{:?}",
+        inferred.key_input_files.include
+    );
+    let inferred_selector = [TaskSelector::exact("@omni/javascript::build")];
+    let inferred_before = loaded
+        .get_project_hash_string("app", &inferred_selector)
+        .await
+        .unwrap();
+    write(
+        tmp.path(),
+        "packages/app/package.json",
+        r#"{"name":"app","version":"1.0.0","dependencies":{"lib":"link:../lib"},"scripts":{"build":"echo b"}}"#,
+    );
+    let reloaded = load(tmp.path()).await;
+    let inferred_after = reloaded
+        .get_project_hash_string("app", &inferred_selector)
+        .await
+        .unwrap();
+    assert_ne!(
+        inferred_before, inferred_after,
+        "the inferred task key moves with the manifest input"
+    );
+}

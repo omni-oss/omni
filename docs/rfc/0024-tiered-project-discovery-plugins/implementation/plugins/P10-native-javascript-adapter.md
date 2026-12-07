@@ -2,6 +2,13 @@
 
 **Size:** XL (split) · **Depends on:** P01 (JS adapter spec), P06, P08
 
+**Status:** implemented in the P10/P11 PR (not merged). P10.1-P10.7 passed
+independent slice reviews (last reviewed SHA `ea9c5a96`); the shared P10.0
+pipeline is reviewed at `97adb8a8`. Residuals: `bun.lock` is selection evidence
+only (local name-to-path resolution from its map is not implemented), and pnpm
+scripts whose names look like options are rejected with
+`plugin_builtins_unsupported_script`.
+
 ## Goal
 
 Built-in native handler discovering JavaScript/TypeScript projects from `package.json`

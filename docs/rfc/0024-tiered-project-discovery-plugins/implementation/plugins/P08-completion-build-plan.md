@@ -373,8 +373,9 @@ with their activation/stage. Exact duplicates (same code/severity/message/attrib
 increment `count`; different codes/paths stay distinct. Overflow is bounded and counted.
 
 `LoadedContext` exposes `retained_discovery() -> Option<&RetainedDiscovery>` and
-`discovery_diagnostics() -> Option<&DiscoveryDiagnostics>`. P10.7/P11.5 build the
-planner's `BTreeSet<ProjectRootId>` from it; P12 renders diagnostics.
+`discovery_diagnostics() -> Option<&DiscoveryDiagnostics>`. P10.7/P11.5 wired the
+planner/impact consumer in the P10/P11 PR: affected/dependent selection expands
+through the shared relation and returns project names; P12 renders diagnostics.
 
 **Structured error paths:**
 
@@ -723,9 +724,9 @@ Windows `omni_generator` AppContainer.
   `id`/`options`/`dependency_bindings`/`enabled`; only handler construction and artifact
   identity are adapter work. Until then, activations without an artifact identity are
   live-only and do not read/publish inference records.
-- **P10.7/P11.5** convert `RetainedDiscovery`/`ImpactRelation` into the planner's
-  `BTreeSet<ProjectRootId>` argument. The relation and planner input shape already exist;
-  only adapter conversion is open.
+- **P10.7/P11.5** convert `RetainedDiscovery`/`ImpactRelation` into affected/
+  dependent selection. Implemented in the P10/P11 PR (not merged); the catalog,
+  final-name resolution and impact consumer are now wired.
 - **P12** renders `LoadedContext::discovery_diagnostics()` and notice/cache-warning
   diagnostics. No CLI/MCP surface is added here.
 - **Remote inference caching** and task-cache storage/remote protocol remain out of scope.

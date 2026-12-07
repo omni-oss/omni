@@ -2,10 +2,9 @@
 
 **Baseline:** `origin/main` at `8744c157` (RFC 0024 P08 completion, PR #239).
 **Worktree:** `feat/plugin-p10-p11`, one worktree.
-**Status:** proposed, revision 3 after two independent plan reviews. Both
-reviewers must return PASS on this revision before implementation starts, and the
-user must approve the build explicitly. Implementation is sequential: finish and review P10 before
-starting P11. One PR unless a plan review finds a hard reason to split.
+**Status:** implemented, revision 3 after two independent plan reviews. P10 and
+P11 were built sequentially with independent slice reviews; final whole-change
+reviews run before the PR opens. One PR.
 
 **Scope:** P10.1-P10.7 (`@omni/javascript`: npm, Yarn, pnpm, Bun) and P11.1-P11.5
 (`@omni/rust`: Cargo), including the shared consumer wiring P08 left open: the
