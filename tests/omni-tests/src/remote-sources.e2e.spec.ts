@@ -73,6 +73,52 @@ describe(
         tags: ["remote-sources"],
     },
     () => {
+        it("plugin install failures keep stable diagnostic codes", async () => {
+            const malformed = makeWorkspace({
+                workspace: {
+                    projects: ["**"],
+                    plugins: [{ source: "local", path: "./plugin" }],
+                },
+                files: {
+                    "plugin/plugin.omni.yaml": "name: [unterminated\n",
+                },
+            });
+            const failed = await runOmni(
+                ["remote-sources", "install", "--plugins"],
+                { cwd: malformed.cwd },
+            );
+            expect(failed).toHaveFailed();
+            expect(failed).toHaveStderrContaining(
+                "plugin_source.manifest_parse",
+            );
+
+            const duplicate = makeWorkspace({
+                workspace: {
+                    projects: ["**"],
+                    plugins: [
+                        { source: "local", path: "./one" },
+                        { source: "local", path: "./two" },
+                    ],
+                },
+                files: {
+                    "one/plugin.omni.yaml":
+                        'name: "@acme/duplicate"\nversion: "1.0.0"\nprotocol: ">=0.1.0"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {}\n',
+                    "one/dist/plugin.wasm": "module",
+                    "two/plugin.omni.yaml":
+                        'name: "@acme/duplicate"\nversion: "1.0.0"\nprotocol: ">=0.1.0"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {}\n',
+                    "two/dist/plugin.wasm": "module",
+                },
+            });
+            const duplicated = await runOmni(
+                ["remote-sources", "install", "--plugins"],
+                { cwd: duplicate.cwd },
+            );
+            expect(duplicated).toHaveFailed();
+            expect(duplicated).toHaveStderrContaining(
+                "plugin_source.duplicate_id",
+            );
+        });
+
         it(
             "install fetches a shared source once and a later sync reuses it",
             async (ctx) => {

@@ -1587,6 +1587,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn oversized_entry_fails_before_capture() {
+        let workspace = tempfile::tempdir().unwrap();
+        let plugin = workspace.path().join("plugin");
+        write_local_plugin_with_sizes(
+            &plugin,
+            "@acme/company",
+            256,
+            8 * 1024 * 1024 + 1,
+        );
+        let manager = temp_manager(workspace.path()).await;
+        let resolver = PluginSourceResolver::new(
+            local_entries("./plugin"),
+            workspace.path(),
+            PluginSourceLimits::from_input_limits(InputLimits::default())
+                .unwrap(),
+        );
+        let error = resolver
+            .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            omni_diagnostic::find(&eyre::Report::new(error))
+                .unwrap()
+                .code(),
+            "input_view.too_large"
+        );
+    }
+
+    #[tokio::test]
     async fn malformed_and_unknown_manifest_fields_fail() {
         for body in [
             "name: [unterminated\n",

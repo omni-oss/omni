@@ -35,7 +35,6 @@ path-clean = { workspace = true }
 tokio = { workspace = true, features = ["rt"] }
 strum = { workspace = true }
 thiserror = { workspace = true }
-derive-new = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }

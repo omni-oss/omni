@@ -132,7 +132,7 @@ pub fn tool_list_for_mode(shared: bool) -> Vec<rmcp::model::Tool> {
         ),
         schemas.typed::<RemoteSourcesInstallParams>(
             "remote_sources_install",
-            "Prefetch and pin every remote source declared in the workspace across the selected subsystems, including enabled git plugin sources",
+            "Prefetch and pin every remote source declared in the workspace across the selected subsystems, including enabled plugin sources",
             false,
         ),
         schemas.typed::<IgnoreSyncParams>(

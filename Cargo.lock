@@ -8412,7 +8412,6 @@ name = "omni_remote_source_contributors"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "derive-new",
  "eyre",
  "omni_codes",
  "omni_configuration_discovery",

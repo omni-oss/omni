@@ -2,7 +2,7 @@
 
 **Baseline:** `origin/main` at `9ef81d89` (merged P08 completion `8744c157`, PR #239, and the plugin-discovery builder rename, PR #240).
 **Branch:** `feat/plugin-p09-sources` (rebased on `9ef81d89`).
-**Status:** building. Plan revision 7 passed two independent reviews and the user approved. P09.1 implemented and under re-review; P09.2-P09.3 follow.
+**Status:** implemented. Plan revision 7 passed two independent reviews and the user approved. P09.1-P09.3 passed slice reviews; both final complete-diff reviews passed at `bda1806f`. PR pending.
 **Risk:** High. P09 touches source materialization, garbage-collection leases,
 artifact identity and path containment. The repo's High-risk rules apply even
 though the touched crates are not under the cache/dir-walker/capabilities
@@ -889,4 +889,5 @@ at `b681e76c`.
 
 Slice P09.1: implemented and reviewed PASS (`567174c0`). Slice P09.2:
 implemented and reviewed PASS (`285221c0`). Slice P09.3: implemented and
-reviewed PASS (`b681e76c`). Awaiting the two final complete-diff reviews.
+reviewed PASS (`b681e76c`). Two final complete-diff reviews PASS at `bda1806f`.
+PR pending.
