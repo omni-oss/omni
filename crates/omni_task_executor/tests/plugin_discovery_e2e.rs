@@ -1,5 +1,5 @@
-//! RFC 0024 P08.1 production e2e: the production composition root
-//! (`Context::with_production_plugin_discovery`) with a mock inference plugin.
+//! RFC 0024 P08.1 e2e: the composition root
+//! (`Context::attach_plugin_discovery`) with a mock inference plugin.
 //!
 //! The mock infers one `build` task per root that runs a counting shell
 //! command. Two workspaces are compared:
@@ -13,7 +13,7 @@
 use std::{collections::BTreeMap, path::Path};
 
 use async_trait::async_trait;
-use omni_context::{Context, plugin_discovery::ProductionDiscoveryOptions};
+use omni_context::{Context, plugin_discovery::DiscoveryOptions};
 use omni_hasher::impls::DefaultHash;
 use omni_messages::NoopSubscriber;
 use omni_plugin::{
@@ -202,15 +202,15 @@ fn context(root: &Path, counter: &Path, cache: bool) -> Context<RealSys> {
         &TracingConfig::disabled(),
     )
     .expect("context")
-    .with_production_plugin_discovery(
+    .attach_plugin_discovery(
         registrations(counter),
         host_config(),
-        ProductionDiscoveryOptions {
+        DiscoveryOptions {
             enable_inference_cache: cache,
-            ..ProductionDiscoveryOptions::default()
+            ..DiscoveryOptions::default()
         },
     )
-    .expect("production discovery")
+    .expect("attached discovery")
 }
 
 async fn run_build_results(
@@ -321,7 +321,7 @@ async fn cache_enabled_inferred_task_runs_once_across_cold_and_warm() {
         );
         assert_eq!(runs(&counter), 1, "the warm run is a task-cache hit");
     } else {
-        // Without contained reads production discovery runs live and writes
+        // Without contained reads discovery runs live and writes
         // no inference records, so the warm load dispatches again. The live
         // pass infers the same task, and task-cache eligibility does not depend
         // on the inference cache, so the warm run is still a task-cache hit.

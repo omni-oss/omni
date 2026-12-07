@@ -390,7 +390,7 @@ impl<TSys: ContextSys> Context<TSys> {
 
     /// Supply the plugin discovery runtime. Without it the ordinary loader
     /// path is unchanged. This is the low-level entry point; prefer
-    /// [`Self::with_production_plugin_discovery`].
+    /// [`Self::attach_plugin_discovery`].
     pub fn with_plugin_discovery(
         mut self,
         runtime: std::sync::Arc<
@@ -407,13 +407,13 @@ impl<TSys: ContextSys> Context<TSys> {
     /// configuration (enabled entries, `id` aliases, options, bindings, defaults,
     /// apply, identity limits) is rebuilt on every load, including `reload`.
     #[allow(clippy::result_large_err)]
-    pub fn with_production_plugin_discovery(
+    pub fn attach_plugin_discovery(
         mut self,
         registrations: impl IntoIterator<
             Item = omni_plugin_host::ActivationRegistration,
         >,
         config: omni_plugin_host::HostConfig,
-        options: crate::plugin_discovery::ProductionDiscoveryOptions,
+        options: crate::plugin_discovery::DiscoveryOptions,
     ) -> Result<Self, ContextError> {
         let canonical_root = self
             .sys
@@ -426,7 +426,7 @@ impl<TSys: ContextSys> Context<TSys> {
         let mut runtime = crate::plugin_discovery::PluginDiscoveryRuntime::new(
             registry, config,
         )
-        .with_production_root(canonical_root.clone());
+        .with_discovery_root_inner(canonical_root.clone());
         if let Some(limits) = options.input_limits {
             runtime = runtime.with_input_limits(limits);
         }
@@ -434,8 +434,8 @@ impl<TSys: ContextSys> Context<TSys> {
             runtime = runtime.with_cancellation((*cancellation).clone());
         }
         if options.enable_inference_cache {
-            runtime = runtime.with_production_inference(
-                crate::plugin_discovery::production_inference(
+            runtime = runtime.with_inference_store_inner(
+                crate::plugin_discovery::inference_store_inner(
                     &self.cache_dir,
                     &canonical_root,
                 ),
@@ -558,7 +558,7 @@ impl<TSys: ContextSys> Context<TSys> {
     {
         let start = std::time::Instant::now();
         let project_paths = self.discover_project_paths_with(walker).await?;
-        let reselect = self.marker_reselect_with(walker.clone());
+        let reselect = self.marker_reselect_inner(walker.clone());
 
         let result = self
             .into_loaded_impl(
@@ -671,12 +671,12 @@ impl<TSys: ContextSys> Context<TSys> {
     pub(crate) fn default_marker_reselect(
         &self,
     ) -> crate::plugin_discovery::MarkerReselect {
-        self.marker_reselect_with(project_walker(self.canonical_cache_dir()))
+        self.marker_reselect_inner(project_walker(self.canonical_cache_dir()))
     }
 
     /// Re-runs the classification walk's marker selection for revalidation,
     /// with the same walker the classification used, so both agree.
-    pub(crate) fn marker_reselect_with<W>(
+    pub(crate) fn marker_reselect_inner<W>(
         &self,
         walker: W,
     ) -> crate::plugin_discovery::MarkerReselect

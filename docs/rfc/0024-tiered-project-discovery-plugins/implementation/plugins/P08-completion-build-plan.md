@@ -27,7 +27,7 @@ P08.5. The end state is:
 - retained claims/edges are exposed from the accepted pass for affected selection;
 - the inference overhead and cold/warm task-cache behavior are pinned by tests and a
   benchmark guard;
-- a production composition root exists outside tests and is proven with a mock plugin;
+- a composition root exists outside tests and is proven with a mock plugin;
 - bootstrap capture covers the workspace config and every layer that supplies
   activation, selection, options or permission ceilings;
 - a command-scoped `InputBudget` and a real cancellation handle are threaded through
@@ -189,7 +189,7 @@ which wraps that handle and implements `omni_plugin::Cancellation`:
 - `cancelled()` resolves promptly when cancelled and never busy-polls.
 
 `PluginDiscoveryRuntime` creates one handle per command and exposes `cancellation()`;
-`ProductionDiscoveryOptions` can accept an external handle. The pass passes it to
+`DiscoveryOptions` can accept an external handle. The pass passes it to
 `Host::start` and `InputViewEvidence`; reads, marker/apply capture, cache-hit validation
 and finalization observe the same handle. `InputError::Cancelled` maps to
 `ProjectDiscoveryError { kind: ErrorKind::Cancelled }`; the host also classifies a
@@ -256,18 +256,18 @@ stale fallback. Existing valid cache entries are untouched.
 Add a public, non-test API:
 
 ```rust
-pub struct ProductionDiscoveryOptions {
+pub struct DiscoveryOptions {
     pub enable_inference_cache: bool,
     pub input_limits: Option<InputLimits>,
     pub cancellation: Option<Arc<DiscoveryCancellation>>,
 }
 
 impl<TSys: ContextSys> Context<TSys> {
-    pub fn with_production_plugin_discovery(
+    pub fn attach_plugin_discovery(
         self,
         registrations: impl IntoIterator<Item = ActivationRegistration>,
         config: HostConfig,
-        options: ProductionDiscoveryOptions,
+        options: DiscoveryOptions,
     ) -> Result<Self, ContextError>;
 }
 ```
@@ -308,7 +308,7 @@ pub struct WorkspaceLoadInputs {
   (`crates/omni_plugin_host/src/identity.rs:390-395,467-470`), so tightening a permission
   ceiling after `reload()` moves identity and no old-scope record is reused. `support`,
   `limits`, `budgets` and `batches` still come from the caller's `HostConfig`. An
-  explicit `ProductionDiscoveryOptions::input_limits` pins the value; otherwise it is
+  explicit `DiscoveryOptions::input_limits` pins the value; otherwise it is
   resolved from the live workspace containment config on every load. Task cache keys are
   unaffected.
 - recomputes derived `InputScope`s from each configured registration's declared
@@ -602,16 +602,16 @@ permission ceilings is covered by final revalidation.
 - Restart exhaustion publishes nothing and leaks no notice.
 - `into_loaded_for_cache_prune` writes no `.inference` records.
 
-### Slice 6: P08.1 production composition root, e2e and parity
+### Slice 6: P08.1 composition root, e2e and parity
 
 **Files**
 
-- `crates/omni_context/src/plugin_discovery.rs` (`ProductionDiscoveryOptions` + builder)
-- `crates/omni_context/src/context.rs` (`with_production_plugin_discovery`)
+- `crates/omni_context/src/plugin_discovery.rs` (`DiscoveryOptions` + builder)
+- `crates/omni_context/src/context.rs` (`attach_plugin_discovery`)
 - `crates/omni_plugin_host/src/registry.rs` (workspace-configured registry helper)
 - `crates/omni_plugin_host/src/activation.rs` (alias/options/binding configuration)
 - `crates/omni_task_executor/Cargo.toml` (test-only deps)
-- `crates/omni_task_executor/tests/plugin_discovery_production.rs` (new)
+- `crates/omni_task_executor/tests/plugin_discovery_e2e.rs` (new)
 - `crates/omni_bench/Cargo.toml`, `crates/omni_bench/benches/plugin_inference.rs` (new)
 
 **Changes**
@@ -836,7 +836,7 @@ Totals: `cargo test -p omni_plugin_host -p omni_context` passes with no failures
 - The restart test checks the committed graph (notices, claims, state) through a test-only probe; there is no production accessor until `RetainedDiscovery` (Slice 4).
 - No separate host dispatch-abort test: the cancellation tests drive the host dispatch path through the pass.
 - Bootstrap-mutation exhaustion then `reload()` is tested here at the workspace-config level; Slice 3's full matrix (explicit layers, finalization create/delete matrix) is not.
-- `ProductionDiscoveryOptions` and the production builder are Slice 3/7 work; `with_cancellation` is the Slice 2 entry point.
+- `DiscoveryOptions` and the production builder are Slice 3/7 work; `with_cancellation` is the Slice 2 entry point.
 - `docs/guidelines` exists in this checkout, but its swe-author rules were not read for this slice; the changes follow the plan and existing code patterns.
 
 ## Slice 3 implementation
@@ -1000,26 +1000,26 @@ Status: implemented, awaiting independent review (review-fix round 1 applied, se
 
 **Files changed**
 
-- `crates/omni_context/src/plugin_discovery.rs`: `ProductionDiscoveryOptions` (`enable_inference_cache`, `input_limits`, `cancellation`); `production_inference` builds the disk store at `<cache_dir>/.inference/v1` scoped to the canonical root (bounds in `PRODUCTION_INFERENCE_LIMITS`); `with_production_root` sets the canonical view root so the pass opens its view on each load (the builder never opens a view). The command `InputBudget` is now created on the first load from the resolved `InputLimits` (`OnceLock`; `input_budget()` returns `Option`). Previously it used `InputLimits::default()`.
-- `crates/omni_context/src/context.rs`: `with_production_plugin_discovery(registrations, config, options) -> Result<Self, ContextError>` (canonical root via `fs_canonicalize` with fallback; unfiltered registrations on the runtime; per-load configuration unchanged from Slice 3). `plugin_discovery_for_test()` accessor.
+- `crates/omni_context/src/plugin_discovery.rs`: `DiscoveryOptions` (`enable_inference_cache`, `input_limits`, `cancellation`); `inference_store` builds the disk store at `<cache_dir>/.inference/v1` scoped to the canonical root (bounds in `INFERENCE_STORE_LIMITS`); `with_discovery_root` sets the canonical view root so the pass opens its view on each load (the builder never opens a view). The command `InputBudget` is now created on the first load from the resolved `InputLimits` (`OnceLock`; `input_budget()` returns `Option`). Previously it used `InputLimits::default()`.
+- `crates/omni_context/src/context.rs`: `attach_plugin_discovery(registrations, config, options) -> Result<Self, ContextError>` (canonical root via `fs_canonicalize` with fallback; unfiltered registrations on the runtime; per-load configuration unchanged from Slice 3). `plugin_discovery_for_test()` accessor.
 - `crates/omni_input_view/src/budget.rs`: `InputBudget::limits()` accessor.
 - `crates/omni_bench/Cargo.toml`, `crates/omni_bench/benches/plugin_inference.rs` (new, `harness = false`): warm lookup against `MemoryInferenceCache` with one fixed 4 KiB record; asserts one candidate and attempted bytes per lookup; min-of-30 x 200 latency; panics above 1 ms before the criterion run (criterion `warm_lookup_validate` timing follows). Dev-deps added: `omni_cache`, `blake3` (the record hash must match `MemoryInferenceCache`'s digest).
 - `crates/omni_task_executor/Cargo.toml`: test-only deps `omni_plugin`, `omni_plugin_host`, `omni_plugin_configurations`, `semver`.
-- `crates/omni_task_executor/tests/plugin_discovery_production.rs` (new).
+- `crates/omni_task_executor/tests/plugin_discovery_e2e.rs` (new).
 
 **Tests and results**
 
 `cargo test -p omni_context plugin_discovery` (74 passed), new tests:
 
-- `production_zero_plugin_runtime_matches_the_baseline`: finalized configs equal the no-runtime baseline before and after a mutation (new project); zero `HostMetrics`; no `.inference` directory is written.
-- `production_reload_applies_workspace_edits_and_keeps_the_runtime`: id alias and options edit reach the next reload; a disabled entry omits its registration; the runtime `Arc` is the same after reload.
-- `production_defaults_edit_reaches_the_next_reload`: a `defaults` edit (cache on to off) is used by the next reload.
-- `production_tightened_containment_misses_the_old_scope`: cold dispatches, warm hits with zero dispatches, then a tighter `max_file_bytes` misses the old record and reruns.
+- `discovery_zero_plugin_runtime_matches_the_baseline`: finalized configs equal the no-runtime baseline before and after a mutation (new project); zero `HostMetrics`; no `.inference` directory is written.
+- `discovery_reload_applies_workspace_edits_and_keeps_the_runtime`: id alias and options edit reach the next reload; a disabled entry omits its registration; the runtime `Arc` is the same after reload.
+- `discovery_defaults_edit_reaches_the_next_reload`: a `defaults` edit (cache on to off) is used by the next reload.
+- `discovery_tightened_containment_misses_the_old_scope`: cold dispatches, warm hits with zero dispatches, then a tighter `max_file_bytes` misses the old record and reruns.
 - `symlinked_root_shares_one_canonical_inference_scope` (unix): a record written through a symlink is hit through the real root.
 - `input_budget_is_sized_from_the_pinned_limits_on_first_load`: the command budget takes the resolved `max_operations` (7), not the default.
 - `command_budget_caps_the_total_operations`: `max_operations = 2` rejects the pass and the command total stays at or below 2.
 
-`cargo test -p omni_task_executor --test plugin_discovery_production` (4 passed):
+`cargo test -p omni_task_executor --test plugin_discovery_e2e` (4 passed):
 
 - `cache_enabled_inferred_task_runs_once_across_cold_and_warm`: cold dispatches; warm `inference_hits > 0`, `dispatches == 0`; the counting shell task runs once across cold and warm (task-cache hit); equal digests. `host_build_identity_available()` is asserted.
 - `default_uncached_inferred_task_runs_again_with_the_same_digest`: the counter goes to 2; digests equal.
@@ -1037,9 +1037,9 @@ Other runs: `cargo test -p omni_input_view -p omni_context -p omni_plugin_host -
 - Containment-unsupported under the production builder is not re-tested. The builder never opens a view, and the live-only fallback is already covered by `containment_unsupported_runs_live_without_inference`.
 - Reload with a `dependency_bindings` edit is not repeated at the production level. It is covered by the Slice 3 test `a_dependency_binding_edit_takes_effect_on_reload`.
 - The reload identity test tightens only `max_file_bytes`. A capability-only change is not tested here; it is covered by the Slice 3 identity unit test.
-- `ProductionDiscoveryOptions::cancellation` is wired but has no production-level test. The cancellation paths are tested through the Slice 2 handle.
+- `DiscoveryOptions::cancellation` is wired but has no production-level test. The cancellation paths are tested through the Slice 2 handle.
 - The bench times the in-memory lookup, not host validation, and the bound is fixed at 1 ms with no calibration run.
-- `with_production_plugin_discovery` returns `Ok` in every current path. The `Result` is kept as the plan specifies.
+- `attach_plugin_discovery` returns `Ok` in every current path. The `Result` is kept as the plan specifies.
 
 **Blockers**
 
@@ -1048,16 +1048,16 @@ Other runs: `cargo test -p omni_input_view -p omni_context -p omni_plugin_host -
 **Review fixes (round 1)**
 
 1. Bench covers warm lookup plus validation. `crates/omni_bench/benches/plugin_inference.rs` publishes one fixed record, then the timed closure runs `MemoryInferenceCache::lookup` and `InferenceInputs::validate_evidence` on a real `omni_context::input_view_service::InputViewEvidence` (public API, no new exports). The evidence is one file observation (`solo/package.json`, blake3 digest). Counters assert one candidate, the record's bytes attempted once, and an `Unchanged` validation. Result: min 9.7 µs per hit (was 368 ns lookup-only). Dev-deps added to `omni_bench`: `omni_plugin`, `omni_plugin_host`.
-2. Production dependency-binding reload: `production_dependency_binding_edit_reaches_graph_on_reload`. Edit `dependency_bindings`, `reload()`, the error contains `undeclared dependency slot` (pass).
-3. Production capability tightening: `production_capability_tightening_misses_the_old_scope`. Cold `dispatches == 1`; warm `inference_hits > 0`; a `capabilities` deny rule then `reload()` gives `inference_hits == 0` and `dispatches == 1` (pass).
-4. Containment-unsupported builder: `production_builds_and_runs_live_when_containment_is_unsupported`. `with_production_plugin_discovery` returns Ok; the load runs live (`dispatches > 0`), `inference_lookups == 0`, no `.inference` directory (pass).
-5. `production_reload_applies_workspace_edits_and_keeps_the_runtime` now asserts the cancellation handle: budget and input budget are `Arc::ptr_eq` after reload, and `cancel()` on the original runtime is observed by the reloaded runtime (pass).
+2. Production dependency-binding reload: `discovery_dependency_binding_edit_reaches_graph_on_reload`. Edit `dependency_bindings`, `reload()`, the error contains `undeclared dependency slot` (pass).
+3. Production capability tightening: `discovery_capability_tightening_misses_the_old_scope`. Cold `dispatches == 1`; warm `inference_hits > 0`; a `capabilities` deny rule then `reload()` gives `inference_hits == 0` and `dispatches == 1` (pass).
+4. Containment-unsupported builder: `discovery_builds_and_runs_live_when_containment_is_unsupported`. `attach_plugin_discovery` returns Ok; the load runs live (`dispatches > 0`), `inference_lookups == 0`, no `.inference` directory (pass).
+5. `discovery_reload_applies_workspace_edits_and_keeps_the_runtime` now asserts the cancellation handle: budget and input budget are `Arc::ptr_eq` after reload, and `cancel()` on the original runtime is observed by the reloaded runtime (pass).
 6. Bench exit code: `cargo bench -p omni_bench --bench plugin_inference; echo $?` printed the result line and `0`.
 7. Cache-key audit: `CACHE_KEY_VERSION` is still `1` (`crates/omni_collector/src/collector.rs:45`). The audit test `defaults_reach_the_task_cache_without_changing_the_key` compares every `CacheInfo.meta` field with defaults on and off. The differing fields are exactly `cache_enabled` and `cache_enabled_source` (the provenance of the enablement decision, which the plan's "only meta.cache_enabled" did not anticipate). The key fields are unchanged.
 
 **Results (round 1)**
 
-- `cargo test -p omni_input_view -p omni_context -p omni_plugin_host -p omni_task_executor`: 663 passed, 0 failed. `plugin_discovery` 77 passed; `plugin_discovery_production` 3 passed.
+- `cargo test -p omni_input_view -p omni_context -p omni_plugin_host -p omni_task_executor`: 663 passed, 0 failed. `plugin_discovery` 77 passed; `plugin_discovery_e2e` 3 passed.
 - `cargo clippy -p omni_input_view -p omni_context -p omni_plugin_host -p omni_task_executor -p omni_bench --all-targets -- -D warnings`: clean (upstream `proc-macro-error2` note only).
 - `cargo fmt --check` on touched crates: clean.
 - `cargo bench -p omni_bench --bench plugin_inference`: exit 0, 9.7 µs per hit.
@@ -1069,9 +1069,9 @@ Other runs: `cargo test -p omni_input_view -p omni_context -p omni_plugin_host -
 
 **Review fixes (round 2)**
 
-- `production_apply_edit_reaches_the_next_reload` (`omni_context`, pass): an apply file's `build` description goes `first` to `second`; `Context::reload()` makes the next load use `second`.
+- `discovery_apply_edit_reaches_the_next_reload` (`omni_context`, pass): an apply file's `build` description goes `first` to `second`; `Context::reload()` makes the next load use `second`.
 - Cache-key audit (`defaults_reach_the_task_cache_without_changing_the_key`, `omni_task_executor`): asserts the task digest differs between defaults on and off (`assert_ne!`). The difference comes from uncached tasks reporting a zero digest, not from a key change. The `CacheInfo` field diff and the key-field equality assertions remain.
-- Results: `cargo test -p omni_context -p omni_task_executor` passes (omni_context 286, `plugin_discovery_production` 3). Clippy `-D warnings` is clean on both. `cargo fmt --check` on touched crates is clean; `oxfmt` is run on the plan doc.
+- Results: `cargo test -p omni_context -p omni_task_executor` passes (omni_context 286, `plugin_discovery_e2e` 3). Clippy `-D warnings` is clean on both. `cargo fmt --check` on touched crates is clean; `oxfmt` is run on the plan doc.
 
 ## Slice 7 (docs and status)
 
@@ -1081,7 +1081,7 @@ Status: implemented, awaiting final independent reviews. Not committed. Scope is
 
 - `docs/rfc/0024-tiered-project-discovery-plugins/implementation/plugins/P07-P08-build-plan.md`: P08.1, P08.2 and P08.4 implementation status moved from partial to implemented (with the slice map). P08.3 and P08.5 are unchanged.
 - `docs/rfc/0024-tiered-project-discovery-plugins/implementation/plugins/P08-pass-integration-and-semantic-identity.md`: completion notes after the acceptance list, pointing at the slices.
-- `crates/omni_task_executor/tests/plugin_discovery_production.rs`: comment on the `assert_ne!` of task digests. It only shows the zero-digest branch for uncached tasks (`crates/omni_task_executor/src/batch_executor.rs:618-623`); the `key_*` equality assertions are the key evidence.
+- `crates/omni_task_executor/tests/plugin_discovery_e2e.rs`: comment on the `assert_ne!` of task digests. It only shows the zero-digest branch for uncached tasks (`crates/omni_task_executor/src/batch_executor.rs:618-623`); the `key_*` equality assertions are the key evidence.
 - This section.
 
 **CACHE_KEY_VERSION value-change record (for the PR)**
@@ -1110,9 +1110,9 @@ Status: implemented, awaiting final independent reviews. Not committed. Scope is
 - Slice 5: the plan's dangling own-dependency test is replaced by the real-pass `DanglingTaskDependency` test (no validator change needed).
 - Slice 6: containment-unsupported under the production builder is covered by the live-only test, not repeated.
 - Slice 6: dependency-binding reload and capability-only identity are covered at the Slice 3 level, not repeated at production level.
-- Slice 6: `ProductionDiscoveryOptions::cancellation` has no production-level test; the handle is tested at Slice 2.
+- Slice 6: `DiscoveryOptions::cancellation` has no production-level test; the handle is tested at Slice 2.
 - Slice 6: the bench times the warm lookup plus validation (9.7 µs), bound fixed at 1 ms, no calibration.
-- Slice 6: `with_production_plugin_discovery` returns `Ok` on every path; the `Result` is kept as the plan specifies.
+- Slice 6: `attach_plugin_discovery` returns `Ok` on every path; the `Result` is kept as the plan specifies.
 
 **Not changed in this slice**
 

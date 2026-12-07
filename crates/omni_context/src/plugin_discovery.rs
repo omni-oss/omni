@@ -334,9 +334,9 @@ impl omni_plugin::Cancellation for DiscoveryCancellation {
     }
 }
 
-/// Options for the production composition root.
+/// Options for the composition root.
 #[derive(Clone, Default)]
-pub struct ProductionDiscoveryOptions {
+pub struct DiscoveryOptions {
     /// Use the disk inference store under the context cache directory.
     pub enable_inference_cache: bool,
     /// Pin the input-view limits. `None` resolves them from the live containment
@@ -346,17 +346,11 @@ pub struct ProductionDiscoveryOptions {
     pub cancellation: Option<Arc<DiscoveryCancellation>>,
 }
 
-/// Inference cache bounds used by the production composition root.
-pub(crate) const PRODUCTION_INFERENCE_LIMITS: (
-    usize,
-    u64,
-    u64,
-    u64,
-    usize,
-    u64,
-) = (4, 1 << 20, 4 << 20, 64 << 20, 8, 1 << 20);
+/// Inference cache bounds used by the composition root.
+pub(crate) const INFERENCE_STORE_LIMITS: (usize, u64, u64, u64, usize, u64) =
+    (4, 1 << 20, 4 << 20, 64 << 20, 8, 1 << 20);
 
-/// The production inference runtime: the disk store at `cache_dir` (layout
+/// The inference runtime: the disk store at `cache_dir` (layout
 /// `<cache_dir>/.inference/v1`) scoped to the canonical root. Inputs are
 /// replaced per pass by the captured view.
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -365,7 +359,7 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-pub(crate) fn production_inference(
+pub(crate) fn inference_store_inner(
     cache_dir: &Path,
     canonical_root: &Path,
 ) -> InferenceRuntime {
@@ -376,7 +370,7 @@ pub(crate) fn production_inference(
         max_lookup,
         max_records,
         max_bytes,
-    ) = PRODUCTION_INFERENCE_LIMITS;
+    ) = INFERENCE_STORE_LIMITS;
     InferenceRuntime {
         cache: Arc::new(omni_cache::inference::DiskInferenceCache::new(
             cache_dir,
@@ -402,9 +396,9 @@ pub struct PluginDiscoveryRuntime {
     /// Base host config. Its identity is recomputed per load.
     pub config: HostConfig,
     pub inference: Mutex<Option<InferenceRuntime>>,
-    /// Whether `inference` is the production disk store, which follows a
+    /// Whether `inference` is the disk store, which follows a
     /// cache-dir change on reload. Injected stores are never replaced.
-    inference_is_production: bool,
+    inference_is_disk_store: bool,
     input_root: Option<std::path::PathBuf>,
     inputs: Option<Arc<crate::input_view_service::InputViewEvidence>>,
     /// Command-scoped host ledger shared by every attempt of every load.
@@ -420,7 +414,7 @@ pub struct PluginDiscoveryRuntime {
     #[cfg(test)]
     configured_for_test:
         Mutex<Vec<(String, BTreeMap<String, serde_json::Value>)>>,
-    /// Test-only: the cache dir the production store was last bound to.
+    /// Test-only: the cache dir the store was last bound to.
     #[cfg(test)]
     bound_cache_dir: Mutex<Option<std::path::PathBuf>>,
     /// Pass-time restarts after `InputsChanged`. Zero (the default) rejects
@@ -478,7 +472,7 @@ impl PluginDiscoveryRuntime {
             registry,
             config,
             inference: Mutex::new(None),
-            inference_is_production: false,
+            inference_is_disk_store: false,
             input_root: None,
             inputs: None,
             budget,
@@ -547,10 +541,10 @@ impl PluginDiscoveryRuntime {
         )
     }
 
-    /// Production wiring: the pass opens its view on `canonical_root` at load
+    /// wiring: the pass opens its view on `canonical_root` at load
     /// time. The view is never opened here, so building the runtime cannot fail
     /// on a containment platform that is live-only.
-    pub(crate) fn with_production_root(
+    pub(crate) fn with_discovery_root_inner(
         mut self,
         canonical_root: std::path::PathBuf,
     ) -> Self {
@@ -624,20 +618,20 @@ impl PluginDiscoveryRuntime {
 
     pub fn with_inference(mut self, inference: InferenceRuntime) -> Self {
         self.inference = Mutex::new(Some(inference));
-        self.inference_is_production = false;
+        self.inference_is_disk_store = false;
         self
     }
 
-    pub(crate) fn with_production_inference(
+    pub(crate) fn with_inference_store_inner(
         mut self,
         inference: InferenceRuntime,
     ) -> Self {
         self.inference = Mutex::new(Some(inference));
-        self.inference_is_production = true;
+        self.inference_is_disk_store = true;
         self
     }
 
-    /// Rebinds the production inference store to `cache_dir`. Budgets, limits
+    /// Rebinds the inference store to `cache_dir`. Budgets, limits
     /// and cancellation are unchanged; the store is replaced only when the
     /// runtime already has one. A load calls this with its own context's
     /// cache dir, so runtimes shared by reloaded contexts stay per-context.
@@ -645,7 +639,7 @@ impl PluginDiscoveryRuntime {
         let Some(canonical_root) = self.input_root.as_deref() else {
             return;
         };
-        if !self.inference_is_production {
+        if !self.inference_is_disk_store {
             return;
         }
         let mut inference = lock_unpoisoned(&self.inference);
@@ -665,7 +659,7 @@ impl PluginDiscoveryRuntime {
         }
     }
 
-    /// Test-only: the cache dir the production store is bound to.
+    /// Test-only: the cache dir the store is bound to.
     #[cfg(test)]
     pub(crate) fn bound_cache_dir_for_test(
         &self,
@@ -2369,7 +2363,7 @@ mod tests {
             "fileless root keeps its inferred task"
         );
 
-        // The production path also sees the inferred project, including after
+        // The path also sees the inferred project, including after
         // reload (which must preserve the discovery runtime).
         let loaded = context.reload().unwrap().into_loaded().await.unwrap();
         assert!(
@@ -3844,10 +3838,10 @@ mod tests {
             &TracingConfig::disabled(),
         )
         .unwrap()
-        .with_production_plugin_discovery(
+        .attach_plugin_discovery(
             cached_scoped_registry(handler).registrations().to_vec(),
             config(),
-            ProductionDiscoveryOptions::default(),
+            DiscoveryOptions::default(),
         )
         .unwrap();
         let error = context
@@ -3900,10 +3894,10 @@ mod tests {
             &TracingConfig::disabled(),
         )
         .unwrap()
-        .with_production_plugin_discovery(
+        .attach_plugin_discovery(
             cached_scoped_registry(handler).registrations().to_vec(),
             config(),
-            ProductionDiscoveryOptions::default(),
+            DiscoveryOptions::default(),
         )
         .unwrap();
         let projects = context
@@ -3937,7 +3931,7 @@ mod tests {
         fn assert_send<T: Send>(_: &T) {}
         let tmp = tempfile::tempdir().unwrap();
         solo_workspace(tmp.path());
-        let context = production_context(tmp.path(), true);
+        let context = discovery_context_for_test(tmp.path(), true);
         assert_send(&context.load_project_configurations());
         assert_send(&context.clone().into_loaded());
     }
@@ -7261,13 +7255,13 @@ mod tests {
         );
     }
 
-    fn production_registrations(
+    fn discovery_registrations_for_test(
         handler: Arc<dyn InferProjectsHandler>,
     ) -> Vec<ActivationRegistration> {
         cached_javascript_registry(handler).registrations().to_vec()
     }
 
-    fn production_context(
+    fn discovery_context_for_test(
         root: &Path,
         enable_inference_cache: bool,
     ) -> crate::Context<RealSys> {
@@ -7281,12 +7275,12 @@ mod tests {
             &TracingConfig::disabled(),
         )
         .unwrap()
-        .with_production_plugin_discovery(
-            production_registrations(Arc::new(Infer::default())),
+        .attach_plugin_discovery(
+            discovery_registrations_for_test(Arc::new(Infer::default())),
             config(),
-            ProductionDiscoveryOptions {
+            DiscoveryOptions {
                 enable_inference_cache,
-                ..ProductionDiscoveryOptions::default()
+                ..DiscoveryOptions::default()
             },
         )
         .unwrap()
@@ -7307,7 +7301,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         solo_workspace(&root);
-        let original = production_context(&root, true);
+        let original = discovery_context_for_test(&root, true);
         let original_dir = original.cache_dir();
         let runtime = original.plugin_discovery_for_test().unwrap().clone();
         std::fs::write(root.join("worktree.omni.yaml"), "cache: {dir: shared}")
@@ -7327,8 +7321,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let runtime =
             PluginDiscoveryRuntime::new(HostRegistry::new(), config())
-                .with_production_root(tmp.path().to_path_buf())
-                .with_production_inference(production_inference(
+                .with_discovery_root_inner(tmp.path().to_path_buf())
+                .with_inference_store_inner(inference_store_inner(
                     &tmp.path().join("first"),
                     tmp.path(),
                 ));
@@ -7343,10 +7337,10 @@ mod tests {
         let injected = omni_cache::inference::MemoryInferenceCache::default();
         let injected_runtime =
             PluginDiscoveryRuntime::new(HostRegistry::new(), config())
-                .with_production_root(tmp.path().to_path_buf())
+                .with_discovery_root_inner(tmp.path().to_path_buf())
                 .with_inference(InferenceRuntime {
                     cache: Arc::new(injected),
-                    ..production_inference(
+                    ..inference_store_inner(
                         &tmp.path().join("first"),
                         tmp.path(),
                     )
@@ -7368,7 +7362,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn production_zero_plugin_runtime_matches_the_baseline() {
+    async fn discovery_zero_plugin_runtime_matches_the_baseline() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("workspace.omni.yaml"),
@@ -7394,7 +7388,7 @@ mod tests {
             .unwrap()
         };
         let baseline = plain(tmp.path()).load_project_configurations().await;
-        let production = production_context_empty(tmp.path(), true)
+        let production = discovery_context_empty_for_test(tmp.path(), true)
             .load_project_configurations()
             .await;
         assert_eq!(baseline.unwrap(), production.unwrap());
@@ -7411,15 +7405,16 @@ mod tests {
         )
         .unwrap();
         let baseline = plain(tmp.path()).load_project_configurations().await;
-        let production_context = production_context_empty(tmp.path(), true);
-        let loaded = production_context
+        let discovery_context =
+            discovery_context_empty_for_test(tmp.path(), true);
+        let loaded = discovery_context
             .clone()
             .into_loaded()
             .await
-            .expect("production load");
+            .expect("attached load");
         assert_eq!(
             baseline.unwrap(),
-            production_context
+            discovery_context
                 .load_project_configurations()
                 .await
                 .unwrap(),
@@ -7430,11 +7425,11 @@ mod tests {
         assert_eq!(metrics, omni_plugin_host::HostMetrics::default());
         assert!(
             !contains_inference_dir(tmp.path()),
-            "a zero-plugin production runtime writes no .inference records"
+            "a zero-plugin attached runtime writes no .inference records"
         );
     }
 
-    fn production_context_empty(
+    fn discovery_context_empty_for_test(
         root: &Path,
         enable_inference_cache: bool,
     ) -> crate::Context<RealSys> {
@@ -7448,12 +7443,12 @@ mod tests {
             &TracingConfig::disabled(),
         )
         .unwrap()
-        .with_production_plugin_discovery(
+        .attach_plugin_discovery(
             Vec::new(),
             config(),
-            ProductionDiscoveryOptions {
+            DiscoveryOptions {
                 enable_inference_cache,
-                ..ProductionDiscoveryOptions::default()
+                ..DiscoveryOptions::default()
             },
         )
         .unwrap()
@@ -7475,7 +7470,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn production_reload_applies_workspace_edits_and_keeps_the_runtime() {
+    async fn discovery_reload_applies_workspace_edits_and_keeps_the_runtime() {
         let tmp = tempfile::tempdir().unwrap();
         let config_path = tmp.path().join("workspace.omni.yaml");
         std::fs::write(
@@ -7485,7 +7480,7 @@ mod tests {
         .unwrap();
         std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
         std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
-        let context = production_context(tmp.path(), false);
+        let context = discovery_context_for_test(tmp.path(), false);
         let runtime = context.plugin_discovery_for_test().unwrap().clone();
         context.load_project_configurations().await.unwrap();
         assert_eq!(
@@ -7540,7 +7535,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn production_defaults_edit_reaches_the_next_reload() {
+    async fn discovery_defaults_edit_reaches_the_next_reload() {
         let tmp = tempfile::tempdir().unwrap();
         let config_path = tmp.path().join("workspace.omni.yaml");
         let with_defaults = |enabled: bool| {
@@ -7551,7 +7546,7 @@ mod tests {
         std::fs::write(&config_path, with_defaults(true)).unwrap();
         std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
         std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
-        let context = production_context(tmp.path(), false);
+        let context = discovery_context_for_test(tmp.path(), false);
         let first = context.finalized_projects_for_parity().await.unwrap();
         assert_eq!(solo_cache_enabled(&first), json!(true));
 
@@ -7566,7 +7561,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn production_apply_edit_reaches_the_next_reload() {
+    async fn discovery_apply_edit_reaches_the_next_reload() {
         let tmp = tempfile::tempdir().unwrap();
         let config_path = tmp.path().join("workspace.omni.yaml");
         let apply_path = tmp.path().join("configs/js.omni.yaml");
@@ -7583,7 +7578,7 @@ mod tests {
         .unwrap();
         std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
         std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
-        let context = production_context(tmp.path(), false);
+        let context = discovery_context_for_test(tmp.path(), false);
         let first = context.load_project_configurations().await.unwrap();
         assert_eq!(
             task_description(&first, "solo", "build").as_deref(),
@@ -7605,7 +7600,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn production_tightened_containment_misses_the_old_scope() {
+    async fn discovery_tightened_containment_misses_the_old_scope() {
         let tmp = tempfile::tempdir().unwrap();
         let config_path = tmp.path().join("workspace.omni.yaml");
         let with_limit = |bytes: u64| {
@@ -7620,7 +7615,7 @@ mod tests {
         {
             return;
         }
-        let context = production_context(tmp.path(), true);
+        let context = discovery_context_for_test(tmp.path(), true);
         let cold = context.clone().into_loaded().await.unwrap();
         let cold = cold.retained_discovery().unwrap().metrics;
         assert!(cold.dispatches > 0, "the cold load dispatches");
@@ -7642,7 +7637,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn production_dependency_binding_edit_reaches_graph_on_reload() {
+    async fn discovery_dependency_binding_edit_reaches_graph_on_reload() {
         let tmp = tempfile::tempdir().unwrap();
         let config_path = tmp.path().join("workspace.omni.yaml");
         std::fs::write(
@@ -7652,7 +7647,7 @@ mod tests {
         .unwrap();
         std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
         std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
-        let context = production_context(tmp.path(), false);
+        let context = discovery_context_for_test(tmp.path(), false);
         context.load_project_configurations().await.unwrap();
 
         std::fs::write(
@@ -7670,7 +7665,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn production_capability_tightening_misses_the_old_scope() {
+    async fn discovery_capability_tightening_misses_the_old_scope() {
         let tmp = tempfile::tempdir().unwrap();
         let config_path = tmp.path().join("workspace.omni.yaml");
         let plain = "projects:\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n";
@@ -7684,7 +7679,7 @@ mod tests {
         {
             return;
         }
-        let context = production_context(tmp.path(), true);
+        let context = discovery_context_for_test(tmp.path(), true);
         let cold = context.clone().into_loaded().await.unwrap();
         assert_eq!(cold.retained_discovery().unwrap().metrics.dispatches, 1);
         let warm = context.clone().into_loaded().await.unwrap();
@@ -7699,12 +7694,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn production_builds_and_runs_live_when_containment_is_unsupported() {
+    async fn discovery_builds_and_runs_live_when_containment_is_unsupported() {
         let _unsupported =
             crate::input_view_service::TestContainmentUnsupported::new();
         let tmp = tempfile::tempdir().unwrap();
         solo_workspace(tmp.path());
-        let context = production_context(tmp.path(), true);
+        let context = discovery_context_for_test(tmp.path(), true);
         let loaded = context.into_loaded().await.unwrap();
         let metrics = loaded.retained_discovery().unwrap().metrics;
         assert!(metrics.dispatches > 0, "the pass runs live");
@@ -7721,7 +7716,7 @@ mod tests {
             crate::input_view_service::TestContainmentUnsupported::new();
         let tmp = tempfile::tempdir().unwrap();
         apply_workspace(tmp.path());
-        let context = production_context(tmp.path(), false);
+        let context = discovery_context_for_test(tmp.path(), false);
         let projects = context.load_project_configurations().await.unwrap();
         assert_eq!(
             task_description(&projects, "solo", "build").as_deref(),
@@ -7996,7 +7991,8 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
+    // macOS file systems reject non-UTF-8 names, so the on-disk setup cannot run there.
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[tokio::test]
     async fn a_non_utf8_project_directory_is_a_typed_error_on_every_load() {
         use std::os::unix::ffi::OsStrExt;
@@ -8404,11 +8400,14 @@ mod tests {
         if crate::input_view_service::test_input_evidence(&real).is_none() {
             return;
         }
-        let through_link = production_context(&link, true);
+        let through_link = discovery_context_for_test(&link, true);
         let cold = through_link.into_loaded().await.unwrap();
         assert!(cold.retained_discovery().unwrap().metrics.dispatches > 0);
 
-        let warm = production_context(&real, true).into_loaded().await.unwrap();
+        let warm = discovery_context_for_test(&real, true)
+            .into_loaded()
+            .await
+            .unwrap();
         let metrics = warm.retained_discovery().unwrap().metrics;
         assert!(
             metrics.inference_hits > 0,

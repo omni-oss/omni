@@ -50,7 +50,7 @@ Completion notes (P08 completion PR, uncommitted on HEAD `2f9e19bf`); see
   `omni_context` `plugin_discovery`, `omni_plugin_host`).
 - Retained claims, metrics and diagnostics: Slice 4; publication gating: Slice 5.
 - End-to-end mock plugin, warm reuse, default-uncached control and zero-plugin parity:
-  Slice 6 (`crates/omni_task_executor/tests/plugin_discovery_production.rs`).
+  Slice 6 (`crates/omni_task_executor/tests/plugin_discovery_e2e.rs`).
 - Cache-key audit and the docs and status record: Slice 7.
 
 ## Task P08.5: impact-relation selection (shared)
