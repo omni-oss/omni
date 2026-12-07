@@ -3,10 +3,15 @@
   "title": "Unsupported Cargo forms fail without probing the toolchain",
   "check": "documented_semantics",
   "executable": false,
-  "rfc_excerpt": "§4.3: do not probe Cargo/rustup or installed components during discovery, auto-install rustfmt/Clippy, or vary inferred task availability based on ambient installations ... do not promise to support every Rust build system or every Cargo feature in the first release.",
-  "rationale": "Unsupported manifests or features are typed errors; discovery never shells out to learn capability.",
+  "rfc_excerpt": "\u00a74.3: do not probe Cargo/rustup or installed components during discovery, auto-install rustfmt/Clippy, or vary inferred task availability based on ambient installations ... do not promise to support every Rust build system or every Cargo feature in the first release.",
+  "rationale": "Unsupported manifests or features are typed errors; discovery never shells out to learn capability. Cargo.lock versions 3 and 4 are accepted (v4 is Cargo 1.83's default).",
   "input": {
     "cases": [
+      {
+        "input": "Cargo.lock",
+        "version": 4,
+        "supported": true
+      },
       {
         "input": "Cargo.toml",
         "unsupported": "unresolved workspace inheritance form"
@@ -25,6 +30,10 @@
   },
   "expected": {
     "cases": [
+      {
+        "input": "Cargo.lock",
+        "classification": "valid"
+      },
       {
         "input": "Cargo.toml",
         "classification": "unsupported_input"
