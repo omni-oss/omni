@@ -145,6 +145,8 @@ impl ImpactRelation {
             return Ok(BTreeSet::new());
         }
         let mut visited = BTreeSet::new();
+        let mut queue: VecDeque<ProjectRootId> =
+            query.changed.iter().cloned().collect();
         for shared in &query.changed_shared_roots {
             let mut matched = BTreeSet::new();
             if let Some(members) = self.membership.get(shared) {
@@ -153,7 +155,8 @@ impl ImpactRelation {
             for selected in &query.selected {
                 let path = selected.as_str();
                 let shared = shared.as_str();
-                if path == shared
+                if shared == "."
+                    || path == shared
                     || (path.starts_with(shared)
                         && path.as_bytes().get(shared.len()) == Some(&b'/'))
                 {
@@ -165,10 +168,8 @@ impl ImpactRelation {
                 // rather than miss its members.
                 matched.extend(query.selected.iter().cloned());
             }
-            visited.extend(matched);
+            queue.extend(matched);
         }
-        let mut queue: VecDeque<ProjectRootId> =
-            query.changed.iter().cloned().collect();
         while let Some(root) = queue.pop_front() {
             if !visited.insert(root.clone()) {
                 continue;
@@ -274,6 +275,44 @@ mod tests {
                 member_root: WorkspacePath::parse(member).unwrap(),
             },
         }
+    }
+
+    #[test]
+    fn a_workspace_root_shared_change_selects_all_selected_members() {
+        let relation = ImpactRelation::new(
+            &[membership(".", "app")],
+            &BTreeMap::new(),
+            &roots(&["app", "explicit-only"]),
+        );
+        let mut query = query(&[], &["app", "explicit-only"]);
+        query
+            .changed_shared_roots
+            .insert(WorkspacePath::parse(".").unwrap());
+        let out = relation.impacted(&query).unwrap();
+        assert!(out.contains(&root("app")));
+        assert!(out.contains(&root("explicit-only")));
+    }
+
+    #[test]
+    fn a_shared_workspace_change_expands_its_dependents() {
+        let relation = ImpactRelation::new(
+            &[membership("packages", "packages/app")],
+            &BTreeMap::from([(
+                root("consumer"),
+                BTreeSet::from([root("packages/app")]),
+            )]),
+            &roots(&["packages/app", "consumer"]),
+        );
+        let mut query = query(&[], &["packages/app", "consumer"]);
+        query
+            .changed_shared_roots
+            .insert(WorkspacePath::parse("packages").unwrap());
+        let out = relation.impacted(&query).unwrap();
+        assert!(out.contains(&root("packages/app")));
+        assert!(
+            out.contains(&root("consumer")),
+            "a dependent outside the workspace is selected"
+        );
     }
 
     #[test]

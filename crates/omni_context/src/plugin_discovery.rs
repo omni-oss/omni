@@ -6649,6 +6649,111 @@ mod tests {
         assert!(impacted.contains("packages/lib"), "{impacted:?}");
     }
 
+    struct ExcludedClaimInfer;
+
+    #[async_trait]
+    impl InferProjectsHandler for ExcludedClaimInfer {
+        async fn infer_projects(
+            &self,
+            _ctx: &InferenceContext<'_>,
+            req: InferProjectsRequest,
+        ) -> Result<InferProjectsResponse, ProjectDiscoveryError> {
+            Ok(InferProjectsResponse {
+                results: req
+                    .roots
+                    .iter()
+                    .map(|root| {
+                        let mut result = accepted_project(&root.root, "echo hi");
+                        if root.root.path().as_str() == "app" {
+                            result.claims = vec![
+                                serde_json::from_value(json!({
+                                    "type": "package-dependency",
+                                    "package_system": "npm",
+                                    "source_root": "app",
+                                    "dependency_name": "excluded",
+                                    "requested": {"package_name": "excluded"},
+                                    "resolution": {"kind": "workspace", "project_root": "excluded"}
+                                }))
+                                .expect("valid claim"),
+                            ];
+                        }
+                        result
+                    })
+                    .collect(),
+            })
+        }
+    }
+
+    fn excluded_claim_registry() -> HostRegistry {
+        let manifest: PluginManifest = serde_json::from_value(json!({
+            "name": "@omni/javascript",
+            "version": "1.0.0",
+            "protocol": ">=0.1.0, <0.2.0",
+            "runtime": "native",
+            "entry": "plugin.js",
+            "modules": {
+                "project_discovery": {
+                    "api": ">=0.1.0, <0.2.0",
+                    "hooks": ["infer-projects", "resolve-dependencies"],
+                    "package_systems": {"publishes": ["npm"]},
+                    "claims": {"publishes": ["package-dependency"]},
+                    "discovery": {"markers": ["package.json"]}
+                }
+            }
+        }))
+        .unwrap();
+        let mut host_registry = HostRegistry::new();
+        register(
+            &mut host_registry,
+            manifest,
+            ProjectDiscoveryHandlers {
+                infer_projects: Some(Arc::new(ExcludedClaimInfer)),
+                resolve_dependencies: Some(Arc::new(GraphResolve)),
+                ..ProjectDiscoveryHandlers::default()
+            },
+        );
+        host_registry
+    }
+
+    #[tokio::test]
+    async fn impact_classifies_a_workspace_root_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("workspace.omni.yaml"),
+            "projects:\n  - \"**\"\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(tmp.path().join("src")).unwrap();
+        std::fs::write(tmp.path().join("src/a.rs"), "fn a() {}\n").unwrap();
+        std::fs::write(tmp.path().join("package.json"), "{}").unwrap();
+        std::fs::write(
+            tmp.path().join("project.omni.yaml"),
+            "name: root-project\n",
+        )
+        .unwrap();
+        let Some(inputs) =
+            crate::input_view_service::test_input_evidence(tmp.path())
+        else {
+            return;
+        };
+        let runtime = Arc::new(
+            PluginDiscoveryRuntime::new(graph_registry(), config())
+                .with_input_view(Arc::new(inputs)),
+        );
+        let loaded = solo_context(tmp.path(), runtime)
+            .into_loaded()
+            .await
+            .unwrap();
+        let impacted = loaded
+            .impacted_projects(&[std::path::PathBuf::from("src/a.rs")])
+            .unwrap()
+            .expect("plugin evidence");
+        assert!(
+            impacted.contains("root-project"),
+            "the workspace-root project is classified: {impacted:?}"
+        );
+    }
+
     #[tokio::test]
     async fn impact_does_not_select_an_unrelated_standalone_project() {
         let tmp = tempfile::tempdir().unwrap();
@@ -6668,7 +6773,7 @@ mod tests {
             return;
         };
         let runtime = Arc::new(
-            PluginDiscoveryRuntime::new(graph_registry(), config())
+            PluginDiscoveryRuntime::new(excluded_claim_registry(), config())
                 .with_input_view(Arc::new(inputs)),
         );
         let loaded = solo_context(tmp.path(), runtime)
@@ -7025,6 +7130,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_plugin_pass_rejects_an_authored_explicit_root_dependency() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("workspace.omni.yaml"),
+            "projects:\n  - app/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(tmp.path().join("app")).unwrap();
+        std::fs::write(tmp.path().join("app/package.json"), "{}").unwrap();
+        std::fs::write(
+            tmp.path().join("app/project.omni.yaml"),
+            "name: app\ndependencies: [\"@root/lib\"]\n",
+        )
+        .unwrap();
+        let Some(inputs) =
+            crate::input_view_service::test_input_evidence(tmp.path())
+        else {
+            return;
+        };
+        let runtime = Arc::new(
+            PluginDiscoveryRuntime::new(graph_registry(), config())
+                .with_input_view(Arc::new(inputs)),
+        );
+        let error = solo_context(tmp.path(), runtime)
+            .into_loaded()
+            .await
+            .expect_err("authored explicit @root/ dependency is reserved");
+        assert!(format!("{error}").contains("reserved"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn an_explicit_replace_clears_the_inferred_dependency() {
+        let tmp = tempfile::tempdir().unwrap();
+        graph_workspace(tmp.path());
+        std::fs::write(
+            tmp.path().join("app/project.omni.yaml"),
+            "name: app\ndependencies: {replace: []}\n",
+        )
+        .unwrap();
+        let Some(inputs) =
+            crate::input_view_service::test_input_evidence(tmp.path())
+        else {
+            return;
+        };
+        let runtime = Arc::new(
+            PluginDiscoveryRuntime::new(graph_registry(), config())
+                .with_input_view(Arc::new(inputs)),
+        );
+        let loaded = solo_context(tmp.path(), runtime)
+            .into_loaded()
+            .await
+            .unwrap();
+        let app = loaded
+            .projects()
+            .iter()
+            .find(|project| project.name == "app")
+            .expect("app");
+        assert!(
+            app.dependencies.is_empty(),
+            "explicit replace clears the inferred edge: {:?}",
+            app.dependencies
+        );
+    }
+
+    #[tokio::test]
     async fn zero_plugin_runtime_retains_zero_metrics_and_matches_the_baseline()
     {
         let tmp = tempfile::tempdir().unwrap();
@@ -7061,6 +7231,14 @@ mod tests {
         assert_eq!(retained.metrics, omni_plugin_host::HostMetrics::default());
         assert!(retained.claims.is_empty());
         assert!(retained.edges.is_empty());
+        assert!(
+            zero.impacted_projects(&[std::path::PathBuf::from(
+                "solo/package.json"
+            )])
+            .unwrap()
+            .is_none(),
+            "a zero-plugin runtime keeps the pre-plugin impact behavior"
+        );
         assert!(
             retained
                 .diagnostics

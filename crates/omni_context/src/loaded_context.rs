@@ -129,6 +129,14 @@ impl<TSys: ContextSys> LoadedContext<TSys> {
         let Some(retained) = self.retained.as_ref() else {
             return Ok(None);
         };
+        if retained.claims.is_empty()
+            && retained.edges.is_empty()
+            && retained.declared_markers.is_empty()
+        {
+            // A zero-plugin runtime retains no discovery evidence. Keep the
+            // pre-plugin affected-selection behavior unchanged.
+            return Ok(None);
+        }
         if changed_workspace_paths.is_empty() {
             return Ok(Some(BTreeSet::new()));
         }
@@ -616,6 +624,9 @@ impl<'a, TSys: ContextSys> omni_execution_plan::Context
 }
 
 fn path_is_at_or_under(path: &str, root: &str) -> bool {
+    if root == "." {
+        return true;
+    }
     path == root
         || (path.starts_with(root)
             && path.as_bytes().get(root.len()) == Some(&b'/'))
