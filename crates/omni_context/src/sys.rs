@@ -1,7 +1,7 @@
 use system_traits::{
     EnvCurrentDir, EnvVar, EnvVars, FsCanonicalize, FsCopyAsync,
     FsCreateDirAllAsync, FsHardLinkAsync, FsMetadata, FsMetadataAsync, FsRead,
-    FsReadAsync, FsWriteAsync, auto_impl,
+    FsReadAsync, FsReadDir, FsWriteAsync, auto_impl,
 };
 
 #[auto_impl]
@@ -11,6 +11,7 @@ pub trait ContextSys:
     + FsWriteAsync
     + FsRead
     + FsReadAsync
+    + FsReadDir
     + FsMetadata
     + FsMetadataAsync
     + FsCanonicalize

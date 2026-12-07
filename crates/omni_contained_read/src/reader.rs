@@ -158,6 +158,7 @@ impl RealRead for ViewRead {
                     authorizer,
                     limits,
                     symlinks: SymlinkPolicy::Reject,
+                    budget: None,
                 },
             )?;
             view.read(&relative, &cancellation)

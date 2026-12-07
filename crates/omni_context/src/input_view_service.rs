@@ -1,13 +1,19 @@
 //! P08.2: an `InferenceInputs`/`TrackedInputs` adapter over F10's `InputView`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use omni_capabilities::{CapabilityRules, PathRoots, Root};
+use omni_capability_sys::EvaluatingAuthorizer;
+use omni_configurations::Workspace;
+use omni_contained_read::CapabilityInputAuthorizer;
+use omni_diagnostic::Diagnostic as _;
 use omni_input_view::{
-    AuthDecision, AuthError, Cancellation, Digest, DigestSink, EntryKind,
-    Evidence, Exists, InputAuthorizer, InputError, InputLimits, InputView,
-    InputViewOptions, Observation, Read, SymlinkPolicy,
+    AuthDecision, AuthError, Cancellation, DenyCause, Digest, DigestSink,
+    EntryKind, Evidence, Exists, InputAuthorizer, InputBudget, InputError,
+    InputLimits, InputView, InputViewOptions, Observation, Read, SymlinkPolicy,
 };
 use omni_plugin::{
     ExistsRequest, InputPath, InputRoot, ProjectDiscoveryError, ProjectRootId,
@@ -18,17 +24,43 @@ use omni_plugin_host::{
     InputValidationError, ObservationRecord,
 };
 
-/// The default discovery authorizer. Input scopes are enforced by the
-/// composition root; this adapter only proves the F10 containment/read path.
-#[derive(Debug, Default)]
-pub struct AllowAllInputs;
+/// The discovery read policy: the workspace `fs.read` rules, enforced as deny
+/// rules. Only an explicit deny blocks a read; a path no rule mentions stays
+/// readable, and with no workspace rules nothing is checked. Declared input
+/// scopes are enforced separately.
+pub struct WorkspaceReadPolicy(
+    Option<CapabilityInputAuthorizer<EvaluatingAuthorizer<Workspace>>>,
+);
 
-impl InputAuthorizer for AllowAllInputs {
+impl WorkspaceReadPolicy {
+    pub fn new(rules: CapabilityRules<Workspace>, root: PathBuf) -> Self {
+        if rules.is_empty() {
+            return Self(None);
+        }
+        let roots = PathRoots::new().with(Root::Workspace, root.clone());
+        Self(Some(CapabilityInputAuthorizer::new(
+            EvaluatingAuthorizer::new(rules, roots, ()),
+            root,
+        )))
+    }
+}
+
+impl InputAuthorizer for WorkspaceReadPolicy {
     fn authorize_read(
         &self,
-        _path: &omni_path_utils::WorkspacePath,
+        path: &omni_path_utils::WorkspacePath,
     ) -> Result<AuthDecision, AuthError> {
-        Ok(AuthDecision::Allow)
+        let Some(policy) = &self.0 else {
+            return Ok(AuthDecision::Allow);
+        };
+        match policy.authorize_read(path)? {
+            AuthDecision::Deny(reason)
+                if reason.cause == DenyCause::NoMatch =>
+            {
+                Ok(AuthDecision::Allow)
+            }
+            decision => Ok(decision),
+        }
     }
 }
 
@@ -67,6 +99,7 @@ impl Drop for TestContainmentUnsupported {
 pub struct InputViewEvidence {
     root: std::path::PathBuf,
     view: Arc<InputView>,
+    cancellation: Cancellation,
     evidence: Mutex<BTreeMap<EvidenceKey, EvidenceRecord>>,
     current: Mutex<Option<(String, CachedHook)>>,
     /// Roots assigned to an activation/hook during this pass. A batch
@@ -74,11 +107,55 @@ pub struct InputViewEvidence {
     assigned_roots:
         Mutex<BTreeMap<(String, CachedHook), BTreeSet<ProjectRootId>>>,
     scopes: Mutex<BTreeMap<String, Vec<omni_plugin::InputScope>>>,
+    failures: Mutex<FailureLog>,
+    #[cfg(test)]
+    chunk_hook: Option<(String, Arc<dyn Fn() + Send + Sync>)>,
+}
+
+/// The most input failures one pass keeps; the rest are counted.
+const MAX_INPUT_FAILURES: usize = 64;
+
+/// A typed input-view failure from a plugin-facing read, attributed to the
+/// invocation that made it. The plugin-facing DTO has no code field, so the
+/// code and the path travel here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputFailure {
+    pub activation: Option<String>,
+    pub hook: Option<CachedHook>,
+    pub root: Option<ProjectRootId>,
+    pub code: &'static str,
+    pub path: Option<String>,
+    pub message: String,
+}
+
+#[derive(Default)]
+struct FailureLog {
+    failures: Vec<InputFailure>,
+    omitted: u64,
 }
 
 impl InputViewEvidence {
     #[allow(clippy::result_large_err)]
     pub fn open(root: &std::path::Path) -> Result<Self, InputError> {
+        Self::open_with(
+            root,
+            InputLimits::default(),
+            None,
+            Cancellation::new(),
+            CapabilityRules::default(),
+        )
+    }
+
+    /// Opens a pass view that charges `budget` (shared by the command) and
+    /// observes `cancellation` (shared by the pass).
+    #[allow(clippy::result_large_err)]
+    pub fn open_with(
+        root: &std::path::Path,
+        limits: InputLimits,
+        budget: Option<Arc<InputBudget>>,
+        cancellation: Cancellation,
+        rules: CapabilityRules<Workspace>,
+    ) -> Result<Self, InputError> {
         #[cfg(test)]
         if TEST_CONTAINMENT_UNSUPPORTED.with(|cell| cell.get()) {
             return Err(InputError::ContainmentUnsupported);
@@ -86,18 +163,26 @@ impl InputViewEvidence {
         let view = InputView::open(
             root,
             InputViewOptions {
-                authorizer: Arc::new(AllowAllInputs),
-                limits: InputLimits::default(),
+                authorizer: Arc::new(WorkspaceReadPolicy::new(
+                    rules,
+                    root.to_path_buf(),
+                )),
+                limits,
                 symlinks: SymlinkPolicy::Reject,
+                budget,
             },
         )?;
         Ok(Self {
             root: root.to_path_buf(),
             view: Arc::new(view),
+            cancellation,
             evidence: Mutex::new(BTreeMap::new()),
             current: Mutex::new(None),
             assigned_roots: Mutex::new(BTreeMap::new()),
             scopes: Mutex::new(BTreeMap::new()),
+            failures: Mutex::new(FailureLog::default()),
+            #[cfg(test)]
+            chunk_hook: None,
         })
     }
 
@@ -107,6 +192,119 @@ impl InputViewEvidence {
 
     pub fn root(&self) -> &std::path::Path {
         &self.root
+    }
+
+    /// Test-only: runs `hook` after each chunk of a live read of `path`.
+    #[cfg(test)]
+    pub(crate) fn with_chunk_hook_for_test(
+        mut self,
+        path: &str,
+        hook: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        self.chunk_hook = Some((path.to_owned(), hook));
+        self
+    }
+
+    /// Reads a host-owned workspace file through the pass view. The bytes are
+    /// view evidence, but no activation or root bucket is touched.
+    pub fn read_workspace_file(
+        &self,
+        path: &omni_path_utils::WorkspacePath,
+    ) -> Result<Read, InputError> {
+        #[cfg(test)]
+        if let Some((_, hook)) = self
+            .chunk_hook
+            .as_ref()
+            .filter(|(name, _)| name == path.as_str())
+        {
+            return self.view.read_observing(
+                path,
+                &self.cancellation,
+                &mut || hook(),
+            );
+        }
+        self.view.read(path, &self.cancellation)
+    }
+
+    /// Observes a directory's membership through the pass view, so a later
+    /// create or delete inside it is a revalidation change. Returns the entry
+    /// names the view authorizes, so callers filter that same charged listing.
+    pub fn observe_membership(
+        &self,
+        dir: &omni_path_utils::WorkspacePath,
+    ) -> Result<Vec<String>, InputError> {
+        match self.view.list(dir, &self.cancellation)? {
+            omni_input_view::List::Found(listing) => {
+                Ok(listing.entries.into_iter().map(|(name, _)| name).collect())
+            }
+            omni_input_view::List::Missing => Ok(Vec::new()),
+        }
+    }
+
+    /// Takes the input failures recorded during this pass, in order, and the
+    /// number dropped past the bound.
+    pub fn take_input_failures(&self) -> (Vec<InputFailure>, u64) {
+        let mut log = self.failures.lock().expect("input failures poisoned");
+        let failures = std::mem::take(&mut log.failures);
+        let omitted = std::mem::take(&mut log.omitted);
+        (failures, omitted)
+    }
+
+    fn fail(
+        &self,
+        root: &ProjectRootId,
+        path: Option<&str>,
+        error: &InputError,
+    ) {
+        self.push_failure(root, error.code(), path, error.to_string());
+    }
+
+    /// A read outside the invocation's declared input scope.
+    fn deny(
+        &self,
+        root: &ProjectRootId,
+        path: &InputPath,
+    ) -> ProjectDiscoveryError {
+        let text = path.as_str();
+        let message = format!(
+            "read of `{text}` is outside the activation's input scopes"
+        );
+        self.push_failure(
+            root,
+            "input_view.denied",
+            Some(&text),
+            message.clone(),
+        );
+        discovery_error(message)
+    }
+
+    fn push_failure(
+        &self,
+        root: &ProjectRootId,
+        code: &'static str,
+        path: Option<&str>,
+        message: String,
+    ) {
+        let current = self
+            .current
+            .lock()
+            .expect("input evidence poisoned")
+            .clone();
+        let mut log = self.failures.lock().expect("input failures poisoned");
+        if log.failures.len() >= MAX_INPUT_FAILURES {
+            log.omitted += 1;
+            return;
+        }
+        log.failures.push(InputFailure {
+            activation: current
+                .as_ref()
+                .map(|(activation, _)| activation.clone()),
+            hook: current.map(|(_, hook)| hook),
+            root: Some(root.clone()),
+            code,
+            path: path.map(str::to_owned),
+            message,
+        });
     }
 
     /// Install the declared input scopes per activation. An activation with no
@@ -259,14 +457,10 @@ impl TrackedInputs for InputViewEvidence {
         request: ReadRequest,
     ) -> Result<ReadObservation, ProjectDiscoveryError> {
         if !self.authorized(&request.path, &request.root) {
-            return Err(discovery_error(format!(
-                "read of `{}` is outside the activation's input scopes",
-                request.path.as_str()
-            )));
+            return Err(self.deny(&request.root, &request.path));
         }
         let path = self.root_path(&request.root, &request.path)?;
-        let cancellation = Cancellation::new();
-        match self.view.read(&path, &cancellation) {
+        match self.view.read(&path, &self.cancellation) {
             Ok(Read::Found(bytes)) => {
                 self.record(
                     &request.root,
@@ -301,7 +495,10 @@ impl TrackedInputs for InputViewEvidence {
                     .map_err(|error| discovery_error(error.to_string()))?,
                 })
             }
-            Err(error) => Err(input_error(error)),
+            Err(error) => {
+                self.fail(&request.root, Some(path.as_str()), &error);
+                Err(input_error(error))
+            }
         }
     }
 
@@ -310,14 +507,10 @@ impl TrackedInputs for InputViewEvidence {
         request: ExistsRequest,
     ) -> Result<bool, ProjectDiscoveryError> {
         if !self.authorized(&request.path, &request.root) {
-            return Err(discovery_error(format!(
-                "read of `{}` is outside the activation's input scopes",
-                request.path.as_str()
-            )));
+            return Err(self.deny(&request.root, &request.path));
         }
         let path = self.root_path(&request.root, &request.path)?;
-        let cancellation = Cancellation::new();
-        match self.view.exists(&path, &cancellation) {
+        match self.view.exists(&path, &self.cancellation) {
             Ok(Exists::Missing) => {
                 self.record(
                     &request.root,
@@ -343,7 +536,10 @@ impl TrackedInputs for InputViewEvidence {
                 );
                 Ok(true)
             }
-            Err(error) => Err(input_error(error)),
+            Err(error) => {
+                self.fail(&request.root, Some(path.as_str()), &error);
+                Err(input_error(error))
+            }
         }
     }
 }
@@ -419,7 +615,7 @@ impl InferenceInputs for InputViewEvidence {
             ));
         }
         let evidence = to_input_evidence(evidence)?;
-        match self.view.validate_evidence(&evidence, &Cancellation::new()) {
+        match self.view.validate_evidence(&evidence, &self.cancellation) {
             Ok(omni_input_view::Revalidation::Unchanged) => {
                 Ok(EvidenceValidation::Unchanged)
             }
@@ -457,6 +653,47 @@ impl InferenceInputs for InputViewEvidence {
         self.view
             .track_evidence(&evidence)
             .map_err(input_validation_error)
+    }
+}
+
+/// Apply files are read through the pass view, so their bytes are evidence
+/// and final revalidation sees a later change. The reads are host-owned and
+/// are not attributed to the activation or root of the current invocation.
+pub struct TrackedApplyRead<'a> {
+    inputs: &'a InputViewEvidence,
+}
+
+impl<'a> TrackedApplyRead<'a> {
+    pub fn new(inputs: &'a InputViewEvidence) -> Self {
+        Self { inputs }
+    }
+}
+
+#[async_trait]
+impl system_traits::BaseFsReadAsync for TrackedApplyRead<'_> {
+    async fn base_fs_read_async(
+        &self,
+        path: &std::path::Path,
+    ) -> std::io::Result<std::borrow::Cow<'static, [u8]>> {
+        let relative = omni_path_utils::WorkspacePath::from_os_path(
+            self.inputs.root(),
+            path,
+        )
+        .map_err(|error| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                error.to_string(),
+            )
+        })?;
+        match self.inputs.read_workspace_file(&relative) {
+            Ok(Read::Found(bytes)) => {
+                Ok(std::borrow::Cow::Owned(bytes.to_vec()))
+            }
+            Ok(Read::Missing) => {
+                Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+            }
+            Err(error) => Err(std::io::Error::other(error)),
+        }
     }
 }
 
@@ -560,15 +797,24 @@ fn digest_hex(bytes: &[u8]) -> String {
 }
 
 fn input_error(error: InputError) -> ProjectDiscoveryError {
-    discovery_error(error.to_string())
+    match error {
+        InputError::Cancelled => ProjectDiscoveryError {
+            kind: omni_plugin::ErrorKind::Cancelled,
+            ..discovery_error("input discovery was cancelled".into())
+        },
+        other => discovery_error(other.to_string()),
+    }
 }
 
 fn input_validation_error(error: InputError) -> InputValidationError {
     match error {
         InputError::Cancelled => InputValidationError::Cancelled,
         // A per-record evidence bound is a reuse miss; a command budget
-        // exhaustion is signalled separately by the host ledger.
+        // exhaustion is fatal, so the host can report it as a budget stage.
         InputError::Budget(_) => InputValidationError::Limit(error.to_string()),
+        InputError::CommandBudget(_) => {
+            InputValidationError::Budget(error.to_string())
+        }
         other => InputValidationError::Unavailable(other.to_string()),
     }
 }
@@ -623,6 +869,59 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let _unsupported = TestContainmentUnsupported::new();
         assert!(test_input_evidence(tmp.path()).is_none());
+    }
+
+    #[tokio::test]
+    async fn discovery_reads_honor_the_workspace_fs_read_denies() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("app/secret")).unwrap();
+        std::fs::write(tmp.path().join("app/secret/key"), b"k").unwrap();
+        std::fs::write(tmp.path().join("app/open.txt"), b"o").unwrap();
+        let rules = serde_json::from_str(
+            r#"[{"access":"deny","domain":"fs.read","patterns":["@workspace/app/secret/**"]}]"#,
+        )
+        .unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let inputs = match InputViewEvidence::open_with(
+            &root,
+            InputLimits::default(),
+            None,
+            Cancellation::new(),
+            rules,
+        ) {
+            Ok(inputs) => inputs,
+            Err(InputError::ContainmentUnsupported) => return,
+            Err(error) => panic!("open: {error}"),
+        };
+        let root = ProjectRootId::try_from("app".to_owned()).unwrap();
+        let secret = InputPath::parse("@workspace/app/secret/key").unwrap();
+        assert!(
+            inputs
+                .read(ReadRequest {
+                    root: root.clone(),
+                    path: secret.clone(),
+                })
+                .await
+                .is_err()
+        );
+        let (failures, _) = inputs.take_input_failures();
+        assert_eq!(failures.first().map(|f| f.code), Some("input_view.denied"));
+        assert!(
+            inputs
+                .exists(ExistsRequest {
+                    root: root.clone(),
+                    path: secret,
+                })
+                .await
+                .is_err()
+        );
+        let open = inputs
+            .read(ReadRequest {
+                root,
+                path: InputPath::parse("@workspace/app/open.txt").unwrap(),
+            })
+            .await;
+        assert!(matches!(open, Ok(ReadObservation::Found { .. })));
     }
 
     #[tokio::test]
@@ -993,5 +1292,273 @@ mod tests {
                 .is_changed()
         );
         let _ = Path::new("");
+    }
+
+    fn open_or_skip(
+        root: &Path,
+        budget: Option<Arc<InputBudget>>,
+        cancellation: Cancellation,
+    ) -> Option<InputViewEvidence> {
+        match InputViewEvidence::open_with(
+            root,
+            InputLimits::default(),
+            budget,
+            cancellation,
+            CapabilityRules::default(),
+        ) {
+            Ok(inputs) => Some(inputs),
+            Err(InputError::ContainmentUnsupported) => None,
+            Err(error) => panic!("input view: {error}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_exhausted_command_budget_is_fatal_not_a_cache_miss() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), b"one").unwrap();
+        let budget = Arc::new(InputBudget::new(InputLimits {
+            max_operations: 0,
+            ..InputLimits::default()
+        }));
+        let Some(inputs) =
+            open_or_skip(tmp.path(), Some(budget), Cancellation::new())
+        else {
+            return;
+        };
+        let mut evidence = EvidenceRecord::default();
+        evidence.push_input(
+            "p/a.txt",
+            Some("@project/a.txt".into()),
+            ObservationRecord::Missing,
+        );
+        let root = root();
+        assert!(matches!(
+            inputs
+                .validate_evidence(
+                    "a",
+                    CachedHook::InferProjects,
+                    Some(&root),
+                    &evidence,
+                )
+                .await,
+            Err(InputValidationError::Budget(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_cache_hit_validation_is_cancelled() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), b"one").unwrap();
+        let cancellation = Cancellation::new();
+        let Some(inputs) = open_or_skip(tmp.path(), None, cancellation.clone())
+        else {
+            return;
+        };
+        let mut evidence = EvidenceRecord::default();
+        evidence.push_input(
+            "p/a.txt",
+            Some("@project/a.txt".into()),
+            ObservationRecord::Missing,
+        );
+        let root = root();
+        cancellation.cancel();
+        assert!(matches!(
+            inputs
+                .validate_evidence(
+                    "a",
+                    CachedHook::InferProjects,
+                    Some(&root),
+                    &evidence,
+                )
+                .await,
+            Err(InputValidationError::Cancelled)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_plugin_read_observes_the_shared_cancellation() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), b"one").unwrap();
+        let cancellation = Cancellation::new();
+        let Some(inputs) = open_or_skip(tmp.path(), None, cancellation.clone())
+        else {
+            return;
+        };
+        let root = root();
+        inputs.begin_invocation("a", CachedHook::InferProjects, Some(&root));
+        cancellation.cancel();
+        let error = inputs
+            .read(ReadRequest {
+                root,
+                path: InputPath::parse("@project/a.txt").unwrap(),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, omni_plugin::ErrorKind::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn input_failures_keep_their_code_path_and_attribution() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("p/dir")).unwrap();
+        let Some(inputs) = test_input_evidence(tmp.path()) else {
+            return;
+        };
+        let root = root();
+        inputs.begin_invocation("a", CachedHook::InferProjects, Some(&root));
+        inputs
+            .read(ReadRequest {
+                root: root.clone(),
+                path: InputPath::parse("@project/dir").unwrap(),
+            })
+            .await
+            .unwrap_err();
+        let (failures, omitted) = inputs.take_input_failures();
+        assert_eq!(omitted, 0);
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].code, "input_view.not_regular");
+        assert_eq!(failures[0].path.as_deref(), Some("p/dir"));
+        assert_eq!(failures[0].activation.as_deref(), Some("a"));
+        assert_eq!(failures[0].hook, Some(CachedHook::InferProjects));
+        assert_eq!(failures[0].root, Some(root.clone()));
+
+        for _ in 0..(MAX_INPUT_FAILURES + 6) {
+            inputs
+                .read(ReadRequest {
+                    root: root.clone(),
+                    path: InputPath::parse("@project/dir").unwrap(),
+                })
+                .await
+                .unwrap_err();
+        }
+        let (failures, omitted) = inputs.take_input_failures();
+        assert_eq!(failures.len(), MAX_INPUT_FAILURES);
+        assert_eq!(omitted, 6);
+    }
+
+    #[test]
+    fn observed_membership_detects_a_created_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("d")).unwrap();
+        std::fs::write(tmp.path().join("d/one"), b"1").unwrap();
+        let Some(inputs) = test_input_evidence(tmp.path()) else {
+            return;
+        };
+        let dir = omni_path_utils::WorkspacePath::parse("d").unwrap();
+        inputs.observe_membership(&dir).unwrap();
+        assert!(
+            !inputs
+                .view()
+                .revalidate(&Cancellation::new())
+                .unwrap()
+                .is_changed()
+        );
+        std::fs::write(tmp.path().join("d/two"), b"2").unwrap();
+        assert!(
+            inputs
+                .view()
+                .revalidate(&Cancellation::new())
+                .unwrap()
+                .is_changed()
+        );
+    }
+
+    #[tokio::test]
+    async fn apply_closure_reads_are_tracked_and_a_later_edit_is_detected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root_dir = tmp.path();
+        let write = |rel: &str, contents: &str| {
+            let path = root_dir.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        };
+        write(
+            "configs/base/common.omni.yaml",
+            "tasks:\n  build:\n    description: base\n",
+        );
+        write(
+            "configs/javascript.omni.yaml",
+            "extends: ./base/common.omni.yaml\ntasks:\n  build:\n    description: applied\n",
+        );
+        let Some(inputs) = test_input_evidence(root_dir) else {
+            return;
+        };
+        let inferred = BTreeMap::from([(
+            "frontend".to_owned(),
+            BTreeSet::from([omni_plugin_host::qualify_task(
+                "frontend", "build",
+            )
+            .unwrap()]),
+        )]);
+        let selection = omni_plugin_host::ApplySelection {
+            activation: "frontend".into(),
+            files: vec!["./configs/javascript.omni.yaml".into()],
+            declaring_file: root_dir.join("workspace.omni.yaml"),
+        };
+        let report = omni_plugin_host::apply_files(
+            &TrackedApplyRead::new(&inputs),
+            root_dir,
+            &root_dir.join("packages/web"),
+            &inferred,
+            std::slice::from_ref(&selection),
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.layers.len(), 2);
+
+        let evidence = inputs.view().evidence();
+        for file in [
+            "configs/javascript.omni.yaml",
+            "configs/base/common.omni.yaml",
+        ] {
+            let path = omni_path_utils::WorkspacePath::parse(file).unwrap();
+            assert!(evidence.paths.contains_key(&path), "{file} is tracked");
+        }
+        assert!(
+            !inputs
+                .view()
+                .revalidate(&Cancellation::new())
+                .unwrap()
+                .is_changed()
+        );
+
+        write(
+            "configs/base/common.omni.yaml",
+            "tasks:\n  build:\n    description: edited\n",
+        );
+        assert!(
+            inputs
+                .view()
+                .revalidate(&Cancellation::new())
+                .unwrap()
+                .is_changed()
+        );
+    }
+
+    #[tokio::test]
+    async fn apply_reads_do_not_add_evidence_to_the_current_invocation() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("apply.omni.yaml"), b"{}").unwrap();
+        let Some(inputs) = test_input_evidence(tmp.path()) else {
+            return;
+        };
+        let root = root();
+        inputs.begin_invocation("a", CachedHook::InferProjects, Some(&root));
+        let path = tmp.path().join("apply.omni.yaml");
+        let bytes = system_traits::BaseFsReadAsync::base_fs_read_async(
+            &TrackedApplyRead::new(&inputs),
+            &path,
+        )
+        .await
+        .unwrap();
+        assert_eq!(bytes.as_ref(), b"{}");
+        assert!(
+            inputs
+                .evidence_for("a", CachedHook::InferProjects, Some(&root))
+                .is_empty()
+        );
+        assert!(inputs.view().evidence().paths.contains_key(
+            &omni_path_utils::WorkspacePath::parse("apply.omni.yaml").unwrap()
+        ));
     }
 }

@@ -180,6 +180,13 @@ pub enum InputError {
     )]
     Budget(BudgetKind),
 
+    #[error("command input budget exhausted ({0:?})")]
+    #[diagnostic(
+        code = "input_view.command_budget_exhausted",
+        hint = "this command read more than its input budget allows across all of its passes; the limits are host-owned"
+    )]
+    CommandBudget(BudgetKind),
+
     #[error("i/o error on `{path}`: {kind}")]
     #[diagnostic(
         code = "input_view.io",
@@ -269,6 +276,7 @@ mod tests {
                 limit: 1,
             },
             InputError::Budget(BudgetKind::Operations),
+            InputError::CommandBudget(BudgetKind::Operations),
             InputError::Io {
                 path: wp(PATH),
                 kind: io::ErrorKind::PermissionDenied,
@@ -291,6 +299,7 @@ mod tests {
                     | InputError::ContainmentUnsupported
                     | InputError::SymlinkPolicyUnsupported
                     | InputError::Budget(_)
+                    | InputError::CommandBudget(_)
             );
             if about_a_path {
                 assert!(error.to_string().contains(PATH), "{error}");

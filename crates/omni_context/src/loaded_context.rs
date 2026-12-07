@@ -3,6 +3,7 @@ use std::{
     sync::Arc,
 };
 
+use crate::plugin_discovery::{DiscoveryDiagnostics, RetainedDiscovery};
 use derive_new::new;
 use env::{ExpansionError, expand_into_with_command_config};
 use env_loader::EnvLoaderError;
@@ -36,6 +37,7 @@ pub struct LoadedContext<TSys: ContextSys = RealSys> {
     unloaded_context: Context<TSys>,
     extracted: ProjectDataExtractions,
     project_roots: crate::RootIndex,
+    retained: Option<RetainedDiscovery>,
 }
 
 impl<TSys: ContextSys> LoadedContext<TSys> {
@@ -104,6 +106,16 @@ impl<TSys: ContextSys> LoadedContext<TSys> {
     /// the projects, so reading it does not walk again.
     pub fn project_roots(&self) -> &crate::RootIndex {
         &self.project_roots
+    }
+
+    /// What the plugin discovery pass retained, or `None` without a plugin
+    /// discovery runtime. A zero-plugin runtime retains empty data with zero metrics.
+    pub fn retained_discovery(&self) -> Option<&RetainedDiscovery> {
+        self.retained.as_ref()
+    }
+
+    pub fn discovery_diagnostics(&self) -> Option<&DiscoveryDiagnostics> {
+        self.retained.as_ref().map(|retained| &retained.diagnostics)
     }
 
     pub fn query_projects(&self) -> ProjectQuery<'_> {

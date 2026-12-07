@@ -82,6 +82,20 @@ defines (`Y: ${X}`) sees the project's own `X`, so a merge that keeps only the w
 would miss a change the task can observe. Over-invalidating on a value the task never
 reads is the safe direction.
 
+### Audit: plugin inference and workspace defaults (P08 completion)
+
+- `CACHE_KEY_VERSION` stays `1` (`crates/omni_collector/src/collector.rs:45`). No key
+  encoding or key construction changed, so no bump.
+- Value changes, not key changes: a workspace `defaults` cache setting now reaches
+  `CacheInfo.meta.cache_enabled`, and `CacheInfo.meta.cache_enabled_source` changes
+  with it. Uncached tasks report a zero result digest. The key fields
+  (`key_env_keys`, `key_input_files`, `key_defaults`) are unchanged; the test
+  `defaults_reach_the_task_cache_without_changing_the_key` pins this.
+- Inference identity: the identity input string format changed (explicit `name=value`
+  input limits, JSON containment and capabilities). Inference records written before
+  this change have a different identity, so they miss and are recomputed. This is a
+  safe cold start for `.inference` records, not a task-cache key change.
+
 ## Rehearsing mixed versions
 
 Rollback is by binary, so rehearse both directions against one disposable store:

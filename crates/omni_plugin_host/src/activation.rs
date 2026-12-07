@@ -57,6 +57,12 @@ impl ActivationRegistration {
         }
     }
 
+    /// Re-applies a workspace `id` alias to an already-registered adapter.
+    pub fn with_effective_id(mut self, id: &str) -> Self {
+        self.effective_id = id.to_owned();
+        self
+    }
+
     pub fn with_options(
         mut self,
         options: BTreeMap<String, serde_json::Value>,

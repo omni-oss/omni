@@ -50,7 +50,7 @@ pub enum DiscoveryStage {
     All,
     Initialization,
     FilterCandidates,
-    InferRoots,
+    InferProjects,
     ResolveDependencies,
     Observe,
 }

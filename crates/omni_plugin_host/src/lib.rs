@@ -66,6 +66,7 @@ pub use host::{
     AssignedRoot, Assignments, FilterStageOutcome, Host, HostConfig,
     HostMetrics, InferenceStageOutcome, ObserveStageOutcome, PublishToken,
     ResolutionStageOutcome, materialize_prior_contributions,
+    resolve_budget_config,
 };
 pub use identity::{
     ArtifactIdentity, CLAIM_COMPATIBILITY_VERSION, GrantIdentity,

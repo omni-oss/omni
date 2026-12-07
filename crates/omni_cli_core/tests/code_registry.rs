@@ -18,9 +18,20 @@ fn linked_prefix_owners_are_documented() {
     let documented: std::collections::BTreeMap<_, _> = guide
         .lines()
         .filter_map(|line| {
-            line.strip_prefix("| `")?
-                .strip_suffix("` |")?
-                .split_once("` | `")
+            let cells: Vec<&str> = line
+                .trim()
+                .strip_prefix('|')?
+                .strip_suffix('|')?
+                .split('|')
+                .map(str::trim)
+                .collect();
+            let [prefix, owner] = cells[..] else {
+                return None;
+            };
+            Some((
+                prefix.strip_prefix('`')?.strip_suffix('`')?,
+                owner.strip_prefix('`')?.strip_suffix('`')?,
+            ))
         })
         .collect();
     for registration in omni_codes::registrations() {

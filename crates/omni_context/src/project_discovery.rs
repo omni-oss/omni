@@ -10,6 +10,7 @@ use omni_configuration_discovery::ConfigurationDiscovery;
 use omni_configurations::{FinalizedProject, InferenceMode};
 use omni_path_utils::{ProjectRootId, WorkspacePath};
 use omni_plugin_configurations::{MarkerDeclaration, MarkerKind};
+use system_traits::FsDirEntry as _;
 use thiserror::Error;
 
 use crate::constants;
@@ -211,6 +212,11 @@ pub struct RootCandidate {
     /// Activations eligible to infer at this root. Empty for replace, base,
     /// explicit-only and evidence-only roots.
     pub eligible_activations: BTreeSet<String>,
+    /// Declared marker names present in `root_dir` that the classification walk
+    /// did not select (ignored, excluded or otherwise invisible to the walk).
+    /// Recorded at classification, so membership revalidation can tell a marker
+    /// that was already there from one that appeared after classification.
+    pub unselected_markers: BTreeSet<String>,
 }
 
 /// The classified roots of one pass.
@@ -236,6 +242,7 @@ struct RawRootGroup {
     dir: PathBuf,
     explicit_files: Vec<PathBuf>,
     marker_hits: Vec<MarkerHit>,
+    unselected_markers: BTreeSet<String>,
 }
 
 /// Convert a canonical root directory to a workspace identity.
@@ -253,6 +260,49 @@ fn workspace_path_for(root: &Path, dir: &Path) -> Result<WorkspacePath, ()> {
         text = text.replace('\\', "/");
     }
     WorkspacePath::parse(&text).map_err(|_| ())
+}
+
+/// The declared marker names directly in `dir` that the walk did not select.
+#[allow(clippy::result_large_err)]
+fn unselected_markers<TSys: ContextSys>(
+    dir: &Path,
+    selected: &[MarkerHit],
+    declared: &[String],
+    sys: &TSys,
+) -> Result<BTreeSet<String>, ContextError> {
+    if declared.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let entries = sys.fs_read_dir(dir).map_err(|error| {
+        ContextErrorInner::Internal(format!(
+            "could not list `{}` for marker membership: {error}",
+            dir.display()
+        ))
+    })?;
+    let file_name = |path: &Path| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+    };
+    let selected: BTreeSet<String> = selected
+        .iter()
+        .filter_map(|hit| file_name(&hit.file))
+        .collect();
+    let mut unselected = BTreeSet::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            ContextErrorInner::Internal(format!(
+                "could not read an entry of `{}` for marker membership: {error}",
+                dir.display()
+            ))
+        })?;
+        if let Some(name) = file_name(entry.path().as_ref())
+            && declared.contains(&name)
+            && !selected.contains(&name)
+        {
+            unselected.insert(name);
+        }
+    }
+    Ok(unselected)
 }
 
 #[allow(clippy::result_large_err)]
@@ -282,6 +332,7 @@ fn grouped_parent<TSys: ContextSys>(
 pub(crate) fn build_root_index<TSys: ContextSys>(
     discovered: DiscoveredProjectPaths,
     canonical_root_dir: &Path,
+    declared: &[String],
     sys: &TSys,
 ) -> Result<RawRootIndex, ContextError> {
     let mut groups: BTreeMap<PathBuf, (Vec<PathBuf>, Vec<MarkerHit>)> =
@@ -322,12 +373,17 @@ pub(crate) fn build_root_index<TSys: ContextSys>(
         marker_hits.sort();
         explicit_files.sort();
         match workspace_path_for(canonical_root_dir, &dir) {
-            Ok(path) => raw.groups.push(RawRootGroup {
-                root: ProjectRootId::new(path),
-                dir,
-                explicit_files,
-                marker_hits,
-            }),
+            Ok(path) => {
+                let unselected_markers =
+                    unselected_markers(&dir, &marker_hits, declared, sys)?;
+                raw.groups.push(RawRootGroup {
+                    root: ProjectRootId::new(path),
+                    dir,
+                    explicit_files,
+                    marker_hits,
+                    unselected_markers,
+                })
+            }
             Err(()) => {
                 let has_project_marker = marker_hits
                     .iter()
@@ -484,6 +540,7 @@ pub(crate) fn classify_roots<TSys: ContextSys>(
         roots.push(RootCandidate {
             root: group.root,
             root_dir: group.dir,
+            unselected_markers: group.unselected_markers,
             explicit_file,
             markers: group.marker_hits,
             kind,
@@ -709,6 +766,7 @@ mod tests {
                 marker_hits: vec![hit],
             },
             &root,
+            &[],
             &RealSys,
         )
         .unwrap();
@@ -727,6 +785,7 @@ mod tests {
                 dir: root.join("app"),
                 explicit_files: vec![file],
                 marker_hits: vec![],
+                unselected_markers: BTreeSet::new(),
             }],
             unindexed_explicit_files: vec![],
         };
@@ -760,6 +819,7 @@ mod tests {
                 marker_hits: hits.clone(),
             },
             &root,
+            &[],
             &RealSys,
         )
         .unwrap();
@@ -770,6 +830,7 @@ mod tests {
                 marker_hits: hits,
             },
             &root,
+            &[],
             &RealSys,
         )
         .unwrap();
@@ -787,6 +848,7 @@ mod tests {
                     )],
                 },
                 &root,
+                &[],
                 &RealSys,
             )
             .unwrap(),

@@ -82,6 +82,14 @@ enum LoadEnvironment {
     ReadOnly,
 }
 
+/// Whether an accepted plugin pass publishes its inference records. Read-only
+/// loads (cache prune, definitions only) never publish.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PublicationMode {
+    Publish,
+    ReadOnly,
+}
+
 impl<TSys: ContextSys> Context<TSys> {
     #[allow(clippy::result_large_err)]
     pub fn new(
@@ -381,7 +389,8 @@ impl<TSys: ContextSys> Context<TSys> {
     }
 
     /// Supply the plugin discovery runtime. Without it the ordinary loader
-    /// path is unchanged.
+    /// path is unchanged. This is the low-level entry point; prefer
+    /// [`Self::attach_plugin_discovery`].
     pub fn with_plugin_discovery(
         mut self,
         runtime: std::sync::Arc<
@@ -390,6 +399,59 @@ impl<TSys: ContextSys> Context<TSys> {
     ) -> Self {
         self.plugin_discovery = Some(runtime);
         self
+    }
+
+    /// The supported plugin discovery composition root. The runtime keeps only
+    /// the unfiltered `registrations`, the open inference store, the canonical
+    /// root, the command budgets and the cancellation handle. Workspace
+    /// configuration (enabled entries, `id` aliases, options, bindings, defaults,
+    /// apply, identity limits) is rebuilt on every load, including `reload`.
+    #[allow(clippy::result_large_err)]
+    pub fn attach_plugin_discovery(
+        mut self,
+        registrations: impl IntoIterator<
+            Item = omni_plugin_host::ActivationRegistration,
+        >,
+        config: omni_plugin_host::HostConfig,
+        options: crate::plugin_discovery::DiscoveryOptions,
+    ) -> Result<Self, ContextError> {
+        let canonical_root = self
+            .sys
+            .fs_canonicalize(&self.root_dir)
+            .unwrap_or_else(|_| self.root_dir.clone());
+        let mut registry = omni_plugin_host::HostRegistry::new();
+        for registration in registrations {
+            registry.register(registration);
+        }
+        let mut runtime = crate::plugin_discovery::PluginDiscoveryRuntime::new(
+            registry, config,
+        )
+        .with_discovery_root_inner(canonical_root.clone());
+        if let Some(limits) = options.input_limits {
+            runtime = runtime.with_input_limits(limits);
+        }
+        if let Some(cancellation) = options.cancellation {
+            runtime = runtime.with_cancellation((*cancellation).clone());
+        }
+        if options.enable_inference_cache {
+            runtime = runtime.with_inference_store_inner(
+                crate::plugin_discovery::inference_store_inner(
+                    &self.cache_dir,
+                    &canonical_root,
+                ),
+            );
+        }
+        self.plugin_discovery = Some(std::sync::Arc::new(runtime));
+        Ok(self)
+    }
+
+    /// Test-only: the runtime the context was composed with.
+    #[cfg(test)]
+    pub(crate) fn plugin_discovery_for_test(
+        &self,
+    ) -> Option<&std::sync::Arc<crate::plugin_discovery::PluginDiscoveryRuntime>>
+    {
+        self.plugin_discovery.as_ref()
     }
 
     pub fn remote_cache_configuration(
@@ -417,8 +479,12 @@ impl<TSys: ContextSys> Context<TSys> {
     ) -> Result<Vec<ProjectConfigEntry>, ContextError> {
         let start = std::time::Instant::now();
         let project_paths = self.discover_project_paths().await?;
-        let loaded =
-            self.load_discovered_project_configs(project_paths).await?;
+        let loaded = self
+            .load_discovered_project_configs(
+                project_paths,
+                self.default_marker_reselect(),
+            )
+            .await?;
 
         let discovered = crate::project_config_entry::DiscoveredLocations::new(
             loaded.discovered_paths,
@@ -438,6 +504,13 @@ impl<TSys: ContextSys> Context<TSys> {
                 .expect("path should be resolved")
             })
             .collect();
+        if let Some(prepared) = loaded.prepared {
+            #[cfg(test)]
+            if let Some(runtime) = &self.plugin_discovery {
+                runtime.run_commit_checkpoint_for_test();
+            }
+            prepared.commit().await?;
+        }
 
         tracing::debug!(
             "{}",
@@ -455,9 +528,15 @@ impl<TSys: ContextSys> Context<TSys> {
     ) -> Result<LoadedContext<TSys>, ContextError> {
         let start = std::time::Instant::now();
         let project_paths = self.discover_project_paths().await?;
+        let reselect = self.default_marker_reselect();
 
         let result = self
-            .into_loaded_impl(project_paths, LoadEnvironment::Normal)
+            .into_loaded_impl(
+                project_paths,
+                LoadEnvironment::Normal,
+                PublicationMode::Publish,
+                reselect,
+            )
             .await;
 
         tracing::debug!(
@@ -470,15 +549,24 @@ impl<TSys: ContextSys> Context<TSys> {
 
     #[tracing::instrument(level = Level::DEBUG, skip_all)]
     #[allow(clippy::result_large_err)]
-    pub async fn into_loaded_with_walker<TDirWalker: DirWalker>(
+    pub async fn into_loaded_with_walker<TDirWalker>(
         self,
         walker: &TDirWalker,
-    ) -> Result<LoadedContext<TSys>, ContextError> {
+    ) -> Result<LoadedContext<TSys>, ContextError>
+    where
+        TDirWalker: DirWalker + Clone + Send + Sync + 'static,
+    {
         let start = std::time::Instant::now();
         let project_paths = self.discover_project_paths_with(walker).await?;
+        let reselect = self.marker_reselect_inner(walker.clone());
 
         let result = self
-            .into_loaded_impl(project_paths, LoadEnvironment::Normal)
+            .into_loaded_impl(
+                project_paths,
+                LoadEnvironment::Normal,
+                PublicationMode::Publish,
+                reselect,
+            )
             .await;
 
         tracing::debug!(
@@ -489,12 +577,14 @@ impl<TSys: ContextSys> Context<TSys> {
         result
     }
 
-    #[tracing::instrument(level = Level::DEBUG, skip(self))]
+    #[tracing::instrument(level = Level::DEBUG, skip(self, reselect))]
     #[allow(clippy::result_large_err)]
     async fn into_loaded_impl(
         self,
         project_paths: DiscoveredProjectPaths,
         environment: LoadEnvironment,
+        publication: PublicationMode,
+        reselect: crate::plugin_discovery::MarkerReselect,
     ) -> Result<LoadedContext<TSys>, ContextError> {
         let LoadedProjectConfigs {
             configs: project_configs,
@@ -502,8 +592,11 @@ impl<TSys: ContextSys> Context<TSys> {
             virtual_roots,
             root_index,
             extension_graph: xt_graph,
+            prepared,
             ..
-        } = self.load_discovered_project_configs(project_paths).await?;
+        } = self
+            .load_discovered_project_configs(project_paths, reselect)
+            .await?;
 
         let mut env_loader = self.create_env_loader();
         if matches!(environment, LoadEnvironment::ReadOnly) {
@@ -543,11 +636,26 @@ impl<TSys: ContextSys> Context<TSys> {
         // run validations
         ExtractedDataValidator::new(false).validate(&extractions)?;
 
+        #[cfg(test)]
+        if let Some(runtime) = &self.plugin_discovery {
+            runtime.run_commit_checkpoint_for_test();
+        }
+
+        // Publication waits for every validation above. A rejected or
+        // read-only pass drops `prepared`, which discards its records.
+        let retained = match (prepared, publication) {
+            (Some(prepared), PublicationMode::Publish) => {
+                Some(prepared.commit().await?.retained)
+            }
+            _ => None,
+        };
+
         Ok(LoadedContext::new(
             env_loader,
             self,
             extractions,
             root_index,
+            retained,
         ))
     }
 
@@ -555,19 +663,50 @@ impl<TSys: ContextSys> Context<TSys> {
     pub(crate) async fn discover_project_paths(
         &self,
     ) -> Result<DiscoveredProjectPaths, ContextError> {
-        let cache_dir = self.canonical_cache_dir();
-        let walker = dir_walker::impls::IgnoreRealDirWalker::new_with_config(
-            dir_walker::impls::IgnoreRealDirWalkerConfig::builder()
-                .standard_filters(true)
-                .custom_ignore_filenames(vec![
-                    constants::OMNI_IGNORE.to_string(),
-                ])
-                .filter_entry(move |entry| {
-                    !entry.path().starts_with(&cache_dir)
-                })
-                .build(),
-        );
+        let walker = project_walker(self.canonical_cache_dir());
         self.discover_project_paths_with(&walker).await
+    }
+
+    /// The default walk's marker selection, for revalidation.
+    pub(crate) fn default_marker_reselect(
+        &self,
+    ) -> crate::plugin_discovery::MarkerReselect {
+        self.marker_reselect_inner(project_walker(self.canonical_cache_dir()))
+    }
+
+    /// Re-runs the classification walk's marker selection for revalidation,
+    /// with the same walker the classification used, so both agree.
+    pub(crate) fn marker_reselect_inner<W>(
+        &self,
+        walker: W,
+    ) -> crate::plugin_discovery::MarkerReselect
+    where
+        W: DirWalker + Clone + Send + Sync + 'static,
+    {
+        let root_dir = self.root_dir().to_path_buf();
+        let projects = self.workspace.projects.clone().normalize();
+        let markers =
+            omni_plugin_builtins::marker_declarations(&self.workspace.plugins);
+        let cache_dir = self.canonical_cache_dir();
+        let sys = self.sys.clone();
+        std::sync::Arc::new(move || {
+            let root_dir = root_dir.clone();
+            let include = projects.include.clone();
+            let exclude = projects.exclude.clone();
+            let markers = markers.clone();
+            let cache_dir = cache_dir.clone();
+            let sys = sys.clone();
+            let walker = walker.clone();
+            Box::pin(async move {
+                let mut discovered =
+                    ProjectDiscovery::new(&root_dir, &include, &exclude)
+                        .with_markers(&markers)
+                        .discover_with_markers(&walker)
+                        .await?;
+                retain_outside_cache(&sys, &cache_dir, &mut discovered);
+                selected_marker_paths(&root_dir, &discovered.marker_hits)
+            })
+        })
     }
 
     /// The one discovery path shared by every `Context` entry point.
@@ -591,21 +730,11 @@ impl<TSys: ContextSys> Context<TSys> {
         .await?;
 
         // A caller-supplied walker may not exclude the cache directory.
-        let cache_dir = self.canonical_cache_dir();
-        discovered.explicit_files.retain(|file| {
-            let target = self
-                .sys
-                .fs_canonicalize(file)
-                .unwrap_or_else(|_| file.clone());
-            !target.starts_with(&cache_dir)
-        });
-        discovered.marker_hits.retain(|hit| {
-            let target = self
-                .sys
-                .fs_canonicalize(&hit.file)
-                .unwrap_or_else(|_| hit.file.clone());
-            !target.starts_with(&cache_dir)
-        });
+        retain_outside_cache(
+            &self.sys,
+            &self.canonical_cache_dir(),
+            &mut discovered,
+        );
         Ok(discovered)
     }
 
@@ -617,7 +746,16 @@ impl<TSys: ContextSys> Context<TSys> {
         &self,
     ) -> Result<Vec<FinalizedProject>, ContextError> {
         let paths = self.discover_project_paths().await?;
-        Ok(self.load_discovered_project_configs(paths).await?.configs)
+        let mut loaded = self
+            .load_discovered_project_configs(
+                paths,
+                self.default_marker_reselect(),
+            )
+            .await?;
+        if let Some(prepared) = loaded.prepared.take() {
+            prepared.commit().await?;
+        }
+        Ok(loaded.configs)
     }
 
     fn canonical_cache_dir(&self) -> PathBuf {
@@ -630,13 +768,14 @@ impl<TSys: ContextSys> Context<TSys> {
     async fn load_discovered_project_configs(
         &self,
         project_paths: DiscoveredProjectPaths,
+        reselect: crate::plugin_discovery::MarkerReselect,
     ) -> Result<LoadedProjectConfigs, ContextError> {
         let discovered_paths = project_paths.explicit_files().to_vec();
         let marker_hits = project_paths.marker_hits().to_vec();
-        let bootstrap = self
-            .plugin_discovery
-            .as_ref()
-            .map(|runtime| runtime.begin_load());
+        let bootstrap = self.plugin_discovery.as_ref().map(|runtime| {
+            runtime.rebind_inference_cache_dir(&self.cache_dir);
+            runtime.begin_load()
+        });
 
         crate::project_discovery::validate_project_roots(
             &discovered_paths,
@@ -645,12 +784,18 @@ impl<TSys: ContextSys> Context<TSys> {
 
         let enabled_activations =
             enabled_activation_ids(&self.workspace.plugins);
+        let declared_markers: Vec<String> =
+            omni_plugin_builtins::marker_declarations(&self.workspace.plugins)
+                .into_iter()
+                .map(|declaration| declaration.marker)
+                .collect();
         let raw = build_root_index(
             DiscoveredProjectPaths {
                 explicit_files: discovered_paths.clone(),
                 marker_hits,
             },
             self.root_dir(),
+            &declared_markers,
             &self.sys,
         )?;
 
@@ -710,18 +855,30 @@ impl<TSys: ContextSys> Context<TSys> {
             extension_graph,
         } = loaded;
         let mut virtual_roots = Vec::new();
+        let mut prepared = None;
         if let (Some(runtime), Some(bootstrap)) =
             (&self.plugin_discovery, &bootstrap)
         {
-            let inferred = runtime
+            let mut workspace_inputs =
+                crate::plugin_discovery::workspace_load_inputs(
+                    runtime,
+                    Some(&self.workspace),
+                    self.root_dir(),
+                    &self.workspace_source.0,
+                )?;
+            workspace_inputs.reselect_markers = Some(reselect);
+            let mut discovered = runtime
                 .inferred_projects(
                     self.root_dir(),
                     &root_index,
                     bootstrap,
                     &explicit_layers,
+                    &workspace_inputs,
                 )
                 .await?;
-            for project in inferred {
+            let discovered_projects = discovered.take_projects();
+            prepared = Some(discovered);
+            for project in discovered_projects {
                 if project.file.is_none() {
                     // A fileless inferred project at a directory that also
                     // hosts an extendee is a separate project: keep it and
@@ -755,6 +912,7 @@ impl<TSys: ContextSys> Context<TSys> {
             virtual_roots,
             root_index,
             extension_graph,
+            prepared,
         })
     }
 
@@ -809,7 +967,14 @@ impl<TSys: ContextSys> Context<TSys> {
         } else {
             LoadEnvironment::DefinitionsOnly
         };
-        self.into_loaded_impl(project_paths, environment).await
+        let reselect = self.default_marker_reselect();
+        self.into_loaded_impl(
+            project_paths,
+            environment,
+            PublicationMode::ReadOnly,
+            reselect,
+        )
+        .await
     }
 
     /// Load project definitions without evaluating any environment, so no
@@ -819,8 +984,14 @@ impl<TSys: ContextSys> Context<TSys> {
         self,
     ) -> Result<LoadedContext<TSys>, ContextError> {
         let project_paths = self.discover_project_paths().await?;
-        self.into_loaded_impl(project_paths, LoadEnvironment::DefinitionsOnly)
-            .await
+        let reselect = self.default_marker_reselect();
+        self.into_loaded_impl(
+            project_paths,
+            LoadEnvironment::DefinitionsOnly,
+            PublicationMode::ReadOnly,
+            reselect,
+        )
+        .await
     }
 
     /// Other workspaces in the Git worktree family that may use this cache.
@@ -1155,6 +1326,9 @@ struct LoadedProjectConfigs {
     virtual_roots: Vec<PathBuf>,
     root_index: RootIndex,
     extension_graph: ExtensionGraph<LoadedLayer>,
+    /// The accepted plugin pass, unpublished. `None` without a plugin
+    /// discovery runtime.
+    prepared: Option<crate::plugin_discovery::PreparedDiscovery>,
 }
 
 fn enabled_activation_ids(
@@ -1250,17 +1424,56 @@ pub(crate) enum ContextErrorInner {
     #[diagnostic(skip)]
     Internal(String),
 
-    /// A plugin discovery pass failed. The message carries the host/stage
-    /// failure; later slices add per-activation/root diagnostic fields.
-    #[error("plugin discovery failed: {0}")]
+    /// A plugin discovery pass failed. `causes` carries the input-view
+    /// failures recorded during the pass (code, activation, hook, root, path).
+    #[error("plugin discovery failed: {message}")]
     #[diagnostic(
         code = "workspace.plugin_discovery",
         hint = "inspect the plugin's activation, hook output and captured inputs"
     )]
-    PluginDiscovery(String),
+    PluginDiscovery {
+        message: String,
+        #[diagnostic(detail)]
+        causes: Vec<crate::plugin_discovery::DiscoveryCause>,
+    },
+
+    /// A workspace-selected apply file failed to load or normalize.
+    #[error("plugin apply failed for root `{root}`: {message}")]
+    #[diagnostic(
+        code = "workspace.plugin_apply",
+        hint = "check the `apply` files selected for this plugin in the workspace configuration"
+    )]
+    PluginApply { root: String, message: String },
+
+    /// A workspace-selected activation default is outside the supported surface.
+    #[error("invalid defaults for plugin `{activation}`: {message}")]
+    #[diagnostic(
+        code = "workspace.invalid_plugin_defaults",
+        hint = "use only the supported `defaults.tasks.cache` surface in the workspace configuration"
+    )]
+    InvalidPluginDefaults { activation: String, message: String },
+
+    /// Plugin composition inputs are inconsistent (for example an entry with
+    /// `defaults` or `apply` and no effective `id`).
+    #[error("plugin composition failed: {message}")]
+    #[diagnostic(
+        code = "workspace.plugin_composition",
+        hint = "give the plugin entry an explicit `id`, or fix the composed project"
+    )]
+    PluginComposition {
+        activation: Option<String>,
+        root: Option<String>,
+        message: String,
+    },
+
+    /// A host-owned input-view failure (view open, bootstrap replay or
+    /// revalidation). The `input_view.*` code and its hint are kept.
+    #[error(transparent)]
+    #[diagnostic(delegate)]
+    InputView(#[from] omni_input_view::InputError),
 
     /// Captured discovery inputs changed during a pass.
-    #[error("inputs changed during the discovery pass ({} listed, {remainder} more)", changes.len())]
+    #[error("inputs changed during the discovery pass after {attempts} attempt(s) ({} listed, {remainder} more)", changes.len())]
     #[diagnostic(
         code = "workspace.inputs_changed",
         hint = "retry the command; the pass was rejected rather than accepting an inconsistent graph"
@@ -1269,7 +1482,16 @@ pub(crate) enum ContextErrorInner {
         #[diagnostic(detail)]
         changes: Vec<PathBuf>,
         remainder: u64,
+        attempts: u32,
     },
+
+    /// The plugin discovery pass was cancelled before it published.
+    #[error("plugin discovery was cancelled")]
+    #[diagnostic(
+        code = "workspace.plugin_discovery_cancelled",
+        hint = "the command was cancelled; nothing was published"
+    )]
+    PluginDiscoveryCancelled,
 
     /// The cache directory configuration is invalid or unsafe.
     #[error("{0}")]
@@ -1457,6 +1679,28 @@ mod tests {
         let loaded = reloaded.into_loaded().await.unwrap();
         assert_eq!(loaded.current_dir().unwrap(), dir);
         assert_eq!(std::env::current_dir().unwrap(), cwd_before);
+    }
+
+    #[test]
+    fn plugin_discovery_details_carry_the_structured_input_cause() {
+        use omni_diagnostic::Diagnostic as _;
+        let error = ContextErrorInner::PluginDiscovery {
+            message: "read denied".into(),
+            causes: vec![crate::plugin_discovery::DiscoveryCause {
+                code: "input_view.denied",
+                activation: Some("@omni/javascript".into()),
+                hook: Some("infer-projects"),
+                root: Some("solo".into()),
+                path: Some("secret/key".into()),
+                message: "outside the input scope".into(),
+            }],
+        };
+        let details = error.details().expect("causes are details");
+        let cause = &details["causes"][0];
+        assert_eq!(cause["code"], "input_view.denied");
+        assert_eq!(cause["path"], "secret/key");
+        assert_eq!(cause["activation"], "@omni/javascript");
+        assert_eq!(cause["root"], "solo");
     }
 
     #[test]
@@ -2969,4 +3213,81 @@ mod marker_tests {
             .unwrap_err();
         assert_eq!(error.code(), "workspace.inference_plugin_not_enabled");
     }
+}
+
+/// The classification walker: ignore-aware, `.omniignore`-aware, and never
+/// descending into the cache directory. Shared by discovery and by
+/// revalidation's re-selection, so both make the same decisions.
+fn project_walker(
+    cache_dir: PathBuf,
+) -> dir_walker::impls::IgnoreRealDirWalker {
+    dir_walker::impls::IgnoreRealDirWalker::new_with_config(
+        dir_walker::impls::IgnoreRealDirWalkerConfig::builder()
+            .standard_filters(true)
+            .custom_ignore_filenames(vec![constants::OMNI_IGNORE.to_string()])
+            .filter_entry(move |entry| !entry.path().starts_with(&cache_dir))
+            .build(),
+    )
+}
+
+/// Drops explicit files and marker hits whose canonical target lies under the
+/// cache directory. Classification and revalidation both use this, so a file
+/// reached through a link into the cache is unselected in both.
+fn retain_outside_cache<TSys: ContextSys>(
+    sys: &TSys,
+    cache_dir: &Path,
+    discovered: &mut DiscoveredProjectPaths,
+) {
+    let outside = |path: &Path| {
+        let target = sys
+            .fs_canonicalize(path)
+            .unwrap_or_else(|_| path.to_path_buf());
+        !target.starts_with(cache_dir)
+    };
+    discovered.explicit_files.retain(|file| outside(file));
+    discovered.marker_hits.retain(|hit| outside(&hit.file));
+}
+
+/// Workspace-relative paths of the walk's marker hits, `/`-separated, under
+/// the same rule classification applies. A path that is not a valid workspace
+/// path is a non-UTF-8 or unrepresentable hit: a project marker there is the
+/// `ProjectRootNotRepresentable` error, and an evidence hit is dropped, as
+/// classification drops it. Backslashes are separators only on Windows.
+#[allow(clippy::result_large_err)]
+pub(crate) fn selected_marker_paths(
+    root_dir: &Path,
+    hits: &[crate::project_discovery::MarkerHit],
+) -> Result<Vec<String>, ContextError> {
+    let mut paths = Vec::new();
+    for hit in hits {
+        let relative = hit.file.strip_prefix(root_dir).map_err(|_| {
+            ContextErrorInner::Internal(format!(
+                "marker `{}` is outside the workspace root",
+                hit.file.display()
+            ))
+        })?;
+        let text = relative.to_str().map(|text| {
+            if cfg!(windows) {
+                text.replace('\\', "/")
+            } else {
+                text.to_owned()
+            }
+        });
+        match text
+            .as_deref()
+            .and_then(|text| omni_path_utils::WorkspacePath::parse(text).ok())
+        {
+            Some(path) => paths.push(path.as_str().to_owned()),
+            None if hit.kind
+                == omni_plugin_configurations::MarkerKind::Project =>
+            {
+                return Err(ContextErrorInner::ProjectRootNotRepresentable {
+                    path: hit.file.clone(),
+                }
+                .into());
+            }
+            None => {}
+        }
+    }
+    Ok(paths)
 }

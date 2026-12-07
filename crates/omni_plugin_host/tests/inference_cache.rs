@@ -30,6 +30,7 @@ use support::*;
 struct FakeInputs {
     valid: AtomicBool,
     cancelled: AtomicBool,
+    track_fails: AtomicBool,
 }
 
 impl FakeInputs {
@@ -85,6 +86,9 @@ impl InferenceInputs for FakeInputs {
         _root: Option<&ProjectRootId>,
         _evidence: &EvidenceRecord,
     ) -> Result<(), InputValidationError> {
+        if self.track_fails.load(Ordering::SeqCst) {
+            return Err(InputValidationError::Unavailable("track".into()));
+        }
         Ok(())
     }
 }
@@ -283,6 +287,51 @@ async fn warm_rerun_reuses_the_record_and_mixed_batches_run_only_misses() {
 }
 
 #[tokio::test]
+async fn dropping_a_staged_host_releases_its_provisional_bytes() {
+    let cache = Arc::new(MemoryInferenceCache::default());
+    let inputs = FakeInputs::valid();
+    let scope = CacheScope::from_canonical_root(std::path::Path::new("/w"));
+    let handler: Arc<InferFn> =
+        Arc::new(move |req: &omni_plugin::InferProjectsRequest| {
+            Ok(InferProjectsResponse {
+                results: req
+                    .roots
+                    .iter()
+                    .map(|root| InferProjectsResult {
+                        root: root.root.clone(),
+                        outcome: InferenceOutcome::Accepted {
+                            project: Box::new(ProjectContribution::default()),
+                        },
+                        state: omni_plugin::StateUpdate::Keep {},
+                        claims: Vec::new(),
+                        notices: Vec::new(),
+                    })
+                    .collect(),
+            })
+        });
+    let mut registry = HostRegistry::new();
+    registry.register(cached_activation(handler));
+    let mut host =
+        Host::start(&registry, host_config(), Arc::new(NeverCancelled))
+            .expect("starts")
+            .with_inference(runtime(cache, inputs, scope));
+    let budget = host.budget();
+    host.run_inference_stage(&assignments(&["a", "b"]))
+        .await
+        .expect("cold");
+    assert!(
+        budget.lock().unwrap().retained_bytes() > 0,
+        "the records are staged"
+    );
+    drop(host);
+    assert_eq!(
+        budget.lock().unwrap().retained_bytes(),
+        0,
+        "an early return that drops the host releases its staged bytes"
+    );
+}
+
+#[tokio::test]
 async fn attempted_corrupt_reads_consume_the_multi_root_lookup_allowance() {
     let tmp = tempfile::tempdir().unwrap();
     let counting =
@@ -372,6 +421,68 @@ async fn attempted_corrupt_reads_consume_the_multi_root_lookup_allowance() {
         1,
         "root b's store lookup was skipped after the allowance was exhausted"
     );
+}
+
+#[tokio::test]
+async fn a_validated_candidate_that_fails_tracking_is_a_miss_not_a_hit() {
+    let cache = Arc::new(MemoryInferenceCache::default());
+    let inputs = FakeInputs::valid();
+    let scope = CacheScope::from_canonical_root(std::path::Path::new("/w"));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let call_count = calls.clone();
+    let handler: Arc<InferFn> =
+        Arc::new(move |req: &omni_plugin::InferProjectsRequest| {
+            call_count.fetch_add(req.roots.len(), Ordering::SeqCst);
+            Ok(InferProjectsResponse {
+                results: req
+                    .roots
+                    .iter()
+                    .map(|root| InferProjectsResult {
+                        root: root.root.clone(),
+                        outcome: InferenceOutcome::Accepted {
+                            project: Box::new(ProjectContribution::default()),
+                        },
+                        state: omni_plugin::StateUpdate::Keep {},
+                        claims: Vec::new(),
+                        notices: Vec::new(),
+                    })
+                    .collect(),
+            })
+        });
+    let mut registry = HostRegistry::new();
+    registry.register(cached_activation(handler));
+    let mut cold =
+        Host::start(&registry, host_config(), Arc::new(NeverCancelled))
+            .expect("starts")
+            .with_inference(runtime(
+                cache.clone(),
+                inputs.clone(),
+                scope.clone(),
+            ));
+    cold.run_inference_stage(&assignments(&["a"]))
+        .await
+        .expect("cold");
+    for record in cold.provisional_records().to_vec() {
+        publish_record(cache.as_ref(), &scope, &record).await;
+    }
+
+    let failing = FakeInputs::valid();
+    failing.track_fails.store(true, Ordering::SeqCst);
+    calls.store(0, Ordering::SeqCst);
+    let mut warm =
+        Host::start(&registry, host_config(), Arc::new(NeverCancelled))
+            .expect("starts")
+            .with_inference(runtime(cache, failing, scope));
+    warm.run_inference_stage(&assignments(&["a"]))
+        .await
+        .expect("the root runs live after the rejected candidate");
+    let metrics = warm.metrics();
+    assert_eq!(
+        metrics.inference_hits, 0,
+        "an unapplied candidate is no hit"
+    );
+    assert!(metrics.inference_misses > 0, "it counts as a miss");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "the root ran live");
 }
 
 #[tokio::test]

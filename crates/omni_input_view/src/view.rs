@@ -14,6 +14,7 @@ use omni_path_utils::{WorkspacePath, WorkspacePathError};
 
 use crate::{
     auth::{AuthDecision, InputAuthorizer},
+    budget::InputBudget,
     cancel::Cancellation,
     contain::{ContainedRoot, Want, entries},
     digest::{Blake3Digest, DigestSink},
@@ -29,6 +30,9 @@ pub struct InputViewOptions {
     pub authorizer: Arc<dyn InputAuthorizer>,
     pub limits: InputLimits,
     pub symlinks: SymlinkPolicy,
+    /// Shared with every other view of the same command. `None` keeps the
+    /// per-view limits as the only bound.
+    pub budget: Option<Arc<InputBudget>>,
 }
 
 /// What to do with a symlink on a path. Only `Reject` is implemented.
@@ -88,6 +92,7 @@ pub struct InputView {
     root: ContainedRoot,
     authorizer: Arc<dyn InputAuthorizer>,
     limits: InputLimits,
+    budget: Option<Arc<InputBudget>>,
     live: Mutex<Meter>,
     state: Mutex<State>,
 }
@@ -136,6 +141,7 @@ impl InputView {
             root: ContainedRoot::open(root)?,
             authorizer: options.authorizer,
             limits: options.limits,
+            budget: options.budget,
             live: Mutex::default(),
             state: Mutex::default(),
         })
@@ -152,7 +158,8 @@ impl InputView {
     }
 
     /// Record bytes loaded outside the view (workspace config/bootstrap
-    /// layers), so final revalidation covers them.
+    /// layers), so final revalidation covers them. Against a shared budget the
+    /// bytes are charged once per path and digest.
     pub fn track_loaded_file(
         &self,
         path: WorkspacePath,
@@ -160,12 +167,17 @@ impl InputView {
     ) -> Result<(), InputError> {
         let mut hasher = crate::digest::Blake3Digest::new();
         hasher.update(bytes);
+        let digest = hasher.finalize();
+        if let Some(budget) = &self.budget {
+            budget.charge_loaded(&path, digest, bytes.len() as u64)?;
+        }
         let observation = Observation::File {
             len: bytes.len() as u64,
-            digest: hasher.finalize(),
+            digest,
             id: None,
         };
-        self.track_observation(path, observation)
+        let mut state = self.lock();
+        self.record_locked(&mut state, &path, observation)
     }
 
     /// Record one observation without touching the filesystem.
@@ -174,6 +186,7 @@ impl InputView {
         path: WorkspacePath,
         observation: Observation,
     ) -> Result<(), InputError> {
+        self.charge_operation()?;
         let mut state = self.lock();
         self.record_locked(&mut state, &path, observation)
     }
@@ -183,6 +196,7 @@ impl InputView {
         &self,
         evidence: &Evidence,
     ) -> Result<(), InputError> {
+        self.charge_operation()?;
         // Stage the import: a bound failure part-way through must leave no
         // observations from the rejected record in the pass view.
         let mut state = self.lock();
@@ -202,6 +216,18 @@ impl InputView {
         cx: &Cancellation,
     ) -> Result<Read, InputError> {
         self.read_with(path, cx, &mut || {})
+    }
+
+    /// Like [`InputView::read`], but runs `after_chunk` after every chunk of a
+    /// live file read. Test seam for cancelling mid-read; not a stable API.
+    #[doc(hidden)]
+    pub fn read_observing(
+        &self,
+        path: &WorkspacePath,
+        cx: &Cancellation,
+        after_chunk: &mut dyn FnMut(),
+    ) -> Result<Read, InputError> {
+        self.read_with(path, cx, after_chunk)
     }
 
     pub fn exists(
@@ -518,6 +544,7 @@ impl InputView {
             }
             meter.operations += 1;
         }
+        self.charge_operation()?;
         if cx.is_cancelled() {
             return Err(InputError::Cancelled);
         }
@@ -565,6 +592,13 @@ impl InputView {
         Ok(Some((file, metadata)))
     }
 
+    fn charge_operation(&self) -> Result<(), InputError> {
+        match &self.budget {
+            Some(budget) => budget.charge_operation(),
+            None => Ok(()),
+        }
+    }
+
     fn charge_bytes(
         &self,
         meter: &Mutex<Meter>,
@@ -575,6 +609,9 @@ impl InputView {
         if total > self.limits.max_total_bytes {
             return Err(InputError::Budget(BudgetKind::TotalBytes));
         }
+        if let Some(budget) = &self.budget {
+            budget.charge_bytes(bytes)?;
+        }
         meter.total_bytes = total;
         Ok(())
     }
@@ -583,6 +620,9 @@ impl InputView {
         let mut meter = lock(meter);
         if meter.total_dir_entries >= self.limits.max_total_dir_entries {
             return Err(InputError::Budget(BudgetKind::TotalDirEntries));
+        }
+        if let Some(budget) = &self.budget {
+            budget.charge_dir_entry()?;
         }
         meter.total_dir_entries += 1;
         Ok(())
@@ -800,6 +840,7 @@ mod unsupported_tests {
             authorizer: Arc::new(Never),
             limits: InputLimits::default(),
             symlinks,
+            budget: None,
         }
     }
 

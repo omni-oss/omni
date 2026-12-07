@@ -68,6 +68,9 @@ omni_plugin = { workspace = true }
 omni_plugin_configurations = { workspace = true }
 omni_plugin_host = { workspace = true }
 omni_plugin_builtins = { workspace = true }
+omni_capabilities = { workspace = true }
+omni_capability_sys = { workspace = true }
+omni_contained_read = { workspace = true }
 serde_json = { workspace = true }
 target-lexicon = { workspace = true }
 
