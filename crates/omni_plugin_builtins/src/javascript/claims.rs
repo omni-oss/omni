@@ -255,11 +255,19 @@ fn claim(
                     ),
                 },
             },
-            _ if index.is_external(name) => DependencyResolution::External {},
-            _ => DependencyResolution::Unresolved {
-                reason: Some(
-                    "no registry or workspace resolution evidence".to_owned(),
-                ),
+            _ => match index.workspace(name) {
+                Some(target) => DependencyResolution::Workspace {
+                    project_root: target.clone(),
+                },
+                None if index.is_external(name) => {
+                    DependencyResolution::External {}
+                }
+                None => DependencyResolution::Unresolved {
+                    reason: Some(
+                        "no registry or workspace resolution evidence"
+                            .to_owned(),
+                    ),
+                },
             },
         }
     };

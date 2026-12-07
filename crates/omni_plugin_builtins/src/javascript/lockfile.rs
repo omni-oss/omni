@@ -41,18 +41,20 @@ pub(crate) async fn load(
         sources.push(Some(owner));
     }
     for source in sources {
-        let path = match source {
-            Some(owner) => workspace_input(owner, file),
-            None => format!("@project/{file}"),
+        let (path, base) = match source {
+            Some(owner) => (workspace_input(owner, file), owner.to_owned()),
+            None => {
+                (format!("@project/{file}"), root.path().as_str().to_owned())
+            }
         };
         let Some(bytes) = read_bytes_for_root(ctx, root, root, &path).await?
         else {
             continue;
         };
         match manager {
-            Manager::Npm => parse_npm(&bytes, &mut index)?,
-            Manager::Pnpm => parse_pnpm(&bytes, &mut index)?,
-            Manager::Yarn => parse_yarn(&bytes, &mut index),
+            Manager::Npm => parse_npm(&bytes, &base, &mut index)?,
+            Manager::Pnpm => parse_pnpm(&bytes, &base, &mut index)?,
+            Manager::Yarn => parse_yarn(&bytes, &base, &mut index),
             Manager::Bun => {}
         }
     }
@@ -70,34 +72,59 @@ fn lockfile_name(manager: Manager) -> &'static str {
 
 fn parse_npm(
     bytes: &[u8],
+    base: &str,
     index: &mut LockfileIndex,
 ) -> Result<(), ProjectDiscoveryError> {
     let value: omni_plugin::StrictJson = serde_json::from_slice(bytes)
         .map_err(|error| malformed(error.to_string()))?;
     let value = value.into_value();
-    let Some(packages) = value.get("packages").and_then(Value::as_object)
-    else {
-        return Ok(());
-    };
-    for (path, entry) in packages {
-        let Some(name) = path.strip_prefix("node_modules/") else {
-            continue;
-        };
-        if entry.get("link").and_then(Value::as_bool) == Some(true)
-            && let Some(resolved) =
-                entry.get("resolved").and_then(Value::as_str)
-            && let Ok(target) = WorkspacePath::parse(resolved)
-        {
-            index.links.insert(name.to_owned(), target);
-        } else if entry.get("version").is_some() {
-            index.external.insert(name.to_owned());
+    if let Some(packages) = value.get("packages").and_then(Value::as_object) {
+        for (path, entry) in packages {
+            let Some(name) = path.strip_prefix("node_modules/") else {
+                continue;
+            };
+            if entry.get("link").and_then(Value::as_bool) == Some(true)
+                && let Some(resolved) =
+                    entry.get("resolved").and_then(Value::as_str)
+            {
+                if let Some(target) = join_relative(base, resolved)
+                    && let Ok(target) = WorkspacePath::parse(&target)
+                {
+                    index.links.insert(name.to_owned(), target);
+                }
+            } else if entry.get("version").is_some() {
+                index.external.insert(name.to_owned());
+            }
         }
+        return Ok(());
+    }
+    if let Some(dependencies) =
+        value.get("dependencies").and_then(Value::as_object)
+    {
+        collect_v1_dependencies(dependencies, index);
     }
     Ok(())
 }
 
+fn collect_v1_dependencies(
+    dependencies: &serde_json::Map<String, Value>,
+    index: &mut LockfileIndex,
+) {
+    for (name, entry) in dependencies {
+        if entry.get("version").is_some() {
+            index.external.insert(name.clone());
+        }
+        if let Some(nested) =
+            entry.get("dependencies").and_then(Value::as_object)
+        {
+            collect_v1_dependencies(nested, index);
+        }
+    }
+}
+
 fn parse_pnpm(
     bytes: &[u8],
+    base: &str,
     index: &mut LockfileIndex,
 ) -> Result<(), ProjectDiscoveryError> {
     let config = noyalib::ParserConfig::new()
@@ -106,15 +133,20 @@ fn parse_pnpm(
         .map_err(|error| malformed(error.to_string()))?;
     if let Some(importers) = value.get("importers").and_then(Value::as_object) {
         for (importer, table) in importers {
-            parse_pnpm_table(table, importer, index);
+            parse_pnpm_table(table, base, importer, index);
         }
     } else if let Some(table) = value.as_object() {
-        parse_pnpm_table(&Value::Object(table.clone()), ".", index);
+        parse_pnpm_table(&Value::Object(table.clone()), base, ".", index);
     }
     Ok(())
 }
 
-fn parse_pnpm_table(table: &Value, importer: &str, index: &mut LockfileIndex) {
+fn parse_pnpm_table(
+    table: &Value,
+    base: &str,
+    importer: &str,
+    index: &mut LockfileIndex,
+) {
     for key in ["dependencies", "devDependencies", "optionalDependencies"] {
         let Some(deps) = table.get(key).and_then(Value::as_object) else {
             continue;
@@ -125,7 +157,9 @@ fn parse_pnpm_table(table: &Value, importer: &str, index: &mut LockfileIndex) {
                 continue;
             };
             if let Some(link) = version.strip_prefix("link:") {
-                if let Some(target) = join_relative(importer, link)
+                let importer_path = join_relative(base, importer)
+                    .unwrap_or_else(|| importer.to_owned());
+                if let Some(target) = join_relative(&importer_path, link)
                     && let Ok(target) = WorkspacePath::parse(&target)
                 {
                     index.links.insert(name.clone(), target);
@@ -137,34 +171,48 @@ fn parse_pnpm_table(table: &Value, importer: &str, index: &mut LockfileIndex) {
     }
 }
 
-fn parse_yarn(bytes: &[u8], index: &mut LockfileIndex) {
+fn parse_yarn(bytes: &[u8], base: &str, index: &mut LockfileIndex) {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return;
     };
     for line in text.lines() {
-        let Some(rest) = line.split_once("@workspace:").map(|(_, rest)| rest)
-        else {
+        let trimmed = line.trim();
+        if trimmed == "__metadata:" {
             continue;
-        };
-        let path = rest
-            .trim()
-            .trim_matches('"')
-            .split('"')
-            .next()
-            .unwrap_or(rest)
-            .trim();
-        let name = line
-            .split_once("@workspace:")
-            .map(|(left, _)| left)
-            .unwrap_or("")
-            .trim()
-            .trim_matches('"');
-        if !name.is_empty()
-            && let Ok(target) = WorkspacePath::parse(path)
-        {
-            index.links.insert(name.to_owned(), target);
+        }
+        if let Some((left, rest)) = line.split_once("@workspace:") {
+            let path = rest
+                .trim()
+                .trim_matches('"')
+                .split('"')
+                .next()
+                .unwrap_or(rest)
+                .trim();
+            let name = left.trim().trim_matches('"');
+            if let Some(target) = join_relative(base, path)
+                && let Ok(target) = WorkspacePath::parse(&target)
+            {
+                index.links.insert(name.to_owned(), target);
+            }
+        } else if trimmed.ends_with(':') && trimmed.len() > 1 {
+            let key = trimmed.trim_end_matches(':').trim_matches('"');
+            for selector in key.split(',') {
+                if let Some(name) = yarn_package_name(selector.trim()) {
+                    index.external.insert(name.to_owned());
+                }
+            }
         }
     }
+}
+
+fn yarn_package_name(selector: &str) -> Option<&str> {
+    if selector.is_empty() || selector == "__metadata" {
+        return None;
+    }
+    let start = usize::from(selector.starts_with('@'));
+    let at = selector[start..].find('@')? + start;
+    let name = &selector[..at];
+    (!name.is_empty()).then_some(name)
 }
 
 pub(super) fn join_relative(base: &str, path: &str) -> Option<String> {
@@ -214,7 +262,7 @@ mod tests {
             }
         }"#;
         let mut index = LockfileIndex::default();
-        parse_npm(bytes, &mut index).unwrap();
+        parse_npm(bytes, ".", &mut index).unwrap();
         assert_eq!(
             index.workspace("@acme/lib").map(WorkspacePath::as_str),
             Some("packages/lib")
@@ -226,7 +274,7 @@ mod tests {
     fn pnpm_importer_links_are_relative_to_the_importer() {
         let bytes = b"lockfileVersion: 9.0\nimporters:\n  packages/app:\n    dependencies:\n      '@acme/lib':\n        version: link:../lib\n      lodash:\n        version: 4.17.21\n";
         let mut index = LockfileIndex::default();
-        parse_pnpm(bytes, &mut index).unwrap();
+        parse_pnpm(bytes, ".", &mut index).unwrap();
         assert_eq!(
             index.workspace("@acme/lib").map(WorkspacePath::as_str),
             Some("packages/lib")
@@ -235,11 +283,38 @@ mod tests {
     }
 
     #[test]
+    fn npm_v1_dependencies_are_external_evidence() {
+        let bytes = br#"{"lockfileVersion":1,"dependencies":{"lodash":{"version":"4.17.21"}}}"#;
+        let mut index = LockfileIndex::default();
+        parse_npm(bytes, ".", &mut index).unwrap();
+        assert!(index.is_external("lodash"));
+    }
+
+    #[test]
+    fn yarn_registry_entries_are_external_evidence() {
+        let bytes = b"\"lodash@npm:^4.17.21\":\n  version: 4.17.21\n";
+        let mut index = LockfileIndex::default();
+        parse_yarn(bytes, ".", &mut index);
+        assert!(index.is_external("lodash"));
+    }
+
+    #[test]
+    fn owner_links_are_relative_to_the_lockfile_root() {
+        let bytes = b"lockfileVersion: 9.0\nimporters:\n  app:\n    dependencies:\n      lib:\n        version: link:../lib\n";
+        let mut index = LockfileIndex::default();
+        parse_pnpm(bytes, "packages", &mut index).unwrap();
+        assert_eq!(
+            index.workspace("lib").map(WorkspacePath::as_str),
+            Some("packages/lib")
+        );
+    }
+
+    #[test]
     fn yarn_workspace_resolutions_are_links() {
         let bytes =
             b"\"@acme/lib@workspace:packages/lib\":\n  version: 1.0.0\n";
         let mut index = LockfileIndex::default();
-        parse_yarn(bytes, &mut index);
+        parse_yarn(bytes, ".", &mut index);
         assert_eq!(
             index.workspace("@acme/lib").map(WorkspacePath::as_str),
             Some("packages/lib")

@@ -297,7 +297,7 @@ async fn identity_and_dependency_claims_carry_resolution_evidence() {
     write(
         tmp.path(),
         "packages/app/package.json",
-        r#"{"name":"@acme/app","version":"1.2.3","dependencies":{"@acme/lib":"workspace:*","lodash":"^4.0.0","missing":"^1.0.0"}}"#,
+        r#"{"name":"@acme/app","version":"1.2.3","dependencies":{"@acme/lib":"^1.0.0","lodash":"^4.0.0","missing":"^1.0.0"}}"#,
     );
     write(
         tmp.path(),
@@ -361,6 +361,42 @@ async fn identity_and_dependency_claims_carry_resolution_evidence() {
             .iter()
             .any(|item| item.code == "plugin_builtins_unresolved_dependency"),
         "{diagnostics:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_multi_root_batch_respects_the_response_notice_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - packages/*");
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"workspaces":["packages/*"],"packageManager":"npm@10.0.0"}"#,
+    );
+    for index in 0..5 {
+        let mut deps = serde_json::Map::new();
+        for dep in 0..20 {
+            deps.insert(
+                format!("missing-{index}-{dep}"),
+                serde_json::Value::String("^1.0.0".to_owned()),
+            );
+        }
+        let package = serde_json::json!({
+            "name": format!("pkg-{index}"),
+            "dependencies": deps,
+        });
+        write(
+            tmp.path(),
+            &format!("packages/pkg-{index}/package.json"),
+            &package.to_string(),
+        );
+    }
+    let loaded = load(tmp.path()).await;
+    let diagnostics = loaded.discovery_diagnostics().expect("runtime");
+    assert!(
+        diagnostics.items.len() <= 64,
+        "the response notice cap was enforced: {}",
+        diagnostics.items.len()
     );
 }
 
