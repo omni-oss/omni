@@ -1142,3 +1142,43 @@ async fn an_excluded_literal_member_does_not_enroll_its_path_targets() {
         "an excluded literal member cannot enroll its path targets"
     );
 }
+
+#[tokio::test]
+async fn an_ownerless_glob_target_keeps_ancestor_workspace_cache_inputs() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - apps/**\n  - packages/**");
+    write(
+        tmp.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"apps/*\"]\n",
+    );
+    write(tmp.path(), "Cargo.lock", "version = 3\n");
+    write(
+        tmp.path(),
+        "apps/app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nlib = { path = \"../../packages/lib\" }\n",
+    );
+    write(
+        tmp.path(),
+        "packages/lib/Cargo.toml",
+        "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n",
+    );
+    let loaded = load(tmp.path()).await;
+    let lib = loaded
+        .projects()
+        .iter()
+        .find(|project| project.name == "lib")
+        .expect("lib");
+    assert!(lib.dependencies.is_empty());
+    let cache = loaded
+        .get_cache_info("lib", "@omni/rust::build")
+        .expect("lib cache info");
+    let include: Vec<String> = cache
+        .key_input_files
+        .include
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(include.iter().any(|path| path == "@workspace/Cargo.toml"));
+    assert!(include.iter().any(|path| path == "@workspace/Cargo.lock"));
+}
