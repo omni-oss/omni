@@ -2,7 +2,7 @@
 
 **Size:** L · **Depends on:** F08, F02, P02, F10.2 · **Unblocks:** P13
 
-**Status:** implemented and reviewed PASS (`567174c0`, `285221c0`, `b681e76c`); both final complete-diff reviews PASS at `bda1806f`. PR pending. The captured-artifact half is P09.3; the runtime loader repeats it in P13.
+**Status:** implemented and reviewed PASS (`567174c0`, `285221c0`, `b681e76c`); both final complete-diff reviews PASS at `a32a70dc`. PR pending. The captured-artifact half is P09.3; the runtime loader repeats it in P13.
 
 ## Goal
 
