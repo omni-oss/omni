@@ -2366,7 +2366,7 @@ mod tests {
             &TracingConfig::disabled(),
         )
         .unwrap()
-        .with_plugin_discovery(runtime);
+        .with_plugin_discovery_runtime(runtime);
         let projects = context.load_project_configurations().await.unwrap();
         let app = projects
             .iter()
@@ -2480,7 +2480,7 @@ mod tests {
             &TracingConfig::disabled(),
         )
         .unwrap()
-        .with_plugin_discovery(runtime)
+        .with_plugin_discovery_runtime(runtime)
         .into_loaded()
         .await
         .unwrap();
@@ -2535,7 +2535,7 @@ mod tests {
         let plain = make().load_project_configurations().await.unwrap();
         let empty_runtime = runtime(HostRegistry::new());
         let with_empty = make()
-            .with_plugin_discovery(empty_runtime)
+            .with_plugin_discovery_runtime(empty_runtime)
             .load_project_configurations()
             .await
             .unwrap();
@@ -2591,7 +2591,7 @@ mod tests {
             &TracingConfig::disabled(),
         )
         .unwrap()
-        .with_plugin_discovery(runtime);
+        .with_plugin_discovery_runtime(runtime);
         let discovered = context.discover_project_paths().await.unwrap();
         assert!(
             discovered.marker_hits().iter().any(|hit| {
@@ -2645,7 +2645,7 @@ mod tests {
             &TracingConfig::disabled(),
         )
         .unwrap()
-        .with_plugin_discovery(runtime);
+        .with_plugin_discovery_runtime(runtime);
         context.load_project_configurations().await.unwrap();
     }
 
@@ -2691,7 +2691,7 @@ mod tests {
             &TracingConfig::disabled(),
         )
         .unwrap()
-        .with_plugin_discovery(runtime);
+        .with_plugin_discovery_runtime(runtime);
 
         let projects = context.load_project_configurations().await.unwrap();
         assert!(
@@ -2747,7 +2747,7 @@ mod tests {
             &TracingConfig::disabled(),
         )
         .unwrap()
-        .with_plugin_discovery(runtime);
+        .with_plugin_discovery_runtime(runtime);
         context.load_project_configurations().await.unwrap();
 
         std::fs::rename(&yaml, tmp.path().join("workspace.omni.yml")).unwrap();
@@ -2789,7 +2789,7 @@ mod tests {
             &TracingConfig::disabled(),
         )
         .unwrap()
-        .with_plugin_discovery(runtime)
+        .with_plugin_discovery_runtime(runtime)
         .load_project_configurations()
         .await
         .unwrap_err();
@@ -2833,7 +2833,7 @@ mod tests {
             &TracingConfig::disabled(),
         )
         .unwrap()
-        .with_plugin_discovery(aliased)
+        .with_plugin_discovery_runtime(aliased)
         .load_project_configurations()
         .await
         .expect("the same directory under another spelling is accepted");
@@ -2851,7 +2851,7 @@ mod tests {
             &TracingConfig::disabled(),
         )
         .unwrap()
-        .with_plugin_discovery(different)
+        .with_plugin_discovery_runtime(different)
         .load_project_configurations()
         .await
         .unwrap_err();
@@ -2897,7 +2897,7 @@ mod tests {
             &TracingConfig::disabled(),
         )
         .unwrap()
-        .with_plugin_discovery(runtime);
+        .with_plugin_discovery_runtime(runtime);
         context.load_project_configurations().await.unwrap();
 
         // A genuine edit between passes must be accepted by the next reload,
@@ -3142,7 +3142,7 @@ mod tests {
             &TracingConfig::disabled(),
         )
         .unwrap()
-        .with_plugin_discovery(runtime);
+        .with_plugin_discovery_runtime(runtime);
         assert!(context.load_project_configurations().await.is_err());
     }
 
@@ -3184,7 +3184,7 @@ mod tests {
             &TracingConfig::disabled(),
         )
         .unwrap()
-        .with_plugin_discovery(runtime);
+        .with_plugin_discovery_runtime(runtime);
         let error = context.load_project_configurations().await.unwrap_err();
         assert_eq!(error.kind(), crate::ContextErrorKind::InputsChanged);
     }
@@ -3245,7 +3245,7 @@ mod tests {
             &TracingConfig::disabled(),
         )
         .unwrap()
-        .with_plugin_discovery(runtime);
+        .with_plugin_discovery_runtime(runtime);
         let error = context.load_project_configurations().await.unwrap_err();
         assert_eq!(error.kind(), crate::ContextErrorKind::InputsChanged);
     }
@@ -3471,7 +3471,7 @@ mod tests {
             &TracingConfig::disabled(),
         )
         .unwrap()
-        .with_plugin_discovery(runtime)
+        .with_plugin_discovery_runtime(runtime)
     }
 
     const APPLY_V1: &str = "tasks:\n  build:\n    description: applied\n";
@@ -3867,7 +3867,7 @@ mod tests {
             &TracingConfig::disabled(),
         )
         .unwrap()
-        .attach_plugin_discovery(
+        .with_plugin_discovery(
             cached_scoped_registry(handler).registrations().to_vec(),
             config(),
             DiscoveryOptions::default(),
@@ -3923,7 +3923,7 @@ mod tests {
             &TracingConfig::disabled(),
         )
         .unwrap()
-        .attach_plugin_discovery(
+        .with_plugin_discovery(
             cached_scoped_registry(handler).registrations().to_vec(),
             config(),
             DiscoveryOptions::default(),
@@ -7307,7 +7307,7 @@ mod tests {
             &TracingConfig::disabled(),
         )
         .unwrap()
-        .attach_plugin_discovery(
+        .with_plugin_discovery(
             discovery_registrations_for_test(Arc::new(Infer::default())),
             config(),
             DiscoveryOptions {
@@ -7469,7 +7469,7 @@ mod tests {
             &TracingConfig::disabled(),
         )
         .unwrap()
-        .attach_plugin_discovery(
+        .with_plugin_discovery(
             Vec::new(),
             config(),
             DiscoveryOptions {
@@ -8057,7 +8057,7 @@ mod tests {
             &TracingConfig::disabled(),
         )
         .unwrap()
-        .with_plugin_discovery(runtime);
+        .with_plugin_discovery_runtime(runtime);
         for _ in 0..2 {
             let error = context
                 .load_project_configurations()
@@ -8131,7 +8131,7 @@ mod tests {
             &TracingConfig::disabled(),
         )
         .unwrap()
-        .with_plugin_discovery(runtime)
+        .with_plugin_discovery_runtime(runtime)
         .load_project_configurations()
         .await
         .expect(
@@ -8213,7 +8213,7 @@ mod tests {
             Some(root.join("cache")),
         )
         .unwrap()
-        .with_plugin_discovery(runtime);
+        .with_plugin_discovery_runtime(runtime);
         let paths = context.discover_project_paths().await.unwrap();
         assert!(
             paths
