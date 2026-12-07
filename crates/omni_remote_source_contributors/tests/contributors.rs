@@ -14,6 +14,7 @@ use omni_remote_source::{
     manager::{
         RemoteSourceManager, StorePruneFilter, config::RemoteSourceConfig,
     },
+    refs::RefUpdate,
 };
 use omni_remote_source_contributors::{
     GeneratorRemoteContributor, MAX_PLUGIN_SOURCES, PluginRemoteContributor,
@@ -859,4 +860,24 @@ async fn two_concurrent_plugin_resolves_share_one_checkout() {
     assert_eq!(b.refs.len(), 1);
     assert_eq!(a.refs[0].pin, commit);
     assert_eq!(b.refs[0].pin, commit);
+    assert_eq!(
+        manager.store_entries().await.unwrap().len(),
+        1,
+        "one repository must produce one checkout"
+    );
+
+    manager
+        .update_refs("plugin", RefUpdate::ReplaceComplete, &a.refs)
+        .await
+        .unwrap();
+    manager
+        .update_refs("plugin", RefUpdate::ReplaceComplete, &b.refs)
+        .await
+        .unwrap();
+    let refs: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(sources_root.join("refs/plugin.json")).unwrap(),
+    )
+    .unwrap();
+    let sources = refs["sources"]["git"].as_object().unwrap();
+    assert_eq!(sources.len(), 1);
 }

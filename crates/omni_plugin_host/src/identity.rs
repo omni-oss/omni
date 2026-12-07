@@ -372,10 +372,11 @@ impl ArtifactIdentity {
         entry: &str,
     ) -> Self {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"omni.artifact-manifest\0\x02");
         hasher.update(ARTIFACT_SOURCE_DOMAIN);
         match &source {
             ArtifactSourceIdentity::Local => {
+                hasher.update(&0u64.to_le_bytes());
+                hasher.update(&0u64.to_le_bytes());
                 hasher.update(&0u64.to_le_bytes());
             }
             ArtifactSourceIdentity::Git { pin, subdir } => {
@@ -387,6 +388,7 @@ impl ArtifactIdentity {
                 hasher.update(subdir.as_bytes());
             }
         }
+        hasher.update(b"omni.artifact-manifest\0\x01");
         hasher.update(manifest);
         Self::from_manifest_digest(
             *hasher.finalize().as_bytes(),
@@ -960,10 +962,58 @@ mod tests {
             modules(),
             "dist/plugin.wasm",
         );
+        let other_entry = ArtifactIdentity::from_captured_source(
+            ArtifactSourceIdentity::Git {
+                pin: "p1".into(),
+                subdir: Some("plugins/frontend".into()),
+            },
+            b"manifest",
+            [
+                ("dist/plugin.wasm".to_owned(), b"module".to_vec()),
+                ("dist/other.wasm".to_owned(), b"other".to_vec()),
+            ],
+            "dist/other.wasm",
+        );
+        let normalized_subdir = ArtifactIdentity::from_captured_source(
+            ArtifactSourceIdentity::Git {
+                pin: "p1".into(),
+                subdir: Some("plugins/frontend".into()),
+            },
+            b"manifest",
+            modules(),
+            "dist/plugin.wasm",
+        );
+        let module_order_a = ArtifactIdentity::from_captured_source(
+            ArtifactSourceIdentity::Git {
+                pin: "p1".into(),
+                subdir: Some("plugins/frontend".into()),
+            },
+            b"manifest",
+            [
+                ("a".to_owned(), b"1".to_vec()),
+                ("b".to_owned(), b"2".to_vec()),
+            ],
+            "a",
+        );
+        let module_order_b = ArtifactIdentity::from_captured_source(
+            ArtifactSourceIdentity::Git {
+                pin: "p1".into(),
+                subdir: Some("plugins/frontend".into()),
+            },
+            b"manifest",
+            [
+                ("b".to_owned(), b"2".to_vec()),
+                ("a".to_owned(), b"1".to_vec()),
+            ],
+            "a",
+        );
         assert_ne!(local, git_root);
         assert_ne!(git_root, git_subdir);
         assert_ne!(git_subdir, other_pin);
         assert_ne!(git_subdir, other_manifest);
+        assert_ne!(git_subdir, other_entry);
+        assert_eq!(git_subdir, normalized_subdir);
+        assert_eq!(module_order_a, module_order_b);
         // The source-free constructor keeps its old identity.
         assert_eq!(
             ArtifactIdentity::from_captured(
@@ -986,6 +1036,43 @@ mod tests {
             )
         );
         assert_eq!(ARTIFACT_SOURCE_DOMAIN, b"omni.artifact-source\0\x01");
+    }
+
+    #[test]
+    fn source_bound_golden_vector() {
+        let identity = ArtifactIdentity::from_captured_source(
+            ArtifactSourceIdentity::Git {
+                pin: "p1".into(),
+                subdir: Some("plugins/frontend".into()),
+            },
+            b"manifest",
+            [
+                ("dist/plugin.wasm".to_owned(), b"module".to_vec()),
+                ("extra".to_owned(), b"x".to_vec()),
+            ],
+            "dist/plugin.wasm",
+        );
+        let mut encoder = CanonicalEncoder::new(b"test");
+        identity.encode(&mut encoder);
+        assert_eq!(
+            encoder.finish(),
+            "0ea068f50d869eb477f011f4ae12966d04781cfe1d92540bfa13557e7ff33f32"
+        );
+    }
+
+    #[test]
+    fn source_free_identity_encoding_is_pinned() {
+        let identity = ArtifactIdentity::from_captured(
+            b"manifest",
+            [("dist/plugin.wasm".to_owned(), b"module".to_vec())],
+            "dist/plugin.wasm",
+        );
+        let mut encoder = CanonicalEncoder::new(b"test");
+        identity.encode(&mut encoder);
+        assert_eq!(
+            encoder.finish(),
+            "26f24906001b41d519f6ff56b98a987aeaeadcb5b8f194bde72d8a4d5c7782ce"
+        );
     }
 
     #[test]

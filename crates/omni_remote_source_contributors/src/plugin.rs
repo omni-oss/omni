@@ -1559,6 +1559,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn oversized_manifest_fails_before_parse() {
+        let workspace = tempfile::tempdir().unwrap();
+        let plugin = workspace.path().join("plugin");
+        write_local_plugin(&plugin, "@acme/company", "", "dist/plugin.wasm");
+        let limits =
+            PluginSourceLimits::from_input_limits(InputLimits::default())
+                .unwrap()
+                .with_max_manifest_bytes(16)
+                .unwrap();
+        let manager = temp_manager(workspace.path()).await;
+        let resolver = PluginSourceResolver::new(
+            local_entries("./plugin"),
+            workspace.path(),
+            limits,
+        );
+        let error = resolver
+            .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            omni_diagnostic::find(&eyre::Report::new(error))
+                .unwrap()
+                .code(),
+            "input_view.too_large"
+        );
+    }
+
+    #[tokio::test]
     async fn malformed_and_unknown_manifest_fields_fail() {
         for body in [
             "name: [unterminated\n",
@@ -1852,6 +1880,10 @@ mod tests {
             descriptor.artifact.manifest().as_slice(),
             manifest_before.as_slice()
         );
+        std::fs::remove_dir_all(&plugin).unwrap();
+        assert_eq!(descriptor.artifact.load_entry().as_slice(), b"module");
+        let (_, modules, _) = descriptor.artifact.identity_inputs();
+        assert_eq!(modules.collect::<Vec<_>>()[0].1, b"module");
     }
 
     #[tokio::test]
@@ -2006,6 +2038,19 @@ mod tests {
         release_tx.send(()).unwrap();
         let sources = handle.await.unwrap().unwrap();
         assert_eq!(sources.refs.len(), 1);
+
+        let after = pruner
+            .prune_store_report(
+                &omni_remote_source::manager::StorePruneFilter {
+                    all: true,
+                    ..Default::default()
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(after.removed.len(), 1);
+        assert!(after.skipped_in_use.is_empty());
     }
 
     async fn temp_manager(

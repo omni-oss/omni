@@ -726,8 +726,10 @@ Tests:
   closure bytes; `from_captured` golden output is unchanged; the source tag is
   pinned in a golden vector; normalized `plugins/frontend/` and
   `plugins/frontend` produce the same source identity.
-- oversized manifest/entry/module-count fail; manifest view allocates at most
-  `max_manifest_bytes`.
+- oversized manifest/entry fail; the manifest view allocates at most
+  `max_manifest_bytes`. The v0 closure is exactly one entry, so
+  `max_module_files` is a future-closure bound (its builder is tested); a
+  multi-entry closure test belongs with P13.
 - deterministic prune-during-capture: pause after materialization, run
   `prune --all`, assert `skipped_in_use`; after release it is reclaimable.
 - two concurrent installs sharing one repo materialize one checkout and publish
