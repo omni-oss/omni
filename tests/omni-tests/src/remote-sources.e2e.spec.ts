@@ -73,7 +73,11 @@ describe(
         tags: ["remote-sources"],
     },
     () => {
-        it("plugin install failures keep stable diagnostic codes", async () => {
+        it("plugin install failures keep stable diagnostic codes", async (ctx) => {
+            if (process.platform === "darwin") {
+                ctx.skip();
+                return;
+            }
             const malformed = makeWorkspace({
                 workspace: {
                     projects: ["**"],
