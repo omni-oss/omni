@@ -1175,6 +1175,7 @@ mod tests {
         Some((repo, url))
     }
 
+    #[cfg(any(target_os = "linux", windows))]
     fn local_plugin_git_repo() -> Option<(tempfile::TempDir, url::Url)> {
         let git = |dir: &std::path::Path, args: &[&str]| {
             std::process::Command::new("git")
@@ -1220,6 +1221,7 @@ mod tests {
         Some((repo, url))
     }
 
+    #[cfg(any(target_os = "linux", windows))]
     #[tokio::test]
     async fn empty_plugin_set_releases_an_old_checkout_to_unused_prune() {
         let Some((_repo, url)) = local_plugin_git_repo() else {
@@ -1271,6 +1273,7 @@ mod tests {
         assert!(report.skipped_referenced.is_empty());
     }
 
+    #[cfg(any(target_os = "linux", windows))]
     #[tokio::test]
     async fn concurrent_plugin_installs_publish_one_complete_reference_document()
      {
@@ -1314,6 +1317,7 @@ mod tests {
         assert_eq!(selectors.len(), 1);
     }
 
+    #[cfg(any(target_os = "linux", windows))]
     #[tokio::test]
     async fn two_subdirectories_on_one_repo_report_one_materialized_ref() {
         let Some((_repo, url)) = local_plugin_git_repo() else {

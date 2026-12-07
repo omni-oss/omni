@@ -47,11 +47,13 @@ returns, and a snapshot-only load of the entry succeeds while a path outside the
 snapshot is denied. That is the P09 half of "edit between hash and
 instantiation"; P13 must repeat it at the real runtime loader.
 
-A workspace with no enabled plugins fetches nothing, preserves sibling ref sets
-and non-plugin pins, and writes the empty plugin set; plugin-owned pins from an
-old set are intentionally released by the empty complete set, so the lockfile may
-change. A workspace with enabled git plugins now fetches and pins them by
-default; that is the intentional no-flag behavior change. On a platform without
+The plugin contributor fetches nothing when no plugins are enabled, preserves
+sibling ref sets and non-plugin pins, and writes the empty plugin set; plugin-owned
+pins from an old set are intentionally released by the empty complete set, so the
+lockfile may change. A no-flag install still runs the other selected contributors,
+which may fetch and update their own reference sets. A workspace with enabled git
+plugins now fetches and pins them by default; that is the intentional no-flag
+behavior change. On a platform without
 `omni_input_view` containment (macOS, Linux without usable `openat2`), an
 enabled external plugin fails closed with an actionable diagnostic; a workspace
 without enabled external plugins is unaffected. This platform scope is an
@@ -787,10 +789,11 @@ Tests:
   fields parses. An old server cannot understand `plugins:true`; it sees an
   empty selection and processes all subsystems. Record as a mixed-version
   residual.
-- **No-plugin default:** a workspace with no enabled plugins fetches nothing and
-  preserves sibling refs/non-plugin pins; plugin-owned pins are released by the
-  empty complete set, so the lockfile may change. A workspace with enabled git
-  plugins now fetches on no-flag install; that is intended.
+- **No-plugin default:** the plugin contributor fetches nothing when no plugins
+  are enabled and preserves sibling refs/non-plugin pins; plugin-owned pins are
+  released by the empty complete set, so the lockfile may change. A no-flag
+  install still runs the other selected contributors. A workspace with enabled
+  git plugins now fetches on no-flag install; that is intended.
 - **Cache identity:** `ArtifactIdentity::from_captured` is byte-for-byte
   unchanged; `from_captured_source` is additive and only used for external
   plugins. No task-cache key, remote-cache protocol or `CACHE_KEY_VERSION`

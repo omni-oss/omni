@@ -65,16 +65,12 @@ pub(crate) enum PluginSourceErrorInner {
         manifests: Vec<String>,
     },
 
-    #[error("cannot parse plugin manifest {path}: {source}")]
+    #[error("cannot parse plugin manifest {path}: {message}")]
     #[diagnostic(
         code = "plugin_source.manifest_parse",
         hint = "fix the manifest syntax; the selected format is inferred from its extension"
     )]
-    ManifestParse {
-        path: String,
-        #[source]
-        source: omni_file_data_serde::Error,
-    },
+    ManifestParse { path: String, message: String },
 
     #[error("plugin manifest {path} is invalid: {source}")]
     #[diagnostic(

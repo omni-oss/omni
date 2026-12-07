@@ -150,7 +150,18 @@ pub fn normalize_artifact_relative(
             "plugin `{field}` must name a file or directory: `{value}`"
         )));
     }
-    Ok(parts.join("/"))
+    let normalized = parts.join("/");
+    let bytes = normalized.as_bytes();
+    if normalized.starts_with('/')
+        || (bytes.len() >= 2
+            && bytes[1] == b':'
+            && (bytes[0] as char).is_ascii_alphabetic())
+    {
+        return Err(ManifestValidationError::new(format!(
+            "plugin `{field}` must be artifact-relative after normalization: `{value}`"
+        )));
+    }
+    Ok(normalized)
 }
 
 fn validate_marker(marker: &str) -> Result<(), ManifestValidationError> {
@@ -554,7 +565,9 @@ mod artifact_path_tests {
                 .unwrap(),
             "dist/plugin.wasm"
         );
-        for invalid in ["", ".", "..", "../x", "/x", "C:/x", "a\\b", "a\0b"] {
+        for invalid in [
+            "", ".", "..", "../x", "/x", "C:/x", "./C:/x", "a\\b", "a\0b",
+        ] {
             assert!(
                 normalize_artifact_relative(invalid, "entry").is_err(),
                 "{invalid:?} should be rejected"

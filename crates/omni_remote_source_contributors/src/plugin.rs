@@ -6,7 +6,7 @@ use std::{
 
 use async_trait::async_trait;
 use omni_configurations::{PluginSourceConfiguration, SourceConfig};
-use omni_file_data_serde::{ext_to_format, from_slice};
+use omni_file_data_serde::{Format, ext_to_format, from_slice};
 use omni_input_view::{
     AuthDecision, AuthError, Cancellation, InputAuthorizer, InputBudget,
     InputError, InputLimits, InputView, InputViewOptions, List, Read,
@@ -304,6 +304,14 @@ impl PluginDescriptor {
     }
 }
 
+/// The store identity of a git source: kind, canonical locator and selector.
+type GitSourceKey = (String, String, String);
+
+fn git_source_key(source: &RemoteSource) -> GitSourceKey {
+    let spec = source.spec();
+    (source.kind().to_owned(), spec.locator, spec.selector)
+}
+
 /// The descriptors and complete reference set from one resolution pass.
 #[derive(Debug, Clone)]
 pub struct PluginSources {
@@ -368,7 +376,12 @@ impl PluginSourceResolver {
         let budget = Arc::new(InputBudget::new(self.limits.aggregate.clone()));
         let mut descriptors = Vec::new();
         let mut refs = Vec::new();
-        let mut materialized: Vec<(RemoteSource, String, PathBuf)> = Vec::new();
+        let mut materialized: Vec<(
+            GitSourceKey,
+            RemoteSource,
+            String,
+            PathBuf,
+        )> = Vec::new();
 
         for (index, entry) in self.entries.iter().enumerate() {
             if !entry.is_enabled() {
@@ -430,11 +443,12 @@ impl PluginSourceResolver {
                                 ),
                                 None => None,
                             };
+                            let key = git_source_key(&remote);
                             match materialized
                                 .iter()
-                                .find(|(known, _, _)| known == &remote)
+                                .find(|(known, _, _, _)| known == &key)
                             {
-                                Some((_, pin, root)) => {
+                                Some((_, _, pin, root)) => {
                                     let source_info =
                                         PluginArtifactSource::Git {
                                             uri: git.uri.clone(),
@@ -473,6 +487,7 @@ impl PluginSourceResolver {
                                         hook();
                                     }
                                     materialized.push((
+                                        key.clone(),
                                         remote.clone(),
                                         pin.clone(),
                                         root.clone(),
@@ -506,6 +521,7 @@ impl PluginSourceResolver {
                         prefix.as_deref(),
                         &self.limits,
                         Arc::clone(&budget),
+                        leases,
                     )
                     .await?;
                     let effective_id = entry
@@ -560,6 +576,7 @@ impl PluginSourceResolver {
         max: usize,
     ) -> Result<Vec<RemoteSource>, PluginSourceError> {
         let mut sources: Vec<RemoteSource> = Vec::new();
+        let mut keys: Vec<GitSourceKey> = Vec::new();
         for entry in &self.entries {
             if !entry.is_enabled() {
                 continue;
@@ -570,7 +587,9 @@ impl PluginSourceResolver {
             let Some(remote) = crate::remote_source_for(source) else {
                 continue;
             };
-            if !sources.contains(&remote) {
+            let key = git_source_key(&remote);
+            if !keys.contains(&key) {
+                keys.push(key);
                 sources.push(remote);
                 if sources.len() > max {
                     return Err(PluginSourceError::new(
@@ -707,13 +726,16 @@ async fn capture_artifact(
     prefix: Option<&str>,
     limits: &PluginSourceLimits,
     budget: Arc<InputBudget>,
+    leases: &LeaseSet,
 ) -> Result<(PluginManifest, CapturedArtifact), PluginSourceError> {
     let root = root.to_path_buf();
     let prefix = prefix.map(ToOwned::to_owned);
     let activation = format!("plugins[{index}]");
     let locator = locator.to_owned();
     let limits = limits.clone();
+    let leases = leases.clone();
     tokio::task::spawn_blocking(move || {
+        let _leases = leases;
         capture_artifact_blocking(
             &activation,
             &locator,
@@ -822,19 +844,29 @@ fn capture_artifact_blocking(
                         PluginSourceError::new(
                             PluginSourceErrorInner::ManifestParse {
                                 path: name.clone(),
-                                source,
+                                message: source.to_string(),
                             },
                         )
                     })?;
-            let manifest: PluginManifest = from_slice(&manifest_bytes, format)
-                .map_err(|source| {
+            let manifest: PluginManifest = if format == Format::Json {
+                serde_json::from_slice(&manifest_bytes).map_err(|error| {
                     PluginSourceError::new(
                         PluginSourceErrorInner::ManifestParse {
                             path: name.clone(),
-                            source,
+                            message: error.to_string(),
                         },
                     )
-                })?;
+                })?
+            } else {
+                from_slice(&manifest_bytes, format).map_err(|error| {
+                    PluginSourceError::new(
+                        PluginSourceErrorInner::ManifestParse {
+                            path: name.clone(),
+                            message: error.to_string(),
+                        },
+                    )
+                })?
+            };
             let entry = normalize_artifact_relative(&manifest.entry, "entry")
                 .map_err(|error| {
                 PluginSourceError::new(PluginSourceErrorInner::PathEscapes {
@@ -970,7 +1002,7 @@ fn is_plugin_manifest(name: &str) -> bool {
         .any(|candidate| candidate == name)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod tests {
     use super::*;
 
@@ -1612,6 +1644,28 @@ mod tests {
                 .unwrap()
                 .code(),
             "input_view.too_large"
+        );
+    }
+
+    #[tokio::test]
+    async fn json_manifest_with_trailing_data_fails() {
+        let workspace = tempfile::tempdir().unwrap();
+        let plugin = workspace.path().join("plugin");
+        std::fs::create_dir_all(plugin.join("dist")).unwrap();
+        std::fs::write(plugin.join("dist/plugin.wasm"), b"module").unwrap();
+        std::fs::write(
+            plugin.join("plugin.omni.json"),
+            r#"{"name":"@acme/json","version":"1.0.0","protocol":">=0.1.0","runtime":"wasm","entry":"dist/plugin.wasm","modules":{}} junk"#,
+        )
+        .unwrap();
+        let error = resolve_local(workspace.path(), local_entries("./plugin"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            omni_diagnostic::find(&eyre::Report::new(error))
+                .unwrap()
+                .code(),
+            "plugin_source.manifest_parse"
         );
     }
 

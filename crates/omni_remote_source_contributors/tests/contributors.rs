@@ -462,10 +462,12 @@ async fn expanded_packs_hold_leases_on_every_git_root_they_read() {
     assert!(!root.exists());
 }
 
+#[cfg(any(target_os = "linux", windows))]
 fn plugin_entries(value: serde_json::Value) -> Vec<PluginSourceConfiguration> {
     serde_json::from_value(value).expect("valid plugin entries")
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn plugin_contributor_materializes_enabled_git_sources() {
     if !git_available() {
@@ -511,6 +513,7 @@ async fn plugin_contributor_materializes_enabled_git_sources() {
     );
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn plugin_contributor_deduplicates_one_repo_across_subdirs() {
     if !git_available() {
@@ -550,6 +553,7 @@ async fn plugin_contributor_deduplicates_one_repo_across_subdirs() {
     assert_eq!(refs[0].pin, commit);
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn plugin_contributor_cap_counts_only_git_sources() {
     if !git_available() {
@@ -605,6 +609,7 @@ async fn plugin_contributor_cap_counts_only_git_sources() {
     assert_eq!(refs[0].pin, commit);
 }
 
+#[cfg(any(target_os = "linux", windows))]
 fn plugin_git_entry(url: &Url) -> PluginSourceConfiguration {
     plugin_entries(serde_json::json!([{
         "source": "git",
@@ -616,6 +621,7 @@ fn plugin_git_entry(url: &Url) -> PluginSourceConfiguration {
     .unwrap()
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn plugin_contributor_reuses_a_locked_pin_without_the_source() {
     if !git_available() {
@@ -666,6 +672,7 @@ async fn plugin_contributor_reuses_a_locked_pin_without_the_source() {
     assert_eq!(refs[0].pin, commit);
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn plugin_contributor_update_advances_a_mutable_ref() {
     if !git_available() {
@@ -725,6 +732,7 @@ async fn plugin_contributor_update_advances_a_mutable_ref() {
     assert_eq!(refs[0].pin, second, "explicit update advances the pin");
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[cfg(unix)]
 #[tokio::test]
 async fn plugin_contributor_rejects_a_symlinked_subdir() {
@@ -775,6 +783,7 @@ async fn plugin_contributor_rejects_a_symlinked_subdir() {
     );
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn plugin_contributor_missing_source_reports_locator_and_hint() {
     if !git_available() {
@@ -822,6 +831,7 @@ async fn plugin_contributor_missing_source_reports_locator_and_hint() {
     );
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn two_concurrent_plugin_resolves_share_one_checkout() {
     if !git_available() {
@@ -882,6 +892,7 @@ async fn two_concurrent_plugin_resolves_share_one_checkout() {
     assert_eq!(sources.len(), 1);
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn resolved_git_subdir_is_normalized_for_identity() {
     if !git_available() {
