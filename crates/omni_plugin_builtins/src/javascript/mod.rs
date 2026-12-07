@@ -5,6 +5,7 @@ mod lockfile;
 mod manager;
 mod options;
 mod resolve;
+mod tasks;
 mod workspace;
 
 use std::sync::Arc;

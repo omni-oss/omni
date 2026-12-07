@@ -24,6 +24,7 @@ pub(crate) struct PackageJson {
     pub dev_dependencies: std::collections::BTreeMap<String, String>,
     pub optional_dependencies: std::collections::BTreeMap<String, String>,
     pub peer_dependencies: std::collections::BTreeMap<String, String>,
+    pub scripts: std::collections::BTreeMap<String, Value>,
 }
 
 /// The result of owning one JS root.
@@ -129,7 +130,7 @@ pub(crate) async fn own_root(
         }
         None => root_path.clone(),
     };
-    let contribution = ProjectContribution {
+    let mut contribution = ProjectContribution {
         name: config_utils::Presence::Value(Some(name)),
         ..Default::default()
     };
@@ -154,9 +155,15 @@ pub(crate) async fn own_root(
     .await?;
     let index =
         super::lockfile::load(ctx, root, owner.as_deref(), manager).await?;
-    let (mut dependency_claims, notices) =
+    let (mut dependency_claims, mut notices) =
         super::claims::build(ctx, root, &package, &index).await?;
     claims.append(&mut dependency_claims);
+    let (tasks, task_notices) =
+        super::tasks::build(manager, &package, options, ctx.limits);
+    if !tasks.is_empty() {
+        contribution.tasks = config_utils::Presence::Value(Some(tasks));
+    }
+    notices.extend(task_notices);
     Ok(OwnedRoot {
         package,
         owner,
@@ -242,7 +249,25 @@ pub(super) async fn read_package_json(
             read_root,
             path,
         )?,
+        scripts: scripts_map(object.get("scripts"), read_root, path)?,
     }))
+}
+
+fn scripts_map(
+    value: Option<&Value>,
+    root: &ProjectRootId,
+    path: &str,
+) -> Result<std::collections::BTreeMap<String, Value>, ProjectDiscoveryError> {
+    let Some(value) = value else {
+        return Ok(std::collections::BTreeMap::new());
+    };
+    let object = value
+        .as_object()
+        .ok_or_else(|| malformed(root, path, "`scripts` must be an object"))?;
+    Ok(object
+        .iter()
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect())
 }
 
 fn string_map(

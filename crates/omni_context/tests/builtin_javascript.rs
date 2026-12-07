@@ -496,6 +496,64 @@ async fn a_multi_root_batch_respects_the_response_notice_limit() {
 }
 
 #[tokio::test]
+async fn scripts_become_tasks_with_literal_manager_argv() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - packages/*");
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"workspaces":["packages/*"],"packageManager":"pnpm@9.1.0"}"#,
+    );
+    write(
+        tmp.path(),
+        "packages/app/package.json",
+        r#"{"name":"app","scripts":{"build":"vite build","check:translations":"node check.js","--watch":"node watch.js","bad name with spaces":"echo ok","broken":42}}"#,
+    );
+    let loaded = load(tmp.path()).await;
+    let app = loaded
+        .projects()
+        .iter()
+        .find(|project| project.name == "app")
+        .expect("app");
+    let mut names: Vec<&str> = app.tasks.keys().map(String::as_str).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![
+            "@omni/javascript::bad name with spaces",
+            "@omni/javascript::build",
+            "@omni/javascript::check:translations",
+        ]
+    );
+    let build = &app.tasks["@omni/javascript::build"];
+    let Some(omni_command_config::CommandConfig::Operands(argv)) = &build.exec
+    else {
+        panic!("literal argv");
+    };
+    assert_eq!(
+        argv,
+        &vec![
+            omni_command_config::CommandOperand::Literal("pnpm".into()),
+            omni_command_config::CommandOperand::Literal("run".into()),
+            omni_command_config::CommandOperand::Literal("build".into()),
+        ]
+    );
+    let cache = loaded
+        .get_cache_info("app", "@omni/javascript::build")
+        .expect("cache info");
+    assert!(!cache.cache_enabled);
+    assert!(
+        cache
+            .key_input_files
+            .include
+            .iter()
+            .any(|path| path.to_string() == "@project/package.json"),
+        "{:?}",
+        cache.key_input_files.include
+    );
+}
+
+#[tokio::test]
 async fn an_invalid_declared_name_is_fatal_not_a_fallback() {
     let tmp = tempfile::tempdir().unwrap();
     workspace(tmp.path(), "  - packages/*");
