@@ -3,10 +3,12 @@ title: "The remote-source store and pruning"
 description: "How Omni shares fetched sources between workspaces, what prune keeps, and how to reclaim space without deleting a checkout another workspace needs."
 ---
 
-Remote sources (git repositories used by generators, tools and projections) are
-fetched into one per-user **store**, shared by every workspace on the machine.
-The workspace keeps only `lock.json` and `refs/` under `.omni/sources`; the
-checkouts live in the store and are reused by path and commit.
+Remote sources (git repositories used by generators, tools, projections and
+external git plugins) are fetched into one per-user **store**, shared by every
+workspace on the machine. The workspace keeps only `lock.json` and `refs/` under
+`.omni/sources`; the checkouts live in the store and are reused by path and
+commit. External git plugin sources also use the store; their manifests and entry
+bytes are captured during install and are not executed.
 
 `omni remote-sources prune` is the only command that deletes from the store. A
 deleted checkout is fetched again the next time it is used, so pruning costs
@@ -75,6 +77,12 @@ sharing the store) cannot protect its checkouts from there either.
 If an install's command or request is cancelled while its reference batch is
 publishing, the batch keeps the checkout leases until it finishes, so a concurrent
 prune cannot delete a checkout the batch is about to reference.
+
+External git plugin sources write `refs/plugin.json`. An install with no enabled
+plugins writes an empty set, which releases old plugin pins; remove that file and
+its `.chain` sidecar manually if a reverted binary should stop retaining them.
+Local plugin artifacts are read through the contained input view and produce no
+store reference.
 
 Omni prunes only cooperating processes: `rm -rf` and an older omni that does not
 read registrations can still delete a referenced checkout. Keep omni versions

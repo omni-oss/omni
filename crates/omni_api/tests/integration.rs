@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 use omni_api::{
     CachePruneRequest, EnvRequest, OmniApi, ProjectConfigResponse,
-    ProjectListEntry, ProjectListRequest, ProjectSelector, SchemaKind,
+    ProjectListEntry, ProjectListRequest, ProjectSelector,
+    RemoteSourcesInstallRequest, SchemaKind, SubsystemSelection,
     handle_config_schema,
 };
 use omni_generator_configurations::{Generator, OmniPath};
@@ -2759,5 +2760,72 @@ async fn cache_confirm_prune_deletes_only_the_previewed_entries() {
         left,
         ["build-native", "lint"],
         "the new entry and the retargeted alias's entry survive"
+    );
+}
+
+fn write_low_limit_plugin_workspace(dir: &Path, plugins: &str) {
+    std::fs::create_dir_all(dir.join("projects")).unwrap();
+    std::fs::write(
+        dir.join("workspace.omni.yaml"),
+        format!(
+            "projects:\n  - \"projects/**\"\ncontainment:\n  limits:\n    fs:\n      read:\n        max_tracked_inputs: 1\n        max_operations: 1\n        max_file_bytes: 512\n        max_total_bytes: 1024\nplugins:\n{plugins}"
+        ),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn empty_builtin_and_disabled_plugins_install_under_low_limits() {
+    for plugins in [
+        "  []\n",
+        "  - source: builtin\n    name: \"@omni/javascript\"\n",
+        "  - source: git\n    uri: https://example.com/a.git\n    rev: main\n    enabled: false\n",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        write_low_limit_plugin_workspace(root.path(), plugins);
+        let api = make_api(root.path());
+        let response = api
+            .remote_sources_install(RemoteSourcesInstallRequest {
+                update: false,
+                select: SubsystemSelection {
+                    plugins: true,
+                    ..Default::default()
+                },
+            })
+            .await
+            .unwrap();
+        assert_eq!(response.subsystems.len(), 1);
+        assert_eq!(response.subsystems[0].subsystem, "plugin");
+        assert_eq!(response.subsystems[0].materialized, 0);
+        assert_eq!(response.subsystems[0].deduplicated, 0);
+        let refs =
+            std::fs::read(root.path().join(".omni/sources/refs/plugin.json"))
+                .unwrap();
+        let refs: serde_json::Value = serde_json::from_slice(&refs).unwrap();
+        assert_eq!(refs["sources"], serde_json::json!({}));
+    }
+}
+
+#[tokio::test]
+async fn enabled_external_plugins_fail_on_too_small_limits() {
+    let root = tempfile::tempdir().unwrap();
+    write_low_limit_plugin_workspace(
+        root.path(),
+        "  - source: local\n    path: ./plugin\n",
+    );
+    let api = make_api(root.path());
+    let error = api
+        .remote_sources_install(RemoteSourcesInstallRequest {
+            update: false,
+            select: SubsystemSelection {
+                plugins: true,
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        omni_diagnostic::find(&error).unwrap().code(),
+        "plugin_source.limits_too_small"
     );
 }

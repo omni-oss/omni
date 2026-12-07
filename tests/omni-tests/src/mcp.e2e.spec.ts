@@ -355,7 +355,7 @@ describe(
         tags: ["mcp"],
     },
     () => {
-        it("tools/list returns all 25 expected tools", async () => {
+        it("tools/list returns all 26 expected tools", async () => {
             const ws = makeWorkspace(singleProjectSpec());
             const { client } = await connectMcp({ cwd: ws.cwd });
 
@@ -384,6 +384,7 @@ describe(
                     "projection_status",
                     "projection_sync",
                     "projection_unlink",
+                    "remote_sources_install",
                     "task_run",
                     "tool_inspect",
                     "tool_list",

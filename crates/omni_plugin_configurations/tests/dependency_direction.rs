@@ -5,9 +5,10 @@ use toml::Table;
 
 const FORBIDDEN: [&str; 3] =
     ["omni_configurations", "omni_plugin", "omni_plugin_host"];
-const ALLOWED: [&str; 12] = [
+const ALLOWED: [&str; 13] = [
     "omni_source_configurations",
     "omni_capabilities",
+    "omni_path_utils",
     "serde",
     "schemars",
     "serde_json",

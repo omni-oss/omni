@@ -41,6 +41,7 @@ system_traits = { workspace = true, features = [
 either = { workspace = true }
 omni_messages = { workspace = true }
 omni_context = { workspace = true }
+omni_contained_read = { workspace = true }
 omni_types = { workspace = true }
 omni_task_output_logs = { workspace = true }
 omni_task_executor = { workspace = true }
@@ -86,6 +87,8 @@ tokio = { workspace = true }
 omni_context = { workspace = true }
 omni_tracing_subscriber = { workspace = true }
 omni_path_utils = { workspace = true }
+omni_input_view = { workspace = true }
+omni_test_capabilities = { workspace = true }
 config_utils = { workspace = true }
 omni_input_provider = { workspace = true, features = ["test-utils"] }
 system_traits = { workspace = true, features = [
