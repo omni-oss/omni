@@ -953,7 +953,16 @@ impl<TSys: ContextSys> Context<TSys> {
         }
 
         if plugin_active {
-            resolve_plugin_root_dependencies(&mut projects, self.root_dir())?;
+            let discovered_locations =
+                crate::project_config_entry::DiscoveredLocations::new(
+                    discovered_paths.clone(),
+                    virtual_roots.clone(),
+                );
+            resolve_plugin_root_dependencies(
+                &mut projects,
+                self.root_dir(),
+                &discovered_locations,
+            )?;
         }
 
         Ok(LoadedProjectConfigs {
@@ -1460,9 +1469,12 @@ fn reject_authored_root_prefix(
 fn resolve_plugin_root_dependencies(
     projects: &mut [FinalizedProject],
     root_dir: &Path,
+    discovered: &crate::project_config_entry::DiscoveredLocations,
 ) -> Result<(), ContextError> {
     let mut by_root: BTreeMap<String, String> = BTreeMap::new();
-    for project in projects.iter().filter(|project| !project.config.base) {
+    for project in projects.iter().filter(|project| {
+        crate::project_config_entry::is_runnable_project(project, discovered)
+    }) {
         let Ok(path) = project.dir.path() else {
             continue;
         };
@@ -1488,7 +1500,9 @@ fn resolve_plugin_root_dependencies(
             by_root.insert(key, project.config.name.clone());
         }
     }
-    for project in projects.iter_mut().filter(|project| !project.config.base) {
+    for project in projects.iter_mut().filter(|project| {
+        crate::project_config_entry::is_runnable_project(project, discovered)
+    }) {
         let dependencies = project.config.dependencies.to_vec_inner();
         if !dependencies
             .iter()

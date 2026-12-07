@@ -541,8 +541,6 @@ impl Host {
         root: &ProjectRootId,
     ) -> crate::lowering::ComposedContribution {
         let root_contributions = self.committed.contributions.get(root);
-        let has_real_contribution = root_contributions
-            .is_some_and(|by_activation| !by_activation.is_empty());
         let mut contributions = Vec::new();
         for activation in self.graph.activation_list() {
             let mut contribution =
@@ -553,9 +551,7 @@ impl Host {
                 .committed
                 .edges_by_activation
                 .get(&(root.clone(), activation.effective_id.clone()));
-            if contribution.is_none()
-                && (!has_real_contribution || resolved.is_none())
-            {
+            if contribution.is_none() && resolved.is_none() {
                 continue;
             }
             let mut contribution = contribution.take().unwrap_or_default();

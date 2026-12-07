@@ -36,6 +36,11 @@ impl ResolveDependenciesHandler for Resolve {
         let mut notice_count = 0usize;
         let mut truncated = 0usize;
         let mut results = Vec::with_capacity(req.roots.len());
+        let all_claims = if options.infer_project_edges.unwrap_or(true) {
+            all_dependency_claims(ctx, page.clone()).await?
+        } else {
+            BTreeMap::new()
+        };
         for root in &req.roots {
             let mut dependencies = Vec::new();
             let mut notices = Vec::new();
@@ -45,9 +50,10 @@ impl ResolveDependenciesHandler for Resolve {
                 }
                 let catalog = catalog.as_ref().expect("catalog loaded");
                 let categories = categories(ctx.state, root)?;
-                let claims =
-                    own_dependency_claims(ctx, &root.root, page.clone())
-                        .await?;
+                let claims = all_claims
+                    .get(root.root.path().as_str())
+                    .cloned()
+                    .unwrap_or_default();
                 let mut seen = BTreeSet::new();
                 let mut noticed = BTreeSet::new();
                 for claim in claims {
@@ -188,23 +194,19 @@ async fn selected_catalog(
     Ok(out)
 }
 
-async fn own_dependency_claims(
+async fn all_dependency_claims(
     ctx: &ResolutionContext<'_>,
-    root: &ProjectRootId,
     page: Page,
-) -> Result<Vec<Claim>, ProjectDiscoveryError> {
-    let mut out = Vec::new();
+) -> Result<BTreeMap<String, Vec<Claim>>, ProjectDiscoveryError> {
+    let mut out: BTreeMap<String, Vec<Claim>> = BTreeMap::new();
     let mut cursor: Option<Cursor> = None;
     loop {
         let response = ctx
             .claims
             .claims(ClaimQueryRequest {
                 queries: vec![ClaimQuery::PackageDependency {
-                    scope: ClaimScope::SelfView {},
-                    filter: PackageDependencySelector {
-                        source_root: Some(root.path().clone()),
-                        ..Default::default()
-                    },
+                    scope: ClaimScope::All {},
+                    filter: PackageDependencySelector::default(),
                     page: Page {
                         limit: page.limit,
                         cursor,
@@ -217,7 +219,13 @@ async fn own_dependency_claims(
                 "claim query returned no page".to_owned(),
             ));
         };
-        out.extend(page.items.into_iter().map(|row| row.claim));
+        for row in page.items {
+            if let Claim::PackageDependency { source_root, .. } = &row.claim {
+                out.entry(source_root.as_str().to_owned())
+                    .or_default()
+                    .push(row.claim);
+            }
+        }
         cursor = page.next;
         if cursor.is_none() {
             break;

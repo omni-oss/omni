@@ -83,7 +83,12 @@ impl InferProjectsHandler for Infer {
             let contribution = omni_plugin::ProjectContribution {
                 name: config_utils::Presence::Value(Some(package.name.clone())),
                 tasks: {
-                    let tasks = tasks::build(&cargo, &package.name, &options);
+                    let tasks = tasks::build(
+                        &root.root,
+                        &cargo,
+                        &package.name,
+                        &options,
+                    )?;
                     if tasks.is_empty() {
                         config_utils::Presence::Absent
                     } else {

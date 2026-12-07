@@ -38,8 +38,10 @@ anything outside the rules below fails closed.
 
 - Implicit membership is confirmed from tracked reads: the workspace manifest's
   own declarations, literals listed in `members`, and the path dependencies of
-  those literal member manifests that resolve under the workspace root. A glob
-  member's path dependencies are confirmed when that member itself is inferred.
+  those literal member manifests that resolve under the workspace root. An
+  inferred glob member publishes membership for its path targets; a target
+  inferred separately keeps the nearest ancestor workspace manifest and
+  `Cargo.lock` as conservative cache inputs even when it has no owner.
 - Membership is published as one `workspace-membership` claim per
   `(cargo, workspace_root, member_root)` pair ([Claims](../project-discovery-v0.md#claims)).
 - `default-members` never enrolls a root that `members`/`exclude` did not, and never

@@ -8,7 +8,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use omni_plugin::{DependencyResolution, ProjectRootId, WorkspacePath};
+use omni_plugin::{
+    DependencyResolution, ProjectRootId, SourceDescriptor, WorkspacePath,
+};
 
 use crate::snapshot::StoredClaim;
 
@@ -77,35 +79,48 @@ impl ImpactRelation {
                     .or_default()
                     .insert(member);
             }
-            let omni_plugin::Claim::PackageDependency {
+            if let omni_plugin::Claim::PackageDependency {
                 source_root,
                 resolution: DependencyResolution::Workspace { project_root },
                 ..
             } = &stored.claim
-            else {
-                continue;
-            };
-            let Ok(source) =
-                ProjectRootId::try_from(source_root.as_str().to_owned())
-            else {
-                continue;
-            };
-            let Ok(target) =
-                ProjectRootId::try_from(project_root.as_str().to_owned())
-            else {
-                continue;
-            };
-            // RFC 4.3: workspace claims with a project edge are represented by
-            // that edge; do not double-count them.
-            if project_edges
-                .get(&source)
-                .is_some_and(|edges| edges.contains(&target))
+                && let Ok(source) =
+                    ProjectRootId::try_from(source_root.as_str().to_owned())
+                && let Ok(target) =
+                    ProjectRootId::try_from(project_root.as_str().to_owned())
             {
-                continue;
+                // RFC 4.3: workspace claims with a project edge are
+                // represented by that edge; do not double-count them.
+                if !project_edges
+                    .get(&source)
+                    .is_some_and(|edges| edges.contains(&target))
+                {
+                    relation.known.insert(source.clone());
+                    relation.known.insert(target.clone());
+                    relation.add_edge(target, &source);
+                }
             }
-            relation.known.insert(source.clone());
-            relation.known.insert(target.clone());
-            relation.add_edge(target, &source);
+            if let omni_plugin::Claim::PackageDependency {
+                source_root,
+                requested,
+                resolution: DependencyResolution::Unresolved { .. },
+                ..
+            } = &stored.claim
+                && let Some(SourceDescriptor::Path { base, path }) =
+                    &requested.source
+                && let Some(target) =
+                    join_relative(base.as_str(), path.as_str())
+                && let Ok(target) = ProjectRootId::try_from(target)
+                && let Ok(source) =
+                    ProjectRootId::try_from(source_root.as_str().to_owned())
+            {
+                // An unresolved path claim still names its intended target;
+                // keep it in the conservative relation so a change under an
+                // excluded target can select the declaring project.
+                relation.known.insert(source.clone());
+                relation.known.insert(target.clone());
+                relation.add_edge(target, &source);
+            }
         }
         relation
     }
@@ -223,6 +238,27 @@ impl ImpactRelation {
         }
         Ok(out)
     }
+}
+
+fn join_relative(base: &str, path: &str) -> Option<String> {
+    let mut parts: Vec<&str> = base
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    Some(if parts.is_empty() {
+        ".".to_owned()
+    } else {
+        parts.join("/")
+    })
 }
 
 #[cfg(test)]
@@ -473,6 +509,42 @@ mod tests {
         query.excluded.insert(root("lib"));
         let out = relation.impacted(&query).unwrap();
         assert!(out.contains(&root("app")));
+    }
+
+    #[test]
+    fn an_unresolved_path_claim_keeps_an_excluded_dependent() {
+        let unresolved = StoredClaim {
+            activation: "a".into(),
+            root: root("app"),
+            claim: Claim::PackageDependency {
+                package_system: PackageSystem::Core(PackageSystemCore::Cargo),
+                source_root: WorkspacePath::parse("app").unwrap(),
+                dependency_name: "lib".into(),
+                requested: RequestedDependency {
+                    package_name: None,
+                    version: None,
+                    source: Some(omni_plugin::SourceDescriptor::Path {
+                        base: WorkspacePath::parse("app").unwrap(),
+                        path: omni_plugin::DeclaredRelativePath::parse(
+                            "../lib",
+                        )
+                        .unwrap(),
+                    }),
+                },
+                resolution: DependencyResolution::Unresolved {
+                    reason: Some("no Cargo.toml".into()),
+                },
+            },
+        };
+        let relation = ImpactRelation::new(
+            &[unresolved],
+            &BTreeMap::new(),
+            &roots(&["app", "lib"]),
+        );
+        let mut query = query(&["lib"], &["app"]);
+        query.excluded.insert(root("lib"));
+        let out = relation.impacted(&query).unwrap();
+        assert!(out.contains(&root("app")), "{out:?}");
     }
 
     #[test]

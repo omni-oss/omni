@@ -12,6 +12,11 @@ pub(crate) struct CargoPackage {
 }
 
 #[derive(Debug)]
+pub(crate) struct WorkspaceContext {
+    pub owner: String,
+}
+
+#[derive(Debug)]
 pub(crate) struct CargoRoot {
     pub manifest: toml::Value,
     pub package: Option<CargoPackage>,
@@ -19,6 +24,9 @@ pub(crate) struct CargoRoot {
     pub workspace: Option<toml::Table>,
     pub owner: Option<String>,
     pub owner_manifest: Option<toml::Value>,
+    /// Nearest ancestor workspace manifest, even when it does not own the
+    /// root. Used only for conservative cache inputs.
+    pub context: Option<WorkspaceContext>,
     #[allow(dead_code)]
     pub lockfile: Option<(String, toml::Value)>,
 }
@@ -36,6 +44,9 @@ pub(crate) async fn inspect(
         .cloned();
     let mut owner = workspace.as_ref().map(|_| root.path().as_str().to_owned());
     let mut owner_manifest = workspace.as_ref().map(|_| manifest.clone());
+    let mut context = workspace.as_ref().map(|_| WorkspaceContext {
+        owner: root.path().as_str().to_owned(),
+    });
     if let Some(package) = manifest.get("package")
         && package.is_table()
         && owner.is_none()
@@ -56,6 +67,11 @@ pub(crate) async fn inspect(
             else {
                 continue;
             };
+            if context.is_none() {
+                context = Some(WorkspaceContext {
+                    owner: ancestor.clone(),
+                });
+            }
             let relative = member_relative(&ancestor, root.path().as_str());
             if workspace_owns(workspace, relative)?
                 || implicit_workspace_member(
@@ -80,13 +96,17 @@ pub(crate) async fn inspect(
             "Cargo.toml has neither a [package] nor a [workspace] table",
         ));
     }
-    let lockfile = read_lockfile(ctx, root, owner.as_deref()).await?;
+    let lockfile_owner = owner
+        .as_deref()
+        .or_else(|| context.as_ref().map(|context| context.owner.as_str()));
+    let lockfile = read_lockfile(ctx, root, lockfile_owner).await?;
     Ok(CargoRoot {
         manifest,
         package,
         workspace,
         owner,
         owner_manifest,
+        context,
         lockfile,
     })
 }
@@ -310,6 +330,9 @@ async fn declared_targets(
         let Some(member_path) = join_relative(owner, member) else {
             continue;
         };
+        if is_excluded(workspace, member_relative(owner, &member_path)) {
+            continue;
+        }
         let member_root = ProjectRootId::try_from(member_path.clone())
             .map_err(|error| malformed(root, error.to_string()))?;
         let Some(manifest) = read_manifest(

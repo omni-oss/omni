@@ -1,3 +1,5 @@
+#![cfg(feature = "plugin-native-builtins")]
+
 //! RFC 0024 P10.2: JS ownership, naming and membership through the real
 //! builtin registration.
 
@@ -1293,4 +1295,79 @@ async fn inferred_edges_do_not_add_a_collector_input_to_an_explicit_task() {
         inferred_before, inferred_after,
         "the inferred task key moves with the manifest input"
     );
+}
+
+#[tokio::test]
+async fn a_normal_file_target_does_not_borrow_a_dev_link_confirmation() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - packages/*");
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"workspaces":["packages/*"],"packageManager":"npm@10.0.0"}"#,
+    );
+    write(
+        tmp.path(),
+        "packages/app/package.json",
+        r#"{"name":"app","dependencies":{"lib":"file:../lib"},"devDependencies":{"lib":"link:../tools"}}"#,
+    );
+    write(tmp.path(), "packages/lib/package.json", r#"{"name":"lib"}"#);
+    let loaded = load(tmp.path()).await;
+    let target = |path: &str| {
+        loaded
+            .retained_discovery()
+            .expect("runtime")
+            .claims
+            .iter()
+            .find_map(|stored| match &stored.claim {
+                Claim::PackageDependency {
+                    dependency_name,
+                    requested:
+                        omni_plugin::RequestedDependency {
+                            source:
+                                Some(omni_plugin::SourceDescriptor::Path {
+                                    path: declared,
+                                    ..
+                                }),
+                            ..
+                        },
+                    resolution,
+                    ..
+                } if dependency_name == "lib" && declared.as_str() == path => {
+                    Some(match resolution {
+                        omni_plugin::DependencyResolution::Workspace {
+                            project_root,
+                        } => project_root.as_str().to_owned(),
+                        omni_plugin::DependencyResolution::Unresolved {
+                            ..
+                        } => "unresolved".to_owned(),
+                        omni_plugin::DependencyResolution::External {} => {
+                            "external".to_owned()
+                        }
+                    })
+                }
+                _ => None,
+            })
+    };
+    assert_eq!(target("../lib").as_deref(), Some("packages/lib"));
+    assert_eq!(target("../tools").as_deref(), Some("unresolved"));
+}
+
+#[tokio::test]
+async fn a_pnpm_workspace_without_packages_still_loads() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - packages/*");
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"packageManager":"pnpm@9.1.0"}"#,
+    );
+    write(
+        tmp.path(),
+        "pnpm-workspace.yaml",
+        "catalog:\n  react: ^19.0.0\n",
+    );
+    write(tmp.path(), "packages/app/package.json", r#"{"name":"app"}"#);
+    let loaded = load(tmp.path()).await;
+    assert_eq!(loaded.projects()[0].name, "app");
 }

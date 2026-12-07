@@ -1,3 +1,5 @@
+#![cfg(feature = "plugin-native-builtins")]
+
 //! RFC 0024 P11: the Rust adapter (`@omni/rust`, package system `cargo`).
 
 use std::path::Path;
@@ -1067,4 +1069,76 @@ async fn a_path_dependency_above_the_project_root_is_unresolved() {
         Claim::WorkspaceMembership { member_root, .. }
             if member_root.as_str() == "outside"
     )));
+}
+
+#[tokio::test]
+async fn an_ownerless_glob_member_keeps_ancestor_workspace_cache_inputs() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - apps/**");
+    write(
+        tmp.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"apps/app\"]\n",
+    );
+    write(tmp.path(), "Cargo.lock", "version = 3\n");
+    write(
+        tmp.path(),
+        "apps/app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nlib = { path = \"../lib\" }\n",
+    );
+    write(
+        tmp.path(),
+        "apps/lib/Cargo.toml",
+        "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n",
+    );
+    let loaded = load(tmp.path()).await;
+    let lib = loaded
+        .projects()
+        .iter()
+        .find(|project| project.name == "lib")
+        .expect("lib");
+    assert!(lib.dependencies.is_empty());
+    let cache = loaded
+        .get_cache_info("lib", "@omni/rust::build")
+        .expect("lib cache info");
+    let include: Vec<String> = cache
+        .key_input_files
+        .include
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(include.iter().any(|path| path == "@workspace/Cargo.toml"));
+    assert!(include.iter().any(|path| path == "@workspace/Cargo.lock"));
+}
+
+#[tokio::test]
+async fn an_excluded_literal_member_does_not_enroll_its_path_targets() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - crates/*");
+    write(
+        tmp.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/legacy\"]\nexclude = [\"crates/legacy\"]\n",
+    );
+    write(tmp.path(), "Cargo.lock", "version = 3\n");
+    write(
+        tmp.path(),
+        "crates/legacy/Cargo.toml",
+        "[package]\nname = \"legacy\"\nversion = \"0.1.0\"\n\n[dependencies]\nhelper = { path = \"../helper\" }\n",
+    );
+    write(
+        tmp.path(),
+        "crates/helper/Cargo.toml",
+        "[package]\nname = \"helper\"\nversion = \"0.1.0\"\n",
+    );
+    let loaded = load(tmp.path()).await;
+    let claims = &loaded.retained_discovery().expect("runtime").claims;
+    assert!(
+        !claims.iter().any(|stored| matches!(
+            &stored.claim,
+            Claim::WorkspaceMembership { member_root, .. }
+                if member_root.as_str() == "crates/helper"
+        )),
+        "an excluded literal member cannot enroll its path targets"
+    );
 }

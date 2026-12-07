@@ -349,6 +349,7 @@ async fn read_pnpm_workspaces(
 
 #[derive(Deserialize)]
 struct PnpmWorkspace {
+    #[serde(default)]
     packages: Vec<String>,
 }
 

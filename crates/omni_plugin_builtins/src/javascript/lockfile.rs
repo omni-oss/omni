@@ -13,16 +13,45 @@ use super::workspace::{read_bytes_for_root, workspace_input};
 #[derive(Debug, Default)]
 pub(crate) struct LockfileIndex {
     pub links: BTreeMap<String, WorkspacePath>,
+    /// Yarn Berry workspace links keyed by the package and the declared range.
+    pub selector_links: BTreeMap<(String, String), WorkspacePath>,
     pub external: BTreeSet<String>,
+    /// Yarn Berry registry evidence keyed by the package and declared range.
+    pub external_selectors: BTreeSet<(String, String)>,
 }
 
 impl LockfileIndex {
+    #[cfg(test)]
     pub(crate) fn workspace(&self, name: &str) -> Option<&WorkspacePath> {
-        self.links.get(name)
+        self.links.get(name).or_else(|| {
+            self.selector_links
+                .iter()
+                .find(|((candidate, _), _)| candidate == name)
+                .map(|(_, path)| path)
+        })
     }
 
+    /// Local evidence for one declared dependency, preferring an exact
+    /// selector match so a registry range cannot borrow a workspace link.
+    pub(crate) fn workspace_for(
+        &self,
+        name: &str,
+        spec: &str,
+    ) -> Option<&WorkspacePath> {
+        self.selector_links
+            .get(&(name.to_owned(), spec.to_owned()))
+            .or_else(|| self.links.get(name))
+    }
+
+    #[cfg(test)]
     pub(crate) fn is_external(&self, name: &str) -> bool {
         self.external.contains(name)
+    }
+
+    pub(crate) fn is_external_for(&self, name: &str, spec: &str) -> bool {
+        self.external_selectors
+            .contains(&(name.to_owned(), spec.to_owned()))
+            || self.external.contains(name)
     }
 }
 
@@ -196,7 +225,13 @@ fn parse_pnpm_table(
             else {
                 continue;
             };
-            if let Some(link) = version.strip_prefix("link:") {
+            let local = version
+                .strip_prefix("link:")
+                .or_else(|| version.strip_prefix("file:"));
+            if let Some(link) = local {
+                if is_archive(link) {
+                    continue;
+                }
                 let importer_path = join_relative(base, importer)
                     .unwrap_or_else(|| importer.to_owned());
                 if let Some(target) = join_relative(&importer_path, link)
@@ -213,44 +248,98 @@ fn parse_yarn(bytes: &[u8], base: &str, index: &mut LockfileIndex) {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return;
     };
-    let mut current: Option<String> = None;
+    let mut group: Option<(String, Vec<String>)> = None;
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed == "__metadata:" {
             continue;
         }
-        if let Some((left, rest)) = line.split_once("@workspace:") {
-            let path = rest
-                .trim()
-                .trim_matches('"')
-                .split('"')
-                .next()
-                .unwrap_or(rest)
-                .trim();
-            let name = left.trim().trim_matches('"');
-            if let Some(target) = join_relative(base, path)
-                && let Ok(target) = WorkspacePath::parse(&target)
-            {
-                index.links.insert(name.to_owned(), target);
-            }
-            current = None;
-        } else if trimmed.ends_with(':') && trimmed.len() > 1 {
+        if !line.starts_with(' ') && trimmed.ends_with(':') {
             let key = trimmed.trim_end_matches(':').trim_matches('"');
-            current = key
-                .split(',')
-                .next()
-                .and_then(yarn_package_name)
+            let selectors: Vec<&str> = key.split(',').map(str::trim).collect();
+            let name = selectors
+                .first()
+                .and_then(|selector| yarn_package_name(selector))
                 .map(str::to_owned);
-        } else if (trimmed.starts_with("resolved \"http")
+            let ranges = selectors
+                .iter()
+                .filter_map(|selector| yarn_selector_range(selector))
+                .collect::<Vec<_>>();
+            group = name.map(|name| (name, ranges));
+            if let Some((name, ranges)) = &group {
+                for range in ranges {
+                    if !range.contains('/') {
+                        continue;
+                    }
+                    if let Some(target) = join_relative(base, range)
+                        && let Ok(target) = WorkspacePath::parse(&target)
+                    {
+                        index
+                            .selector_links
+                            .insert((name.clone(), range.clone()), target);
+                    }
+                }
+            }
+            continue;
+        }
+        let Some((name, ranges)) = &group else {
+            continue;
+        };
+        if let Some(value) = trimmed.strip_prefix("resolution:") {
+            let value = value.trim().trim_matches('"');
+            if let Some((_, locator)) = value.split_once("@workspace:") {
+                let locator = locator.trim();
+                let Some(target) = join_relative(base, locator)
+                    .and_then(|target| WorkspacePath::parse(&target).ok())
+                else {
+                    continue;
+                };
+                for range in ranges {
+                    index
+                        .selector_links
+                        .insert((name.clone(), range.clone()), target.clone());
+                }
+                index
+                    .selector_links
+                    .insert((name.clone(), locator.to_owned()), target);
+            } else if value.contains("@npm:") || value.contains("@yarnpkg:") {
+                index.external.insert(name.clone());
+                for range in ranges {
+                    index
+                        .external_selectors
+                        .insert((name.clone(), range.clone()));
+                }
+            }
+        } else if trimmed.starts_with("resolved \"http")
             || trimmed.starts_with("integrity ")
-            || (trimmed.starts_with("resolution:")
-                && (trimmed.contains("@npm:")
-                    || trimmed.contains("@yarnpkg:"))))
-            && let Some(name) = &current
         {
             index.external.insert(name.clone());
+            for range in ranges {
+                index
+                    .external_selectors
+                    .insert((name.clone(), range.clone()));
+            }
         }
     }
+}
+
+fn yarn_selector_range(selector: &str) -> Option<String> {
+    let start = usize::from(selector.starts_with('@'));
+    let at = selector[start..].find('@')? + start;
+    let suffix = &selector[at + 1..];
+    let version = suffix
+        .split_once(':')
+        .map(|(_, version)| version)
+        .unwrap_or(suffix);
+    (!version.is_empty()).then(|| version.to_owned())
+}
+
+fn is_archive(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".tgz")
+        || lower.ends_with(".tar.gz")
+        || lower.ends_with(".tar")
+        || lower.ends_with(".zip")
 }
 
 fn yarn_package_name(selector: &str) -> Option<&str> {
@@ -438,6 +527,65 @@ mod tests {
         parse_yarn(bytes, ".", &mut index);
         assert_eq!(
             index.workspace("@acme/lib").map(WorkspacePath::as_str),
+            Some("packages/lib")
+        );
+    }
+}
+
+#[cfg(test)]
+mod additional_tests {
+    use super::*;
+
+    #[test]
+    fn pnpm_file_directory_resolutions_are_local_links() {
+        let bytes = b"lockfileVersion: 9.0\nimporters:\n  packages/app:\n    dependencies:\n      lib:\n        version: file:../lib\n";
+        let mut index = LockfileIndex::default();
+        parse_pnpm(bytes, ".", "packages/app", &mut index).unwrap();
+        assert_eq!(
+            index.workspace("lib").map(WorkspacePath::as_str),
+            Some("packages/lib")
+        );
+    }
+
+    #[test]
+    fn pnpm_file_tarballs_are_not_project_links() {
+        let bytes = b"lockfileVersion: 9.0\nimporters:\n  packages/app:\n    dependencies:\n      lib:\n        version: file:../lib.tgz\n";
+        let mut index = LockfileIndex::default();
+        parse_pnpm(bytes, ".", "packages/app", &mut index).unwrap();
+        assert!(index.workspace("lib").is_none());
+    }
+
+    #[test]
+    fn grouped_yarn_workspace_keys_keep_the_concrete_locator() {
+        let bytes = b"\"lib@workspace:^, lib@workspace:packages/lib\":\n  version: 0.0.0-use.local\n  resolution: \"lib@workspace:packages/lib\"\n";
+        let mut index = LockfileIndex::default();
+        parse_yarn(bytes, ".", &mut index);
+        assert_eq!(
+            index.workspace_for("lib", "^").map(WorkspacePath::as_str),
+            Some("packages/lib")
+        );
+        assert_eq!(
+            index
+                .workspace_for("lib", "packages/lib")
+                .map(WorkspacePath::as_str),
+            Some("packages/lib")
+        );
+    }
+
+    #[test]
+    fn a_registry_range_does_not_borrow_a_workspace_link() {
+        let bytes = b"\"lib@workspace:packages/lib\":\n  version: 0.0.0-use.local\n  resolution: \"lib@workspace:packages/lib\"\n\n\"lib@npm:^2\":\n  version: 2.0.0\n  resolution: \"lib@npm:2.0.0\"\n";
+        let mut index = LockfileIndex::default();
+        parse_yarn(bytes, ".", &mut index);
+        assert_eq!(
+            index.workspace_for("lib", "^2").map(WorkspacePath::as_str),
+            None
+        );
+        assert!(index.is_external_for("lib", "^2"));
+        assert_eq!(
+            index
+                .workspace_for("lib", "packages/lib")
+                .map(WorkspacePath::as_str),
             Some("packages/lib")
         );
     }

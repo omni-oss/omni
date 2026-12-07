@@ -67,7 +67,8 @@ pub(crate) async fn build(
             .await?
             .is_some()
             {
-                file_targets.insert(name.clone(), target_path);
+                file_targets
+                    .insert((name.clone(), rest.to_owned()), target_path);
             }
         }
     }
@@ -141,8 +142,12 @@ fn claim(
     name: &str,
     spec: &str,
     index: &LockfileIndex,
-    file_targets: &std::collections::BTreeMap<String, WorkspacePath>,
+    file_targets: &std::collections::BTreeMap<(String, String), WorkspacePath>,
 ) -> Result<Claim, ProjectDiscoveryError> {
+    let file_key = spec
+        .strip_prefix("file:")
+        .or_else(|| spec.strip_prefix("link:"))
+        .map(|rest| (name.to_owned(), rest.to_owned()));
     let (requested, source) =
         if let Some(rest) = spec.strip_prefix("workspace:") {
             (
@@ -219,7 +224,7 @@ fn claim(
         };
 
     let resolution = if matches!(source, SourceDescriptor::Workspace {}) {
-        match index.workspace(name) {
+        match index.workspace_for(name, spec.trim_start_matches("workspace:")) {
             Some(target) => DependencyResolution::Workspace {
                 project_root: target.clone(),
             },
@@ -238,7 +243,7 @@ fn claim(
             ),
         }
     } else if matches!(source, SourceDescriptor::Path { .. }) {
-        match file_targets.get(name) {
+        match file_key.as_ref().and_then(|key| file_targets.get(key)) {
             Some(target) => DependencyResolution::Workspace {
                 project_root: target.clone(),
             },
@@ -248,11 +253,11 @@ fn claim(
         }
     } else {
         match category {
-            Category::Peer => match index.workspace(name) {
+            Category::Peer => match index.workspace_for(name, spec) {
                 Some(target) => DependencyResolution::Workspace {
                     project_root: target.clone(),
                 },
-                None if index.is_external(name) => {
+                None if index.is_external_for(name, spec) => {
                     DependencyResolution::External {}
                 }
                 None => DependencyResolution::Unresolved {
@@ -262,11 +267,11 @@ fn claim(
                     ),
                 },
             },
-            _ => match index.workspace(name) {
+            _ => match index.workspace_for(name, spec) {
                 Some(target) => DependencyResolution::Workspace {
                     project_root: target.clone(),
                 },
-                None if index.is_external(name) => {
+                None if index.is_external_for(name, spec) => {
                     DependencyResolution::External {}
                 }
                 None => DependencyResolution::Unresolved {
