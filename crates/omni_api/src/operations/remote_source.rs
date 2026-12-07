@@ -1272,6 +1272,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn concurrent_plugin_installs_publish_one_complete_reference_document()
+     {
+        let Some((_repo, url)) = local_plugin_git_repo() else {
+            eprintln!("skipping: `git` is not available on PATH");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let manager = temp_manager(dir.path()).await;
+        let entries: Vec<omni_configurations::PluginSourceConfiguration> =
+            serde_json::from_value(serde_json::json!([
+                {"source": "git", "uri": url, "rev": "main", "subdir": "one"}
+            ]))
+            .unwrap();
+        let make = || {
+            vec![Box::new(PluginRemoteContributor::new(
+                entries.clone(),
+                dir.path(),
+                PluginSourceLimits::default(),
+            ))
+                as Box<
+                    dyn RemoteSourceContributor<system_traits::impls::RealSys>,
+                >]
+        };
+        let options = InstallOptions::default();
+        let (a, b) = tokio::join!(
+            run_contributors(&manager, make(), &options),
+            run_contributors(&manager, make(), &options)
+        );
+        a.unwrap();
+        b.unwrap();
+        assert_eq!(manager.store_entries().await.unwrap().len(), 1);
+        let refs: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dir.path().join(".omni/sources/refs/plugin.json"))
+                .unwrap(),
+        )
+        .unwrap();
+        let sources = refs["sources"]["git"].as_object().unwrap();
+        assert_eq!(sources.len(), 1);
+        let selectors = sources.values().next().unwrap().as_object().unwrap();
+        assert_eq!(selectors.len(), 1);
+    }
+
+    #[tokio::test]
     async fn two_subdirectories_on_one_repo_report_one_materialized_ref() {
         let Some((_repo, url)) = local_plugin_git_repo() else {
             eprintln!("skipping: `git` is not available on PATH");

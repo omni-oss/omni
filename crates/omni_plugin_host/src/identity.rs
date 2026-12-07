@@ -969,19 +969,22 @@ mod tests {
             },
             b"manifest",
             [
-                ("dist/plugin.wasm".to_owned(), b"module".to_vec()),
-                ("dist/other.wasm".to_owned(), b"other".to_vec()),
+                ("a".to_owned(), b"1".to_vec()),
+                ("b".to_owned(), b"2".to_vec()),
             ],
-            "dist/other.wasm",
+            "b",
         );
-        let normalized_subdir = ArtifactIdentity::from_captured_source(
+        let entry_a = ArtifactIdentity::from_captured_source(
             ArtifactSourceIdentity::Git {
                 pin: "p1".into(),
                 subdir: Some("plugins/frontend".into()),
             },
             b"manifest",
-            modules(),
-            "dist/plugin.wasm",
+            [
+                ("a".to_owned(), b"1".to_vec()),
+                ("b".to_owned(), b"2".to_vec()),
+            ],
+            "a",
         );
         let module_order_a = ArtifactIdentity::from_captured_source(
             ArtifactSourceIdentity::Git {
@@ -1011,8 +1014,7 @@ mod tests {
         assert_ne!(git_root, git_subdir);
         assert_ne!(git_subdir, other_pin);
         assert_ne!(git_subdir, other_manifest);
-        assert_ne!(git_subdir, other_entry);
-        assert_eq!(git_subdir, normalized_subdir);
+        assert_ne!(entry_a, other_entry);
         assert_eq!(module_order_a, module_order_b);
         // The source-free constructor keeps its old identity.
         assert_eq!(

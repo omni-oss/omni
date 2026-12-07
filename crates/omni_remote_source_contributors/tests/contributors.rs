@@ -881,3 +881,47 @@ async fn two_concurrent_plugin_resolves_share_one_checkout() {
     let sources = refs["sources"]["git"].as_object().unwrap();
     assert_eq!(sources.len(), 1);
 }
+
+#[tokio::test]
+async fn resolved_git_subdir_is_normalized_for_identity() {
+    if !git_available() {
+        eprintln!("skipping: `git` is not available on PATH");
+        return;
+    }
+
+    let (_src, url, commit) = build_repo(&[
+        (
+            "plugins/frontend/plugin.omni.yaml",
+            "name: \"@acme/frontend\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {}\n",
+        ),
+        ("plugins/frontend/dist/plugin.wasm", "module"),
+    ]);
+    let (_ws, sources_root) = workspace();
+    let manager = manager(&sources_root).await;
+    let resolver = PluginSourceResolver::new(
+        plugin_entries(serde_json::json!([{
+            "source": "git",
+            "uri": url,
+            "rev": "main",
+            "subdir": "plugins//frontend/"
+        }])),
+        ".",
+        PluginSourceLimits::default(),
+    );
+    let sources = resolver
+        .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
+        .await
+        .unwrap();
+    let omni_remote_source_contributors::PluginDescriptor::External(descriptor) =
+        &sources.descriptors[0]
+    else {
+        panic!("expected external descriptor");
+    };
+    assert_eq!(
+        descriptor.source.identity(),
+        omni_plugin_configurations::ArtifactSourceIdentity::Git {
+            pin: commit,
+            subdir: Some("plugins/frontend".into()),
+        }
+    );
+}
