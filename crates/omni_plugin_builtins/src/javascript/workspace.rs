@@ -26,6 +26,8 @@ pub(crate) struct PackageJson {
 pub(crate) struct OwnedRoot {
     pub package: PackageJson,
     pub owner: Option<String>,
+    #[allow(dead_code)]
+    pub manager: super::manager::Manager,
     pub contribution: ProjectContribution,
     pub claims: Vec<Claim>,
 }
@@ -33,9 +35,9 @@ pub(crate) struct OwnedRoot {
 pub(crate) async fn infer_root(
     ctx: &InferenceContext<'_>,
     root: &InferenceRoot,
-    _options: &JsOptions,
+    options: &JsOptions,
 ) -> Result<omni_plugin::InferProjectsResult, ProjectDiscoveryError> {
-    let owned = own_root(ctx, &root.root).await?;
+    let owned = own_root(ctx, &root.root, options).await?;
     Ok(omni_plugin::InferProjectsResult {
         root: root.root.clone(),
         outcome: InferenceOutcome::Accepted {
@@ -50,6 +52,7 @@ pub(crate) async fn infer_root(
 pub(crate) async fn own_root(
     ctx: &InferenceContext<'_>,
     root: &ProjectRootId,
+    options: &JsOptions,
 ) -> Result<OwnedRoot, ProjectDiscoveryError> {
     let package =
         read_package_json(ctx, root, root, "@project/package.json", true)
@@ -135,15 +138,24 @@ pub(crate) async fn own_root(
             })?,
         });
     }
+    let manager = super::manager::select_manager(
+        ctx,
+        root,
+        &package,
+        owner.as_deref(),
+        options,
+    )
+    .await?;
     Ok(OwnedRoot {
         package,
         owner,
+        manager,
         contribution,
         claims,
     })
 }
 
-async fn read_package_json(
+pub(super) async fn read_package_json(
     ctx: &InferenceContext<'_>,
     authorizing_root: &ProjectRootId,
     read_root: &ProjectRootId,
@@ -275,7 +287,7 @@ async fn read_bytes(
     read_bytes_for_root(ctx, root, root, path).await
 }
 
-async fn read_bytes_for_root(
+pub(super) async fn read_bytes_for_root(
     ctx: &InferenceContext<'_>,
     authorizing_root: &ProjectRootId,
     _read_root: &ProjectRootId,
@@ -311,7 +323,7 @@ fn ancestors(root: &str) -> Vec<String> {
     out
 }
 
-fn workspace_input(ancestor: &str, file: &str) -> String {
+pub(super) fn workspace_input(ancestor: &str, file: &str) -> String {
     if ancestor == "." {
         format!("@workspace/{file}")
     } else {

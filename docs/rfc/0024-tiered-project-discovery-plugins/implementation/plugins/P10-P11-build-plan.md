@@ -21,8 +21,8 @@ full feature-matrix/CI work beyond the feature name and its production call site
 | --- | --- | --- | --- |
 | P10.0 | Shared edge/catalog/final-name/impact pipeline with a mock plugin | implemented | 97adb8a8 |
 | P10.1 | Builtins scaffold, feature gate, manifests, production attachment | implemented | 785e4811 |
-| P10.2 | JS ownership, workspace context, naming, membership claims | implemented, awaiting review | |
-| P10.3 | JS manager selection and lockfile evidence | planned | |
+| P10.2 | JS ownership, workspace context, naming, membership claims | implemented | 06eaf04a |
+| P10.3 | JS manager selection and lockfile evidence | implemented, awaiting review | |
 | P10.4 | JS identity and dependency claims | planned | |
 | P10.5 | JS project edges and dependency-category state | planned | |
 | P10.6 | JS script tasks and manifest cache inputs | planned | |
