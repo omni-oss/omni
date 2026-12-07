@@ -41,11 +41,17 @@ pub(crate) async fn load(
         sources.push(Some(owner));
     }
     for source in sources {
-        let (path, base) = match source {
-            Some(owner) => (workspace_input(owner, file), owner.to_owned()),
-            None => {
-                (format!("@project/{file}"), root.path().as_str().to_owned())
-            }
+        let (path, base, declaring) = match source {
+            Some(owner) => (
+                workspace_input(owner, file),
+                owner.to_owned(),
+                relative_root(root.path().as_str(), owner),
+            ),
+            None => (
+                format!("@project/{file}"),
+                root.path().as_str().to_owned(),
+                ".".to_owned(),
+            ),
         };
         let Some(bytes) = read_bytes_for_root(ctx, root, root, &path).await?
         else {
@@ -53,7 +59,7 @@ pub(crate) async fn load(
         };
         match manager {
             Manager::Npm => parse_npm(&bytes, &base, &mut index)?,
-            Manager::Pnpm => parse_pnpm(&bytes, &base, &mut index)?,
+            Manager::Pnpm => parse_pnpm(&bytes, &base, &declaring, &mut index)?,
             Manager::Yarn => parse_yarn(&bytes, &base, &mut index),
             Manager::Bun => {}
         }
@@ -92,7 +98,7 @@ fn parse_npm(
                 {
                     index.links.insert(name.to_owned(), target);
                 }
-            } else if entry.get("version").is_some() {
+            } else if entry.get("integrity").is_some() {
                 index.external.insert(name.to_owned());
             }
         }
@@ -111,7 +117,7 @@ fn collect_v1_dependencies(
     index: &mut LockfileIndex,
 ) {
     for (name, entry) in dependencies {
-        if entry.get("version").is_some() {
+        if entry.get("integrity").is_some() {
             index.external.insert(name.clone());
         }
         if let Some(nested) =
@@ -125,20 +131,48 @@ fn collect_v1_dependencies(
 fn parse_pnpm(
     bytes: &[u8],
     base: &str,
+    declaring: &str,
     index: &mut LockfileIndex,
 ) -> Result<(), ProjectDiscoveryError> {
     let config = noyalib::ParserConfig::new()
         .duplicate_key_policy(noyalib::DuplicateKeyPolicy::Error);
     let value: Value = noyalib::from_slice_with_config(bytes, &config)
         .map_err(|error| malformed(error.to_string()))?;
-    if let Some(importers) = value.get("importers").and_then(Value::as_object) {
-        for (importer, table) in importers {
-            parse_pnpm_table(table, base, importer, index);
+    if let Some(packages) = value.get("packages").and_then(Value::as_object) {
+        for (key, entry) in packages {
+            let name = pnpm_package_name(key);
+            let registry = entry
+                .get("resolution")
+                .and_then(Value::as_object)
+                .is_some_and(|resolution| {
+                    resolution.get("integrity").is_some()
+                        || resolution
+                            .get("tarball")
+                            .and_then(Value::as_str)
+                            .is_some_and(|url| url.starts_with("http"))
+                });
+            if registry && let Some(name) = name {
+                index.external.insert(name.to_owned());
+            }
         }
-    } else if let Some(table) = value.as_object() {
-        parse_pnpm_table(&Value::Object(table.clone()), base, ".", index);
+    }
+    let table = value
+        .get("importers")
+        .and_then(Value::as_object)
+        .and_then(|importers| importers.get(declaring))
+        .or_else(|| (declaring == ".").then_some(&value));
+    if let Some(table) = table {
+        parse_pnpm_table(table, base, declaring, index);
     }
     Ok(())
+}
+
+fn pnpm_package_name(key: &str) -> Option<&str> {
+    let key = key.strip_prefix('/').unwrap_or(key);
+    let start = usize::from(key.starts_with('@'));
+    let at = key[start..].find('@')? + start;
+    let name = &key[..at];
+    (!name.is_empty()).then_some(name)
 }
 
 fn parse_pnpm_table(
@@ -164,8 +198,6 @@ fn parse_pnpm_table(
                 {
                     index.links.insert(name.clone(), target);
                 }
-            } else {
-                index.external.insert(name.clone());
             }
         }
     }
@@ -175,6 +207,7 @@ fn parse_yarn(bytes: &[u8], base: &str, index: &mut LockfileIndex) {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return;
     };
+    let mut current: Option<String> = None;
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed == "__metadata:" {
@@ -194,13 +227,19 @@ fn parse_yarn(bytes: &[u8], base: &str, index: &mut LockfileIndex) {
             {
                 index.links.insert(name.to_owned(), target);
             }
+            current = None;
         } else if trimmed.ends_with(':') && trimmed.len() > 1 {
             let key = trimmed.trim_end_matches(':').trim_matches('"');
-            for selector in key.split(',') {
-                if let Some(name) = yarn_package_name(selector.trim()) {
-                    index.external.insert(name.to_owned());
-                }
-            }
+            current = key
+                .split(',')
+                .next()
+                .and_then(yarn_package_name)
+                .map(str::to_owned);
+        } else if (trimmed.starts_with("resolved \"http")
+            || trimmed.starts_with("integrity "))
+            && let Some(name) = &current
+        {
+            index.external.insert(name.clone());
         }
     }
 }
@@ -213,6 +252,17 @@ fn yarn_package_name(selector: &str) -> Option<&str> {
     let at = selector[start..].find('@')? + start;
     let name = &selector[..at];
     (!name.is_empty()).then_some(name)
+}
+
+fn relative_root(root: &str, owner: &str) -> String {
+    if root == owner {
+        ".".to_owned()
+    } else {
+        root.strip_prefix(owner)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .unwrap_or(root)
+            .to_owned()
+    }
 }
 
 pub(super) fn join_relative(base: &str, path: &str) -> Option<String> {
@@ -258,7 +308,7 @@ mod tests {
             "lockfileVersion": 3,
             "packages": {
                 "node_modules/@acme/lib": {"resolved": "packages/lib", "link": true},
-                "node_modules/lodash": {"version": "4.17.21", "resolved": "https://registry.example/lodash.tgz"}
+                "node_modules/lodash": {"version": "4.17.21", "integrity": "sha512-x", "resolved": "https://registry.example/lodash.tgz"}
             }
         }"#;
         let mut index = LockfileIndex::default();
@@ -272,9 +322,9 @@ mod tests {
 
     #[test]
     fn pnpm_importer_links_are_relative_to_the_importer() {
-        let bytes = b"lockfileVersion: 9.0\nimporters:\n  packages/app:\n    dependencies:\n      '@acme/lib':\n        version: link:../lib\n      lodash:\n        version: 4.17.21\n";
+        let bytes = b"lockfileVersion: 9.0\nimporters:\n  packages/app:\n    dependencies:\n      '@acme/lib':\n        version: link:../lib\n      lodash:\n        version: 4.17.21\npackages:\n  lodash@4.17.21:\n    resolution: {integrity: sha512-x}\n";
         let mut index = LockfileIndex::default();
-        parse_pnpm(bytes, ".", &mut index).unwrap();
+        parse_pnpm(bytes, ".", "packages/app", &mut index).unwrap();
         assert_eq!(
             index.workspace("@acme/lib").map(WorkspacePath::as_str),
             Some("packages/lib")
@@ -284,25 +334,53 @@ mod tests {
 
     #[test]
     fn npm_v1_dependencies_are_external_evidence() {
-        let bytes = br#"{"lockfileVersion":1,"dependencies":{"lodash":{"version":"4.17.21"}}}"#;
+        let bytes = br#"{"lockfileVersion":1,"dependencies":{"lodash":{"version":"4.17.21","integrity":"sha512-x"}}}"#;
         let mut index = LockfileIndex::default();
         parse_npm(bytes, ".", &mut index).unwrap();
         assert!(index.is_external("lodash"));
     }
 
     #[test]
+    fn version_alone_is_not_external_evidence() {
+        let npm = br#"{"lockfileVersion":3,"packages":{"node_modules/git-dep":{"version":"1.0.0","resolved":"git+https://example/repo.git"}}}"#;
+        let mut index = LockfileIndex::default();
+        parse_npm(npm, ".", &mut index).unwrap();
+        assert!(!index.is_external("git-dep"));
+
+        let yarn =
+            b"\"git-dep@git+https://example/repo.git\":\n  version: 1.0.0\n";
+        let mut index = LockfileIndex::default();
+        parse_yarn(yarn, ".", &mut index);
+        assert!(!index.is_external("git-dep"));
+    }
+
+    #[test]
     fn yarn_registry_entries_are_external_evidence() {
-        let bytes = b"\"lodash@npm:^4.17.21\":\n  version: 4.17.21\n";
+        let bytes = b"\"lodash@npm:^4.17.21\":\n  version: 4.17.21\n  resolved \"https://registry.example/lodash.tgz\"\n";
         let mut index = LockfileIndex::default();
         parse_yarn(bytes, ".", &mut index);
         assert!(index.is_external("lodash"));
     }
 
     #[test]
+    fn pnpm_evidence_is_scoped_to_the_declaring_importer() {
+        let bytes = b"lockfileVersion: 9.0\nimporters:\n  packages/app:\n    dependencies:\n      lib:\n        version: 1.0.0\n  packages/other:\n    dependencies:\n      lib:\n        version: link:../lib\n";
+        let mut app = LockfileIndex::default();
+        parse_pnpm(bytes, ".", "packages/app", &mut app).unwrap();
+        assert!(app.workspace("lib").is_none());
+        let mut other = LockfileIndex::default();
+        parse_pnpm(bytes, ".", "packages/other", &mut other).unwrap();
+        assert_eq!(
+            other.workspace("lib").map(WorkspacePath::as_str),
+            Some("packages/lib")
+        );
+    }
+
+    #[test]
     fn owner_links_are_relative_to_the_lockfile_root() {
         let bytes = b"lockfileVersion: 9.0\nimporters:\n  app:\n    dependencies:\n      lib:\n        version: link:../lib\n";
         let mut index = LockfileIndex::default();
-        parse_pnpm(bytes, "packages", &mut index).unwrap();
+        parse_pnpm(bytes, "packages", "app", &mut index).unwrap();
         assert_eq!(
             index.workspace("lib").map(WorkspacePath::as_str),
             Some("packages/lib")

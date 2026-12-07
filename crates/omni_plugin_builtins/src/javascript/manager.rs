@@ -10,7 +10,8 @@ use super::workspace::{
     PackageJson, read_bytes_for_root, read_package_json, workspace_input,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::IntoStaticStr)]
+#[strum(serialize_all = "lowercase")]
 pub(crate) enum Manager {
     Npm,
     Yarn,
@@ -20,12 +21,7 @@ pub(crate) enum Manager {
 
 impl Manager {
     pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Npm => "npm",
-            Self::Yarn => "yarn",
-            Self::Pnpm => "pnpm",
-            Self::Bun => "bun",
-        }
+        self.into()
     }
 
     fn parse(value: &str) -> Option<Self> {

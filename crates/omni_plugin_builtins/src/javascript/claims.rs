@@ -230,6 +230,8 @@ fn claim(
                 ),
             },
         }
+    } else if matches!(source, SourceDescriptor::Git { .. }) {
+        DependencyResolution::External {}
     } else if matches!(source, SourceDescriptor::Path { .. }) {
         match file_targets.get(name) {
             Some(target) => DependencyResolution::Workspace {

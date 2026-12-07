@@ -24,8 +24,9 @@ pub(crate) struct TasksOptions {
 }
 
 #[allow(dead_code)]
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize, strum::Display)]
 #[serde(rename_all = "kebab-case")]
+#[strum(serialize_all = "kebab-case")]
 pub(crate) enum RustTask {
     Build,
     Check,

@@ -1671,7 +1671,7 @@ pub(crate) enum ContextErrorInner {
 
     /// An enabled plugin needs a cargo feature this build does not enable.
     #[error(transparent)]
-    #[diagnostic(forward)]
+    #[diagnostic(delegate)]
     UnsupportedPluginFeature(
         #[from] omni_plugin_configurations::UnsupportedPluginFeature,
     ),
