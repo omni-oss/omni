@@ -461,15 +461,16 @@ both. An invalid declaration, an unknown manager or an unsupported lockfile is
 **Lockfile coverage (candidate, parser tests decide).** `package-lock.json` v1,
 v2, v3 (v4 and unknown are `unsupported_input`); `pnpm-lock.yaml` 5.x, 6.0, 9.0
 (unknown `unsupported_input`); `yarn.lock` classic v1 and berry with
-`__metadata` (unknown `unsupported_input`); `bun.lock` text (manager evidence
-and name-to-path workspace map when parseable; see residual below); `bun.lockb`
-declared unsupported. JSON uses `StrictJson` duplicate-key rejection; YAML uses
+`__metadata` (unknown `unsupported_input`); `bun.lock` text (manager/selection
+evidence only; its name-to-path map is not read in P10; see residual below);
+`bun.lockb` declared unsupported. JSON uses `StrictJson` duplicate-key rejection; YAML uses
 `noyalib` with `ParserConfig::new().duplicate_key_policy(DuplicateKeyPolicy::Error)`
 and `from_str_with_config`; TOML's parser already rejects duplicates.
 
 **Resolution evidence.** `workspace:` must be resolved through a concrete
-name-to-path record: a pnpm/npm importer/link entry, a Bun `workspaces` map, or a
-`file:`/`link:` target confirmed by a tracked target `package.json`. A
+name-to-path record: a pnpm/npm importer/link entry or a `file:`/`link:` target
+confirmed by a tracked target `package.json`. (P10 does not read a Bun map; see
+the residual.) A
 `workspace:` specifier plus a declared member name alone is not enough to find
 the path in `infer-projects`; without lockfile evidence it stays `unresolved` with
 a bounded notice. `external` requires registry/integrity evidence; everything
@@ -507,11 +508,10 @@ pass through as literal operands. P10.2 updates the adapter spec's form table;
 JS05's mechanical cases stay unchanged.
 
 **Bun local resolution residual.** `bun.lock` is JSONC. P10 does not add a JSONC
-parser; it uses the lockfile as manager evidence and, when the `workspaces` map
-can be read, as a name-to-path map. A Bun workspace dependency with no
-`file:`/`link:`/map evidence stays `unresolved` with a bounded notice rather than
-inventing an edge. This is recorded as a consumer residual; the manager/task
-fixtures still pass for Bun.
+parser; it uses the lockfile as manager/selection evidence only and does not read
+its `workspaces` map. A Bun workspace dependency with no `file:`/`link:` evidence
+stays `unresolved` with a bounded notice rather than inventing an edge. This is
+recorded as a consumer residual; the manager/task fixtures still pass for Bun.
 
 ### 9. Rust adapter semantics (P11, Cargo package system)
 
@@ -878,7 +878,7 @@ Failure/rollback tests:
 | Production attachment changes zero-plugin behavior | Attach in composition roots only; empty-registry short-circuit; parity test; reload keeps the runtime and budgets. |
 | Native feature gate is incomplete | Feature propagated through composition-root crates; `validate_enabled_support` call and feature-off test; P14 owns full compile-out/CI. |
 | Cargo.lock v4 decision diverges from the merged spec | Decided: accept v3/v4 with parser tests and a CG10 case; update the spec in P11.1. |
-| Bun local resolution is incomplete | Recorded residual: `bun.lock` name-to-path map when parseable, otherwise unresolved notice; no invented edge. |
+| Bun local resolution is incomplete | Recorded residual: `bun.lock` is selection evidence only; missing map evidence stays unresolved with a notice; no invented edge. |
 | SCM subdir repos misclassify changes | `repo_root()` added to the SCM trait and used by the affected filter; subdir test. |
 
 ## Documentation and status in the PR
@@ -955,10 +955,10 @@ opening two PRs.
   rejects the name with a bounded diagnostic because its runner cannot express it
   unambiguously. This is the adapter spec's unsupported-form rule, not a guessed
   shell escape.
-- **Bun local resolution:** `bun.lock` is used as manager evidence and, when the
-  `workspaces` map is readable, as name-to-path evidence; otherwise the
-  relationship is unresolved with a notice. This is a recorded residual, not a
-  guessed edge.
+- **Bun local resolution:** `bun.lock` is manager/selection evidence only; P10
+  does not read its name-to-path map, so a local relationship without `file:`/
+  `link:` evidence stays unresolved with a notice. This is a recorded residual,
+  not a guessed edge.
 - **Ownership reads:** scopes are the minimal filename globs
   (`@project/package.json`, `@workspace/**/package.json`, workspace manifests,
   the accepted lockfiles, `Cargo.toml`, `Cargo.lock`), not `@workspace/**`. A

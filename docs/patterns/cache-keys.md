@@ -110,9 +110,9 @@ reads is the safe direction.
   `inferred_edges_do_not_add_a_collector_input_to_an_explicit_task` pins the edge
   case: the explicit task keeps its inputs while the inferred task owns the manifest
   input.
-- The adapters emit no `cache.enabled`; inferred tasks keep the default caching
-  behavior, and a manifest edit invalidates reuse even with
-  `cache.key.defaults: false`.
+- The adapters emit no `cache.enabled`; inferred tasks stay uncached by default
+  (the inferred-task fallback is false) until opted in, and a manifest edit
+  invalidates reuse even with `cache.key.defaults: false`.
 
 ## Rehearsing mixed versions
 
