@@ -19,6 +19,10 @@ pub struct ImpactRelation {
     dependents: BTreeMap<ProjectRootId, BTreeSet<ProjectRootId>>,
     membership: BTreeMap<WorkspacePath, BTreeSet<ProjectRootId>>,
     known: BTreeSet<ProjectRootId>,
+    /// Sources with at least one unresolved dependency claim. When an excluded
+    /// root changed, these cannot be related through a concrete target, so the
+    /// conservative fallback keeps them in affected selection.
+    unresolved_sources: BTreeSet<ProjectRootId>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -99,6 +103,16 @@ impl ImpactRelation {
                     relation.known.insert(target.clone());
                     relation.add_edge(target, &source);
                 }
+            }
+            if let omni_plugin::Claim::PackageDependency {
+                source_root,
+                resolution: DependencyResolution::Unresolved { .. },
+                ..
+            } = &stored.claim
+                && let Ok(source) =
+                    ProjectRootId::try_from(source_root.as_str().to_owned())
+            {
+                relation.unresolved_sources.insert(source);
             }
             if let omni_plugin::Claim::PackageDependency {
                 source_root,
@@ -234,6 +248,13 @@ impl ImpactRelation {
         for root in related_to_excluded {
             if query.selected.contains(&root) {
                 out.insert(root);
+            }
+        }
+        if !query.changed.is_disjoint(&query.excluded) {
+            for source in &self.unresolved_sources {
+                if query.selected.contains(source) {
+                    out.insert(source.clone());
+                }
             }
         }
         Ok(out)
@@ -533,6 +554,36 @@ mod tests {
                 },
                 resolution: DependencyResolution::Unresolved {
                     reason: Some("no Cargo.toml".into()),
+                },
+            },
+        };
+        let relation = ImpactRelation::new(
+            &[unresolved],
+            &BTreeMap::new(),
+            &roots(&["app", "lib"]),
+        );
+        let mut query = query(&["lib"], &["app"]);
+        query.excluded.insert(root("lib"));
+        let out = relation.impacted(&query).unwrap();
+        assert!(out.contains(&root("app")), "{out:?}");
+    }
+
+    #[test]
+    fn an_unresolved_workspace_claim_keeps_an_excluded_dependent() {
+        let unresolved = StoredClaim {
+            activation: "a".into(),
+            root: root("app"),
+            claim: Claim::PackageDependency {
+                package_system: PackageSystem::Core(PackageSystemCore::Npm),
+                source_root: WorkspacePath::parse("app").unwrap(),
+                dependency_name: "lib".into(),
+                requested: RequestedDependency {
+                    package_name: None,
+                    version: Some("*".into()),
+                    source: Some(omni_plugin::SourceDescriptor::Workspace {}),
+                },
+                resolution: DependencyResolution::Unresolved {
+                    reason: Some("workspace protocol without a link".into()),
                 },
             },
         };

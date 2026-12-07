@@ -5,6 +5,7 @@
 use std::path::Path;
 
 use omni_context::Context;
+use omni_execution_plan::TaskSelector;
 use omni_plugin::Claim;
 use omni_tracing_subscriber::TracingConfig;
 use system_traits::impls::RealSys;
@@ -1181,4 +1182,77 @@ async fn an_ownerless_glob_target_keeps_ancestor_workspace_cache_inputs() {
         .collect();
     assert!(include.iter().any(|path| path == "@workspace/Cargo.toml"));
     assert!(include.iter().any(|path| path == "@workspace/Cargo.lock"));
+}
+
+#[tokio::test]
+async fn literal_workspace_names_invalidate_member_tasks() {
+    // `ws[` is unit-tested at the pattern layer: the collector compiles every
+    // literal input path as a glob, so a project under a `[`-suffixed
+    // directory fails before the adapter inputs are reached.
+    for owner in ["ws", "ws[dev]"] {
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            tmp.path(),
+            "workspace.omni.yaml",
+            &format!(
+                "projects:\n  - \"**\"\nplugins:\n  - source: builtin\n    name: \"@omni/rust\"\n    modules:\n      project_discovery:\n        apply:\n          - ./configs/apply.omni.yaml\n"
+            ),
+        );
+        write(
+            tmp.path(),
+            "configs/apply.omni.yaml",
+            "tasks:\n  build:\n    cache:\n      enabled: true\n      key:\n        defaults: false\n",
+        );
+        write(
+            tmp.path(),
+            &format!("{owner}/Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/*\"]\n",
+        );
+        write(tmp.path(), &format!("{owner}/Cargo.lock"), "version = 3\n");
+        write(
+            tmp.path(),
+            &format!("{owner}/crates/app/Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        );
+        let loaded = load(tmp.path()).await;
+        let cache = loaded
+            .get_cache_info("app", "@omni/rust::build")
+            .expect("cache info");
+        assert!(cache.cache_enabled, "owner {owner}");
+        assert!(!cache.key_defaults, "owner {owner}");
+        let selector = [TaskSelector::exact("@omni/rust::build")];
+        let before = loaded
+            .get_project_hash_string("app", &selector)
+            .await
+            .unwrap();
+
+        write(
+            tmp.path(),
+            &format!("{owner}/Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/*\"]\n# changed\n",
+        );
+        let reloaded = load(tmp.path()).await;
+        let after_manifest = reloaded
+            .get_project_hash_string("app", &selector)
+            .await
+            .unwrap();
+        assert_ne!(before, after_manifest, "manifest edit, owner {owner}");
+
+        write(
+            tmp.path(),
+            &format!("{owner}/Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/*\"]\n",
+        );
+        write(
+            tmp.path(),
+            &format!("{owner}/Cargo.lock"),
+            "version = 3\n# changed\n",
+        );
+        let reloaded = load(tmp.path()).await;
+        let after_lock = reloaded
+            .get_project_hash_string("app", &selector)
+            .await
+            .unwrap();
+        assert_ne!(before, after_lock, "lock edit, owner {owner}");
+    }
 }
