@@ -80,7 +80,8 @@ pub fn from_config_root_dir_and_sys<TSys: ContextSys>(
         tracing,
         cfg.cache_dir.clone(),
     )?
-    .with_sources_dir(cfg.sources_dir.clone())?;
+    .with_sources_dir(cfg.sources_dir.clone())?
+    .with_builtin_plugin_discovery()?;
     Ok(ctx)
 }
 

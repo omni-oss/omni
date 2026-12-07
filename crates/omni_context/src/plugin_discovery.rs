@@ -7195,6 +7195,96 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_enabled_external_entry_loads_with_unmatched_warning() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("workspace.omni.yaml"),
+            "projects:\n  - solo/**\nplugins:\n  - source: local\n    path: ./ext\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
+        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+        let loaded = crate::Context::new(
+            RealSys,
+            "dev",
+            tmp.path(),
+            false,
+            ".omni",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_builtin_plugin_discovery()
+        .unwrap()
+        .into_loaded()
+        .await
+        .unwrap();
+        let diagnostics = loaded.discovery_diagnostics().expect("runtime");
+        assert!(
+            diagnostics
+                .items
+                .iter()
+                .any(|item| item.code == "workspace.plugin_unmatched"),
+            "{diagnostics:?}"
+        );
+    }
+
+    #[cfg(feature = "plugin-native-builtins")]
+    #[tokio::test]
+    async fn reload_keeps_the_builtin_runtime_and_budgets() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("workspace.omni.yaml"),
+            "projects:\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
+        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+        let context = crate::Context::new(
+            RealSys,
+            "dev",
+            tmp.path(),
+            false,
+            ".omni",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_builtin_plugin_discovery()
+        .unwrap();
+        assert!(context.plugin_discovery_for_test().is_some());
+        let reloaded = context.reload().unwrap();
+        assert!(reloaded.plugin_discovery_for_test().is_some());
+    }
+
+    #[cfg(not(feature = "plugin-native-builtins"))]
+    #[tokio::test]
+    async fn an_enabled_builtin_without_the_feature_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("workspace.omni.yaml"),
+            "projects: []\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+        )
+        .unwrap();
+        let error = crate::Context::new(
+            RealSys,
+            "dev",
+            tmp.path(),
+            false,
+            ".omni",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_builtin_plugin_discovery()
+        .unwrap_err();
+        assert!(
+            format!("{error}").contains("plugin-native-builtins"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
     async fn zero_plugin_runtime_retains_zero_metrics_and_matches_the_baseline()
     {
         let tmp = tempfile::tempdir().unwrap();

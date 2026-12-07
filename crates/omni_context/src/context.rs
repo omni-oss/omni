@@ -445,6 +445,43 @@ impl<TSys: ContextSys> Context<TSys> {
         Ok(self.with_plugin_discovery_runtime(std::sync::Arc::new(runtime)))
     }
 
+    /// Attach the compiled-in builtin adapters. Production composition roots
+    /// call this once after `Context` construction. It validates the builtin
+    /// feature gate, then attaches the unfiltered builtin registry even when no
+    /// entry is enabled, so a later reload can enable one without losing the
+    /// command-scoped budgets.
+    #[allow(clippy::result_large_err)]
+    pub fn with_builtin_plugin_discovery(self) -> Result<Self, ContextError> {
+        let builtin_entries: Vec<_> = self
+            .workspace
+            .plugins
+            .iter()
+            .filter(|entry| entry.is_builtin())
+            .cloned()
+            .collect();
+        omni_plugin_configurations::validate_enabled_support(
+            &builtin_entries,
+            omni_plugin_configurations::PluginFeatureSupport {
+                native_builtins: cfg!(feature = "plugin-native-builtins"),
+                wasm: false,
+            },
+        )?;
+        let registrations =
+            omni_plugin_builtins::registrations().map_err(|error| {
+                crate::context::ContextErrorInner::Internal(format!(
+                    "builtin plugin registration failed: {error}"
+                ))
+            })?;
+        self.with_plugin_discovery(
+            registrations,
+            omni_plugin_builtins::host_config(),
+            crate::plugin_discovery::DiscoveryOptions {
+                enable_inference_cache: true,
+                ..Default::default()
+            },
+        )
+    }
+
     /// Test-only: the runtime the context was composed with.
     #[cfg(test)]
     pub(crate) fn plugin_discovery_for_test(
@@ -1631,6 +1668,13 @@ pub(crate) enum ContextErrorInner {
         root: Option<String>,
         message: String,
     },
+
+    /// An enabled plugin needs a cargo feature this build does not enable.
+    #[error(transparent)]
+    #[diagnostic(forward)]
+    UnsupportedPluginFeature(
+        #[from] omni_plugin_configurations::UnsupportedPluginFeature,
+    ),
 
     /// A host-owned input-view failure (view open, bootstrap replay or
     /// revalidation). The `input_view.*` code and its hint are kept.

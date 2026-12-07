@@ -6,6 +6,8 @@ version = "0.8.0"
 repository.workspace = true
 
 [features]
+default = ["plugin-native-builtins"]
+plugin-native-builtins = ["omni_plugin_builtins/plugin-native-builtins"]
 vendored-openssl = [
     "omni_cache/vendored-openssl",
     "omni_execution_plan/vendored-openssl",
@@ -67,7 +69,7 @@ omni_input_view = { workspace = true }
 omni_plugin = { workspace = true }
 omni_plugin_configurations = { workspace = true }
 omni_plugin_host = { workspace = true }
-omni_plugin_builtins = { workspace = true }
+omni_plugin_builtins = { workspace = true, default-features = false }
 omni_capabilities = { workspace = true }
 omni_capability_sys = { workspace = true }
 omni_contained_read = { workspace = true }

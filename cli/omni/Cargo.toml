@@ -7,6 +7,8 @@ authors.workspace = true
 repository.workspace = true
 
 [features]
+default = ["plugin-native-builtins"]
+plugin-native-builtins = ["omni_cli_core/plugin-native-builtins"]
 dhat-heap = ["dep:dhat"]
 vendored-openssl = ["omni_cli_core/vendored-openssl"]
 

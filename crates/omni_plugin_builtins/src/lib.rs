@@ -1,17 +1,26 @@
-//! Compiled-in declarations for the builtin discovery plugins.
+//! Compiled-in declarations and native handlers for the builtin discovery
+//! plugins.
 //!
-//! P05 only needs the static discovery declarations: which literal file names
+//! P05 introduced the static discovery declarations: which literal file names
 //! request a candidate root and which are evidence. P10/P11 add the native
-//! handlers and replace these tables with their adapter registrations; P09
-//! supplies the same declarations for external manifests.
+//! `@omni/javascript` and `@omni/rust` adapters, their static manifests, host
+//! configuration and activation registration behind `plugin-native-builtins`.
 //!
-//! This crate is deliberately data-only. It has no runtime, parser or engine
-//! dependency, so the discovery walk can read the declarations without pulling
-//! a plugin runtime into `omni_context`.
+//! The marker table remains data-only so `omni_context` can read it without
+//! pulling a runtime into the discovery walk. The handler modules and their
+//! dependencies are compiled out with the feature.
 
 use omni_plugin_configurations::{
     MarkerDeclaration, MarkerKind, PluginSourceConfiguration,
 };
+
+#[cfg(feature = "plugin-native-builtins")]
+mod cargo;
+#[cfg(feature = "plugin-native-builtins")]
+mod javascript;
+mod registration;
+
+pub use registration::{BuiltinError, host_config, registrations};
 
 /// One static marker a builtin declares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
