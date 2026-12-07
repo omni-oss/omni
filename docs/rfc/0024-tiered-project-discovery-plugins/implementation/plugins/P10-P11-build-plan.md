@@ -24,7 +24,7 @@ full feature-matrix/CI work beyond the feature name and its production call site
 | P10.2 | JS ownership, workspace context, naming, membership claims | implemented | 06eaf04a |
 | P10.3 | JS manager selection and lockfile evidence | implemented | c252d6ae |
 | P10.4 | JS identity and dependency claims | implemented | 33227549 |
-| P10.5 | JS project edges and dependency-category state | planned | |
+| P10.5 | JS project edges (no category-only policy) | implemented, awaiting review | |
 | P10.6 | JS script tasks and manifest cache inputs | planned | |
 | P10.7 | JS conformance, impact and no-execution proofs | planned | |
 | P11.1 | Rust adapter (`@omni/rust`) package/aggregate classification and naming | planned | |
@@ -668,14 +668,15 @@ tests plus a `Context` load for each manager.
 contribution/claim golden snapshots and an end-to-end load for a named, unnamed
 and renamed package.
 
-### P10.5 JS project edges and dependency-category state
+### P10.5 JS project edges
 
-- Build the private dependency-category state in inference and consume it in
-  resolution (the Rust adapter needs it for dev-only claims; JS keeps the same
-  mechanism for parity).
-- Implement `resolve-dependencies` self-claim queries, private state lookup,
-  selected-catalog checks, edge emission, excluded-target notice and
-  `infer_project_edges: false`.
+JS makes every workspace-resolved `dependencies`, `devDependencies`,
+`optionalDependencies` and evidenced `peerDependencies` claim an edge, so it
+has no category-only edge policy and needs no private category state. The Rust
+adapter introduces that state in P11.3 for its dev-only claim policy.
+
+- Implement `resolve-dependencies` self-claim queries, selected-catalog checks,
+  edge emission, excluded-target notice and `infer_project_edges: false`.
 - Reuse the P10.0 edge pipeline; add JS-specific cycle/target tests: included
   cycle errors; excluded target keeps a claim and no edge; explicit-only target is
   a valid edge; explicit/applied configuration can replace the inferred list.

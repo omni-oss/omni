@@ -4,6 +4,7 @@ mod claims;
 mod lockfile;
 mod manager;
 mod options;
+mod resolve;
 mod workspace;
 
 use std::sync::Arc;
@@ -13,15 +14,13 @@ use omni_plugin::{
     InferProjectsHandler, InferProjectsRequest, InferProjectsResponse, LimitId,
     Notice, NoticeSeverity, OnWorkspaceHandler, OnWorkspaceRequest,
     OnWorkspaceResult, ProjectDiscoveryError, ProjectDiscoveryHandlers,
-    ResolveDependenciesHandler, ResolveDependenciesRequest,
-    ResolveDependenciesResponse,
 };
 
 pub(crate) fn handlers() -> ProjectDiscoveryHandlers {
     ProjectDiscoveryHandlers {
         on_workspace: Some(Arc::new(OptionsValidator)),
         infer_projects: Some(Arc::new(Infer)),
-        resolve_dependencies: Some(Arc::new(Unchanged)),
+        resolve_dependencies: Some(Arc::new(resolve::Resolve)),
         ..ProjectDiscoveryHandlers::default()
     }
 }
@@ -83,18 +82,5 @@ impl InferProjectsHandler for Infer {
             });
         }
         Ok(InferProjectsResponse { results })
-    }
-}
-
-struct Unchanged;
-
-#[async_trait]
-impl ResolveDependenciesHandler for Unchanged {
-    async fn resolve_dependencies(
-        &self,
-        _ctx: &omni_plugin::ResolutionContext<'_>,
-        req: ResolveDependenciesRequest,
-    ) -> Result<ResolveDependenciesResponse, ProjectDiscoveryError> {
-        Ok(ResolveDependenciesResponse::unchanged(&req))
     }
 }

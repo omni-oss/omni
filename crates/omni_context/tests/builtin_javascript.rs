@@ -355,6 +355,16 @@ async fn identity_and_dependency_claims_carry_resolution_evidence() {
             ("missing", "unresolved"),
         ]
     );
+    let app_project = loaded
+        .projects()
+        .iter()
+        .find(|project| project.name == "@acme/app")
+        .expect("app project");
+    assert_eq!(
+        app_project.dependencies,
+        vec!["@acme/lib".to_owned()],
+        "the workspace claim becomes a final-name project edge"
+    );
     let diagnostics = loaded.discovery_diagnostics().expect("runtime");
     assert!(
         diagnostics
@@ -363,6 +373,90 @@ async fn identity_and_dependency_claims_carry_resolution_evidence() {
             .any(|item| item.code == "plugin_builtins_unresolved_dependency"),
         "{diagnostics:?}"
     );
+}
+
+#[tokio::test]
+async fn an_excluded_local_dependency_keeps_a_claim_and_a_partial_notice() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - packages/app/**");
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"workspaces":["packages/*"],"packageManager":"pnpm@9.1.0"}"#,
+    );
+    write(
+        tmp.path(),
+        "pnpm-lock.yaml",
+        "lockfileVersion: '9.0'
+importers:
+  packages/app:
+    dependencies:
+      '@acme/lib': {version: link:../lib}
+",
+    );
+    write(
+        tmp.path(),
+        "packages/app/package.json",
+        r#"{"name":"@acme/app","dependencies":{"@acme/lib":"^1.0.0"}}"#,
+    );
+    write(
+        tmp.path(),
+        "packages/lib/package.json",
+        r#"{"name":"@acme/lib"}"#,
+    );
+    let loaded = load(tmp.path()).await;
+    assert!(loaded.projects()[0].dependencies.is_empty());
+    let diagnostics = loaded.discovery_diagnostics().expect("runtime");
+    assert!(
+        diagnostics
+            .items
+            .iter()
+            .any(|item| item.code == "plugin_builtins_partial_workspace"),
+        "{diagnostics:?}"
+    );
+}
+
+#[tokio::test]
+async fn infer_project_edges_false_publishes_claims_without_edges() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "workspace.omni.yaml",
+        "projects:\n  - packages/*\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n    modules:\n      project_discovery:\n        options:\n          infer_project_edges: false\n",
+    );
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"workspaces":["packages/*"],"packageManager":"pnpm@9.1.0"}"#,
+    );
+    write(
+        tmp.path(),
+        "pnpm-lock.yaml",
+        "lockfileVersion: '9.0'\nimporters:\n  packages/app:\n    dependencies:\n      '@acme/lib': {version: link:../lib}\n",
+    );
+    write(
+        tmp.path(),
+        "packages/app/package.json",
+        r#"{"name":"@acme/app","dependencies":{"@acme/lib":"^1.0.0"}}"#,
+    );
+    write(
+        tmp.path(),
+        "packages/lib/package.json",
+        r#"{"name":"@acme/lib"}"#,
+    );
+    let loaded = load(tmp.path()).await;
+    let app = loaded
+        .projects()
+        .iter()
+        .find(|project| project.name == "@acme/app")
+        .expect("app");
+    assert!(app.dependencies.is_empty());
+    let claims = &loaded.retained_discovery().expect("runtime").claims;
+    assert!(claims.iter().any(|stored| matches!(
+        &stored.claim,
+        Claim::PackageDependency { dependency_name, resolution: omni_plugin::DependencyResolution::Workspace { .. }, .. }
+            if dependency_name == "@acme/lib"
+    )));
 }
 
 #[tokio::test]
