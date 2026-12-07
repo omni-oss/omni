@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -15,6 +16,7 @@ use omni_core::{Project, ProjectGraph, ProjectGraphError, TaskExecutionNode};
 use omni_execution_plan::{DefaultExecutionPlanProvider, TaskSelector};
 use omni_glob::GlobPatterns;
 use omni_hasher::impls::DefaultHash;
+use omni_plugin::{DependencyResolution, ProjectRootId, WorkspacePath};
 use omni_task_context::CacheInfo;
 use omni_task_output_logs::OutputLogsConfiguration;
 use omni_tracing_subscriber::TracingConfig;
@@ -116,6 +118,169 @@ impl<TSys: ContextSys> LoadedContext<TSys> {
 
     pub fn discovery_diagnostics(&self) -> Option<&DiscoveryDiagnostics> {
         self.retained.as_ref().map(|retained| &retained.diagnostics)
+    }
+
+    /// Project names selected by the P08.5 impact relation for the changed
+    /// workspace-relative paths. `None` means no plugin evidence.
+    pub fn impacted_projects(
+        &self,
+        changed_workspace_paths: &[PathBuf],
+    ) -> Result<Option<BTreeSet<String>>, LoadedContextError> {
+        let Some(retained) = self.retained.as_ref() else {
+            return Ok(None);
+        };
+        if retained.claims.is_empty()
+            && retained.edges.is_empty()
+            && retained.declared_markers.is_empty()
+        {
+            // A zero-plugin runtime retains no discovery evidence. Keep the
+            // pre-plugin affected-selection behavior unchanged.
+            return Ok(None);
+        }
+        if changed_workspace_paths.is_empty() {
+            return Ok(Some(BTreeSet::new()));
+        }
+        let mut candidates: BTreeSet<ProjectRootId> = BTreeSet::new();
+        let mut membership_roots: BTreeSet<WorkspacePath> = BTreeSet::new();
+        for candidate in &self.project_roots.roots {
+            if let Ok(root) = ProjectRootId::try_from(
+                candidate.root.path().as_str().to_owned(),
+            ) {
+                candidates.insert(root);
+            }
+        }
+        for stored in &retained.claims {
+            match &stored.claim {
+                omni_plugin::Claim::PackageIdentity {
+                    project_root, ..
+                } => {
+                    if let Ok(root) = ProjectRootId::try_from(
+                        project_root.as_str().to_owned(),
+                    ) {
+                        candidates.insert(root);
+                    }
+                }
+                omni_plugin::Claim::WorkspaceMembership {
+                    workspace_root,
+                    member_root,
+                    ..
+                } => {
+                    membership_roots.insert(workspace_root.clone());
+                    if let Ok(root) =
+                        ProjectRootId::try_from(member_root.as_str().to_owned())
+                    {
+                        candidates.insert(root);
+                    }
+                }
+                omni_plugin::Claim::PackageDependency {
+                    source_root,
+                    resolution,
+                    ..
+                } => {
+                    if let Ok(root) =
+                        ProjectRootId::try_from(source_root.as_str().to_owned())
+                    {
+                        candidates.insert(root);
+                    }
+                    if let DependencyResolution::Workspace { project_root } =
+                        resolution
+                        && let Ok(root) = ProjectRootId::try_from(
+                            project_root.as_str().to_owned(),
+                        )
+                    {
+                        candidates.insert(root);
+                    }
+                }
+            }
+        }
+        let mut selected_by_root: BTreeMap<ProjectRootId, String> =
+            BTreeMap::new();
+        for project in &self.extracted.projects {
+            let Ok(path) = WorkspacePath::from_os_path(
+                self.unloaded_context.root_dir(),
+                &project.dir,
+            ) else {
+                continue;
+            };
+            let Ok(root) = ProjectRootId::try_from(path.as_str().to_owned())
+            else {
+                continue;
+            };
+            candidates.insert(root.clone());
+            selected_by_root.insert(root, project.name.clone());
+        }
+        let mut changed = BTreeSet::new();
+        let mut changed_shared_roots = BTreeSet::new();
+        let mut excluded: BTreeSet<ProjectRootId> = BTreeSet::new();
+        for root in &candidates {
+            if !selected_by_root.contains_key(root) {
+                excluded.insert(root.clone());
+            }
+        }
+        for path in changed_workspace_paths {
+            let Ok(relative) = WorkspacePath::from_os_path(
+                self.unloaded_context.root_dir(),
+                path,
+            ) else {
+                continue;
+            };
+            let text = relative.as_str();
+            let (parent, name) = text
+                .rsplit_once('/')
+                .map_or((".", text), |(parent, name)| (parent, name));
+            let shared = membership_roots.iter().find(|workspace| {
+                workspace.as_str() == parent
+                    && retained.declared_markers.contains(name)
+            });
+            if let Some(workspace) = shared {
+                changed_shared_roots.insert(workspace.clone());
+                continue;
+            }
+            let matched = candidates
+                .iter()
+                .filter(|root| path_is_at_or_under(text, root.as_str()))
+                .max_by_key(|root| root.as_str().len());
+            match matched {
+                Some(root) => {
+                    changed.insert(root.clone());
+                }
+                None => {
+                    let parent = WorkspacePath::parse(parent)
+                        .or_else(|_| WorkspacePath::parse("."))
+                        .map_err(|error| LoadedContextErrorInner::Impact {
+                            message: error.to_string(),
+                        })?;
+                    let synthetic =
+                        ProjectRootId::try_from(parent.as_str().to_owned())
+                            .map_err(|error| {
+                                LoadedContextErrorInner::Impact {
+                                    message: error.to_string(),
+                                }
+                            })?;
+                    changed.insert(synthetic.clone());
+                    excluded.insert(synthetic);
+                }
+            }
+        }
+        let selected = selected_by_root.keys().cloned().collect();
+        let relation = retained.impact_relation(&candidates);
+        let impacted = relation
+            .impacted(&omni_plugin_host::ImpactQuery {
+                changed,
+                changed_shared_roots,
+                selected,
+                excluded: excluded.clone(),
+                excluded_evidence_complete: excluded.is_empty(),
+            })
+            .map_err(|error| LoadedContextErrorInner::Impact {
+                message: error.to_string(),
+            })?;
+        Ok(Some(
+            impacted
+                .into_iter()
+                .filter_map(|root| selected_by_root.get(&root).cloned())
+                .collect(),
+        ))
     }
 
     pub fn query_projects(&self) -> ProjectQuery<'_> {
@@ -398,6 +563,10 @@ pub(crate) enum LoadedContextErrorInner {
     #[error(transparent)]
     #[diagnostic(skip)]
     Expansion(#[from] ExpansionError),
+
+    #[error("project impact selection failed: {message}")]
+    #[diagnostic(code = "workspace.plugin_impact")]
+    Impact { message: String },
 }
 
 // Private impls
@@ -445,4 +614,20 @@ impl<'a, TSys: ContextSys> omni_execution_plan::Context
             None => omni_execution_plan::empty_cache_input_files(),
         }
     }
+
+    fn impacted_projects(
+        &self,
+        changed_workspace_paths: &[PathBuf],
+    ) -> Result<Option<BTreeSet<String>>, Self::Error> {
+        self.0.impacted_projects(changed_workspace_paths)
+    }
+}
+
+fn path_is_at_or_under(path: &str, root: &str) -> bool {
+    if root == "." {
+        return true;
+    }
+    path == root
+        || (path.starts_with(root)
+            && path.as_bytes().get(root.len()) == Some(&b'/'))
 }

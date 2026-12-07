@@ -691,6 +691,7 @@ impl ActivatedProject {
 mod tests {
     use super::*;
     use crate::lowering::ActivationContribution;
+    use omni_plugin::ProjectContribution;
 
     #[test]
     fn plugin_overrides_keeps_a_surviving_task_enablement_declaration() {
@@ -754,6 +755,40 @@ mod tests {
                 matches!(&declaration.scope, EnabledScope::Task(task) if task == &build)
             }),
             "the removed task declaration is filtered: {enabled:?}"
+        );
+    }
+
+    #[test]
+    fn a_later_activation_present_dependency_list_replaces_the_earlier_one() {
+        let root = ProjectRootId::try_from("packages/web".to_string()).unwrap();
+        let dependency = ProjectContribution {
+            dependencies: Presence::Value(Some(vec![omni_plugin::RootRef {
+                project_root: omni_plugin::WorkspacePath::parse("lib").unwrap(),
+            }])),
+            ..Default::default()
+        };
+        let composed = ComposedContribution::new(
+            root,
+            vec![
+                ActivationContribution {
+                    activation: "a".into(),
+                    canonical_name: "@omni/a".into(),
+                    contribution: dependency,
+                },
+                ActivationContribution {
+                    activation: "b".into(),
+                    canonical_name: "@omni/b".into(),
+                    contribution: ProjectContribution {
+                        dependencies: Presence::Value(Some(Vec::new())),
+                        ..Default::default()
+                    },
+                },
+            ],
+        );
+        let (roots, _) = compose_root_dependencies(&composed);
+        assert!(
+            roots.is_empty(),
+            "a later activation's present empty list replaces the earlier list"
         );
     }
 }

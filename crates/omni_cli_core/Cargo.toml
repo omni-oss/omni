@@ -7,6 +7,8 @@ repository.workspace = true
 version = "0.21.0"
 
 [features]
+default = ["plugin-native-builtins"]
+plugin-native-builtins = ["omni_context/plugin-native-builtins"]
 vendored-openssl = [
     "omni_cache/vendored-openssl",
     "omni_execution_plan/vendored-openssl",

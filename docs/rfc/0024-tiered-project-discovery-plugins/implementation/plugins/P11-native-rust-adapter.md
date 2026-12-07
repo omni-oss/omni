@@ -2,6 +2,12 @@
 
 **Size:** L · **Depends on:** P01 (Cargo adapter spec), P06, P08
 
+**Status:** implemented in the P10/P11 PR (not merged). P11.1-P11.5 passed
+independent slice reviews at `033238fe`. `Cargo.lock` v3 and v4 are accepted;
+implicit membership is confirmed from tracked manifests (literal `members`,
+inherited workspace declarations, and path targets under the workspace root),
+with glob members confirmed when they are inferred.
+
 ## Goal
 
 Built-in native handler discovering Cargo packages/workspaces and inferring ordinary

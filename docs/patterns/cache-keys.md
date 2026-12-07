@@ -96,6 +96,25 @@ reads is the safe direction.
   this change have a different identity, so they miss and are recomputed. This is a
   safe cold start for `.inference` records, not a task-cache key change.
 
+### Audit: native JavaScript and Rust adapters (P10/P11)
+
+- `CACHE_KEY_VERSION` stays `1` (`crates/omni_collector/src/collector.rs:45`): the
+  collector and key-construction code are unchanged.
+- The manifest input is attached to **new inferred task identities** only:
+  `@project/package.json` for JavaScript, and `@project/Cargo.toml` plus the owning
+  workspace manifest/lockfile for Rust.
+  Enabling a builtin on an `Extend` root does not add a collector input to an
+  existing explicit task; `extend_root_explicit_task_keeps_its_key_when_the_builtin_is_enabled`
+  pins that its key inputs and effective key stay unchanged.
+- Dependency-value changes on an `Extend` root are ordinary configuration value
+  changes from opting into the plugin, not key-construction changes.
+  `inferred_edges_do_not_add_a_collector_input_to_an_explicit_task` pins the edge
+  case: the explicit task keeps its inputs while the inferred task owns the manifest
+  input.
+- The adapters emit no `cache.enabled`; inferred tasks stay uncached by default
+  (the inferred-task fallback is false) until opted in, and a manifest edit
+  invalidates reuse even with `cache.key.defaults: false`.
+
 ## Rehearsing mixed versions
 
 Rollback is by binary, so rehearse both directions against one disposable store:

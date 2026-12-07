@@ -48,6 +48,7 @@ recorded here. Test-only prefixes are not listed.
 | `meta_source`          | `omni_meta`                    |
 | `notices`              | `omni_mcp_core`                |
 | `plan`                 | `omni_execution_plan`          |
+| `plugin_builtins`      | `omni_plugin_builtins`         |
 | `plugin_configuration` | `omni_plugin_configurations`   |
 | `plugin_host`          | `omni_plugin_host`             |
 | `process`              | `omni_process`                 |

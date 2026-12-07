@@ -450,13 +450,14 @@ where
                 .unwrap_or(scm.default_target()),
         )?;
 
+        let repo_root = scm.repo_root().to_path_buf();
         let changed = changed
             .into_iter()
             .map(|path| {
                 if path.is_absolute() {
                     path
                 } else {
-                    workspace_root_dir.join(path)
+                    repo_root.join(path)
                 }
             })
             .collect::<Vec<_>>();
@@ -466,6 +467,21 @@ where
             changed_files: changed,
             workspace_root_dir: workspace_root_dir.to_path_buf(),
         })
+    }
+
+    /// Changed files as workspace-relative paths. Paths outside the workspace
+    /// (possible when the workspace is a subdirectory of the repository) are
+    /// not project inputs and are skipped.
+    pub fn workspace_relative_changed_files(&self) -> Vec<PathBuf> {
+        self.changed_files
+            .iter()
+            .filter(|path| !path.as_os_str().is_empty() && !path.is_dir())
+            .filter_map(|path| {
+                path.strip_prefix(&self.workspace_root_dir)
+                    .ok()
+                    .map(Path::to_path_buf)
+            })
+            .collect()
     }
 }
 
@@ -1133,5 +1149,67 @@ mod tests {
         assert!(selects(&sel, "*"));
         assert!(selects(&sel, "test:unit"));
         assert!(!selects(&sel, "build"));
+    }
+
+    fn git_available() -> bool {
+        std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .map(|output| output.status.success())
+            .unwrap_or(false)
+    }
+
+    fn git(cwd: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "omni test")
+            .env("GIT_AUTHOR_EMAIL", "omni@example.com")
+            .env("GIT_COMMITTER_NAME", "omni test")
+            .env("GIT_COMMITTER_EMAIL", "omni@example.com")
+            .output()
+            .expect("git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn scm_changed_paths_are_workspace_relative_in_a_subdir_repo() {
+        if !git_available() {
+            return;
+        }
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-q", "-b", "main"]);
+        std::fs::create_dir_all(repo.path().join("apps/foo/src")).unwrap();
+        std::fs::write(repo.path().join("apps/foo/src/a.rs"), "a\n").unwrap();
+        std::fs::write(repo.path().join("README.md"), "root\n").unwrap();
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-q", "-m", "initial"]);
+        std::fs::write(repo.path().join("apps/foo/src/a.rs"), "b\n").unwrap();
+        std::fs::write(repo.path().join("README.md"), "changed\n").unwrap();
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-q", "-m", "change"]);
+
+        let workspace = repo.path().join("apps/foo");
+        let filter = DefaultTaskScmAffectedFilter::new(
+            &workspace,
+            &ScmAffectedFilter::new(
+                omni_scm::SelectScm::Git,
+                Some("HEAD~1".to_owned()),
+                Some("HEAD".to_owned()),
+            ),
+            |_| crate::empty_cache_input_files(),
+        )
+        .unwrap();
+        assert_eq!(
+            filter.workspace_relative_changed_files(),
+            vec![std::path::PathBuf::from("src/a.rs")],
+            "only the workspace file is returned; the repo-root README is skipped"
+        );
     }
 }

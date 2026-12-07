@@ -2,7 +2,7 @@ use crate::cache_resolution::{CacheDirectorySource, CacheResolutionState};
 use crate::sources_resolution::{
     SourcesDirectorySource, SourcesResolutionState, global_sources_dir,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 pub(crate) use crate::env_loader::EnvLoader;
@@ -445,6 +445,43 @@ impl<TSys: ContextSys> Context<TSys> {
         Ok(self.with_plugin_discovery_runtime(std::sync::Arc::new(runtime)))
     }
 
+    /// Attach the compiled-in builtin adapters. Production composition roots
+    /// call this once after `Context` construction. It validates the builtin
+    /// feature gate, then attaches the unfiltered builtin registry even when no
+    /// entry is enabled, so a later reload can enable one without losing the
+    /// command-scoped budgets.
+    #[allow(clippy::result_large_err)]
+    pub fn with_builtin_plugin_discovery(self) -> Result<Self, ContextError> {
+        let builtin_entries: Vec<_> = self
+            .workspace
+            .plugins
+            .iter()
+            .filter(|entry| entry.is_builtin())
+            .cloned()
+            .collect();
+        omni_plugin_configurations::validate_enabled_support(
+            &builtin_entries,
+            omni_plugin_configurations::PluginFeatureSupport {
+                native_builtins: cfg!(feature = "plugin-native-builtins"),
+                wasm: false,
+            },
+        )?;
+        let registrations =
+            omni_plugin_builtins::registrations().map_err(|error| {
+                crate::context::ContextErrorInner::Internal(format!(
+                    "builtin plugin registration failed: {error}"
+                ))
+            })?;
+        self.with_plugin_discovery(
+            registrations,
+            omni_plugin_builtins::host_config(),
+            crate::plugin_discovery::DiscoveryOptions {
+                enable_inference_cache: true,
+                ..Default::default()
+            },
+        )
+    }
+
     /// Test-only: the runtime the context was composed with.
     #[cfg(test)]
     pub(crate) fn plugin_discovery_for_test(
@@ -854,6 +891,15 @@ impl<TSys: ContextSys> Context<TSys> {
             mut projects,
             extension_graph,
         } = loaded;
+        let plugin_active = self.plugin_discovery.is_some()
+            && !enabled_activation_ids(&self.workspace.plugins).is_empty();
+        if plugin_active {
+            reject_authored_root_prefix(
+                &projects,
+                &explicit_layers,
+                self.root_dir(),
+            )?;
+        }
         let mut virtual_roots = Vec::new();
         let mut prepared = None;
         if let (Some(runtime), Some(bootstrap)) =
@@ -904,6 +950,19 @@ impl<TSys: ContextSys> Context<TSys> {
                     projects.push(project);
                 }
             }
+        }
+
+        if plugin_active {
+            let discovered_locations =
+                crate::project_config_entry::DiscoveredLocations::new(
+                    discovered_paths.clone(),
+                    virtual_roots.clone(),
+                );
+            resolve_plugin_root_dependencies(
+                &mut projects,
+                self.root_dir(),
+                &discovered_locations,
+            )?;
         }
 
         Ok(LoadedProjectConfigs {
@@ -1331,6 +1390,164 @@ struct LoadedProjectConfigs {
     prepared: Option<crate::plugin_discovery::PreparedDiscovery>,
 }
 
+/// Reject authored `@root/` project names and dependency entries on a
+/// plugin-enabled pass. Host-generated root references are added later, so any
+/// prefix here is authored configuration that would collide with them.
+#[allow(clippy::result_large_err)]
+fn reject_authored_root_prefix(
+    projects: &[FinalizedProject],
+    explicit_layers: &BTreeMap<
+        omni_path_utils::ProjectRootId,
+        Vec<LoadedLayer>,
+    >,
+    root_dir: &Path,
+) -> Result<(), ContextError> {
+    for project in projects {
+        let root = project
+            .dir
+            .path()
+            .ok()
+            .and_then(|path| {
+                omni_path_utils::WorkspacePath::from_os_path(root_dir, path)
+                    .ok()
+            })
+            .map(|path| path.as_str().to_owned());
+        if project.config.name.starts_with("@root/") {
+            return Err(crate::context::ContextErrorInner::PluginComposition {
+                activation: None,
+                root: root.clone(),
+                message: format!(
+                    "project name `{}` uses the reserved `@root/` prefix",
+                    project.config.name
+                ),
+            }
+            .into());
+        }
+        for dependency in project.config.dependencies.to_vec_inner() {
+            if dependency.starts_with("@root/") {
+                return Err(crate::context::ContextErrorInner::PluginComposition {
+                    activation: None,
+                    root: root.clone(),
+                    message: format!(
+                        "project `{}` declares the reserved root reference `{dependency}`",
+                        project.config.name
+                    ),
+                }
+                .into());
+            }
+        }
+    }
+    for layers in explicit_layers.values() {
+        for layer in layers {
+            if let config_utils::Presence::Value(dependencies) =
+                &layer.layer().dependencies
+            {
+                for dependency in dependencies.to_vec_inner() {
+                    if dependency.starts_with("@root/") {
+                        return Err(
+                            crate::context::ContextErrorInner::PluginComposition {
+                                activation: None,
+                                root: None,
+                                message: format!(
+                                    "an explicit layer declares the reserved root reference `{dependency}`"
+                                ),
+                            }
+                            .into(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Replace host-generated `@root/<path>` project dependencies with final
+/// project names, after explicit and inferred projects have been merged. Base
+/// templates are not runnable and are not targets.
+#[allow(clippy::result_large_err)]
+fn resolve_plugin_root_dependencies(
+    projects: &mut [FinalizedProject],
+    root_dir: &Path,
+    discovered: &crate::project_config_entry::DiscoveredLocations,
+) -> Result<(), ContextError> {
+    let mut by_root: BTreeMap<String, String> = BTreeMap::new();
+    for project in projects.iter().filter(|project| {
+        crate::project_config_entry::is_runnable_project(project, discovered)
+    }) {
+        let Ok(path) = project.dir.path() else {
+            continue;
+        };
+        let Ok(root) =
+            omni_path_utils::WorkspacePath::from_os_path(root_dir, path)
+        else {
+            continue;
+        };
+        let key = root.as_str().to_owned();
+        if let Some(existing) = by_root.get(&key) {
+            if existing != &project.config.name {
+                return Err(crate::context::ContextErrorInner::PluginComposition {
+                    activation: None,
+                    root: Some(key),
+                    message: format!(
+                        "project root has more than one runnable project (`{existing}` and `{}`); a root reference is ambiguous",
+                        project.config.name
+                    ),
+                }
+                .into());
+            }
+        } else {
+            by_root.insert(key, project.config.name.clone());
+        }
+    }
+    for project in projects.iter_mut().filter(|project| {
+        crate::project_config_entry::is_runnable_project(project, discovered)
+    }) {
+        let dependencies = project.config.dependencies.to_vec_inner();
+        if !dependencies
+            .iter()
+            .any(|dependency| dependency.starts_with("@root/"))
+        {
+            continue;
+        }
+        let root = project
+            .dir
+            .path()
+            .ok()
+            .and_then(|path| {
+                omni_path_utils::WorkspacePath::from_os_path(root_dir, path)
+                    .ok()
+            })
+            .map(|path| path.as_str().to_owned());
+        let mut resolved = Vec::with_capacity(dependencies.len());
+        for dependency in dependencies {
+            if let Some(target) = dependency.strip_prefix("@root/") {
+                let Some(name) = by_root.get(target) else {
+                    return Err(crate::context::ContextErrorInner::PluginComposition {
+                        activation: None,
+                        root,
+                        message: format!(
+                            "project `{}` depends on root `{target}`, which has no final runnable project",
+                            project.config.name
+                        ),
+                    }
+                    .into());
+                };
+                resolved.push(name.clone());
+            } else {
+                resolved.push(dependency);
+            }
+        }
+        project.config.dependencies = config_utils::ListConfig::value(
+            resolved
+                .into_iter()
+                .map(config_utils::Replace::new)
+                .collect(),
+        );
+    }
+    Ok(())
+}
+
 fn enabled_activation_ids(
     entries: &[omni_configurations::PluginSourceConfiguration],
 ) -> BTreeSet<String> {
@@ -1465,6 +1682,13 @@ pub(crate) enum ContextErrorInner {
         root: Option<String>,
         message: String,
     },
+
+    /// An enabled plugin needs a cargo feature this build does not enable.
+    #[error(transparent)]
+    #[diagnostic(delegate)]
+    UnsupportedPluginFeature(
+        #[from] omni_plugin_configurations::UnsupportedPluginFeature,
+    ),
 
     /// A host-owned input-view failure (view open, bootstrap replay or
     /// revalidation). The `input_view.*` code and its hint are kept.

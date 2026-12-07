@@ -40,6 +40,11 @@ impl Scm for Git {
     }
 
     #[inline(always)]
+    fn repo_root(&self) -> &std::path::Path {
+        self.repo.workdir().unwrap_or_else(|| self.repo.path())
+    }
+
+    #[inline(always)]
     fn default_base(&self) -> &str {
         "HEAD~1"
     }

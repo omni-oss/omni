@@ -540,25 +540,45 @@ impl Host {
         &self,
         root: &ProjectRootId,
     ) -> crate::lowering::ComposedContribution {
-        let contributions = self
-            .graph
-            .activation_list()
-            .filter_map(|activation| {
-                self.committed
-                    .contributions
-                    .get(root)
-                    .and_then(|by_activation| {
-                        by_activation.get(&activation.effective_id)
-                    })
-                    .map(|contribution| {
-                        crate::lowering::ActivationContribution {
-                            activation: activation.effective_id.clone(),
-                            canonical_name: activation.canonical_name.clone(),
-                            contribution: contribution.clone(),
-                        }
-                    })
-            })
-            .collect();
+        let root_contributions = self.committed.contributions.get(root);
+        let mut contributions = Vec::new();
+        for activation in self.graph.activation_list() {
+            let mut contribution =
+                root_contributions.and_then(|by_activation| {
+                    by_activation.get(&activation.effective_id).cloned()
+                });
+            let resolved = self
+                .committed
+                .edges_by_activation
+                .get(&(root.clone(), activation.effective_id.clone()));
+            if contribution.is_none() && resolved.is_none() {
+                continue;
+            }
+            let mut contribution = contribution.take().unwrap_or_default();
+            if let Some(resolved) = resolved {
+                let mut dependencies = match &contribution.dependencies {
+                    config_utils::Presence::Value(Some(dependencies)) => {
+                        dependencies.clone()
+                    }
+                    _ => Vec::new(),
+                };
+                for target in resolved {
+                    let root_ref = omni_plugin::RootRef {
+                        project_root: target.path().clone(),
+                    };
+                    if !dependencies.contains(&root_ref) {
+                        dependencies.push(root_ref);
+                    }
+                }
+                contribution.dependencies =
+                    config_utils::Presence::Value(Some(dependencies));
+            }
+            contributions.push(crate::lowering::ActivationContribution {
+                activation: activation.effective_id.clone(),
+                canonical_name: activation.canonical_name.clone(),
+                contribution,
+            });
+        }
         crate::lowering::ComposedContribution::new(root.clone(), contributions)
     }
 
@@ -2859,6 +2879,11 @@ impl ResolutionStageState {
             self.pending
                 .edges
                 .entry(result.root.clone())
+                .or_default()
+                .insert(target.clone());
+            self.pending
+                .edges_by_activation
+                .entry((result.root.clone(), activation.to_owned()))
                 .or_default()
                 .insert(target);
         }

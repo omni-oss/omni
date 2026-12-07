@@ -7464,6 +7464,7 @@ dependencies = [
  "serde_json",
  "strsim",
  "strum 0.28.0",
+ "tempfile",
  "test-log",
  "thiserror 2.0.21",
  "tracing",
@@ -7967,8 +7968,20 @@ dependencies = [
 name = "omni_plugin_builtins"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "config_utils",
+ "globset",
+ "noyalib",
+ "omni_plugin",
  "omni_plugin_configurations",
+ "omni_plugin_host",
+ "semver 1.0.28",
+ "serde",
  "serde_json",
+ "strum 0.28.0",
+ "thiserror 2.0.21",
+ "tokio 1.54.1",
+ "toml",
  "tracing",
 ]
 

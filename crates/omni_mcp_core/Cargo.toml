@@ -10,6 +10,10 @@ repository.workspace = true
 name = "omni_mcp_core"
 path = "src/lib.rs"
 
+[features]
+default = ["plugin-native-builtins"]
+plugin-native-builtins = ["omni_context/plugin-native-builtins"]
+
 [dependencies]
 eyre = { workspace = true }
 thiserror = { workspace = true }

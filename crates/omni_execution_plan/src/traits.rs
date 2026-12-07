@@ -1,4 +1,8 @@
-use std::{error::Error, path::Path};
+use std::{
+    collections::BTreeSet,
+    error::Error,
+    path::{Path, PathBuf},
+};
 
 use omni_configurations::MetaConfiguration;
 use omni_core::{Project, ProjectGraph, TaskExecutionNode, TaskKey};
@@ -108,4 +112,14 @@ pub trait Context {
     fn get_project_graph(&self) -> Result<ProjectGraph, Self::Error>;
     fn projects(&self) -> &[Project];
     fn root_dir(&self) -> &Path;
+
+    /// Project-level dependents for affected selection. `None` means the
+    /// context has no plugin evidence and the existing task-edge expansion is
+    /// unchanged.
+    fn impacted_projects(
+        &self,
+        _changed_workspace_paths: &[PathBuf],
+    ) -> Result<Option<BTreeSet<String>>, Self::Error> {
+        Ok(None)
+    }
 }

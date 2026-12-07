@@ -5,3 +5,6 @@ extends:
 
 dependencies:
   - omni_plugin_configurations
+  - omni_plugin
+  - omni_plugin_host
+  - config_utils

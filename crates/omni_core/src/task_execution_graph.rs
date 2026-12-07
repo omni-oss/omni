@@ -934,6 +934,7 @@ impl TaskExecutionGraph {
                 filter,
                 with_dependents,
                 with_dependents_filter,
+                None,
             )?
             .1)
     }
@@ -941,6 +942,7 @@ impl TaskExecutionGraph {
     /// Like [`Self::get_batched_execution_plan_impl`], also returning the tasks
     /// the filter matched directly, before dependencies or dependents are
     /// added, sorted by identity.
+    #[allow(clippy::type_complexity)]
     pub fn get_batched_execution_selection_impl(
         &self,
         filter: impl Fn(&TaskExecutionNode) -> Result<bool, eyre::Report>,
@@ -948,6 +950,9 @@ impl TaskExecutionGraph {
         with_dependents_filter: impl Fn(
             &TaskExecutionNode,
         ) -> Result<bool, eyre::Report>,
+        extra_dependents: Option<
+            &dyn Fn(&TaskExecutionNode) -> Result<bool, eyre::Report>,
+        >,
     ) -> TaskExecutionGraphResult<(Vec<TaskKey>, BatchedExecutionPlan)> {
         // Determine the root nodes. A root node is a node that is not a dependency of any other node
         // Root nodes should always be in the last batch, persistent root nodes should be sorted to the end of the last batch
@@ -969,6 +974,17 @@ impl TaskExecutionGraph {
         });
 
         let dep_graph = filtered_graph!(&self.di_graph, EdgeType::Dependency);
+
+        // Step 1.25: plan-only seeds from project impact. They are added after
+        // `direct` is captured, so an impacted project's tasks never become
+        // direct matches, and they do not depend on a task edge existing.
+        if let Some(extra) = extra_dependents {
+            for node in self.di_graph.node_indices() {
+                if extra(&self.di_graph[node])? {
+                    possible_roots.insert(node);
+                }
+            }
+        }
 
         if with_dependents {
             // Step 1.5 - Walk every dependent (direct and indirect) of the
@@ -1236,13 +1252,45 @@ impl TaskExecutionGraph {
         >,
     ) -> TaskExecutionGraphResult<(Vec<TaskKey>, BatchedExecutionPlan)> {
         match with_dependents {
-            Some(dependents) => self
-                .get_batched_execution_selection_impl(filter, true, dependents),
-            None => {
-                self.get_batched_execution_selection_impl(filter, false, |_| {
-                    Ok(false)
-                })
-            }
+            Some(dependents) => self.get_batched_execution_selection_impl(
+                filter, true, dependents, None,
+            ),
+            None => self.get_batched_execution_selection_impl(
+                filter,
+                false,
+                |_| Ok(false),
+                None,
+            ),
+        }
+    }
+
+    /// The direct matches and the plan, with plan-only extra dependents that do
+    /// not rely on a task edge. Used for project-level impact selection.
+    #[allow(clippy::type_complexity)]
+    #[tracing::instrument(level = Level::DEBUG, skip_all)]
+    pub fn get_batched_execution_selection_with_extra(
+        &self,
+        filter: impl Fn(&TaskExecutionNode) -> Result<bool, eyre::Report>,
+        with_dependents: Option<
+            &dyn Fn(&TaskExecutionNode) -> Result<bool, eyre::Report>,
+        >,
+        extra_dependents: Option<
+            &dyn Fn(&TaskExecutionNode) -> Result<bool, eyre::Report>,
+        >,
+    ) -> TaskExecutionGraphResult<(Vec<TaskKey>, BatchedExecutionPlan)> {
+        match with_dependents {
+            Some(dependents) => self.get_batched_execution_selection_impl(
+                filter,
+                true,
+                dependents,
+                extra_dependents,
+            ),
+            None => self.get_batched_execution_selection_impl(
+                filter,
+                false,
+                |_| Ok(false),
+                extra_dependents,
+            ),
         }
     }
 
@@ -1544,6 +1592,49 @@ mod tests {
             project1, project2, project3, project4,
         ])
         .expect("Can't create graph")
+    }
+
+    #[test]
+    fn extra_dependents_add_a_project_task_without_a_task_edge() {
+        let app = Project {
+            tasks: TasksBuilder::new().task("test", "echo app", |b| b).build(),
+            ..create_project("app")
+        };
+        let lib = Project {
+            tasks: TasksBuilder::new().task("test", "echo lib", |b| b).build(),
+            ..create_project("lib")
+        };
+        let graph = ProjectGraph::from_projects(vec![app, lib])
+            .unwrap()
+            .get_task_execution_graph()
+            .unwrap();
+        let (direct, plan) = graph
+            .get_batched_execution_selection_with_extra(
+                |node| {
+                    Ok(node.project_name() == "lib"
+                        && node.task_name() == "test")
+                },
+                None,
+                Some(&|node| {
+                    Ok(node.project_name() == "app"
+                        && node.task_name() == "test")
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            direct
+                .iter()
+                .map(|key| key.canonical_label().into_string())
+                .collect::<Vec<_>>(),
+            vec!["lib#test".to_owned()]
+        );
+        let planned: HashSet<String> = plan
+            .iter()
+            .flatten()
+            .map(|node| node.key().canonical_label().into_string())
+            .collect();
+        assert!(planned.contains("app#test"), "{planned:?}");
+        assert!(planned.contains("lib#test"), "{planned:?}");
     }
 
     #[test]

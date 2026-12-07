@@ -284,7 +284,8 @@ where
                     tracing,
                     config.cache_dir.clone(),
                     Some(dir.clone()),
-                )?)
+                )?
+                .with_builtin_plugin_discovery()?)
             })()
             .map_err(|e| {
                 rmcp::model::ErrorData::internal_error(

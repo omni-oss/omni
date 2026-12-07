@@ -166,7 +166,8 @@ impl<S: OmniEventSubscriber> OmniApiBuilder<S> {
             self.sources_dir
                 .clone()
                 .or_else(|| self.workspace_config.sources_dir.clone()),
-        )?;
+        )?
+        .with_builtin_plugin_discovery()?;
 
         let setup_guard = if self.with_setup {
             omni_setup::initialize(omni_setup::InitConfig::builder().build())

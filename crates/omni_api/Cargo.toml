@@ -7,6 +7,8 @@ authors.workspace = true
 repository.workspace = true
 
 [features]
+default = ["plugin-native-builtins"]
+plugin-native-builtins = ["omni_context/plugin-native-builtins"]
 vendored-openssl = [
     "omni_cache/vendored-openssl",
     "omni_execution_plan/vendored-openssl",

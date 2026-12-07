@@ -36,6 +36,13 @@ anything outside the rules below fails closed.
 | A root `Cargo.toml` with both `[package]` and `[workspace]`                               | Root package **and** workspace owner                                    |
 | A member manifest reached only through an excluded or missing path                       | Not a member; no claim, no inference                                    |
 
+- Implicit membership is confirmed from tracked reads: the workspace manifest's
+  own declarations, literals listed in `members`, and the path dependencies of
+  those literal member manifests that resolve under the workspace root. An
+  inferred glob member publishes membership for its path targets; a target
+  inferred separately keeps its own `Cargo.lock` plus the nearest ancestor
+  workspace manifest and `Cargo.lock` as conservative cache inputs even when it
+  has no owner; only a real owner's lockfile is authoritative.
 - Membership is published as one `workspace-membership` claim per
   `(cargo, workspace_root, member_root)` pair ([Claims](../project-discovery-v0.md#claims)).
 - `default-members` never enrolls a root that `members`/`exclude` did not, and never
@@ -118,7 +125,7 @@ Initial inferred tasks per accepted package root: exactly `build`, `check` and
 | ---------------------------------- | --------------------------------------------------------------------- |
 | `Cargo.toml` package/workspace manifest | TOML as documented by the Cargo Book: `[package]`, `[workspace]`, dependency tables including `target.*`, `workspace = true` inheritance, `path`/`git`/`registry` sources, `optional` |
 | `Cargo.toml` with unsupported extension forms | `candidate; parser tests decide`; fail with `unsupported_input` rather than guessing |
-| `Cargo.lock`                       | Lockfile **version 3** is the supported candidate. Version 4 is the default since Cargo 1.83 and is *not yet accepted* by this adapter; an unknown version is `unsupported_input` |
+| `Cargo.lock`                       | Lockfile **versions 3 and 4** are accepted; version 4 is the default since Cargo 1.83 and is used by the omni repository itself. An unknown version is `unsupported_input` |
 | `rust-toolchain.toml`              | Read only as workspace evidence if declared; never acted upon, never a component probe |
 
 Sources and retrieval date (retrieved **2026-11-29**; the accepted set stays
@@ -128,7 +135,7 @@ Sources and retrieval date (retrieved **2026-11-29**; the accepted set stays
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
 | `[workspace]` `members`/`exclude`/`default-members`, implicit path members | Cargo Book "Workspaces" <https://doc.rust-lang.org/cargo/reference/workspaces.html> |
 | Dependency tables, `path`/`git`/`registry` sources, `optional`, `workspace = true` | Cargo Book "Specifying Dependencies" <https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html> |
-| `Cargo.lock` format (v3 candidate; v4 default since Cargo 1.83) | Cargo Book "Cargo.toml vs Cargo.lock" <https://doc.rust-lang.org/cargo/guide/cargo-toml-vs-cargo-lock.html>; Cargo changelog <https://doc.rust-lang.org/cargo/CHANGELOG.html> |
+| `Cargo.lock` format (v3 and v4 accepted; v4 default since Cargo 1.83) | Cargo Book "Cargo.toml vs Cargo.lock" <https://doc.rust-lang.org/cargo/guide/cargo-toml-vs-cargo-lock.html>; Cargo changelog <https://doc.rust-lang.org/cargo/CHANGELOG.html> |
 | `rust-toolchain.toml`                        | rustup "The rust-toolchain.toml file" <https://rust-lang.github.io/rustup/overrides.html#the-toolchain-file> |
 
 The RFC does not establish a version set
