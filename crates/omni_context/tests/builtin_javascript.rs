@@ -580,3 +580,150 @@ async fn an_invalid_declared_name_is_fatal_not_a_fallback() {
     .expect_err("invalid name fails the root");
     assert!(format!("{error}").contains("package name"), "{error}");
 }
+
+fn impact_workspace(root: &Path, projects: &str) {
+    write(
+        root,
+        "workspace.omni.yaml",
+        &format!(
+            "projects:\n{projects}\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n"
+        ),
+    );
+    write(
+        root,
+        "package.json",
+        r#"{"workspaces":["packages/*"],"packageManager":"pnpm@9.1.0"}"#,
+    );
+    write(
+        root,
+        "pnpm-lock.yaml",
+        "lockfileVersion: '9.0'\nimporters:\n  packages/app:\n    dependencies:\n      '@acme/lib': {version: link:../lib}\n",
+    );
+    write(
+        root,
+        "packages/app/package.json",
+        r#"{"name":"@acme/app","dependencies":{"@acme/lib":"^1.0.0"},"scripts":{"build":"echo app"}}"#,
+    );
+    write(
+        root,
+        "packages/lib/package.json",
+        r#"{"name":"@acme/lib","scripts":{"build":"echo lib"}}"#,
+    );
+}
+
+#[tokio::test]
+async fn js_impact_selects_the_dependent_of_a_changed_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    impact_workspace(tmp.path(), "  - packages/*");
+    let loaded = load(tmp.path()).await;
+    let impacted = loaded
+        .impacted_projects(&[std::path::PathBuf::from(
+            "packages/lib/package.json",
+        )])
+        .unwrap()
+        .expect("plugin evidence");
+    assert!(impacted.contains("@acme/app"), "{impacted:?}");
+    assert!(impacted.contains("@acme/lib"), "{impacted:?}");
+    let app = loaded
+        .projects()
+        .iter()
+        .find(|project| project.name == "@acme/app")
+        .expect("app");
+    let build = &app.tasks["@omni/javascript::build"];
+    assert!(
+        build.dependencies.is_empty(),
+        "discovery adds no task edges"
+    );
+}
+
+#[tokio::test]
+async fn js_impact_keeps_an_excluded_dependent() {
+    let tmp = tempfile::tempdir().unwrap();
+    impact_workspace(tmp.path(), "  - packages/app/**");
+    let loaded = load(tmp.path()).await;
+    let impacted = loaded
+        .impacted_projects(&[std::path::PathBuf::from(
+            "packages/lib/package.json",
+        )])
+        .unwrap()
+        .expect("plugin evidence");
+    assert!(impacted.contains("@acme/app"), "{impacted:?}");
+}
+
+#[tokio::test]
+async fn js_shared_workspace_manifest_selects_members() {
+    let tmp = tempfile::tempdir().unwrap();
+    impact_workspace(tmp.path(), "  - packages/*");
+    let loaded = load(tmp.path()).await;
+    let impacted = loaded
+        .impacted_projects(&[std::path::PathBuf::from("package.json")])
+        .unwrap()
+        .expect("plugin evidence");
+    assert!(impacted.contains("@acme/app"), "{impacted:?}");
+    assert!(impacted.contains("@acme/lib"), "{impacted:?}");
+}
+
+#[tokio::test]
+async fn discovery_never_executes_a_script_body() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - packages/*");
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"workspaces":["packages/*"],"packageManager":"npm@10.0.0"}"#,
+    );
+    write(
+        tmp.path(),
+        "packages/app/package.json",
+        r#"{"name":"app","scripts":{"build":"touch sentinel.txt"}}"#,
+    );
+    let loaded = load(tmp.path()).await;
+    assert!(
+        loaded.projects()[0]
+            .tasks
+            .contains_key("@omni/javascript::build")
+    );
+    assert!(
+        !tmp.path().join("packages/app/sentinel.txt").exists(),
+        "discovery must not execute the script body"
+    );
+}
+
+#[tokio::test]
+async fn manifest_input_survives_disabled_default_file_inputs() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "workspace.omni.yaml",
+        "projects:\n  - packages/*\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n    modules:\n      project_discovery:\n        apply:\n          - ./configs/apply.omni.yaml\n",
+    );
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"workspaces":["packages/*"],"packageManager":"npm@10.0.0"}"#,
+    );
+    write(
+        tmp.path(),
+        "packages/app/package.json",
+        r#"{"name":"app","scripts":{"build":"echo app"}}"#,
+    );
+    write(
+        tmp.path(),
+        "configs/apply.omni.yaml",
+        "tasks:\n  build:\n    cache:\n      key:\n        defaults: false\n",
+    );
+    let loaded = load(tmp.path()).await;
+    let cache = loaded
+        .get_cache_info("app", "@omni/javascript::build")
+        .expect("cache info");
+    assert!(!cache.key_defaults);
+    assert!(
+        cache
+            .key_input_files
+            .include
+            .iter()
+            .any(|path| path.to_string() == "@project/package.json"),
+        "{:?}",
+        cache.key_input_files.include
+    );
+}

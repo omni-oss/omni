@@ -156,13 +156,17 @@ mod tests {
                 "check:translations": "node check.js",
                 "prebuild": "node pre.js",
                 "bad name with spaces": "echo ok",
+                "$VAR": "echo var",
+                "{{ args.x }}": "echo tera",
+                "build::prod": "echo delimiter",
+                "project#task": "echo hash",
                 "broken": 42
             })),
             &JsOptions::default(),
             &Limits::new(),
         );
         assert_eq!(notices.len(), 1);
-        assert_eq!(tasks.len(), 4);
+        assert_eq!(tasks.len(), 8);
         let build = &tasks[&LocalTaskName::parse("build").unwrap()];
         let Presence::Value(Some(Command::Argv { argv })) = &build.exec else {
             panic!("argv");
@@ -181,6 +185,26 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn task_dto_round_trips_and_has_no_edges_or_outputs() {
+        let (tasks, _) = build(
+            Manager::Npm,
+            &package(json!({"build": "x"})),
+            &JsOptions::default(),
+            &Limits::new(),
+        );
+        let task = &tasks[&LocalTaskName::parse("build").unwrap()];
+        let value = serde_json::to_value(task).unwrap();
+        let decoded: TaskContribution = serde_json::from_value(value).unwrap();
+        assert_eq!(&decoded, task);
+        assert!(task.dependencies.is_absent());
+        assert!(task.with.is_absent());
+        assert!(matches!(
+            &task.cache,
+            Presence::Value(Some(cache)) if cache.output.is_absent()
+        ));
     }
 
     #[test]
