@@ -7969,6 +7969,9 @@ name = "omni_plugin_builtins"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "config_utils",
+ "globset",
+ "noyalib",
  "omni_plugin",
  "omni_plugin_configurations",
  "omni_plugin_host",

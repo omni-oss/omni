@@ -10,6 +10,8 @@
 //! pulling a runtime into the discovery walk. The handler modules and their
 //! dependencies are compiled out with the feature.
 
+#![allow(clippy::result_large_err)]
+
 use omni_plugin_configurations::{
     MarkerDeclaration, MarkerKind, PluginSourceConfiguration,
 };

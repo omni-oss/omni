@@ -1,6 +1,7 @@
 //! `@omni/javascript` native handler.
 
 mod options;
+mod workspace;
 
 use std::sync::Arc;
 
@@ -16,7 +17,7 @@ use omni_plugin::{
 pub(crate) fn handlers() -> ProjectDiscoveryHandlers {
     ProjectDiscoveryHandlers {
         on_workspace: Some(Arc::new(OptionsValidator)),
-        infer_projects: Some(Arc::new(Decline)),
+        infer_projects: Some(Arc::new(Infer)),
         resolve_dependencies: Some(Arc::new(Unchanged)),
         ..ProjectDiscoveryHandlers::default()
     }
@@ -36,16 +37,21 @@ impl OnWorkspaceHandler for OptionsValidator {
     }
 }
 
-struct Decline;
+struct Infer;
 
 #[async_trait]
-impl InferProjectsHandler for Decline {
+impl InferProjectsHandler for Infer {
     async fn infer_projects(
         &self,
-        _ctx: &omni_plugin::InferenceContext<'_>,
+        ctx: &omni_plugin::InferenceContext<'_>,
         req: InferProjectsRequest,
     ) -> Result<InferProjectsResponse, ProjectDiscoveryError> {
-        Ok(InferProjectsResponse::decline_all(&req))
+        let options = options::parse(&req.envelope.options)?;
+        let mut results = Vec::with_capacity(req.roots.len());
+        for root in &req.roots {
+            results.push(workspace::infer_root(ctx, root, &options).await?);
+        }
+        Ok(InferProjectsResponse { results })
     }
 }
 

@@ -11,6 +11,9 @@ plugin-native-builtins = []
 
 [dependencies]
 async-trait = { workspace = true }
+config_utils = { workspace = true }
+globset = { workspace = true }
+noyalib = { workspace = true }
 omni_plugin = { workspace = true }
 omni_plugin_configurations = { workspace = true }
 omni_plugin_host = { workspace = true }
