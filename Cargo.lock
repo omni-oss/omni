@@ -6813,6 +6813,7 @@ dependencies = [
  "omni_ignore_core",
  "omni_input_provider",
  "omni_input_schema",
+ "omni_input_view",
  "omni_messages",
  "omni_meta",
  "omni_path_utils",

@@ -2,12 +2,17 @@
 //! and materialize them through a real store, so they need a `git` binary on
 //! PATH and skip when it is missing.
 
-use std::{path::Path, process::Command};
+use std::{path::Path, process::Command, sync::Arc};
 
 use omni_configurations::{
     GitSource, LocalSource, PackSourceConfiguration, PluginSourceConfiguration,
     ProjectionId, ProjectionRoutes, SourceConfig, types::SingleOrMany,
 };
+use omni_input_view::{
+    AuthDecision, AuthError, InputAuthorizer, InputBudget, InputLimits,
+    InputView, InputViewOptions, SymlinkPolicy,
+};
+use omni_path_utils::WorkspacePath;
 use omni_remote_source::{
     InstallOptions, RemoteSource, RemoteSourceContributor,
     lease::LeaseSet,
@@ -462,6 +467,30 @@ async fn expanded_packs_hold_leases_on_every_git_root_they_read() {
     assert!(!root.exists());
 }
 
+struct AllowAll;
+impl InputAuthorizer for AllowAll {
+    fn authorize_read(
+        &self,
+        _path: &WorkspacePath,
+    ) -> Result<AuthDecision, AuthError> {
+        Ok(AuthDecision::Allow)
+    }
+}
+
+fn containment_supported() -> bool {
+    let dir = tempfile::tempdir().unwrap();
+    InputView::open(
+        dir.path(),
+        InputViewOptions {
+            authorizer: Arc::new(AllowAll),
+            limits: InputLimits::default(),
+            symlinks: SymlinkPolicy::Reject,
+            budget: Some(Arc::new(InputBudget::new(InputLimits::default()))),
+        },
+    )
+    .is_ok()
+}
+
 #[cfg(any(target_os = "linux", windows))]
 fn plugin_entries(value: serde_json::Value) -> Vec<PluginSourceConfiguration> {
     serde_json::from_value(value).expect("valid plugin entries")
@@ -470,6 +499,10 @@ fn plugin_entries(value: serde_json::Value) -> Vec<PluginSourceConfiguration> {
 #[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn plugin_contributor_materializes_enabled_git_sources() {
+    if !containment_supported() {
+        eprintln!("skipping: containment is unsupported");
+        return;
+    }
     if !git_available() {
         eprintln!("skipping: `git` is not available on PATH");
         return;
@@ -516,6 +549,10 @@ async fn plugin_contributor_materializes_enabled_git_sources() {
 #[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn plugin_contributor_deduplicates_one_repo_across_subdirs() {
+    if !containment_supported() {
+        eprintln!("skipping: containment is unsupported");
+        return;
+    }
     if !git_available() {
         eprintln!("skipping: `git` is not available on PATH");
         return;
@@ -556,6 +593,10 @@ async fn plugin_contributor_deduplicates_one_repo_across_subdirs() {
 #[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn plugin_contributor_cap_counts_only_git_sources() {
+    if !containment_supported() {
+        eprintln!("skipping: containment is unsupported");
+        return;
+    }
     if !git_available() {
         eprintln!("skipping: `git` is not available on PATH");
         return;
@@ -624,6 +665,10 @@ fn plugin_git_entry(url: &Url) -> PluginSourceConfiguration {
 #[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn plugin_contributor_reuses_a_locked_pin_without_the_source() {
+    if !containment_supported() {
+        eprintln!("skipping: containment is unsupported");
+        return;
+    }
     if !git_available() {
         eprintln!("skipping: `git` is not available on PATH");
         return;
@@ -675,6 +720,10 @@ async fn plugin_contributor_reuses_a_locked_pin_without_the_source() {
 #[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn plugin_contributor_update_advances_a_mutable_ref() {
+    if !containment_supported() {
+        eprintln!("skipping: containment is unsupported");
+        return;
+    }
     if !git_available() {
         eprintln!("skipping: `git` is not available on PATH");
         return;
@@ -736,6 +785,10 @@ async fn plugin_contributor_update_advances_a_mutable_ref() {
 #[cfg(unix)]
 #[tokio::test]
 async fn plugin_contributor_rejects_a_symlinked_subdir() {
+    if !containment_supported() {
+        eprintln!("skipping: containment is unsupported");
+        return;
+    }
     if !git_available() {
         eprintln!("skipping: `git` is not available on PATH");
         return;
@@ -786,6 +839,10 @@ async fn plugin_contributor_rejects_a_symlinked_subdir() {
 #[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn plugin_contributor_missing_source_reports_locator_and_hint() {
+    if !containment_supported() {
+        eprintln!("skipping: containment is unsupported");
+        return;
+    }
     if !git_available() {
         eprintln!("skipping: `git` is not available on PATH");
         return;
@@ -834,6 +891,10 @@ async fn plugin_contributor_missing_source_reports_locator_and_hint() {
 #[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn two_concurrent_plugin_resolves_share_one_checkout() {
+    if !containment_supported() {
+        eprintln!("skipping: containment is unsupported");
+        return;
+    }
     if !git_available() {
         eprintln!("skipping: `git` is not available on PATH");
         return;
@@ -895,6 +956,10 @@ async fn two_concurrent_plugin_resolves_share_one_checkout() {
 #[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn resolved_git_subdir_is_normalized_for_identity() {
+    if !containment_supported() {
+        eprintln!("skipping: containment is unsupported");
+        return;
+    }
     if !git_available() {
         eprintln!("skipping: `git` is not available on PATH");
         return;

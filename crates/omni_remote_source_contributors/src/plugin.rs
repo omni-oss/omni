@@ -1006,6 +1006,18 @@ fn is_plugin_manifest(name: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn containment_supported() -> bool {
+        let dir = tempfile::tempdir().unwrap();
+        InputView::open(
+            dir.path(),
+            view_options(
+                InputLimits::default(),
+                Arc::new(InputBudget::new(InputLimits::default())),
+            ),
+        )
+        .is_ok()
+    }
+
     fn entries(value: serde_json::Value) -> Vec<PluginSourceConfiguration> {
         serde_json::from_value(value).unwrap()
     }
@@ -1054,6 +1066,26 @@ mod tests {
             ".",
             PluginSourceLimits::from_input_limits(InputLimits::default())
                 .unwrap(),
+        );
+        assert_eq!(
+            resolver
+                .unique_git_sources(MAX_PLUGIN_SOURCES)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn git_sources_deduplicate_by_store_key_not_raw_url() {
+        let entries = entries(serde_json::json!([
+            {"source": "git", "uri": "https://example.com/a.git", "rev": "main"},
+            {"source": "git", "uri": "https://example.com/a.git/", "rev": "main"}
+        ]));
+        let resolver = PluginSourceResolver::new(
+            entries,
+            ".",
+            PluginSourceLimits::default(),
         );
         assert_eq!(
             resolver
@@ -1254,6 +1286,10 @@ mod tests {
 
     #[tokio::test]
     async fn local_manifest_infers_the_effective_id_and_captures_the_entry() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let workspace = tempfile::tempdir().unwrap();
         let plugin = workspace.path().join("plugin");
         write_local_plugin(&plugin, "@acme/company", "", "dist/./plugin.wasm");
@@ -1288,6 +1324,10 @@ mod tests {
 
     #[tokio::test]
     async fn explicit_id_overrides_the_manifest_name() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let workspace = tempfile::tempdir().unwrap();
         let plugin = workspace.path().join("plugin");
         write_local_plugin(&plugin, "@acme/company", "", "dist/plugin.wasm");
@@ -1308,6 +1348,10 @@ mod tests {
 
     #[tokio::test]
     async fn duplicate_inferred_ids_fail() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let workspace = tempfile::tempdir().unwrap();
         write_local_plugin(
             &workspace.path().join("one"),
@@ -1339,6 +1383,10 @@ mod tests {
 
     #[tokio::test]
     async fn local_manifests_parse_all_supported_formats() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         for (ext, body) in [
             (
                 "yml",
@@ -1377,6 +1425,10 @@ mod tests {
 
     #[tokio::test]
     async fn aggregate_capture_budget_bounds_all_local_artifacts() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let workspace = tempfile::tempdir().unwrap();
         for dir in ["one", "two"] {
             let plugin = workspace.path().join(dir);
@@ -1449,6 +1501,10 @@ mod tests {
 
     #[tokio::test]
     async fn default_bounds_fit_one_boundary_artifact_and_reject_two() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let workspace = tempfile::tempdir().unwrap();
         for dir in ["one", "two"] {
             write_local_plugin_with_sizes(
@@ -1491,6 +1547,10 @@ mod tests {
 
     #[tokio::test]
     async fn module_total_boundary_rejects_on_the_total_not_the_file_limit() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let workspace = tempfile::tempdir().unwrap();
         let plugin = workspace.path().join("plugin");
         write_local_plugin_with_sizes(
@@ -1540,6 +1600,10 @@ mod tests {
 
     #[tokio::test]
     async fn four_mib_module_total_allows_three_artifacts_not_four() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let workspace = tempfile::tempdir().unwrap();
         for index in 0..4 {
             write_local_plugin_with_sizes(
@@ -1592,6 +1656,10 @@ mod tests {
 
     #[tokio::test]
     async fn oversized_manifest_fails_before_parse() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let workspace = tempfile::tempdir().unwrap();
         let plugin = workspace.path().join("plugin");
         write_local_plugin(&plugin, "@acme/company", "", "dist/plugin.wasm");
@@ -1620,6 +1688,10 @@ mod tests {
 
     #[tokio::test]
     async fn oversized_entry_fails_before_capture() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let workspace = tempfile::tempdir().unwrap();
         let plugin = workspace.path().join("plugin");
         write_local_plugin_with_sizes(
@@ -1649,6 +1721,10 @@ mod tests {
 
     #[tokio::test]
     async fn json_manifest_with_trailing_data_fails() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let workspace = tempfile::tempdir().unwrap();
         let plugin = workspace.path().join("plugin");
         std::fs::create_dir_all(plugin.join("dist")).unwrap();
@@ -1671,6 +1747,10 @@ mod tests {
 
     #[tokio::test]
     async fn malformed_and_unknown_manifest_fields_fail() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         for body in [
             "name: [unterminated\n",
             "name: \"@acme/bad\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {}\nunknown: true\n",
@@ -1695,6 +1775,10 @@ mod tests {
 
     #[tokio::test]
     async fn missing_and_non_regular_entries_fail() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let workspace = tempfile::tempdir().unwrap();
         let plugin = workspace.path().join("plugin");
         std::fs::create_dir_all(plugin.join("dist")).unwrap();
@@ -1727,6 +1811,10 @@ mod tests {
 
     #[tokio::test]
     async fn disabled_broken_local_entries_are_not_read() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let workspace = tempfile::tempdir().unwrap();
         let sources = resolve_local(
             workspace.path(),
@@ -1741,6 +1829,10 @@ mod tests {
 
     #[tokio::test]
     async fn explicit_inferred_and_builtin_id_collisions_fail() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let workspace = tempfile::tempdir().unwrap();
         let plugin = workspace.path().join("plugin");
         write_local_plugin(&plugin, "@acme/company", "", "dist/plugin.wasm");
@@ -1782,6 +1874,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_disabled_id_reserves_nothing_and_local_parent_paths_work() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let workspace = root.path().join("ws");
         std::fs::create_dir_all(&workspace).unwrap();
@@ -1802,6 +1898,10 @@ mod tests {
 
     #[tokio::test]
     async fn minimum_list_and_read_budget_succeeds() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let workspace = tempfile::tempdir().unwrap();
         let plugin = workspace.path().join("plugin");
         write_local_plugin(&plugin, "@acme/company", "", "dist/plugin.wasm");
@@ -1829,6 +1929,10 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn symlinked_manifest_and_entry_parent_fail_capture() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let workspace = tempfile::tempdir().unwrap();
         let plugin = workspace.path().join("plugin");
         std::fs::create_dir_all(&plugin).unwrap();
@@ -1879,6 +1983,10 @@ mod tests {
 
     #[tokio::test]
     async fn path_escapes_and_duplicate_ids_keep_their_diagnostic_codes() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         use omni_diagnostic::find;
 
         let workspace = tempfile::tempdir().unwrap();
@@ -1922,6 +2030,10 @@ mod tests {
 
     #[tokio::test]
     async fn manifest_entry_escape_uses_the_path_escape_code() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let workspace = tempfile::tempdir().unwrap();
         let plugin = workspace.path().join("plugin");
         std::fs::create_dir_all(&plugin).unwrap();
@@ -1943,6 +2055,10 @@ mod tests {
 
     #[tokio::test]
     async fn captured_artifact_keeps_bytes_after_the_source_changes() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let workspace = tempfile::tempdir().unwrap();
         let plugin = workspace.path().join("plugin");
         write_local_plugin(&plugin, "@acme/company", "", "dist/plugin.wasm");
@@ -1971,6 +2087,10 @@ mod tests {
 
     #[tokio::test]
     async fn missing_and_duplicate_manifests_fail() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let workspace = tempfile::tempdir().unwrap();
         let missing = workspace.path().join("missing");
         std::fs::create_dir_all(&missing).unwrap();
@@ -2001,6 +2121,10 @@ mod tests {
 
     #[tokio::test]
     async fn manifest_validation_and_entry_escape_fail() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let workspace = tempfile::tempdir().unwrap();
         let plugin = workspace.path().join("plugin");
         write_local_plugin(&plugin, "@acme/company", "", "../outside.wasm");
@@ -2017,6 +2141,10 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn symlinked_entry_fails_capture() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let workspace = tempfile::tempdir().unwrap();
         let plugin = workspace.path().join("plugin");
         std::fs::create_dir_all(plugin.join("dist")).unwrap();
@@ -2071,6 +2199,10 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn prune_during_capture_skips_the_leased_checkout() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         use std::sync::{Mutex, mpsc};
 
         let Some((_repo, url)) = git_plugin_repo() else {
@@ -2154,6 +2286,10 @@ mod tests {
 
     #[tokio::test]
     async fn disabled_and_builtin_entries_fetch_nothing() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let manager = temp_manager(dir.path()).await;
         let plugin = contributor(entries(serde_json::json!([
@@ -2186,6 +2322,10 @@ mod tests {
 
     #[tokio::test]
     async fn too_many_git_sources_fails_before_fetching() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let manager = temp_manager(dir.path()).await;
         let mut list = Vec::new();

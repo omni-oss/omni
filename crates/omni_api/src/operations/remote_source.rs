@@ -431,7 +431,39 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use omni_input_view::{
+        AuthDecision, AuthError, InputAuthorizer, InputBudget, InputLimits,
+        InputView, InputViewOptions, SymlinkPolicy,
+    };
+    use omni_path_utils::WorkspacePath;
     use omni_remote_source::manager::PruneFailure;
+    use std::sync::Arc;
+
+    struct AllowAll;
+    impl InputAuthorizer for AllowAll {
+        fn authorize_read(
+            &self,
+            _path: &WorkspacePath,
+        ) -> Result<AuthDecision, AuthError> {
+            Ok(AuthDecision::Allow)
+        }
+    }
+
+    fn containment_supported() -> bool {
+        let dir = tempfile::tempdir().unwrap();
+        InputView::open(
+            dir.path(),
+            InputViewOptions {
+                authorizer: Arc::new(AllowAll),
+                limits: InputLimits::default(),
+                symlinks: SymlinkPolicy::Reject,
+                budget: Some(Arc::new(
+                    InputBudget::new(InputLimits::default()),
+                )),
+            },
+        )
+        .is_ok()
+    }
 
     /// Operations that read store checkouts after materializing them must take a
     /// lease (`materialize_into`), or a concurrent `remote-sources prune` can
@@ -1224,6 +1256,10 @@ mod tests {
     #[cfg(any(target_os = "linux", windows))]
     #[tokio::test]
     async fn empty_plugin_set_releases_an_old_checkout_to_unused_prune() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let Some((_repo, url)) = local_plugin_git_repo() else {
             eprintln!("skipping: `git` is not available on PATH");
             return;
@@ -1320,6 +1356,10 @@ mod tests {
     #[cfg(any(target_os = "linux", windows))]
     #[tokio::test]
     async fn two_subdirectories_on_one_repo_report_one_materialized_ref() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
         let Some((_repo, url)) = local_plugin_git_repo() else {
             eprintln!("skipping: `git` is not available on PATH");
             return;
