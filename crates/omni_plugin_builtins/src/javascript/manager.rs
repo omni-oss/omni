@@ -238,8 +238,9 @@ fn validate_lockfile(
 ) -> Result<(), ProjectDiscoveryError> {
     match file {
         "package-lock.json" => {
-            let value: Value = serde_json::from_slice(bytes)
+            let value: omni_plugin::StrictJson = serde_json::from_slice(bytes)
                 .map_err(|error| malformed(root, path, error.to_string()))?;
+            let value = value.into_value();
             let version = value.get("lockfileVersion").and_then(Value::as_u64);
             if matches!(version, Some(1..=3)) {
                 Ok(())
@@ -284,7 +285,7 @@ fn validate_lockfile(
         "yarn.lock" => {
             let text = std::str::from_utf8(bytes)
                 .map_err(|error| malformed(root, path, error.to_string()))?;
-            if text.trim_start().starts_with("# yarn lockfile v1")
+            if text.lines().any(|line| line.trim() == "# yarn lockfile v1")
                 || text.lines().any(|line| line.trim() == "__metadata:")
             {
                 Ok(())
