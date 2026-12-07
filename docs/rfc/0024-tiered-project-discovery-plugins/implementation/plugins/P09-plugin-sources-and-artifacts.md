@@ -2,7 +2,7 @@
 
 **Size:** L · **Depends on:** F08, F02, P02, F10.2 · **Unblocks:** P13
 
-**Status:** implementing. P09.1 is implemented and reviewed PASS (`567174c0`); P09.2 is implemented and in review; P09.3 follows. The captured-artifact half is P09.3; the runtime loader repeats it in P13.
+**Status:** implementing. P09.1 and P09.2 are implemented and reviewed PASS (`567174c0`, `285221c0`); P09.3 is implemented and in review. The captured-artifact half is P09.3; the runtime loader repeats it in P13.
 
 ## Goal
 

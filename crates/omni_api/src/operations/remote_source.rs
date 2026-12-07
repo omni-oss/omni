@@ -1221,6 +1221,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn empty_plugin_set_releases_an_old_checkout_to_unused_prune() {
+        let Some((_repo, url)) = local_plugin_git_repo() else {
+            eprintln!("skipping: `git` is not available on PATH");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let manager = temp_manager(dir.path()).await;
+        let entries: Vec<omni_configurations::PluginSourceConfiguration> =
+            serde_json::from_value(serde_json::json!([
+                {"source": "git", "uri": url, "rev": "main", "subdir": "one"}
+            ]))
+            .unwrap();
+        run_contributors(
+            &manager,
+            vec![Box::new(PluginRemoteContributor::new(
+                entries,
+                dir.path(),
+                PluginSourceLimits::default(),
+            ))],
+            &InstallOptions::default(),
+        )
+        .await
+        .unwrap();
+
+        run_contributors(
+            &manager,
+            vec![Box::new(PluginRemoteContributor::new(
+                Vec::new(),
+                dir.path(),
+                PluginSourceLimits::default(),
+            ))],
+            &InstallOptions::default(),
+        )
+        .await
+        .unwrap();
+
+        let report = manager
+            .prune_store_report(
+                &omni_remote_source::manager::StorePruneFilter {
+                    unused: true,
+                    ..Default::default()
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.removed.len(), 1);
+        assert!(report.skipped_referenced.is_empty());
+    }
+
+    #[tokio::test]
     async fn two_subdirectories_on_one_repo_report_one_materialized_ref() {
         let Some((_repo, url)) = local_plugin_git_repo() else {
             eprintln!("skipping: `git` is not available on PATH");

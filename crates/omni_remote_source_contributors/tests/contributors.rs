@@ -17,7 +17,8 @@ use omni_remote_source::{
 };
 use omni_remote_source_contributors::{
     GeneratorRemoteContributor, MAX_PLUGIN_SOURCES, PluginRemoteContributor,
-    PluginSourceLimits, ProjectionRemoteContributor, expand_packs,
+    PluginSourceLimits, PluginSourceResolver, ProjectionRemoteContributor,
+    expand_packs,
 };
 use system_traits::impls::RealSys;
 use tempfile::TempDir;
@@ -818,4 +819,44 @@ async fn plugin_contributor_missing_source_reports_locator_and_hint() {
         "{:?}",
         diagnostic.hints()
     );
+}
+
+#[tokio::test]
+async fn two_concurrent_plugin_resolves_share_one_checkout() {
+    if !git_available() {
+        eprintln!("skipping: `git` is not available on PATH");
+        return;
+    }
+
+    let (_src, url, commit) = build_repo(&[
+        (
+            "plugin.omni.yaml",
+            "name: \"@acme/concurrent\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {}\n",
+        ),
+        ("dist/plugin.wasm", "module"),
+    ]);
+    let (_ws, sources_root) = workspace();
+    let manager = manager(&sources_root).await;
+    let make = || {
+        PluginSourceResolver::new(
+            vec![plugin_git_entry(&url)],
+            ".",
+            PluginSourceLimits::default(),
+        )
+    };
+    let first = make();
+    let second = make();
+    let options = InstallOptions::default();
+    let first_leases = LeaseSet::new();
+    let second_leases = LeaseSet::new();
+    let (a, b) = tokio::join!(
+        first.resolve(&manager, &options, &first_leases),
+        second.resolve(&manager, &options, &second_leases)
+    );
+    let a = a.unwrap();
+    let b = b.unwrap();
+    assert_eq!(a.refs.len(), 1);
+    assert_eq!(b.refs.len(), 1);
+    assert_eq!(a.refs[0].pin, commit);
+    assert_eq!(b.refs[0].pin, commit);
 }

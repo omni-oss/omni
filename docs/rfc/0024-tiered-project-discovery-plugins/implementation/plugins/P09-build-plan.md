@@ -878,9 +878,11 @@ reviewers. Build approved by the user.
 
 Slice review SHAs: P09.1 implementation `0c1449b3`; review BLOCKED and fixed in
 `567174c0`; independent re-review PASS at `567174c0`. P09.2 implementation
-`1f80f301`; review findings fixed in the follow-up commit; re-review pending.
+`1f80f301`; review findings fixed in `06c6cb0f`, `28f2744f` and `285221c0`;
+independent re-review PASS at `285221c0`. P09.3 implementation pending review.
 
 ## Status
 
 Slice P09.1: implemented and reviewed PASS (`567174c0`). Slice P09.2:
-implemented, review fixes in progress. Slice P09.3: planned.
+implemented and reviewed PASS (`285221c0`). Slice P09.3: implemented; review
+pending.

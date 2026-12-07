@@ -319,6 +319,8 @@ pub struct PluginSourceResolver {
     entries: Vec<PluginSourceConfiguration>,
     workspace_root: PathBuf,
     limits: PluginSourceLimits,
+    #[cfg(test)]
+    after_materialize: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl PluginSourceResolver {
@@ -331,7 +333,18 @@ impl PluginSourceResolver {
             entries,
             workspace_root: workspace_root.into(),
             limits,
+            #[cfg(test)]
+            after_materialize: None,
         }
+    }
+
+    #[cfg(test)]
+    fn with_after_materialize(
+        mut self,
+        hook: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        self.after_materialize = Some(hook);
+        self
     }
 
     pub async fn resolve<TSys>(
@@ -454,6 +467,11 @@ impl PluginSourceResolver {
                                         })?;
                                     let pin = materialized_source.pin;
                                     let root = materialized_source.root;
+                                    #[cfg(test)]
+                                    if let Some(hook) = &self.after_materialize
+                                    {
+                                        hook();
+                                    }
                                     materialized.push((
                                         remote.clone(),
                                         pin.clone(),
@@ -982,6 +1000,15 @@ mod tests {
         }
 
         assert_eq!(id_of(&contributor(Vec::new())), "plugin");
+    }
+
+    #[test]
+    fn production_module_does_not_import_the_plugin_host() {
+        assert!(
+            !include_str!("plugin.rs")
+                .contains(concat!("omni_plugin", "_host")),
+            "the source resolver must stay below the plugin host"
+        );
     }
 
     #[test]
@@ -1804,6 +1831,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn captured_artifact_keeps_bytes_after_the_source_changes() {
+        let workspace = tempfile::tempdir().unwrap();
+        let plugin = workspace.path().join("plugin");
+        write_local_plugin(&plugin, "@acme/company", "", "dist/plugin.wasm");
+        let manifest_before =
+            std::fs::read(plugin.join("plugin.omni.yaml")).unwrap();
+        let sources =
+            resolve_local(workspace.path(), local_entries("./plugin"))
+                .await
+                .unwrap();
+        let PluginDescriptor::External(descriptor) = &sources.descriptors[0]
+        else {
+            panic!("expected external descriptor");
+        };
+        std::fs::write(plugin.join("dist/plugin.wasm"), b"changed").unwrap();
+        std::fs::write(plugin.join("plugin.omni.yaml"), b"changed").unwrap();
+        assert_eq!(descriptor.artifact.load_entry().as_slice(), b"module");
+        assert_eq!(
+            descriptor.artifact.manifest().as_slice(),
+            manifest_before.as_slice()
+        );
+    }
+
+    #[tokio::test]
     async fn missing_and_duplicate_manifests_fail() {
         let workspace = tempfile::tempdir().unwrap();
         let missing = workspace.path().join("missing");
@@ -1870,6 +1921,91 @@ mod tests {
             error.contains("symlink") || error.contains("contain"),
             "{error}"
         );
+    }
+
+    fn git_plugin_repo() -> Option<(tempfile::TempDir, url::Url)> {
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_AUTHOR_NAME", "omni test")
+                .env("GIT_AUTHOR_EMAIL", "omni@example.com")
+                .env("GIT_COMMITTER_NAME", "omni test")
+                .env("GIT_COMMITTER_EMAIL", "omni@example.com")
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+        };
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-q", "-b", "main"])?;
+        std::fs::create_dir_all(repo.path().join("dist")).unwrap();
+        std::fs::write(
+            repo.path().join("plugin.omni.yaml"),
+            "name: \"@acme/lease\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {}\n",
+        )
+        .unwrap();
+        std::fs::write(repo.path().join("dist/plugin.wasm"), b"module")
+            .unwrap();
+        git(repo.path(), &["add", "."])?;
+        git(repo.path(), &["commit", "-q", "-m", "init"])?;
+        let url = url::Url::from_directory_path(repo.path()).ok()?;
+        Some((repo, url))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn prune_during_capture_skips_the_leased_checkout() {
+        use std::sync::{Mutex, mpsc};
+
+        let Some((_repo, url)) = git_plugin_repo() else {
+            eprintln!("skipping: `git` is not available on PATH");
+            return;
+        };
+        let workspace = tempfile::tempdir().unwrap();
+        let sources_root = workspace.path().join(".omni/sources");
+        std::fs::create_dir_all(&sources_root).unwrap();
+        let (reached_tx, reached_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        let resolver = PluginSourceResolver::new(
+            entries(serde_json::json!([{
+                "source": "git",
+                "uri": url,
+                "rev": "main"
+            }])),
+            workspace.path(),
+            PluginSourceLimits::default(),
+        )
+        .with_after_materialize(Arc::new(move || {
+            reached_tx.send(()).unwrap();
+            release_rx.lock().unwrap().recv().unwrap();
+        }));
+        let manager = temp_manager(workspace.path()).await;
+        let handle = tokio::spawn(async move {
+            resolver
+                .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
+                .await
+        });
+        reached_rx.recv().unwrap();
+
+        let pruner = temp_manager(workspace.path()).await;
+        let report = pruner
+            .prune_store_report(
+                &omni_remote_source::manager::StorePruneFilter {
+                    all: true,
+                    ..Default::default()
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.skipped_in_use.len(), 1);
+        assert!(report.removed.is_empty());
+
+        release_tx.send(()).unwrap();
+        let sources = handle.await.unwrap().unwrap();
+        assert_eq!(sources.refs.len(), 1);
     }
 
     async fn temp_manager(

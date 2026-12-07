@@ -10,6 +10,7 @@ use std::{
 };
 
 use omni_plugin::{PackageSystem, ProducerContribution};
+use omni_plugin_configurations::ArtifactSourceIdentity;
 use serde::Serialize;
 
 use crate::activation::{Activation, ActivationGraph};
@@ -339,6 +340,8 @@ pub struct ArtifactIdentity {
     entry: String,
 }
 
+const ARTIFACT_SOURCE_DOMAIN: &[u8] = b"omni.artifact-source\0\x01";
+
 impl ArtifactIdentity {
     /// Hash the exact manifest and module bytes the loader will execute.
     pub fn from_captured(
@@ -349,7 +352,54 @@ impl ArtifactIdentity {
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"omni.artifact-manifest\0\x01");
         hasher.update(manifest);
-        let manifest = *hasher.finalize().as_bytes();
+        Self::from_manifest_digest(
+            *hasher.finalize().as_bytes(),
+            modules,
+            entry,
+        )
+    }
+
+    /// Hash the captured closure together with the resolved source.
+    ///
+    /// The source tag includes the immutable git pin and normalized
+    /// subdirectory, so two commits or subdirectories with identical bytes do
+    /// not collide. `from_captured` keeps its original encoding for existing
+    /// callers.
+    pub fn from_captured_source(
+        source: ArtifactSourceIdentity,
+        manifest: &[u8],
+        modules: impl IntoIterator<Item = (String, Vec<u8>)>,
+        entry: &str,
+    ) -> Self {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"omni.artifact-manifest\0\x02");
+        hasher.update(ARTIFACT_SOURCE_DOMAIN);
+        match &source {
+            ArtifactSourceIdentity::Local => {
+                hasher.update(&0u64.to_le_bytes());
+            }
+            ArtifactSourceIdentity::Git { pin, subdir } => {
+                hasher.update(&1u64.to_le_bytes());
+                hasher.update(&(pin.len() as u64).to_le_bytes());
+                hasher.update(pin.as_bytes());
+                let subdir = subdir.as_deref().unwrap_or("");
+                hasher.update(&(subdir.len() as u64).to_le_bytes());
+                hasher.update(subdir.as_bytes());
+            }
+        }
+        hasher.update(manifest);
+        Self::from_manifest_digest(
+            *hasher.finalize().as_bytes(),
+            modules,
+            entry,
+        )
+    }
+
+    fn from_manifest_digest(
+        manifest: [u8; 32],
+        modules: impl IntoIterator<Item = (String, Vec<u8>)>,
+        entry: &str,
+    ) -> Self {
         let mut module_digests = BTreeMap::new();
         for (name, bytes) in modules {
             let mut hasher = blake3::Hasher::new();
@@ -863,6 +913,79 @@ mod tests {
         assert_eq!(INFERENCE_HOST_IMPL_VERSION, 3);
         assert_eq!(CLAIM_COMPATIBILITY_VERSION, 1);
         assert_eq!(HOOK_SCHEMA_VERSION, 1);
+    }
+
+    #[test]
+    fn source_bound_identity_includes_pin_subdir_and_manifest() {
+        let modules = || [("dist/plugin.wasm".to_owned(), b"module".to_vec())];
+        let local = ArtifactIdentity::from_captured_source(
+            ArtifactSourceIdentity::Local,
+            b"manifest",
+            modules(),
+            "dist/plugin.wasm",
+        );
+        let git_root = ArtifactIdentity::from_captured_source(
+            ArtifactSourceIdentity::Git {
+                pin: "p1".into(),
+                subdir: None,
+            },
+            b"manifest",
+            modules(),
+            "dist/plugin.wasm",
+        );
+        let git_subdir = ArtifactIdentity::from_captured_source(
+            ArtifactSourceIdentity::Git {
+                pin: "p1".into(),
+                subdir: Some("plugins/frontend".into()),
+            },
+            b"manifest",
+            modules(),
+            "dist/plugin.wasm",
+        );
+        let other_pin = ArtifactIdentity::from_captured_source(
+            ArtifactSourceIdentity::Git {
+                pin: "p2".into(),
+                subdir: Some("plugins/frontend".into()),
+            },
+            b"manifest",
+            modules(),
+            "dist/plugin.wasm",
+        );
+        let other_manifest = ArtifactIdentity::from_captured_source(
+            ArtifactSourceIdentity::Git {
+                pin: "p1".into(),
+                subdir: Some("plugins/frontend".into()),
+            },
+            b"manifest-v2",
+            modules(),
+            "dist/plugin.wasm",
+        );
+        assert_ne!(local, git_root);
+        assert_ne!(git_root, git_subdir);
+        assert_ne!(git_subdir, other_pin);
+        assert_ne!(git_subdir, other_manifest);
+        // The source-free constructor keeps its old identity.
+        assert_eq!(
+            ArtifactIdentity::from_captured(
+                b"manifest",
+                modules(),
+                "dist/plugin.wasm"
+            ),
+            ArtifactIdentity::from_captured(
+                b"manifest",
+                modules(),
+                "dist/plugin.wasm"
+            )
+        );
+        assert_ne!(
+            local,
+            ArtifactIdentity::from_captured(
+                b"manifest",
+                modules(),
+                "dist/plugin.wasm"
+            )
+        );
+        assert_eq!(ARTIFACT_SOURCE_DOMAIN, b"omni.artifact-source\0\x01");
     }
 
     #[test]

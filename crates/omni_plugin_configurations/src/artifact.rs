@@ -99,6 +99,34 @@ impl CapturedArtifact {
     pub fn modules(&self) -> &BTreeMap<WorkspacePath, CapturedBytes> {
         &self.modules
     }
+
+    /// Look up a captured module by its artifact-relative path. This never
+    /// touches the filesystem and cannot resolve a path outside the snapshot.
+    pub fn module(&self, path: &WorkspacePath) -> Option<&CapturedBytes> {
+        self.modules.get(path)
+    }
+
+    /// The captured entry bytes, always present because the constructor proves
+    /// the entry is part of the module set.
+    pub fn load_entry(&self) -> &CapturedBytes {
+        self.modules
+            .get(&self.entry)
+            .expect("captured artifact constructor requires the entry")
+    }
+
+    /// Inputs for the host's `ArtifactIdentity::from_captured_source`: the
+    /// manifest bytes, every module including the entry, and the entry path.
+    pub fn identity_inputs(
+        &self,
+    ) -> (&[u8], impl Iterator<Item = (String, &[u8])>, &str) {
+        (
+            self.manifest.as_slice(),
+            self.modules.iter().map(|(path, bytes)| {
+                (path.as_str().to_owned(), bytes.as_slice())
+            }),
+            self.entry.as_str(),
+        )
+    }
 }
 
 /// The source component of a plugin artifact identity.
@@ -147,5 +175,22 @@ mod tests {
         assert_eq!(artifact.entry().as_str(), "dist/plugin.wasm");
         assert_eq!(artifact.manifest().as_slice(), b"manifest");
         assert_eq!(artifact.modules()[artifact.entry()].as_slice(), b"module");
+        assert_eq!(artifact.load_entry().as_slice(), b"module");
+        assert_eq!(
+            artifact
+                .module(&path("dist/plugin.wasm"))
+                .unwrap()
+                .as_slice(),
+            b"module"
+        );
+        assert!(artifact.module(&path("dist/other.wasm")).is_none());
+
+        let (manifest, modules, entry) = artifact.identity_inputs();
+        assert_eq!(manifest, b"manifest");
+        assert_eq!(entry, "dist/plugin.wasm");
+        let modules: Vec<_> = modules.collect();
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0].0, "dist/plugin.wasm");
+        assert_eq!(modules[0].1, b"module");
     }
 }
