@@ -820,6 +820,12 @@ names, sorted notices.
 
 ## Verification
 
+Platform note: contained tracked inputs are `Unsupported` on macOS, so the
+native adapters do not run there yet. The P10/P11 `omni_context` integration
+suites are gated off macOS (0 tests) and the shared discovery tests cover the
+live-fallback path; enabling adapter discovery on macOS needs contained reads
+verified there first.
+
 Per slice:
 
 - `cargo fmt -p <touched crates> -- --check`

@@ -1,4 +1,6 @@
-#![cfg(feature = "plugin-native-builtins")]
+// Contained tracked inputs are Unsupported on macOS, so the builtin adapters
+// cannot run there yet; the shared discovery tests cover that fallback.
+#![cfg(all(feature = "plugin-native-builtins", not(target_os = "macos")))]
 
 //! RFC 0024 P11: the Rust adapter (`@omni/rust`, package system `cargo`).
 
