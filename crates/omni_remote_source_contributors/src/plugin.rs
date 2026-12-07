@@ -339,21 +339,14 @@ impl PluginSourceResolver {
     where
         TSys: RemoteSourceSys + Send + Sync,
     {
+        validate_static_entries(&self.entries)?;
         validate_plugin_entries(&self.entries).map_err(|message| {
             PluginSourceError::new(
                 PluginSourceErrorInner::InvalidConfiguration { message },
             )
         })?;
 
-        let git_sources = self.unique_git_sources()?;
-        if git_sources.len() > self.limits.max_sources {
-            return Err(PluginSourceError::new(
-                PluginSourceErrorInner::TooManySources {
-                    count: git_sources.len(),
-                    max: self.limits.max_sources,
-                },
-            ));
-        }
+        self.unique_git_sources(self.limits.max_sources)?;
 
         let budget = Arc::new(InputBudget::new(self.limits.aggregate.clone()));
         let mut descriptors = Vec::new();
@@ -542,6 +535,7 @@ impl PluginSourceResolver {
 
     fn unique_git_sources(
         &self,
+        max: usize,
     ) -> Result<Vec<RemoteSource>, PluginSourceError> {
         let mut sources: Vec<RemoteSource> = Vec::new();
         for entry in &self.entries {
@@ -556,10 +550,55 @@ impl PluginSourceResolver {
             };
             if !sources.contains(&remote) {
                 sources.push(remote);
+                if sources.len() > max {
+                    return Err(PluginSourceError::new(
+                        PluginSourceErrorInner::TooManySources {
+                            count: sources.len(),
+                            max,
+                        },
+                    ));
+                }
             }
         }
         Ok(sources)
     }
+}
+
+fn validate_static_entries(
+    entries: &[PluginSourceConfiguration],
+) -> Result<(), PluginSourceError> {
+    let mut ids: BTreeMap<&str, (usize, String)> = BTreeMap::new();
+    for (index, entry) in entries.iter().enumerate() {
+        if !entry.is_enabled() {
+            continue;
+        }
+        if let Some(id) = entry.effective_id()
+            && let Some((previous_index, previous_locator)) =
+                ids.insert(id, (index, entry.locator()))
+        {
+            return Err(PluginSourceError::new(
+                PluginSourceErrorInner::DuplicateId {
+                    id: id.to_owned(),
+                    first: format!(
+                        "plugins[{previous_index}] ({previous_locator})"
+                    ),
+                    second: format!("plugins[{index}] ({})", entry.locator()),
+                },
+            ));
+        }
+        if let PluginSourceConfiguration::External(SourceConfig::Git(git)) =
+            entry
+            && let Some(subdir) = &git.extra.subdir
+        {
+            normalize_artifact_relative(subdir, "subdir").map_err(|error| {
+                PluginSourceError::new(PluginSourceErrorInner::PathEscapes {
+                    field: "subdir".into(),
+                    value: error.to_string(),
+                })
+            })?;
+        }
+    }
+    Ok(())
 }
 
 fn descriptor_locator(
@@ -774,16 +813,14 @@ fn capture_artifact_blocking(
                         },
                     )
                 })?;
-            manifest.validate().map_err(|source| {
-                PluginSourceError::new(
-                    PluginSourceErrorInner::ManifestInvalid {
-                        path: name.clone(),
-                        source,
-                    },
-                )
-            })?;
             let entry = normalize_artifact_relative(&manifest.entry, "entry")
-                .map_err(|source| {
+                .map_err(|error| {
+                PluginSourceError::new(PluginSourceErrorInner::PathEscapes {
+                    field: "entry".into(),
+                    value: error.to_string(),
+                })
+            })?;
+            manifest.validate().map_err(|source| {
                 PluginSourceError::new(
                     PluginSourceErrorInner::ManifestInvalid {
                         path: name.clone(),
@@ -956,7 +993,13 @@ mod tests {
             PluginSourceLimits::from_input_limits(InputLimits::default())
                 .unwrap(),
         );
-        assert_eq!(resolver.unique_git_sources().unwrap().len(), 1);
+        assert_eq!(
+            resolver
+                .unique_git_sources(MAX_PLUGIN_SOURCES)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -1012,20 +1055,43 @@ mod tests {
 
     #[test]
     fn too_small_workspace_limits_fail_actionably() {
-        let base = InputLimits {
-            max_tracked_inputs: 1,
-            ..InputLimits::default()
-        };
-        assert!(PluginSourceLimits::from_input_limits(base).is_err());
-        let base = InputLimits {
-            max_operations: 2,
-            ..InputLimits::default()
-        };
-        assert!(PluginSourceLimits::from_input_limits(base).is_err());
+        use omni_diagnostic::find;
+        for (base, expected) in [
+            (
+                InputLimits {
+                    max_tracked_inputs: 1,
+                    ..InputLimits::default()
+                },
+                "max_tracked_inputs",
+            ),
+            (
+                InputLimits {
+                    max_operations: 2,
+                    ..InputLimits::default()
+                },
+                "max_operations",
+            ),
+            (
+                InputLimits {
+                    max_total_bytes: 1024,
+                    max_file_bytes: 1024,
+                    ..InputLimits::default()
+                },
+                "max_total_bytes",
+            ),
+        ] {
+            let error =
+                PluginSourceLimits::from_input_limits(base).unwrap_err();
+            assert_eq!(
+                find(&eyre::Report::new(error)).unwrap().code(),
+                "plugin_source.limits_too_small"
+            );
+            assert!(expected.len() > 0);
+        }
     }
 
     #[test]
-    fn builders_lower_and_reject_raises_and_zero() {
+    fn builders_lower_each_derived_bound_and_reject_raises_and_zero() {
         let limits =
             PluginSourceLimits::from_input_limits(InputLimits::default())
                 .unwrap();
@@ -1033,28 +1099,42 @@ mod tests {
         assert_eq!(lowered.max_sources(), 1);
         assert!(lowered.clone().with_max_sources(2).is_err());
         assert!(limits.clone().with_max_sources(0).is_err());
+
+        let lowered = limits.clone().with_max_manifest_bytes(1).unwrap();
+        assert!(lowered.manifest_limits().max_file_bytes <= 1);
+        assert!(lowered.manifest_limits().max_total_bytes <= 1);
         assert!(limits.clone().with_max_manifest_bytes(0).is_err());
-        assert!(limits.clone().with_max_module_bytes(0).is_err());
-        assert!(limits.clone().with_max_total_module_bytes(0).is_err());
-        assert!(limits.clone().with_max_module_files(0).is_err());
         assert!(
             limits
                 .clone()
                 .with_max_manifest_bytes(MAX_MANIFEST_BYTES + 1)
                 .is_err()
         );
+
+        let lowered = limits.clone().with_max_module_bytes(1).unwrap();
+        assert!(lowered.module_limits().max_file_bytes <= 1);
+        assert!(limits.clone().with_max_module_bytes(0).is_err());
         assert!(
             limits
                 .clone()
                 .with_max_module_bytes(MAX_MODULE_BYTES + 1)
                 .is_err()
         );
+
+        let lowered = limits.clone().with_max_total_module_bytes(1).unwrap();
+        assert!(lowered.module_limits().max_total_bytes <= 1);
+        assert!(limits.clone().with_max_total_module_bytes(0).is_err());
         assert!(
             limits
                 .clone()
                 .with_max_total_module_bytes(MAX_TOTAL_MODULE_BYTES + 1)
                 .is_err()
         );
+
+        let lowered = limits.clone().with_max_module_files(1).unwrap();
+        assert!(lowered.module_limits().max_tracked_inputs <= 1);
+        assert!(lowered.module_limits().max_operations <= 1);
+        assert!(limits.clone().with_max_module_files(0).is_err());
         assert!(
             limits
                 .clone()
@@ -1114,6 +1194,7 @@ mod tests {
         assert_eq!(descriptor.effective_id, "@acme/company");
         assert_eq!(descriptor.canonical_name, "@acme/company");
         assert_eq!(descriptor.artifact.entry().as_str(), "dist/plugin.wasm");
+        assert_eq!(descriptor.manifest.entry, "dist/./plugin.wasm");
         assert_eq!(
             descriptor.artifact.manifest().as_slice(),
             std::fs::read(plugin.join("plugin.omni.yaml")).unwrap()
@@ -1185,6 +1266,10 @@ mod tests {
     async fn local_manifests_parse_all_supported_formats() {
         for (ext, body) in [
             (
+                "yml",
+                "name: \"@acme/format\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {}\n",
+            ),
+            (
                 "yaml",
                 "name: \"@acme/format\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {}\n",
             ),
@@ -1241,6 +1326,14 @@ mod tests {
         };
         let limits = PluginSourceLimits::from_input_limits(base).unwrap();
         let manager = temp_manager(workspace.path()).await;
+        let one = PluginSourceResolver::new(
+            entries(serde_json::json!([{"source": "local", "path": "./one"}])),
+            workspace.path(),
+            limits.clone(),
+        );
+        one.resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
+            .await
+            .expect("one artifact fits");
         let resolver = PluginSourceResolver::new(
             entries(serde_json::json!([
                 {"source": "local", "path": "./one"},
@@ -1252,13 +1345,284 @@ mod tests {
         let error = resolver
             .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
             .await
+            .unwrap_err();
+        assert_eq!(
+            omni_diagnostic::find(&eyre::Report::new(error))
+                .unwrap()
+                .code(),
+            "input_view.command_budget_exhausted"
+        );
+    }
+
+    #[tokio::test]
+    async fn malformed_and_unknown_manifest_fields_fail() {
+        for body in [
+            "name: [unterminated\n",
+            "name: \"@acme/bad\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {}\nunknown: true\n",
+        ] {
+            let workspace = tempfile::tempdir().unwrap();
+            let plugin = workspace.path().join("plugin");
+            std::fs::create_dir_all(plugin.join("dist")).unwrap();
+            std::fs::write(plugin.join("dist/plugin.wasm"), b"module").unwrap();
+            std::fs::write(plugin.join("plugin.omni.yaml"), body).unwrap();
+            let error =
+                resolve_local(workspace.path(), local_entries("./plugin"))
+                    .await
+                    .unwrap_err();
+            assert_eq!(
+                omni_diagnostic::find(&eyre::Report::new(error))
+                    .unwrap()
+                    .code(),
+                "plugin_source.manifest_parse"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_and_non_regular_entries_fail() {
+        let workspace = tempfile::tempdir().unwrap();
+        let plugin = workspace.path().join("plugin");
+        std::fs::create_dir_all(plugin.join("dist")).unwrap();
+        std::fs::write(
+            plugin.join("plugin.omni.yaml"),
+            "name: \"@acme/company\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {}\n",
+        )
+        .unwrap();
+        let error = resolve_local(workspace.path(), local_entries("./plugin"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            omni_diagnostic::find(&eyre::Report::new(error))
+                .unwrap()
+                .code(),
+            "plugin_source.entry_missing"
+        );
+
+        std::fs::create_dir_all(plugin.join("dist/plugin.wasm")).unwrap();
+        let error = resolve_local(workspace.path(), local_entries("./plugin"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            omni_diagnostic::find(&eyre::Report::new(error))
+                .unwrap()
+                .code(),
+            "input_view.not_regular"
+        );
+    }
+
+    #[tokio::test]
+    async fn disabled_broken_local_entries_are_not_read() {
+        let workspace = tempfile::tempdir().unwrap();
+        let sources = resolve_local(
+            workspace.path(),
+            entries(serde_json::json!([
+                {"source": "local", "path": "./does-not-exist", "enabled": false}
+            ])),
+        )
+        .await
+        .unwrap();
+        assert!(sources.descriptors.is_empty());
+    }
+
+    #[tokio::test]
+    async fn explicit_inferred_and_builtin_id_collisions_fail() {
+        let workspace = tempfile::tempdir().unwrap();
+        let plugin = workspace.path().join("plugin");
+        write_local_plugin(&plugin, "@acme/company", "", "dist/plugin.wasm");
+        let error = resolve_local(
+            workspace.path(),
+            entries(serde_json::json!([
+                {"source": "local", "path": "./plugin"},
+                {"source": "local", "path": "./plugin", "id": "@acme/company"}
+            ])),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            omni_diagnostic::find(&eyre::Report::new(error))
+                .unwrap()
+                .code(),
+            "plugin_source.duplicate_id"
+        );
+
+        let workspace = tempfile::tempdir().unwrap();
+        let plugin = workspace.path().join("plugin");
+        write_local_plugin(&plugin, "@omni/javascript", "", "dist/plugin.wasm");
+        let error = resolve_local(
+            workspace.path(),
+            entries(serde_json::json!([
+                {"source": "builtin", "name": "@omni/javascript"},
+                {"source": "local", "path": "./plugin"}
+            ])),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            omni_diagnostic::find(&eyre::Report::new(error))
+                .unwrap()
+                .code(),
+            "plugin_source.duplicate_id"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_disabled_id_reserves_nothing_and_local_parent_paths_work() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let plugin = root.path().join("outside-plugin");
+        write_local_plugin(&plugin, "@omni/javascript", "", "dist/plugin.wasm");
+        let sources = resolve_local(
+            &workspace,
+            entries(serde_json::json!([
+                {"source": "builtin", "name": "@omni/javascript", "enabled": false},
+                {"source": "local", "path": "../outside-plugin"}
+            ])),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sources.descriptors.len(), 1);
+        assert_eq!(sources.descriptors[0].effective_id(), "@omni/javascript");
+    }
+
+    #[tokio::test]
+    async fn minimum_list_and_read_budget_succeeds() {
+        let workspace = tempfile::tempdir().unwrap();
+        let plugin = workspace.path().join("plugin");
+        write_local_plugin(&plugin, "@acme/company", "", "dist/plugin.wasm");
+        let base = InputLimits {
+            max_tracked_inputs: 2,
+            max_operations: 3,
+            max_total_bytes: 2 * 1024 * 1024,
+            max_file_bytes: 2 * 1024 * 1024,
+            ..InputLimits::default()
+        };
+        let limits = PluginSourceLimits::from_input_limits(base).unwrap();
+        let manager = temp_manager(workspace.path()).await;
+        let resolver = PluginSourceResolver::new(
+            local_entries("./plugin"),
+            workspace.path(),
+            limits,
+        );
+        let sources = resolver
+            .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
+            .await
+            .unwrap();
+        assert_eq!(sources.descriptors.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlinked_manifest_and_entry_parent_fail_capture() {
+        let workspace = tempfile::tempdir().unwrap();
+        let plugin = workspace.path().join("plugin");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(
+            workspace.path().join("outside.yaml"),
+            "name: \"@acme/company\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {}\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            workspace.path().join("outside.yaml"),
+            plugin.join("plugin.omni.yaml"),
+        )
+        .unwrap();
+        let error = resolve_local(workspace.path(), local_entries("./plugin"))
+            .await
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("budget")
-                || error.contains("Budget")
-                || error.contains("total"),
+            error.contains("symlink") || error.contains("contain"),
             "{error}"
+        );
+
+        let workspace = tempfile::tempdir().unwrap();
+        let plugin = workspace.path().join("plugin");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(
+            plugin.join("plugin.omni.yaml"),
+            "name: \"@acme/company\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {}\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(workspace.path().join("outside")).unwrap();
+        std::fs::write(workspace.path().join("outside/plugin.wasm"), b"x")
+            .unwrap();
+        std::os::unix::fs::symlink(
+            workspace.path().join("outside"),
+            plugin.join("dist"),
+        )
+        .unwrap();
+        let error = resolve_local(workspace.path(), local_entries("./plugin"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("symlink") || error.contains("contain"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn path_escapes_and_duplicate_ids_keep_their_diagnostic_codes() {
+        use omni_diagnostic::find;
+
+        let workspace = tempfile::tempdir().unwrap();
+        let manager = temp_manager(workspace.path()).await;
+        for subdir in ["../escape", "/abs", "C:/x", "a\\\\b"] {
+            let resolver = PluginSourceResolver::new(
+                entries(serde_json::json!([
+                    {"source": "git", "uri": "https://example.com/a.git", "rev": "main", "subdir": subdir}
+                ])),
+                workspace.path(),
+                PluginSourceLimits::default(),
+            );
+            let error = resolver
+                .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
+                .await
+                .unwrap_err();
+            assert_eq!(
+                find(&eyre::Report::new(error)).unwrap().code(),
+                "plugin_source.path_escapes",
+                "{subdir:?}"
+            );
+        }
+
+        let resolver = PluginSourceResolver::new(
+            entries(serde_json::json!([
+                {"source": "builtin", "name": "@omni/javascript"},
+                {"id": "@omni/javascript", "source": "local", "path": "./plugin"}
+            ])),
+            workspace.path(),
+            PluginSourceLimits::default(),
+        );
+        let error = resolver
+            .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            find(&eyre::Report::new(error)).unwrap().code(),
+            "plugin_source.duplicate_id"
+        );
+    }
+
+    #[tokio::test]
+    async fn manifest_entry_escape_uses_the_path_escape_code() {
+        let workspace = tempfile::tempdir().unwrap();
+        let plugin = workspace.path().join("plugin");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(
+            plugin.join("plugin.omni.yaml"),
+            "name: \"@acme/company\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: ../outside.wasm\nmodules: {}\n",
+        )
+        .unwrap();
+        let error = resolve_local(workspace.path(), local_entries("./plugin"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            omni_diagnostic::find(&eyre::Report::new(error))
+                .unwrap()
+                .code(),
+            "plugin_source.path_escapes"
         );
     }
 

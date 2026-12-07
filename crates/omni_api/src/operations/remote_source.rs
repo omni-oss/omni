@@ -2,6 +2,7 @@ use std::{collections::HashSet, time::Duration};
 
 use bytesize::ByteSize;
 
+use omni_configurations::WorkspaceConfiguration;
 use omni_context::{Context, ContextSys};
 use omni_remote_source::{
     InstallOptions, RemoteSourceContributor,
@@ -222,6 +223,29 @@ fn prune_response(
     }
 }
 
+/// Derive plugin capture limits only when a capture can actually happen.
+///
+/// Empty, builtin-only and disabled-only lists may be written and released
+/// under any valid workspace containment settings; a low `max_tracked_inputs`
+/// or `max_operations` must not fail an install that reads no plugin source.
+fn plugin_source_limits(
+    workspace: &WorkspaceConfiguration,
+) -> eyre::Result<PluginSourceLimits> {
+    let needs_capture = workspace
+        .plugins
+        .iter()
+        .any(|entry| entry.is_enabled() && !entry.is_builtin());
+    if !needs_capture {
+        return Ok(PluginSourceLimits::default());
+    }
+    let fs = workspace.containment.fs_read_limits().map_err(|error| {
+        eyre::eyre!("invalid `containment` configuration: {error}")
+    })?;
+    Ok(PluginSourceLimits::from_input_limits(
+        omni_contained_read::input_limits(&fs),
+    )?)
+}
+
 /// Which subsystems an install pass processes. No flag set means all of them.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -327,12 +351,7 @@ where
             .push(Box::new(ToolRemoteContributor::new(ws.tools.clone())));
     }
     if select.plugins {
-        let fs = ws.containment.fs_read_limits().map_err(|error| {
-            eyre::eyre!("invalid `containment` configuration: {error}")
-        })?;
-        let limits = PluginSourceLimits::from_input_limits(
-            omni_contained_read::input_limits(&fs),
-        )?;
+        let limits = plugin_source_limits(ws)?;
         contributors.push(Box::new(PluginRemoteContributor::new(
             ws.plugins.clone(),
             workspace_root.clone(),
@@ -788,6 +807,35 @@ mod tests {
     }
 
     #[test]
+    fn plugin_capture_limits_are_only_derived_when_capture_can_happen() {
+        let low_limits = serde_json::json!({
+            "projects": "**",
+            "containment": {
+                "limits": { "fs": { "read": {
+                    "max_tracked_inputs": 1,
+                    "max_operations": 1,
+                    "max_total_bytes": 1024
+                }}}
+            },
+            "plugins": [
+                {"source": "builtin", "name": "@omni/javascript"},
+                {"source": "git", "uri": "https://example.com/a.git", "rev": "main", "enabled": false}
+            ]
+        });
+        let workspace: WorkspaceConfiguration =
+            serde_json::from_value(low_limits.clone()).unwrap();
+        assert!(plugin_source_limits(&workspace).is_ok());
+
+        let mut with_local = low_limits;
+        with_local["plugins"] = serde_json::json!([
+            {"source": "local", "path": "./plugin"}
+        ]);
+        let workspace: WorkspaceConfiguration =
+            serde_json::from_value(with_local).unwrap();
+        assert!(plugin_source_limits(&workspace).is_err());
+    }
+
+    #[test]
     fn an_install_request_without_fields_means_all_subsystems() {
         let req: RemoteSourcesInstallRequest =
             serde_json::from_value(serde_json::json!({})).unwrap();
@@ -819,6 +867,39 @@ mod tests {
         assert_eq!(response.subsystems[0].subsystem, "plugin");
         assert_eq!(response.subsystems[0].materialized, 0);
         assert_eq!(response.subsystems[0].deduplicated, 0);
+    }
+
+    #[tokio::test]
+    async fn a_real_plugin_manifest_failure_preserves_old_refs() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = temp_manager(dir.path()).await;
+        let old = [git_ref("https://example.com/old.git", "main", "p0")];
+        manager
+            .update_refs("plugin", RefUpdate::ReplaceComplete, &old)
+            .await
+            .unwrap();
+        let path = dir.path().join(".omni/sources/refs/plugin.json");
+        let before = std::fs::read(&path).unwrap();
+        let entries: Vec<omni_configurations::PluginSourceConfiguration> =
+            serde_json::from_value(serde_json::json!([
+                {"source": "local", "path": "./missing"}
+            ]))
+            .unwrap();
+        let contributor = PluginRemoteContributor::new(
+            entries,
+            dir.path(),
+            PluginSourceLimits::default(),
+        );
+        assert!(
+            run_contributors(
+                &manager,
+                vec![Box::new(contributor)],
+                &InstallOptions::default()
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(std::fs::read(path).unwrap(), before);
     }
 
     #[tokio::test]
@@ -1032,6 +1113,83 @@ mod tests {
         )?;
         let url = url::Url::from_directory_path(repo.path()).ok()?;
         Some((repo, url))
+    }
+
+    fn local_plugin_git_repo() -> Option<(tempfile::TempDir, url::Url)> {
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+        };
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-q", "-b", "main"])?;
+        for dir in ["one", "two"] {
+            std::fs::create_dir_all(repo.path().join(format!("{dir}/dist")))
+                .unwrap();
+            std::fs::write(
+                repo.path().join(format!("{dir}/plugin.omni.yaml")),
+                format!(
+                    "name: \"@acme/{dir}\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {{}}\n"
+                ),
+            )
+            .unwrap();
+            std::fs::write(
+                repo.path().join(format!("{dir}/dist/plugin.wasm")),
+                b"module",
+            )
+            .unwrap();
+        }
+        git(repo.path(), &["add", "."])?;
+        git(
+            repo.path(),
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ],
+        )?;
+        let url = url::Url::from_directory_path(repo.path()).ok()?;
+        Some((repo, url))
+    }
+
+    #[tokio::test]
+    async fn two_subdirectories_on_one_repo_report_one_materialized_ref() {
+        let Some((_repo, url)) = local_plugin_git_repo() else {
+            eprintln!("skipping: `git` is not available on PATH");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let manager = temp_manager(dir.path()).await;
+        let entries: Vec<omni_configurations::PluginSourceConfiguration> =
+            serde_json::from_value(serde_json::json!([
+                {"source": "git", "uri": url, "rev": "main", "subdir": "one"},
+                {"source": "git", "uri": url, "rev": "main", "subdir": "two"}
+            ]))
+            .unwrap();
+        let contributor = PluginRemoteContributor::new(
+            entries,
+            dir.path(),
+            PluginSourceLimits::default(),
+        );
+        let response = run_contributors(
+            &manager,
+            vec![Box::new(contributor)],
+            &InstallOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.subsystems.len(), 1);
+        assert_eq!(response.subsystems[0].subsystem, "plugin");
+        assert_eq!(response.subsystems[0].materialized, 1);
+        assert_eq!(response.subsystems[0].deduplicated, 0);
     }
 
     /// An earlier contributor's checkout is neither leased by a finished

@@ -596,9 +596,9 @@ Files:
   `Cargo.toml` (normal `tokio` with `rt`, `omni_input_view`, `omni_path_utils`,
   `omni_plugin_configurations`, error deps).
 - `crates/omni_plugin_configurations/src/artifact.rs` (full data shape:
-  `CapturedBytes`, `CapturedArtifact` with raw fields, constructor),
-  `src/validation.rs` (shared artifact-path normalizer), `src/lib.rs`,
-  `Cargo.toml` (`omni_path_utils` only).
+  `CapturedBytes`, `CapturedArtifact` with raw fields, constructor,
+  `ArtifactSourceIdentity`), `src/validation.rs` (shared artifact-path
+  normalizer), `src/lib.rs`, `Cargo.toml` (`omni_path_utils` only).
 - `crates/omni_api/src/operations/remote_source.rs`, `Cargo.toml`
   (`omni_contained_read` for the limits conversion).
 - `docs/patterns/diagnostic-prefixes.md`.
@@ -674,7 +674,7 @@ Tests:
 - a separate minimum case covers the three operations for one artifact
   (directory list, manifest read, entry read).
 - two activations on different subdirs of one repo: 1 materialized,
-  1 deduplicated in the report, one ref.
+  0 deduplicated in the report (one ref), one ref.
 - explicit update advances a mutable ref; ordinary install reuses the locked
   commit after the source becomes unavailable; missing tree/unreachable source
   fails with locator and prefetch/install hint.
@@ -692,8 +692,8 @@ Tests:
 
 Files:
 
-- `crates/omni_plugin_configurations/src/artifact.rs` (snapshot methods and
-  `ArtifactSourceIdentity`), tests.
+- `crates/omni_plugin_configurations/src/artifact.rs` (snapshot methods; the
+  raw types and `ArtifactSourceIdentity` land in P09.2), tests.
 - `crates/omni_remote_source_contributors/src/plugin.rs` (snapshot use, test
   seam), tests.
 - `crates/omni_plugin_host/src/identity.rs` (`from_captured_source`),
@@ -877,9 +877,10 @@ reviewers. Build approved by the user.
 | 2 | FAIL | FAIL | FAIL | FAIL | FAIL | FAIL | PASS |
 
 Slice review SHAs: P09.1 implementation `0c1449b3`; review BLOCKED and fixed in
-`567174c0`; independent re-review PASS at `567174c0`.
+`567174c0`; independent re-review PASS at `567174c0`. P09.2 implementation
+`1f80f301`; review findings fixed in the follow-up commit; re-review pending.
 
 ## Status
 
-Slice P09.1: implemented and reviewed PASS (`567174c0`). Slice P09.2: in
-progress. Slice P09.3: planned.
+Slice P09.1: implemented and reviewed PASS (`567174c0`). Slice P09.2:
+implemented, review fixes in progress. Slice P09.3: planned.

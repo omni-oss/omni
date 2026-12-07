@@ -759,3 +759,47 @@ async fn plugin_contributor_rejects_a_symlinked_subdir() {
         "{error}"
     );
 }
+
+#[tokio::test]
+async fn plugin_contributor_missing_source_reports_locator_and_hint() {
+    if !git_available() {
+        eprintln!("skipping: `git` is not available on PATH");
+        return;
+    }
+
+    let (src, url, _commit) = build_repo(&[
+        (
+            "plugin.omni.yaml",
+            "name: \"@acme/missing\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {}\n",
+        ),
+        ("dist/plugin.wasm", "module"),
+    ]);
+    drop(src);
+    let (_ws, sources_root) = workspace();
+    let manager = manager(&sources_root).await;
+    let contributor = PluginRemoteContributor::new(
+        vec![plugin_git_entry(&url)],
+        ".",
+        PluginSourceLimits::default(),
+    );
+    let error = contributor
+        .contribute(&manager, &InstallOptions::default(), &LeaseSet::new())
+        .await
+        .unwrap_err();
+    let diagnostic = omni_diagnostic::find(&error).expect("diagnostic");
+    assert_eq!(diagnostic.code(), "plugin_source.materialize");
+    assert!(
+        error
+            .to_string()
+            .contains("cannot materialize plugin source"),
+        "{error}"
+    );
+    assert!(
+        diagnostic
+            .hints()
+            .iter()
+            .any(|hint| hint.contains("omni remote-sources install --plugins")),
+        "{:?}",
+        diagnostic.hints()
+    );
+}
