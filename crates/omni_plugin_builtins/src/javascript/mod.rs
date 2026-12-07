@@ -1,5 +1,7 @@
 //! `@omni/javascript` native handler.
 
+mod claims;
+mod lockfile;
 mod manager;
 mod options;
 mod workspace;

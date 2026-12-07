@@ -17,8 +17,13 @@ use super::options::JsOptions;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PackageJson {
     pub name: Option<String>,
+    pub version: Option<String>,
     pub workspaces: Option<Vec<String>>,
     pub package_manager: Option<String>,
+    pub dependencies: std::collections::BTreeMap<String, String>,
+    pub dev_dependencies: std::collections::BTreeMap<String, String>,
+    pub optional_dependencies: std::collections::BTreeMap<String, String>,
+    pub peer_dependencies: std::collections::BTreeMap<String, String>,
 }
 
 /// The result of owning one JS root.
@@ -30,6 +35,7 @@ pub(crate) struct OwnedRoot {
     pub manager: super::manager::Manager,
     pub contribution: ProjectContribution,
     pub claims: Vec<Claim>,
+    pub notices: Vec<omni_plugin::Notice>,
 }
 
 pub(crate) async fn infer_root(
@@ -45,7 +51,7 @@ pub(crate) async fn infer_root(
         },
         state: omni_plugin::StateUpdate::Keep {},
         claims: owned.claims,
-        notices: Vec::new(),
+        notices: owned.notices,
     })
 }
 
@@ -146,12 +152,18 @@ pub(crate) async fn own_root(
         options,
     )
     .await?;
+    let index =
+        super::lockfile::load(ctx, root, owner.as_deref(), manager).await?;
+    let (mut dependency_claims, notices) =
+        super::claims::build(ctx, root, &package, &index).await?;
+    claims.append(&mut dependency_claims);
     Ok(OwnedRoot {
         package,
         owner,
         manager,
         contribution,
         claims,
+        notices,
     })
 }
 
@@ -181,6 +193,18 @@ pub(super) async fn read_package_json(
             ));
         }
     };
+    let version = match object.get("version") {
+        None => None,
+        Some(Value::String(version)) => Some(version.clone()),
+        Some(_) if !strict_name => None,
+        Some(_) => {
+            return Err(malformed(
+                read_root,
+                path,
+                "package.json `version` must be a string",
+            ));
+        }
+    };
     let workspaces = match object.get("workspaces") {
         None => None,
         Some(value) => Some(parse_workspaces(read_root, path, value)?),
@@ -199,9 +223,49 @@ pub(super) async fn read_package_json(
     };
     Ok(Some(PackageJson {
         name,
+        version,
         workspaces,
         package_manager,
+        dependencies: string_map(object.get("dependencies"), read_root, path)?,
+        dev_dependencies: string_map(
+            object.get("devDependencies"),
+            read_root,
+            path,
+        )?,
+        optional_dependencies: string_map(
+            object.get("optionalDependencies"),
+            read_root,
+            path,
+        )?,
+        peer_dependencies: string_map(
+            object.get("peerDependencies"),
+            read_root,
+            path,
+        )?,
     }))
+}
+
+fn string_map(
+    value: Option<&Value>,
+    root: &ProjectRootId,
+    path: &str,
+) -> Result<std::collections::BTreeMap<String, String>, ProjectDiscoveryError> {
+    let Some(value) = value else {
+        return Ok(std::collections::BTreeMap::new());
+    };
+    let object = value.as_object().ok_or_else(|| {
+        malformed(root, path, "a dependency table must be an object")
+    })?;
+    object
+        .iter()
+        .map(|(name, spec)| {
+            spec.as_str()
+                .map(|spec| (name.clone(), spec.to_owned()))
+                .ok_or_else(|| {
+                    malformed(root, path, "dependency versions must be strings")
+                })
+        })
+        .collect()
 }
 
 fn parse_workspaces(

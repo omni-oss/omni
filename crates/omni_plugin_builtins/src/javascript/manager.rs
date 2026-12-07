@@ -458,8 +458,10 @@ mod tests {
         let root = ProjectRootId::try_from("packages/app".to_owned()).unwrap();
         let package = PackageJson {
             name: Some("app".into()),
+            version: None,
             workspaces: None,
             package_manager: package_manager.map(str::to_owned),
+            ..Default::default()
         };
         select_manager(&ctx, &root, &package, None, &options).await
     }
@@ -634,8 +636,10 @@ mod tests {
         let root = ProjectRootId::try_from("packages/app".to_owned()).unwrap();
         let package = PackageJson {
             name: Some("app".into()),
+            version: None,
             workspaces: None,
             package_manager: Some("pnpm@9.1.0".into()),
+            ..Default::default()
         };
         let error = select_manager(
             &ctx,

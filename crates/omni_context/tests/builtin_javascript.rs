@@ -99,6 +99,14 @@ async fn an_unnamed_package_uses_its_workspace_relative_path() {
     write(tmp.path(), "packages/app/package.json", "{}");
     let loaded = load(tmp.path()).await;
     assert_eq!(loaded.projects()[0].name, "packages/app");
+    let claims = &loaded.retained_discovery().expect("builtin runtime").claims;
+    assert!(
+        !claims.iter().any(|stored| matches!(
+            &stored.claim,
+            Claim::PackageIdentity { .. }
+        )),
+        "the fallback must not fabricate a package identity"
+    );
 }
 
 #[tokio::test]
@@ -270,6 +278,90 @@ async fn a_non_string_declared_name_is_fatal() {
     .await
     .expect_err("non-string name fails the root");
     assert!(format!("{error}").contains("must be a string"), "{error}");
+}
+
+#[tokio::test]
+async fn identity_and_dependency_claims_carry_resolution_evidence() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - packages/*");
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"name":"root","workspaces":["packages/*"],"packageManager":"pnpm@9.1.0"}"#,
+    );
+    write(
+        tmp.path(),
+        "pnpm-lock.yaml",
+        "lockfileVersion: '9.0'\nimporters:\n  packages/app:\n    dependencies:\n      '@acme/lib': {version: link:../lib}\n      lodash: {version: 4.17.21}\n  packages/lib: {}\n",
+    );
+    write(
+        tmp.path(),
+        "packages/app/package.json",
+        r#"{"name":"@acme/app","version":"1.2.3","dependencies":{"@acme/lib":"workspace:*","lodash":"^4.0.0","missing":"^1.0.0"}}"#,
+    );
+    write(
+        tmp.path(),
+        "packages/lib/package.json",
+        r#"{"name":"@acme/lib"}"#,
+    );
+    let loaded = load(tmp.path()).await;
+    let claims = &loaded.retained_discovery().expect("builtin runtime").claims;
+    let app = omni_plugin::ProjectRootId::try_from("packages/app".to_owned())
+        .unwrap();
+    let identity = claims.iter().find_map(|stored| match &stored.claim {
+        Claim::PackageIdentity {
+            name,
+            project_root,
+            version,
+            ..
+        } if project_root.as_str() == app.as_str() => {
+            Some((name.as_str(), version.as_deref()))
+        }
+        _ => None,
+    });
+    assert_eq!(identity, Some(("@acme/app", Some("1.2.3"))));
+
+    let resolutions: Vec<(&str, &str)> = claims
+        .iter()
+        .filter_map(|stored| match &stored.claim {
+            Claim::PackageDependency {
+                source_root,
+                dependency_name,
+                resolution,
+                ..
+            } if source_root.as_str() == app.as_str() => Some((
+                dependency_name.as_str(),
+                match resolution {
+                    omni_plugin::DependencyResolution::Workspace { .. } => {
+                        "workspace"
+                    }
+                    omni_plugin::DependencyResolution::External {} => {
+                        "external"
+                    }
+                    omni_plugin::DependencyResolution::Unresolved {
+                        ..
+                    } => "unresolved",
+                },
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        resolutions,
+        vec![
+            ("@acme/lib", "workspace"),
+            ("lodash", "external"),
+            ("missing", "unresolved"),
+        ]
+    );
+    let diagnostics = loaded.discovery_diagnostics().expect("runtime");
+    assert!(
+        diagnostics
+            .items
+            .iter()
+            .any(|item| item.code == "plugin_builtins_unresolved_dependency"),
+        "{diagnostics:?}"
+    );
 }
 
 #[tokio::test]
