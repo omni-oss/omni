@@ -130,7 +130,7 @@ fn literal_glob(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omni_plugin::WorkspacePath;
+    use omni_plugin::{InputPath, WorkspacePath};
 
     fn cargo(owner: Option<&str>) -> CargoRoot {
         CargoRoot {
@@ -176,6 +176,23 @@ mod tests {
             );
             assert!(patterns[1].as_str().contains("Cargo.toml"));
             let _ = WorkspacePath::parse(owner);
+        }
+    }
+
+    #[test]
+    fn escaped_workspace_patterns_match_only_the_literal_owner() {
+        for owner in ["ws", "ws[dev]", "ws["] {
+            let value = workspace_pattern(owner, "Cargo.toml");
+            let pattern = PathPattern::parse(&value).expect("valid pattern");
+            let literal =
+                InputPath::parse(&format!("@workspace/{owner}/Cargo.toml"))
+                    .unwrap();
+            assert!(pattern.contains(&literal), "{value} should match");
+            let sibling =
+                InputPath::parse("@workspace/ws-other/Cargo.toml").unwrap();
+            if owner != "ws" {
+                assert!(!pattern.contains(&sibling), "{value}");
+            }
         }
     }
 
