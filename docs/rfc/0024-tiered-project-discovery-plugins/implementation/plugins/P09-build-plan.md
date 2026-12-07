@@ -270,34 +270,28 @@ pub struct PluginSources {
     pub refs: Vec<RemoteSourceRef>,
 }
 
-pub enum PluginDescriptor {
-    Builtin(BuiltinPluginDescriptor),
-    External(ExternalPluginDescriptor),
-}
-
-pub struct BuiltinPluginDescriptor {
+pub struct PluginDescriptor {
     pub activation_index: usize,
     pub effective_id: String,
     pub canonical_name: String,
     pub locator: String,
+    pub kind: PluginDescriptorKind,
 }
 
-pub struct ExternalPluginDescriptor {
-    pub activation_index: usize,
-    pub effective_id: String,
-    pub canonical_name: String,
-    pub locator: String,
-    pub source: PluginArtifactSource,
-    pub manifest: PluginManifest,
-    pub artifact: CapturedArtifact,
+pub enum PluginDescriptorKind {
+    Builtin,
+    External {
+        source: PluginArtifactSource,
+        manifest: PluginManifest,
+        artifact: CapturedArtifact,
+    },
 }
 
 pub enum PluginArtifactSource {
     Local { path: PathBuf },
     Git {
-        uri: url::Url,
-        rev: String,
-        pin: String,
+        /// The materialized checkout and the pin that fixes its content.
+        reference: RemoteSourceRef,
         subdir: Option<String>,
     },
 }
@@ -893,4 +887,10 @@ at `b681e76c`.
 Slice P09.1: implemented and reviewed PASS (`567174c0`). Slice P09.2:
 implemented and reviewed PASS (`285221c0`). Slice P09.3: implemented and
 reviewed PASS (`b681e76c`). Two final complete-diff reviews PASS at `a32a70dc`.
-PR pending.
+PR #241 opened at `a32a70dc`; later commits fix CI and bot review findings.
+
+Post-review follow-up: a review question on duplicated source fields collapsed
+`PluginDescriptor` to one struct plus `PluginDescriptorKind`, and replaced
+`PluginArtifactSource::Git`'s re-encoded `uri`/`rev`/`pin` with the store's
+`RemoteSourceRef`. D1 above shows the current shape; the git branch now builds
+one reference per materialized source instead of restating it.

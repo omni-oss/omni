@@ -978,13 +978,16 @@ async fn resolved_git_subdir_is_normalized_for_identity() {
         .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
         .await
         .unwrap();
-    let omni_remote_source_contributors::PluginDescriptor::External(descriptor) =
-        &sources.descriptors[0]
+    let descriptor = &sources.descriptors[0];
+    let omni_remote_source_contributors::PluginDescriptorKind::External {
+        source,
+        ..
+    } = &descriptor.kind
     else {
         panic!("expected external descriptor");
     };
     assert_eq!(
-        descriptor.source.identity(),
+        source.identity(),
         omni_plugin_configurations::ArtifactSourceIdentity::Git {
             pin: commit,
             subdir: Some("plugins/frontend".into()),

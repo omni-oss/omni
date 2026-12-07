@@ -224,25 +224,29 @@ fn limits_too_small(message: String) -> PluginSourceError {
     PluginSourceError::new(PluginSourceErrorInner::LimitsTooSmall { message })
 }
 
-/// One resolved builtin activation.
+/// One resolved enabled plugin activation.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BuiltinPluginDescriptor {
+pub struct PluginDescriptor {
     pub activation_index: usize,
     pub effective_id: String,
     pub canonical_name: String,
     pub locator: String,
+    pub kind: PluginDescriptorKind,
 }
 
-/// One resolved local/git activation and its captured artifact.
+/// What resolved an activation: a compiled builtin or a captured external
+/// artifact.
+// The external payload is the whole point of the descriptor, so it is kept
+// inline rather than boxed.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExternalPluginDescriptor {
-    pub activation_index: usize,
-    pub effective_id: String,
-    pub canonical_name: String,
-    pub locator: String,
-    pub source: PluginArtifactSource,
-    pub manifest: PluginManifest,
-    pub artifact: CapturedArtifact,
+pub enum PluginDescriptorKind {
+    Builtin,
+    External {
+        source: PluginArtifactSource,
+        manifest: PluginManifest,
+        artifact: CapturedArtifact,
+    },
 }
 
 /// The resolved source of an external plugin.
@@ -252,9 +256,8 @@ pub enum PluginArtifactSource {
         path: PathBuf,
     },
     Git {
-        uri: url::Url,
-        rev: String,
-        pin: String,
+        /// The materialized checkout and the pin that fixes its content.
+        reference: RemoteSourceRef,
         /// Normalized artifact-relative subdirectory; `None` is the root.
         subdir: Option<String>,
     },
@@ -265,41 +268,10 @@ impl PluginArtifactSource {
     pub fn identity(&self) -> ArtifactSourceIdentity {
         match self {
             Self::Local { .. } => ArtifactSourceIdentity::Local,
-            Self::Git { pin, subdir, .. } => ArtifactSourceIdentity::Git {
-                pin: pin.clone(),
+            Self::Git { reference, subdir } => ArtifactSourceIdentity::Git {
+                pin: reference.pin.clone(),
                 subdir: subdir.clone(),
             },
-        }
-    }
-}
-
-/// One resolved enabled plugin activation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(clippy::large_enum_variant)]
-pub enum PluginDescriptor {
-    Builtin(BuiltinPluginDescriptor),
-    External(ExternalPluginDescriptor),
-}
-
-impl PluginDescriptor {
-    pub fn activation_index(&self) -> usize {
-        match self {
-            Self::Builtin(descriptor) => descriptor.activation_index,
-            Self::External(descriptor) => descriptor.activation_index,
-        }
-    }
-
-    pub fn effective_id(&self) -> &str {
-        match self {
-            Self::Builtin(descriptor) => &descriptor.effective_id,
-            Self::External(descriptor) => &descriptor.effective_id,
-        }
-    }
-
-    pub fn canonical_name(&self) -> &str {
-        match self {
-            Self::Builtin(descriptor) => &descriptor.canonical_name,
-            Self::External(descriptor) => &descriptor.canonical_name,
         }
     }
 }
@@ -376,12 +348,8 @@ impl PluginSourceResolver {
         let budget = Arc::new(InputBudget::new(self.limits.aggregate.clone()));
         let mut descriptors = Vec::new();
         let mut refs = Vec::new();
-        let mut materialized: Vec<(
-            GitSourceKey,
-            RemoteSource,
-            String,
-            PathBuf,
-        )> = Vec::new();
+        let mut materialized: Vec<(GitSourceKey, RemoteSourceRef, PathBuf)> =
+            Vec::new();
 
         for (index, entry) in self.entries.iter().enumerate() {
             if !entry.is_enabled() {
@@ -394,14 +362,13 @@ impl PluginSourceResolver {
                         .effective_id()
                         .unwrap_or(builtin.name.as_str())
                         .to_owned();
-                    descriptors.push(PluginDescriptor::Builtin(
-                        BuiltinPluginDescriptor {
-                            activation_index: index,
-                            effective_id,
-                            canonical_name: builtin.name.clone(),
-                            locator,
-                        },
-                    ));
+                    descriptors.push(PluginDescriptor {
+                        activation_index: index,
+                        effective_id,
+                        canonical_name: builtin.name.clone(),
+                        locator,
+                        kind: PluginDescriptorKind::Builtin,
+                    });
                 }
                 PluginSourceConfiguration::External(source) => {
                     let (source_info, root, prefix) = match source {
@@ -444,19 +411,12 @@ impl PluginSourceResolver {
                                 None => None,
                             };
                             let key = git_source_key(&remote);
-                            match materialized
+                            let (reference, root) = match materialized
                                 .iter()
-                                .find(|(known, _, _, _)| known == &key)
+                                .find(|(known, _, _)| known == &key)
                             {
-                                Some((_, _, pin, root)) => {
-                                    let source_info =
-                                        PluginArtifactSource::Git {
-                                            uri: git.uri.clone(),
-                                            rev: git.rev.clone(),
-                                            pin: pin.clone(),
-                                            subdir: subdir.clone(),
-                                        };
-                                    (source_info, root.clone(), subdir)
+                                Some((_, reference, root)) => {
+                                    (reference.clone(), root.clone())
                                 }
                                 None => {
                                     if options.update {
@@ -479,33 +439,32 @@ impl PluginSourceResolver {
                                                 source,
                                             )
                                         })?;
-                                    let pin = materialized_source.pin;
-                                    let root = materialized_source.root;
+                                    let reference = RemoteSourceRef {
+                                        source: remote,
+                                        pin: materialized_source.pin,
+                                    };
                                     #[cfg(test)]
                                     if let Some(hook) = &self.after_materialize
                                     {
                                         hook();
                                     }
                                     materialized.push((
-                                        key.clone(),
-                                        remote.clone(),
-                                        pin.clone(),
-                                        root.clone(),
+                                        key,
+                                        reference.clone(),
+                                        materialized_source.root.clone(),
                                     ));
-                                    refs.push(RemoteSourceRef {
-                                        source: remote.clone(),
-                                        pin: pin.clone(),
-                                    });
-                                    let source_info =
-                                        PluginArtifactSource::Git {
-                                            uri: git.uri.clone(),
-                                            rev: git.rev.clone(),
-                                            pin: pin.clone(),
-                                            subdir: subdir.clone(),
-                                        };
-                                    (source_info, root, subdir)
+                                    refs.push(reference.clone());
+                                    (reference, materialized_source.root)
                                 }
-                            }
+                            };
+                            (
+                                PluginArtifactSource::Git {
+                                    reference,
+                                    subdir: subdir.clone(),
+                                },
+                                root,
+                                subdir,
+                            )
                         }
                         SourceConfig::Registry(_) => {
                             unreachable!(
@@ -528,17 +487,17 @@ impl PluginSourceResolver {
                         .effective_id()
                         .unwrap_or(manifest.name.as_str())
                         .to_owned();
-                    descriptors.push(PluginDescriptor::External(
-                        ExternalPluginDescriptor {
-                            activation_index: index,
-                            effective_id,
-                            canonical_name: manifest.name.clone(),
-                            locator,
+                    descriptors.push(PluginDescriptor {
+                        activation_index: index,
+                        effective_id,
+                        canonical_name: manifest.name.clone(),
+                        locator,
+                        kind: PluginDescriptorKind::External {
                             source: source_info,
                             manifest,
                             artifact,
                         },
-                    ));
+                    });
                 }
             }
         }
@@ -546,21 +505,21 @@ impl PluginSourceResolver {
         let mut ids: BTreeMap<&str, (usize, String)> = BTreeMap::new();
         for descriptor in &descriptors {
             if let Some((previous_index, previous_locator)) = ids.insert(
-                descriptor.effective_id(),
+                descriptor.effective_id.as_str(),
                 (
-                    descriptor.activation_index(),
+                    descriptor.activation_index,
                     descriptor_locator(descriptor, &self.entries),
                 ),
             ) {
                 return Err(PluginSourceError::new(
                     PluginSourceErrorInner::DuplicateId {
-                        id: descriptor.effective_id().to_owned(),
+                        id: descriptor.effective_id.clone(),
                         first: format!(
                             "plugins[{previous_index}] ({previous_locator})"
                         ),
                         second: format!(
                             "plugins[{}] ({})",
-                            descriptor.activation_index(),
+                            descriptor.activation_index,
                             descriptor_locator(descriptor, &self.entries)
                         ),
                     },
@@ -646,7 +605,7 @@ fn descriptor_locator(
     descriptor: &PluginDescriptor,
     entries: &[PluginSourceConfiguration],
 ) -> String {
-    entries[descriptor.activation_index()].locator()
+    entries[descriptor.activation_index].locator()
 }
 
 fn materialize_error(
@@ -1306,25 +1265,23 @@ mod tests {
             resolve_local(workspace.path(), local_entries("./plugin"))
                 .await
                 .unwrap();
-        let PluginDescriptor::External(descriptor) = &sources.descriptors[0]
+        let descriptor = &sources.descriptors[0];
+        let PluginDescriptorKind::External {
+            manifest, artifact, ..
+        } = &descriptor.kind
         else {
             panic!("expected external descriptor");
         };
         assert_eq!(descriptor.effective_id, "@acme/company");
         assert_eq!(descriptor.canonical_name, "@acme/company");
-        assert_eq!(descriptor.artifact.entry().as_str(), "dist/plugin.wasm");
-        assert_eq!(descriptor.manifest.entry, "dist/./plugin.wasm");
+        assert_eq!(artifact.entry().as_str(), "dist/plugin.wasm");
+        assert_eq!(manifest.entry, "dist/./plugin.wasm");
         assert_eq!(
-            descriptor.artifact.manifest().as_slice(),
+            artifact.manifest().as_slice(),
             std::fs::read(plugin.join("plugin.omni.yaml")).unwrap()
         );
         assert_eq!(
-            descriptor
-                .artifact
-                .modules()
-                .get(descriptor.artifact.entry())
-                .unwrap()
-                .as_slice(),
+            artifact.modules().get(artifact.entry()).unwrap().as_slice(),
             b"module"
         );
         assert!(sources.refs.is_empty());
@@ -1350,8 +1307,8 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(sources.descriptors[0].effective_id(), "frontend");
-        assert_eq!(sources.descriptors[0].canonical_name(), "@acme/company");
+        assert_eq!(sources.descriptors[0].effective_id, "frontend");
+        assert_eq!(sources.descriptors[0].canonical_name, "@acme/company");
     }
 
     #[tokio::test]
@@ -1424,8 +1381,7 @@ mod tests {
                     .await
                     .unwrap();
             assert_eq!(
-                sources.descriptors[0].effective_id(),
-                "@acme/format",
+                sources.descriptors[0].effective_id, "@acme/format",
                 "{ext}"
             );
         }
@@ -1897,7 +1853,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(sources.descriptors.len(), 1);
-        assert_eq!(sources.descriptors[0].effective_id(), "@omni/javascript");
+        assert_eq!(sources.descriptors[0].effective_id, "@omni/javascript");
     }
 
     #[tokio::test]
@@ -2070,20 +2026,18 @@ mod tests {
             resolve_local(workspace.path(), local_entries("./plugin"))
                 .await
                 .unwrap();
-        let PluginDescriptor::External(descriptor) = &sources.descriptors[0]
+        let descriptor = &sources.descriptors[0];
+        let PluginDescriptorKind::External { artifact, .. } = &descriptor.kind
         else {
             panic!("expected external descriptor");
         };
         std::fs::write(plugin.join("dist/plugin.wasm"), b"changed").unwrap();
         std::fs::write(plugin.join("plugin.omni.yaml"), b"changed").unwrap();
-        assert_eq!(descriptor.artifact.load_entry().as_slice(), b"module");
-        assert_eq!(
-            descriptor.artifact.manifest().as_slice(),
-            manifest_before.as_slice()
-        );
+        assert_eq!(artifact.load_entry().as_slice(), b"module");
+        assert_eq!(artifact.manifest().as_slice(), manifest_before.as_slice());
         std::fs::remove_dir_all(&plugin).unwrap();
-        assert_eq!(descriptor.artifact.load_entry().as_slice(), b"module");
-        let (_, modules, _) = descriptor.artifact.identity_inputs();
+        assert_eq!(artifact.load_entry().as_slice(), b"module");
+        let (_, modules, _) = artifact.identity_inputs();
         assert_eq!(modules.collect::<Vec<_>>()[0].1, b"module");
     }
 
@@ -2316,7 +2270,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(sources.descriptors.len(), 1);
-        assert_eq!(sources.descriptors[0].effective_id(), "@omni/javascript");
+        assert_eq!(sources.descriptors[0].effective_id, "@omni/javascript");
     }
 
     #[tokio::test]
