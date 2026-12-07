@@ -17,7 +17,7 @@ use omni_remote_source::{
 };
 use omni_remote_source_contributors::{
     GeneratorRemoteContributor, MAX_PLUGIN_SOURCES, PluginRemoteContributor,
-    ProjectionRemoteContributor, expand_packs,
+    PluginSourceLimits, ProjectionRemoteContributor, expand_packs,
 };
 use system_traits::impls::RealSys;
 use tempfile::TempDir;
@@ -471,16 +471,25 @@ async fn plugin_contributor_materializes_enabled_git_sources() {
         return;
     }
 
-    let (_src, url, commit) = build_repo(&[("plugin.omni.yaml", "name: x\n")]);
+    let (_src, url, commit) = build_repo(&[
+        (
+            "plugins/frontend/plugin.omni.yaml",
+            "name: \"@acme/frontend\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {}\n",
+        ),
+        ("plugins/frontend/dist/plugin.wasm", "module"),
+    ]);
     let (_ws, sources_root) = workspace();
     let manager = manager(&sources_root).await;
-    let contributor =
-        PluginRemoteContributor::new(plugin_entries(serde_json::json!([{
+    let contributor = PluginRemoteContributor::new(
+        plugin_entries(serde_json::json!([{
             "source": "git",
             "uri": url,
             "rev": "main",
-            "subdir": "plugins/frontend"
-        }])));
+            "subdir": "plugins/frontend/"
+        }])),
+        ".",
+        PluginSourceLimits::default(),
+    );
 
     let refs = contributor
         .contribute(&manager, &InstallOptions::default(), &LeaseSet::new())
@@ -507,14 +516,28 @@ async fn plugin_contributor_deduplicates_one_repo_across_subdirs() {
         return;
     }
 
-    let (_src, url, commit) = build_repo(&[("plugin.omni.yaml", "name: x\n")]);
+    let (_src, url, commit) = build_repo(&[
+        (
+            "one/plugin.omni.yaml",
+            "name: \"@acme/one\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {}\n",
+        ),
+        ("one/dist/plugin.wasm", "module-one"),
+        (
+            "two/plugin.omni.yaml",
+            "name: \"@acme/two\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {}\n",
+        ),
+        ("two/dist/plugin.wasm", "module-two"),
+    ]);
     let (_ws, sources_root) = workspace();
     let manager = manager(&sources_root).await;
-    let contributor =
-        PluginRemoteContributor::new(plugin_entries(serde_json::json!([
+    let contributor = PluginRemoteContributor::new(
+        plugin_entries(serde_json::json!([
             {"source": "git", "uri": url, "rev": "main", "subdir": "one"},
             {"source": "git", "uri": url, "rev": "main", "subdir": "two"}
-        ])));
+        ])),
+        ".",
+        PluginSourceLimits::default(),
+    );
 
     let refs = contributor
         .contribute(&manager, &InstallOptions::default(), &LeaseSet::new())
@@ -532,7 +555,13 @@ async fn plugin_contributor_cap_counts_only_git_sources() {
         return;
     }
 
-    let (_src, url, commit) = build_repo(&[("plugin.omni.yaml", "name: x\n")]);
+    let (_src, url, commit) = build_repo(&[
+        (
+            "plugin.omni.yaml",
+            "name: \"@acme/cap\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {}\n",
+        ),
+        ("dist/plugin.wasm", "module"),
+    ]);
     let (_ws, sources_root) = workspace();
     let manager = manager(&sources_root).await;
     let mut list = Vec::new();
@@ -541,19 +570,17 @@ async fn plugin_contributor_cap_counts_only_git_sources() {
             "source": "builtin",
             "name": format!("@omni/plugin-{index}")
         }));
-        list.push(serde_json::json!({
-            "source": "local",
-            "path": format!("./missing-{index}")
-        }));
     }
     list.push(serde_json::json!({
         "source": "git",
         "uri": url,
         "rev": "main"
     }));
-    let contributor = PluginRemoteContributor::new(plugin_entries(
-        serde_json::Value::Array(list),
-    ));
+    let contributor = PluginRemoteContributor::new(
+        plugin_entries(serde_json::Value::Array(list)),
+        ".",
+        PluginSourceLimits::default(),
+    );
 
     let refs = contributor
         .contribute(&manager, &InstallOptions::default(), &LeaseSet::new())
@@ -561,4 +588,174 @@ async fn plugin_contributor_cap_counts_only_git_sources() {
         .expect("contribute");
     assert_eq!(refs.len(), 1);
     assert_eq!(refs[0].pin, commit);
+}
+
+fn plugin_git_entry(url: &Url) -> PluginSourceConfiguration {
+    plugin_entries(serde_json::json!([{
+        "source": "git",
+        "uri": url,
+        "rev": "main"
+    }]))
+    .into_iter()
+    .next()
+    .unwrap()
+}
+
+#[tokio::test]
+async fn plugin_contributor_reuses_a_locked_pin_without_the_source() {
+    if !git_available() {
+        eprintln!("skipping: `git` is not available on PATH");
+        return;
+    }
+
+    let (src, url, commit) = build_repo(&[
+        (
+            "plugin.omni.yaml",
+            "name: \"@acme/reuse\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {}\n",
+        ),
+        ("dist/plugin.wasm", "module"),
+    ]);
+    let (_ws, sources_root) = workspace();
+    let first_manager = manager(&sources_root).await;
+    let contributor = PluginRemoteContributor::new(
+        vec![plugin_git_entry(&url)],
+        ".",
+        PluginSourceLimits::default(),
+    );
+    let refs = contributor
+        .contribute(
+            &first_manager,
+            &InstallOptions::default(),
+            &LeaseSet::new(),
+        )
+        .await
+        .expect("first contribute");
+    assert_eq!(refs[0].pin, commit);
+    first_manager.persist_pins().await.unwrap();
+
+    drop(src); // the original repository is now unreachable
+    let reused_manager = manager(&sources_root).await;
+    let contributor = PluginRemoteContributor::new(
+        vec![plugin_git_entry(&url)],
+        ".",
+        PluginSourceLimits::default(),
+    );
+    let refs = contributor
+        .contribute(
+            &reused_manager,
+            &InstallOptions::default(),
+            &LeaseSet::new(),
+        )
+        .await
+        .expect("locked pin is reused");
+    assert_eq!(refs[0].pin, commit);
+}
+
+#[tokio::test]
+async fn plugin_contributor_update_advances_a_mutable_ref() {
+    if !git_available() {
+        eprintln!("skipping: `git` is not available on PATH");
+        return;
+    }
+
+    let (src, url, first) = build_repo(&[
+        (
+            "plugin.omni.yaml",
+            "name: \"@acme/update\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {}\n",
+        ),
+        ("dist/plugin.wasm", "module"),
+    ]);
+    let (_ws, sources_root) = workspace();
+    let manager = manager(&sources_root).await;
+    let contributor = PluginRemoteContributor::new(
+        vec![plugin_git_entry(&url)],
+        ".",
+        PluginSourceLimits::default(),
+    );
+    let refs = contributor
+        .contribute(&manager, &InstallOptions::default(), &LeaseSet::new())
+        .await
+        .unwrap();
+    assert_eq!(refs[0].pin, first);
+
+    std::fs::write(src.path().join("dist/plugin.wasm"), b"module-v2").unwrap();
+    git(src.path(), &["add", "."]);
+    git(src.path(), &["commit", "-q", "-m", "second"]);
+    let second = git(src.path(), &["rev-parse", "HEAD"]);
+
+    let contributor = PluginRemoteContributor::new(
+        vec![plugin_git_entry(&url)],
+        ".",
+        PluginSourceLimits::default(),
+    );
+    let refs = contributor
+        .contribute(&manager, &InstallOptions::default(), &LeaseSet::new())
+        .await
+        .unwrap();
+    assert_eq!(refs[0].pin, first, "ordinary install must keep the lock");
+
+    let contributor = PluginRemoteContributor::new(
+        vec![plugin_git_entry(&url)],
+        ".",
+        PluginSourceLimits::default(),
+    );
+    let refs = contributor
+        .contribute(
+            &manager,
+            &InstallOptions { update: true },
+            &LeaseSet::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(refs[0].pin, second, "explicit update advances the pin");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn plugin_contributor_rejects_a_symlinked_subdir() {
+    if !git_available() {
+        eprintln!("skipping: `git` is not available on PATH");
+        return;
+    }
+
+    let src = tempfile::tempdir().unwrap();
+    let path = src.path();
+    git(path, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(path.join("real/dist")).unwrap();
+    std::fs::write(
+        path.join("real/plugin.omni.yaml"),
+        "name: \"@acme/real\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {}\n",
+    )
+    .unwrap();
+    std::fs::write(path.join("real/dist/plugin.wasm"), b"module").unwrap();
+    std::fs::create_dir_all(path.join("plugins")).unwrap();
+    std::os::unix::fs::symlink("../real", path.join("plugins/frontend"))
+        .unwrap();
+    git(path, &["add", "."]);
+    git(path, &["commit", "-q", "-m", "symlink"]);
+    let url = Url::from_directory_path(path).unwrap();
+
+    let (_ws, sources_root) = workspace();
+    let manager = manager(&sources_root).await;
+    let contributor = PluginRemoteContributor::new(
+        plugin_entries(serde_json::json!([{
+            "source": "git",
+            "uri": url,
+            "rev": "main",
+            "subdir": "plugins/frontend"
+        }])),
+        ".",
+        PluginSourceLimits::default(),
+    );
+    let error = contributor
+        .contribute(&manager, &InstallOptions::default(), &LeaseSet::new())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("symlink")
+            || error.contains("contain")
+            || error.contains("reparse"),
+        "{error}"
+    );
 }

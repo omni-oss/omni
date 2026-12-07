@@ -5,6 +5,7 @@
 //! `omni_configurations` nor any host/runtime crate, so the configuration
 //! shapes can be built and tested below the workspace configuration layer.
 
+mod artifact;
 mod discovery;
 mod entry;
 mod json_schema;
@@ -14,6 +15,7 @@ mod package_system;
 mod support;
 mod validation;
 
+pub use artifact::*;
 pub use discovery::*;
 pub use entry::*;
 pub use manifest::*;

@@ -50,6 +50,7 @@ recorded here. Test-only prefixes are not listed.
 | `plan`                 | `omni_execution_plan`          |
 | `plugin_configuration` | `omni_plugin_configurations`   |
 | `plugin_host`          | `omni_plugin_host`             |
+| `plugin_source`        | `omni_remote_source_contributors` |
 | `process`              | `omni_process`                 |
 | `project`              | `omni_core`                    |
 | `projections`          | `omni_projections`             |
@@ -81,3 +82,13 @@ table row changes. Checked against `omni_context::context` and
   the entry is skipped and the load succeeds.
 - `input_view.command_budget_exhausted`: the command-scoped input budget
   (operations or bytes) was exhausted across all views of one command.
+
+## Plugin source codes
+
+P09 adds `plugin_source.*` for source resolution: `invalid_configuration`,
+`manifest_missing`, `manifest_ambiguous`, `manifest_parse`, `manifest_invalid`,
+`entry_missing`, `path_escapes`, `duplicate_id`, `limits_too_small`,
+`too_many_sources`, `materialize`, `invalid_artifact`. Capture failures inside
+`omni_input_view` keep their existing `input_view.*` code through the wrapper's
+delegated diagnostic; the wrapper message adds the activation and sanitized
+locator.

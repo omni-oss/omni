@@ -16,6 +16,7 @@ omni_codes = { workspace = true }
 serde_validate = { workspace = true }
 omni_source_configurations = { workspace = true }
 omni_capabilities = { workspace = true }
+omni_path_utils = { workspace = true }
 
 [dev-dependencies]
 toml = { workspace = true }

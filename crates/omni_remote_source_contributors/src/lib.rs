@@ -4,6 +4,8 @@
 //! the shared [`RemoteSourceManager`] and returns the references it resolved.
 //! Discovery of the configuration itself stays with the caller.
 
+#![allow(clippy::result_large_err)]
+
 mod generator;
 mod locality;
 mod pack;
@@ -11,13 +13,20 @@ mod plugin;
 mod projection;
 mod tool;
 
+pub mod error;
+
+pub use error::{PluginSourceError, PluginSourceErrorKind};
 pub use generator::GeneratorRemoteContributor;
 pub use locality::Locality;
 pub use pack::{
     ExpandedPackNode, ExpandedPacks, PackContributedSource,
     PackRemoteContributor, expand_packs,
 };
-pub use plugin::{MAX_PLUGIN_SOURCES, PluginRemoteContributor};
+pub use plugin::{
+    BuiltinPluginDescriptor, ExternalPluginDescriptor, MAX_PLUGIN_SOURCES,
+    PluginArtifactSource, PluginDescriptor, PluginRemoteContributor,
+    PluginSourceLimits, PluginSourceResolver, PluginSources,
+};
 pub use projection::ProjectionRemoteContributor;
 pub use tool::ToolRemoteContributor;
 

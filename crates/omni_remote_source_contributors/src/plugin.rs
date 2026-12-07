@@ -1,9 +1,29 @@
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
 use async_trait::async_trait;
-use omni_configurations::PluginSourceConfiguration;
+use omni_configurations::{PluginSourceConfiguration, SourceConfig};
+use omni_file_data_serde::{ext_to_format, from_slice};
+use omni_input_view::{
+    AuthDecision, AuthError, Cancellation, InputAuthorizer, InputBudget,
+    InputError, InputLimits, InputView, InputViewOptions, List, Read,
+    SymlinkPolicy,
+};
+use omni_path_utils::WorkspacePath;
+use omni_plugin_configurations::{
+    ArtifactShapeError, ArtifactSourceIdentity, CapturedArtifact,
+    CapturedBytes, PluginManifest, normalize_artifact_relative,
+    validate_plugin_entries,
+};
 use omni_remote_source::{
     InstallOptions, RemoteSource, RemoteSourceContributor, RemoteSourceRef,
     lease::LeaseSet, manager::RemoteSourceManager, sys::RemoteSourceSys,
 };
+
+use crate::error::{PluginSourceError, PluginSourceErrorInner};
 
 /// The host-owned ceiling on enabled git plugin sources in one install pass.
 ///
@@ -12,35 +32,517 @@ use omni_remote_source::{
 /// not produce store references and do not count.
 pub const MAX_PLUGIN_SOURCES: usize = 256;
 
-/// Materializes the workspace's enabled `git` plugin sources into the shared
-/// store and returns their references. Builtins and local sources need no
-/// fetch and are ignored until the descriptor resolver lands.
-pub struct PluginRemoteContributor {
+const MANIFEST_RESERVE: u64 = 1024 * 1024;
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+const MAX_MODULE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_TOTAL_MODULE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_MODULE_FILES: usize = 16;
+
+/// Lower-only limits for one plugin-source resolution pass.
+#[derive(Debug, Clone)]
+pub struct PluginSourceLimits {
+    manifest: InputLimits,
+    module: InputLimits,
+    aggregate: InputLimits,
+    max_manifest_bytes: u64,
+    max_module_bytes: u64,
+    max_total_module_bytes: u64,
+    max_module_files: usize,
+    max_sources: usize,
+}
+
+impl Default for PluginSourceLimits {
+    fn default() -> Self {
+        // The workspace defaults always satisfy the v0 minimum.
+        Self::from_input_limits(InputLimits::default())
+            .expect("default input limits support plugin capture")
+    }
+}
+
+impl PluginSourceLimits {
+    /// Derive every view bound from the workspace's resolved `fs.read` limits.
+    ///
+    /// The minimum is the v0 sequence: list the artifact directory, read the
+    /// manifest, read the entry. A workspace that cannot afford those three
+    /// operations or two tracked inputs is rejected rather than silently
+    /// exceeding its limits.
+    pub fn from_input_limits(
+        base: InputLimits,
+    ) -> Result<Self, PluginSourceError> {
+        if base.max_tracked_inputs < 2 {
+            return Err(limits_too_small(format!(
+                "`max_tracked_inputs` is {}, but plugin capture needs at least 2",
+                base.max_tracked_inputs
+            )));
+        }
+        if base.max_operations < 3 {
+            return Err(limits_too_small(format!(
+                "`max_operations` is {}, but plugin capture needs at least 3",
+                base.max_operations
+            )));
+        }
+        if base.max_total_bytes <= MANIFEST_RESERVE {
+            return Err(limits_too_small(format!(
+                "`max_total_bytes` is {}, but plugin capture reserves {MANIFEST_RESERVE} for the manifest",
+                base.max_total_bytes
+            )));
+        }
+
+        let mut manifest = base.clone();
+        manifest.max_file_bytes = base.max_file_bytes.min(MAX_MANIFEST_BYTES);
+        manifest.max_total_bytes = base.max_total_bytes.min(MAX_MANIFEST_BYTES);
+        manifest.max_tracked_inputs = base.max_tracked_inputs.min(2);
+        manifest.max_operations = base.max_operations.min(8);
+
+        let mut module = base.clone();
+        module.max_file_bytes = base.max_file_bytes.min(MAX_MODULE_BYTES);
+        module.max_total_bytes = base
+            .max_total_bytes
+            .min(base.max_total_bytes.saturating_sub(MANIFEST_RESERVE))
+            .min(MAX_TOTAL_MODULE_BYTES);
+        module.max_tracked_inputs =
+            base.max_tracked_inputs.min(MAX_MODULE_FILES);
+        module.max_operations = base.max_operations.min(MAX_MODULE_FILES);
+
+        Ok(Self {
+            manifest,
+            module,
+            aggregate: base,
+            max_manifest_bytes: MAX_MANIFEST_BYTES,
+            max_module_bytes: MAX_MODULE_BYTES,
+            max_total_module_bytes: MAX_TOTAL_MODULE_BYTES,
+            max_module_files: MAX_MODULE_FILES,
+            max_sources: MAX_PLUGIN_SOURCES,
+        })
+    }
+
+    pub fn manifest_limits(&self) -> &InputLimits {
+        &self.manifest
+    }
+
+    pub fn module_limits(&self) -> &InputLimits {
+        &self.module
+    }
+
+    pub fn aggregate_limits(&self) -> &InputLimits {
+        &self.aggregate
+    }
+
+    pub fn max_sources(&self) -> usize {
+        self.max_sources
+    }
+
+    /// Lower the git-source cap. Zero and raises are rejected.
+    pub fn with_max_sources(
+        mut self,
+        max: usize,
+    ) -> Result<Self, PluginSourceError> {
+        if max == 0 || max > self.max_sources {
+            return Err(limits_too_small(format!(
+                "`max_sources` must be between 1 and {}",
+                self.max_sources
+            )));
+        }
+        self.max_sources = max;
+        Ok(self)
+    }
+
+    /// Lower the manifest byte cap. This leaves the module view and the
+    /// effective module total unchanged.
+    pub fn with_max_manifest_bytes(
+        mut self,
+        max: u64,
+    ) -> Result<Self, PluginSourceError> {
+        if max == 0 || max > self.max_manifest_bytes {
+            return Err(limits_too_small(format!(
+                "`max_manifest_bytes` must be between 1 and {}",
+                self.max_manifest_bytes
+            )));
+        }
+        self.max_manifest_bytes = max;
+        self.manifest.max_file_bytes = self.manifest.max_file_bytes.min(max);
+        self.manifest.max_total_bytes = self.manifest.max_total_bytes.min(max);
+        Ok(self)
+    }
+
+    /// Lower the per-module byte cap.
+    pub fn with_max_module_bytes(
+        mut self,
+        max: u64,
+    ) -> Result<Self, PluginSourceError> {
+        if max == 0 || max > self.max_module_bytes {
+            return Err(limits_too_small(format!(
+                "`max_module_bytes` must be between 1 and {}",
+                self.max_module_bytes
+            )));
+        }
+        self.max_module_bytes = max;
+        self.module.max_file_bytes = self.module.max_file_bytes.min(max);
+        Ok(self)
+    }
+
+    /// Lower the effective module total.
+    pub fn with_max_total_module_bytes(
+        mut self,
+        max: u64,
+    ) -> Result<Self, PluginSourceError> {
+        if max == 0 || max > self.max_total_module_bytes {
+            return Err(limits_too_small(format!(
+                "`max_total_module_bytes` must be between 1 and {}",
+                self.max_total_module_bytes
+            )));
+        }
+        self.max_total_module_bytes = max;
+        self.module.max_total_bytes = self.module.max_total_bytes.min(max);
+        Ok(self)
+    }
+
+    /// Lower the module count and the module view's tracked/operation budgets.
+    pub fn with_max_module_files(
+        mut self,
+        max: usize,
+    ) -> Result<Self, PluginSourceError> {
+        if max == 0 || max > self.max_module_files {
+            return Err(limits_too_small(format!(
+                "`max_module_files` must be between 1 and {}",
+                self.max_module_files
+            )));
+        }
+        self.max_module_files = max;
+        self.module.max_tracked_inputs =
+            self.module.max_tracked_inputs.min(max);
+        self.module.max_operations = self.module.max_operations.min(max);
+        Ok(self)
+    }
+}
+
+fn limits_too_small(message: String) -> PluginSourceError {
+    PluginSourceError::new(PluginSourceErrorInner::LimitsTooSmall { message })
+}
+
+/// One resolved builtin activation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltinPluginDescriptor {
+    pub activation_index: usize,
+    pub effective_id: String,
+    pub canonical_name: String,
+    pub locator: String,
+}
+
+/// One resolved local/git activation and its captured artifact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalPluginDescriptor {
+    pub activation_index: usize,
+    pub effective_id: String,
+    pub canonical_name: String,
+    pub locator: String,
+    pub source: PluginArtifactSource,
+    pub manifest: PluginManifest,
+    pub artifact: CapturedArtifact,
+}
+
+/// The resolved source of an external plugin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginArtifactSource {
+    Local {
+        path: PathBuf,
+    },
+    Git {
+        uri: url::Url,
+        rev: String,
+        pin: String,
+        /// Normalized artifact-relative subdirectory; `None` is the root.
+        subdir: Option<String>,
+    },
+}
+
+impl PluginArtifactSource {
+    /// The source component used by the host's artifact identity.
+    pub fn identity(&self) -> ArtifactSourceIdentity {
+        match self {
+            Self::Local { .. } => ArtifactSourceIdentity::Local,
+            Self::Git { pin, subdir, .. } => ArtifactSourceIdentity::Git {
+                pin: pin.clone(),
+                subdir: subdir.clone(),
+            },
+        }
+    }
+}
+
+/// One resolved enabled plugin activation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
+pub enum PluginDescriptor {
+    Builtin(BuiltinPluginDescriptor),
+    External(ExternalPluginDescriptor),
+}
+
+impl PluginDescriptor {
+    pub fn activation_index(&self) -> usize {
+        match self {
+            Self::Builtin(descriptor) => descriptor.activation_index,
+            Self::External(descriptor) => descriptor.activation_index,
+        }
+    }
+
+    pub fn effective_id(&self) -> &str {
+        match self {
+            Self::Builtin(descriptor) => &descriptor.effective_id,
+            Self::External(descriptor) => &descriptor.effective_id,
+        }
+    }
+
+    pub fn canonical_name(&self) -> &str {
+        match self {
+            Self::Builtin(descriptor) => &descriptor.canonical_name,
+            Self::External(descriptor) => &descriptor.canonical_name,
+        }
+    }
+}
+
+/// The descriptors and complete reference set from one resolution pass.
+#[derive(Debug, Clone)]
+pub struct PluginSources {
+    pub descriptors: Vec<PluginDescriptor>,
+    pub refs: Vec<RemoteSourceRef>,
+}
+
+/// Resolves enabled plugin activations from already-loaded workspace config.
+///
+/// It never constructs a host or runs plugin code. The contributor uses it for
+/// installation; a future loader or P13 keeps the descriptors.
+pub struct PluginSourceResolver {
     entries: Vec<PluginSourceConfiguration>,
+    workspace_root: PathBuf,
+    limits: PluginSourceLimits,
 }
 
-impl PluginRemoteContributor {
-    /// Build from the already-loaded workspace `plugins` list.
-    pub fn new(entries: Vec<PluginSourceConfiguration>) -> Self {
-        Self { entries }
-    }
-}
-
-#[async_trait]
-impl<TSys> RemoteSourceContributor<TSys> for PluginRemoteContributor
-where
-    TSys: RemoteSourceSys,
-{
-    fn id(&self) -> &'static str {
-        "plugin"
+impl PluginSourceResolver {
+    pub fn new(
+        entries: Vec<PluginSourceConfiguration>,
+        workspace_root: impl Into<PathBuf>,
+        limits: PluginSourceLimits,
+    ) -> Self {
+        Self {
+            entries,
+            workspace_root: workspace_root.into(),
+            limits,
+        }
     }
 
-    async fn contribute(
+    pub async fn resolve<TSys>(
         &self,
         manager: &RemoteSourceManager<TSys>,
         options: &InstallOptions,
         leases: &LeaseSet,
-    ) -> eyre::Result<Vec<RemoteSourceRef>> {
+    ) -> Result<PluginSources, PluginSourceError>
+    where
+        TSys: RemoteSourceSys + Send + Sync,
+    {
+        validate_plugin_entries(&self.entries).map_err(|message| {
+            PluginSourceError::new(
+                PluginSourceErrorInner::InvalidConfiguration { message },
+            )
+        })?;
+
+        let git_sources = self.unique_git_sources()?;
+        if git_sources.len() > self.limits.max_sources {
+            return Err(PluginSourceError::new(
+                PluginSourceErrorInner::TooManySources {
+                    count: git_sources.len(),
+                    max: self.limits.max_sources,
+                },
+            ));
+        }
+
+        let budget = Arc::new(InputBudget::new(self.limits.aggregate.clone()));
+        let mut descriptors = Vec::new();
+        let mut refs = Vec::new();
+        let mut materialized: Vec<(RemoteSource, String, PathBuf)> = Vec::new();
+
+        for (index, entry) in self.entries.iter().enumerate() {
+            if !entry.is_enabled() {
+                continue;
+            }
+            let locator = entry.locator();
+            match entry {
+                PluginSourceConfiguration::Builtin(builtin) => {
+                    let effective_id = entry
+                        .effective_id()
+                        .unwrap_or(builtin.name.as_str())
+                        .to_owned();
+                    descriptors.push(PluginDescriptor::Builtin(
+                        BuiltinPluginDescriptor {
+                            activation_index: index,
+                            effective_id,
+                            canonical_name: builtin.name.clone(),
+                            locator,
+                        },
+                    ));
+                }
+                PluginSourceConfiguration::External(source) => {
+                    let (source_info, root, prefix) = match source {
+                        SourceConfig::Local(local) => {
+                            let path = local.path.iter().next().ok_or_else(
+                                || {
+                                    PluginSourceError::new(
+                                        PluginSourceErrorInner::InvalidConfiguration {
+                                            message: "a plugin local source needs one path".into(),
+                                        },
+                                    )
+                                },
+                            )?;
+                            let root = path_clean::clean(
+                                self.workspace_root.join(path),
+                            );
+                            (
+                                PluginArtifactSource::Local {
+                                    path: root.clone(),
+                                },
+                                root,
+                                None,
+                            )
+                        }
+                        SourceConfig::Git(git) => {
+                            let remote = crate::remote_source_for(source)
+                                .expect("a git source is remote");
+                            let subdir = match &git.extra.subdir {
+                                Some(subdir) => Some(
+                                    normalize_artifact_relative(subdir, "subdir")
+                                        .map_err(|error| {
+                                            PluginSourceError::new(
+                                                PluginSourceErrorInner::PathEscapes {
+                                                    field: "subdir".into(),
+                                                    value: error.to_string(),
+                                                },
+                                            )
+                                        })?,
+                                ),
+                                None => None,
+                            };
+                            match materialized
+                                .iter()
+                                .find(|(known, _, _)| known == &remote)
+                            {
+                                Some((_, pin, root)) => {
+                                    let source_info =
+                                        PluginArtifactSource::Git {
+                                            uri: git.uri.clone(),
+                                            rev: git.rev.clone(),
+                                            pin: pin.clone(),
+                                            subdir: subdir.clone(),
+                                        };
+                                    (source_info, root.clone(), subdir)
+                                }
+                                None => {
+                                    if options.update {
+                                        manager
+                                            .invalidate(&remote)
+                                            .await
+                                            .map_err(|source| {
+                                                materialize_error(
+                                                    index, &locator, &remote,
+                                                    source,
+                                                )
+                                            })?;
+                                    }
+                                    let materialized_source = manager
+                                        .materialize_into(&remote, leases)
+                                        .await
+                                        .map_err(|source| {
+                                            materialize_error(
+                                                index, &locator, &remote,
+                                                source,
+                                            )
+                                        })?;
+                                    let pin = materialized_source.pin;
+                                    let root = materialized_source.root;
+                                    materialized.push((
+                                        remote.clone(),
+                                        pin.clone(),
+                                        root.clone(),
+                                    ));
+                                    refs.push(RemoteSourceRef {
+                                        source: remote.clone(),
+                                        pin: pin.clone(),
+                                    });
+                                    let source_info =
+                                        PluginArtifactSource::Git {
+                                            uri: git.uri.clone(),
+                                            rev: git.rev.clone(),
+                                            pin: pin.clone(),
+                                            subdir: subdir.clone(),
+                                        };
+                                    (source_info, root, subdir)
+                                }
+                            }
+                        }
+                        SourceConfig::Registry(_) => {
+                            unreachable!(
+                                "registry sources are never constructed"
+                            )
+                        }
+                    };
+
+                    let (manifest, artifact) = capture_artifact(
+                        index,
+                        &locator,
+                        &root,
+                        prefix.as_deref(),
+                        &self.limits,
+                        Arc::clone(&budget),
+                    )
+                    .await?;
+                    let effective_id = entry
+                        .effective_id()
+                        .unwrap_or(manifest.name.as_str())
+                        .to_owned();
+                    descriptors.push(PluginDescriptor::External(
+                        ExternalPluginDescriptor {
+                            activation_index: index,
+                            effective_id,
+                            canonical_name: manifest.name.clone(),
+                            locator,
+                            source: source_info,
+                            manifest,
+                            artifact,
+                        },
+                    ));
+                }
+            }
+        }
+
+        let mut ids: BTreeMap<&str, (usize, String)> = BTreeMap::new();
+        for descriptor in &descriptors {
+            if let Some((previous_index, previous_locator)) = ids.insert(
+                descriptor.effective_id(),
+                (
+                    descriptor.activation_index(),
+                    descriptor_locator(descriptor, &self.entries),
+                ),
+            ) {
+                return Err(PluginSourceError::new(
+                    PluginSourceErrorInner::DuplicateId {
+                        id: descriptor.effective_id().to_owned(),
+                        first: format!(
+                            "plugins[{previous_index}] ({previous_locator})"
+                        ),
+                        second: format!(
+                            "plugins[{}] ({})",
+                            descriptor.activation_index(),
+                            descriptor_locator(descriptor, &self.entries)
+                        ),
+                    },
+                ));
+            }
+        }
+
+        Ok(PluginSources { descriptors, refs })
+    }
+
+    fn unique_git_sources(
+        &self,
+    ) -> Result<Vec<RemoteSource>, PluginSourceError> {
         let mut sources: Vec<RemoteSource> = Vec::new();
         for entry in &self.entries {
             if !entry.is_enabled() {
@@ -56,28 +558,357 @@ where
                 sources.push(remote);
             }
         }
-
-        if sources.len() > MAX_PLUGIN_SOURCES {
-            eyre::bail!(
-                "workspace enables {} git plugin sources, above the limit of {MAX_PLUGIN_SOURCES}; disable some `plugins` entries or split the workspace",
-                sources.len()
-            );
-        }
-
-        let mut refs = Vec::with_capacity(sources.len());
-        for source in sources {
-            if options.update {
-                manager.invalidate(&source).await?;
-            }
-            let materialized =
-                manager.materialize_into(&source, leases).await?;
-            refs.push(RemoteSourceRef {
-                source,
-                pin: materialized.pin,
-            });
-        }
-        Ok(refs)
+        Ok(sources)
     }
+}
+
+fn descriptor_locator(
+    descriptor: &PluginDescriptor,
+    entries: &[PluginSourceConfiguration],
+) -> String {
+    entries[descriptor.activation_index()].locator()
+}
+
+fn materialize_error(
+    index: usize,
+    locator: &str,
+    source: &RemoteSource,
+    error: omni_remote_source::error::Error,
+) -> PluginSourceError {
+    PluginSourceError::new(PluginSourceErrorInner::Materialize {
+        activation: format!("plugins[{index}]"),
+        locator: format!("{} ({locator})", source.spec().locator),
+        source: error,
+    })
+}
+
+/// Materializes the workspace's enabled `git` plugin sources into the shared
+/// store and returns their references.
+pub struct PluginRemoteContributor {
+    resolver: PluginSourceResolver,
+}
+
+impl PluginRemoteContributor {
+    /// Build from the already-loaded workspace `plugins` list.
+    pub fn new(
+        entries: Vec<PluginSourceConfiguration>,
+        workspace_root: impl Into<PathBuf>,
+        limits: PluginSourceLimits,
+    ) -> Self {
+        Self {
+            resolver: PluginSourceResolver::new(
+                entries,
+                workspace_root,
+                limits,
+            ),
+        }
+    }
+}
+
+#[async_trait]
+impl<TSys> RemoteSourceContributor<TSys> for PluginRemoteContributor
+where
+    TSys: RemoteSourceSys + Send + Sync,
+{
+    fn id(&self) -> &'static str {
+        "plugin"
+    }
+
+    async fn contribute(
+        &self,
+        manager: &RemoteSourceManager<TSys>,
+        options: &InstallOptions,
+        leases: &LeaseSet,
+    ) -> eyre::Result<Vec<RemoteSourceRef>> {
+        let sources = self.resolver.resolve(manager, options, leases).await?;
+        Ok(sources.refs)
+    }
+}
+
+struct InstallReadAuthorizer;
+
+impl InputAuthorizer for InstallReadAuthorizer {
+    fn authorize_read(
+        &self,
+        _path: &WorkspacePath,
+    ) -> Result<AuthDecision, AuthError> {
+        // Source installation is host-owned and is not hook execution. This
+        // authorizer grants no plugin authority; containment and limits still
+        // apply to every read.
+        Ok(AuthDecision::Allow)
+    }
+}
+
+async fn capture_artifact(
+    index: usize,
+    locator: &str,
+    root: &Path,
+    prefix: Option<&str>,
+    limits: &PluginSourceLimits,
+    budget: Arc<InputBudget>,
+) -> Result<(PluginManifest, CapturedArtifact), PluginSourceError> {
+    let root = root.to_path_buf();
+    let prefix = prefix.map(ToOwned::to_owned);
+    let activation = format!("plugins[{index}]");
+    let locator = locator.to_owned();
+    let limits = limits.clone();
+    tokio::task::spawn_blocking(move || {
+        capture_artifact_blocking(
+            &activation,
+            &locator,
+            &root,
+            prefix.as_deref(),
+            &limits,
+            budget,
+        )
+    })
+    .await
+    .map_err(|error| {
+        PluginSourceError::new(PluginSourceErrorInner::InvalidArtifact {
+            message: format!("plugin capture task failed: {error}"),
+        })
+    })?
+}
+
+fn capture_artifact_blocking(
+    activation: &str,
+    locator: &str,
+    root: &Path,
+    prefix: Option<&str>,
+    limits: &PluginSourceLimits,
+    budget: Arc<InputBudget>,
+) -> Result<(PluginManifest, CapturedArtifact), PluginSourceError> {
+    let manifest_view = InputView::open(
+        root,
+        view_options(limits.manifest.clone(), Arc::clone(&budget)),
+    )
+    .map_err(|source| capture_error(activation, locator, root, source))?;
+    let prefix_path = match prefix {
+        Some(prefix) => WorkspacePath::parse(prefix).map_err(|error| {
+            PluginSourceError::new(
+                PluginSourceErrorInner::InvalidConfiguration {
+                    message: format!("invalid plugin subdir: {error}"),
+                },
+            )
+        })?,
+        None => WorkspacePath::root(),
+    };
+    let cancellation = Cancellation::default();
+    let listing = manifest_view
+        .list(&prefix_path, &cancellation)
+        .map_err(|source| capture_error(activation, locator, root, source))?;
+    let List::Found(listing) = listing else {
+        return Err(PluginSourceError::new(
+            PluginSourceErrorInner::ManifestMissing {
+                activation: activation.to_owned(),
+                locator: locator.to_owned(),
+                root: root.display().to_string(),
+            },
+        ));
+    };
+
+    let names: Vec<String> = listing
+        .entries
+        .into_iter()
+        .filter(|(name, _)| is_plugin_manifest(name))
+        .map(|(name, _)| name)
+        .collect();
+    match names.as_slice() {
+        [] => Err(PluginSourceError::new(
+            PluginSourceErrorInner::ManifestMissing {
+                activation: activation.to_owned(),
+                locator: locator.to_owned(),
+                root: root.display().to_string(),
+            },
+        )),
+        [name] => {
+            let manifest_relative =
+                WorkspacePath::parse(name).map_err(|error| {
+                    PluginSourceError::new(
+                        PluginSourceErrorInner::InvalidConfiguration {
+                            message: format!("invalid manifest name: {error}"),
+                        },
+                    )
+                })?;
+            let manifest_path = join_workspace_path(&prefix_path, name)?;
+            let Read::Found(manifest_bytes) =
+                manifest_view.read(&manifest_path, &cancellation).map_err(
+                    |source| capture_error(activation, locator, root, source),
+                )?
+            else {
+                return Err(PluginSourceError::new(
+                    PluginSourceErrorInner::ManifestMissing {
+                        activation: activation.to_owned(),
+                        locator: locator.to_owned(),
+                        root: root.display().to_string(),
+                    },
+                ));
+            };
+            if manifest_bytes.len() as u64 > limits.max_manifest_bytes {
+                return Err(PluginSourceError::new(
+                    PluginSourceErrorInner::LimitsTooSmall {
+                        message: format!(
+                            "manifest is {} bytes, above max_manifest_bytes {}",
+                            manifest_bytes.len(),
+                            limits.max_manifest_bytes
+                        ),
+                    },
+                ));
+            }
+            let format =
+                ext_to_format(Path::new(name).extension().unwrap_or_default())
+                    .map_err(|source| {
+                        PluginSourceError::new(
+                            PluginSourceErrorInner::ManifestParse {
+                                path: name.clone(),
+                                source,
+                            },
+                        )
+                    })?;
+            let manifest: PluginManifest = from_slice(&manifest_bytes, format)
+                .map_err(|source| {
+                    PluginSourceError::new(
+                        PluginSourceErrorInner::ManifestParse {
+                            path: name.clone(),
+                            source,
+                        },
+                    )
+                })?;
+            manifest.validate().map_err(|source| {
+                PluginSourceError::new(
+                    PluginSourceErrorInner::ManifestInvalid {
+                        path: name.clone(),
+                        source,
+                    },
+                )
+            })?;
+            let entry = normalize_artifact_relative(&manifest.entry, "entry")
+                .map_err(|source| {
+                PluginSourceError::new(
+                    PluginSourceErrorInner::ManifestInvalid {
+                        path: name.clone(),
+                        source,
+                    },
+                )
+            })?;
+            let entry_path = join_workspace_path(&prefix_path, &entry)?;
+            let entry_relative =
+                WorkspacePath::parse(&entry).map_err(|error| {
+                    PluginSourceError::new(
+                        PluginSourceErrorInner::PathEscapes {
+                            field: "entry".into(),
+                            value: error.to_string(),
+                        },
+                    )
+                })?;
+            let module_view = InputView::open(
+                root,
+                view_options(limits.module.clone(), budget),
+            )
+            .map_err(|source| {
+                capture_error(activation, locator, root, source)
+            })?;
+            let Read::Found(entry_bytes) =
+                module_view.read(&entry_path, &cancellation).map_err(
+                    |source| capture_error(activation, locator, root, source),
+                )?
+            else {
+                return Err(PluginSourceError::new(
+                    PluginSourceErrorInner::EntryMissing {
+                        activation: activation.to_owned(),
+                        locator: locator.to_owned(),
+                        entry,
+                        root: root.display().to_string(),
+                    },
+                ));
+            };
+            if entry_bytes.len() as u64 > limits.max_module_bytes {
+                return Err(PluginSourceError::new(
+                    PluginSourceErrorInner::LimitsTooSmall {
+                        message: format!(
+                            "entry is {} bytes, above max_module_bytes {}",
+                            entry_bytes.len(),
+                            limits.max_module_bytes
+                        ),
+                    },
+                ));
+            }
+            let modules = BTreeMap::from([(
+                entry_relative.clone(),
+                CapturedBytes::new(entry_bytes),
+            )]);
+            let artifact = CapturedArtifact::new(
+                manifest_relative,
+                CapturedBytes::new(manifest_bytes),
+                entry_relative,
+                modules,
+            )
+            .map_err(|error: ArtifactShapeError| {
+                PluginSourceError::new(
+                    PluginSourceErrorInner::InvalidArtifact {
+                        message: error.to_string(),
+                    },
+                )
+            })?;
+            Ok((manifest, artifact))
+        }
+        _ => Err(PluginSourceError::new(
+            PluginSourceErrorInner::ManifestAmbiguous {
+                activation: activation.to_owned(),
+                locator: locator.to_owned(),
+                root: root.display().to_string(),
+                manifests: names,
+            },
+        )),
+    }
+}
+
+fn view_options(
+    limits: InputLimits,
+    budget: Arc<InputBudget>,
+) -> InputViewOptions {
+    InputViewOptions {
+        authorizer: Arc::new(InstallReadAuthorizer),
+        limits,
+        symlinks: SymlinkPolicy::Reject,
+        budget: Some(budget),
+    }
+}
+
+fn capture_error(
+    activation: &str,
+    locator: &str,
+    root: &Path,
+    source: InputError,
+) -> PluginSourceError {
+    PluginSourceError::new(PluginSourceErrorInner::Capture {
+        activation: activation.to_owned(),
+        locator: locator.to_owned(),
+        root: root.display().to_string(),
+        source,
+    })
+}
+
+fn join_workspace_path(
+    base: &WorkspacePath,
+    relative: &str,
+) -> Result<WorkspacePath, PluginSourceError> {
+    let mut path = base.clone();
+    for segment in relative.split('/') {
+        path = path.join(segment).map_err(|error| {
+            PluginSourceError::new(PluginSourceErrorInner::PathEscapes {
+                field: "path".into(),
+                value: error.to_string(),
+            })
+        })?;
+    }
+    Ok(path)
+}
+
+fn is_plugin_manifest(name: &str) -> bool {
+    omni_constants::config_file_names(omni_constants::PLUGIN_OMNI)
+        .iter()
+        .any(|candidate| candidate == name)
 }
 
 #[cfg(test)]
@@ -92,7 +923,10 @@ mod tests {
     fn contributor(
         entries: Vec<PluginSourceConfiguration>,
     ) -> PluginRemoteContributor {
-        PluginRemoteContributor::new(entries)
+        let limits =
+            PluginSourceLimits::from_input_limits(InputLimits::default())
+                .unwrap();
+        PluginRemoteContributor::new(entries, ".", limits)
     }
 
     #[test]
@@ -116,17 +950,13 @@ mod tests {
             {"source": "git", "uri": "https://example.com/a.git", "rev": "main", "subdir": "one"},
             {"source": "git", "uri": "https://example.com/a.git", "rev": "main", "subdir": "two"}
         ]));
-        let mut sources: Vec<RemoteSource> = Vec::new();
-        for entry in &entries {
-            let PluginSourceConfiguration::External(source) = entry else {
-                continue;
-            };
-            let remote = crate::remote_source_for(source).unwrap();
-            if !sources.contains(&remote) {
-                sources.push(remote);
-            }
-        }
-        assert_eq!(sources.len(), 1);
+        let resolver = PluginSourceResolver::new(
+            entries,
+            ".",
+            PluginSourceLimits::from_input_limits(InputLimits::default())
+                .unwrap(),
+        );
+        assert_eq!(resolver.unique_git_sources().unwrap().len(), 1);
     }
 
     #[test]
@@ -159,7 +989,346 @@ mod tests {
     #[test]
     fn no_entries_is_an_empty_reference_set() {
         let contributor = contributor(Vec::new());
-        assert!(contributor.entries.is_empty());
+        assert!(contributor.resolver.entries.is_empty());
+    }
+
+    #[test]
+    fn limits_never_exceed_the_workspace_base() {
+        let base = InputLimits {
+            max_tracked_inputs: 4,
+            max_operations: 8,
+            max_total_bytes: 32 * 1024 * 1024,
+            ..InputLimits::default()
+        };
+        let limits =
+            PluginSourceLimits::from_input_limits(base.clone()).unwrap();
+        for view in [limits.manifest_limits(), limits.module_limits()] {
+            assert!(view.max_tracked_inputs <= base.max_tracked_inputs);
+            assert!(view.max_operations <= base.max_operations);
+            assert!(view.max_total_bytes <= base.max_total_bytes);
+            assert!(view.max_file_bytes <= base.max_file_bytes);
+        }
+    }
+
+    #[test]
+    fn too_small_workspace_limits_fail_actionably() {
+        let base = InputLimits {
+            max_tracked_inputs: 1,
+            ..InputLimits::default()
+        };
+        assert!(PluginSourceLimits::from_input_limits(base).is_err());
+        let base = InputLimits {
+            max_operations: 2,
+            ..InputLimits::default()
+        };
+        assert!(PluginSourceLimits::from_input_limits(base).is_err());
+    }
+
+    #[test]
+    fn builders_lower_and_reject_raises_and_zero() {
+        let limits =
+            PluginSourceLimits::from_input_limits(InputLimits::default())
+                .unwrap();
+        let lowered = limits.clone().with_max_sources(1).unwrap();
+        assert_eq!(lowered.max_sources(), 1);
+        assert!(lowered.clone().with_max_sources(2).is_err());
+        assert!(limits.clone().with_max_sources(0).is_err());
+        assert!(limits.clone().with_max_manifest_bytes(0).is_err());
+        assert!(limits.clone().with_max_module_bytes(0).is_err());
+        assert!(limits.clone().with_max_total_module_bytes(0).is_err());
+        assert!(limits.clone().with_max_module_files(0).is_err());
+        assert!(
+            limits
+                .clone()
+                .with_max_manifest_bytes(MAX_MANIFEST_BYTES + 1)
+                .is_err()
+        );
+        assert!(
+            limits
+                .clone()
+                .with_max_module_bytes(MAX_MODULE_BYTES + 1)
+                .is_err()
+        );
+        assert!(
+            limits
+                .clone()
+                .with_max_total_module_bytes(MAX_TOTAL_MODULE_BYTES + 1)
+                .is_err()
+        );
+        assert!(
+            limits
+                .clone()
+                .with_max_module_files(MAX_MODULE_FILES + 1)
+                .is_err()
+        );
+    }
+
+    fn write_local_plugin(
+        root: &std::path::Path,
+        manifest_name: &str,
+        manifest_extra: &str,
+        entry: &str,
+    ) -> String {
+        std::fs::create_dir_all(root.join("dist")).unwrap();
+        std::fs::write(root.join("dist/plugin.wasm"), b"module").unwrap();
+        let manifest = format!(
+            "name: \"{manifest_name}\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: {entry}\nmodules: {{}}\n{manifest_extra}"
+        );
+        std::fs::write(root.join("plugin.omni.yaml"), manifest).unwrap();
+        entry.to_owned()
+    }
+
+    fn local_entries(path: &str) -> Vec<PluginSourceConfiguration> {
+        entries(serde_json::json!([{"source": "local", "path": path}]))
+    }
+
+    async fn resolve_local(
+        workspace: &std::path::Path,
+        entries: Vec<PluginSourceConfiguration>,
+    ) -> Result<PluginSources, PluginSourceError> {
+        let manager = temp_manager(workspace).await;
+        let resolver = PluginSourceResolver::new(
+            entries,
+            workspace,
+            PluginSourceLimits::default(),
+        );
+        resolver
+            .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
+            .await
+    }
+
+    #[tokio::test]
+    async fn local_manifest_infers_the_effective_id_and_captures_the_entry() {
+        let workspace = tempfile::tempdir().unwrap();
+        let plugin = workspace.path().join("plugin");
+        write_local_plugin(&plugin, "@acme/company", "", "dist/./plugin.wasm");
+
+        let sources =
+            resolve_local(workspace.path(), local_entries("./plugin"))
+                .await
+                .unwrap();
+        let PluginDescriptor::External(descriptor) = &sources.descriptors[0]
+        else {
+            panic!("expected external descriptor");
+        };
+        assert_eq!(descriptor.effective_id, "@acme/company");
+        assert_eq!(descriptor.canonical_name, "@acme/company");
+        assert_eq!(descriptor.artifact.entry().as_str(), "dist/plugin.wasm");
+        assert_eq!(
+            descriptor.artifact.manifest().as_slice(),
+            std::fs::read(plugin.join("plugin.omni.yaml")).unwrap()
+        );
+        assert_eq!(
+            descriptor
+                .artifact
+                .modules()
+                .get(descriptor.artifact.entry())
+                .unwrap()
+                .as_slice(),
+            b"module"
+        );
+        assert!(sources.refs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn explicit_id_overrides_the_manifest_name() {
+        let workspace = tempfile::tempdir().unwrap();
+        let plugin = workspace.path().join("plugin");
+        write_local_plugin(&plugin, "@acme/company", "", "dist/plugin.wasm");
+
+        let sources = resolve_local(
+            workspace.path(),
+            entries(serde_json::json!([{
+                "source": "local",
+                "path": "./plugin",
+                "id": "frontend"
+            }])),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sources.descriptors[0].effective_id(), "frontend");
+        assert_eq!(sources.descriptors[0].canonical_name(), "@acme/company");
+    }
+
+    #[tokio::test]
+    async fn duplicate_inferred_ids_fail() {
+        let workspace = tempfile::tempdir().unwrap();
+        write_local_plugin(
+            &workspace.path().join("one"),
+            "@acme/company",
+            "",
+            "dist/plugin.wasm",
+        );
+        write_local_plugin(
+            &workspace.path().join("two"),
+            "@acme/company",
+            "",
+            "dist/plugin.wasm",
+        );
+        let error = resolve_local(
+            workspace.path(),
+            entries(serde_json::json!([
+                {"source": "local", "path": "./one"},
+                {"source": "local", "path": "./two"}
+            ])),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("duplicate enabled plugin effective id"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn local_manifests_parse_all_supported_formats() {
+        for (ext, body) in [
+            (
+                "yaml",
+                "name: \"@acme/format\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {}\n",
+            ),
+            (
+                "json",
+                r#"{"name":"@acme/format","version":"1.0.0","protocol":">=0.1.0","runtime":"wasm","entry":"dist/plugin.wasm","modules":{}}"#,
+            ),
+            (
+                "toml",
+                "name = \"@acme/format\"\nversion = \"1.0.0\"\nprotocol = \">=0.1.0\"\nruntime = \"wasm\"\nentry = \"dist/plugin.wasm\"\n[modules]\n",
+            ),
+        ] {
+            let workspace = tempfile::tempdir().unwrap();
+            let plugin = workspace.path().join("plugin");
+            std::fs::create_dir_all(plugin.join("dist")).unwrap();
+            std::fs::write(plugin.join("dist/plugin.wasm"), b"module").unwrap();
+            std::fs::write(plugin.join(format!("plugin.omni.{ext}")), body)
+                .unwrap();
+            let sources =
+                resolve_local(workspace.path(), local_entries("./plugin"))
+                    .await
+                    .unwrap();
+            assert_eq!(
+                sources.descriptors[0].effective_id(),
+                "@acme/format",
+                "{ext}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn aggregate_capture_budget_bounds_all_local_artifacts() {
+        let workspace = tempfile::tempdir().unwrap();
+        for dir in ["one", "two"] {
+            let plugin = workspace.path().join(dir);
+            std::fs::create_dir_all(plugin.join("dist")).unwrap();
+            std::fs::write(
+                plugin.join("plugin.omni.yaml"),
+                format!(
+                    "name: \"@acme/{dir}\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {{}}\n"
+                ),
+            )
+            .unwrap();
+            std::fs::write(
+                plugin.join("dist/plugin.wasm"),
+                vec![0u8; 2 * 1024 * 1024],
+            )
+            .unwrap();
+        }
+        let base = InputLimits {
+            max_file_bytes: 3 * 1024 * 1024,
+            max_total_bytes: 4 * 1024 * 1024,
+            ..InputLimits::default()
+        };
+        let limits = PluginSourceLimits::from_input_limits(base).unwrap();
+        let manager = temp_manager(workspace.path()).await;
+        let resolver = PluginSourceResolver::new(
+            entries(serde_json::json!([
+                {"source": "local", "path": "./one"},
+                {"source": "local", "path": "./two"}
+            ])),
+            workspace.path(),
+            limits,
+        );
+        let error = resolver
+            .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("budget")
+                || error.contains("Budget")
+                || error.contains("total"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_and_duplicate_manifests_fail() {
+        let workspace = tempfile::tempdir().unwrap();
+        let missing = workspace.path().join("missing");
+        std::fs::create_dir_all(&missing).unwrap();
+        let error = resolve_local(workspace.path(), local_entries("./missing"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("has no supported `plugin.omni.*` manifest"),
+            "{error}"
+        );
+
+        let duplicate = workspace.path().join("duplicate");
+        std::fs::create_dir_all(&duplicate).unwrap();
+        std::fs::write(duplicate.join("plugin.omni.yaml"), "name: a\n")
+            .unwrap();
+        std::fs::write(duplicate.join("plugin.omni.json"), "{}").unwrap();
+        let error =
+            resolve_local(workspace.path(), local_entries("./duplicate"))
+                .await
+                .unwrap_err()
+                .to_string();
+        assert!(
+            error.contains("more than one `plugin.omni.*` manifest"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn manifest_validation_and_entry_escape_fail() {
+        let workspace = tempfile::tempdir().unwrap();
+        let plugin = workspace.path().join("plugin");
+        write_local_plugin(&plugin, "@acme/company", "", "../outside.wasm");
+        let error = resolve_local(workspace.path(), local_entries("./plugin"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("invalid") || error.contains("escape"),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlinked_entry_fails_capture() {
+        let workspace = tempfile::tempdir().unwrap();
+        let plugin = workspace.path().join("plugin");
+        std::fs::create_dir_all(plugin.join("dist")).unwrap();
+        std::fs::write(plugin.join("plugin.omni.yaml"), "name: \"@acme/company\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {}\n").unwrap();
+        std::fs::write(workspace.path().join("outside.wasm"), b"outside")
+            .unwrap();
+        std::os::unix::fs::symlink(
+            workspace.path().join("outside.wasm"),
+            plugin.join("dist/plugin.wasm"),
+        )
+        .unwrap();
+        let error = resolve_local(workspace.path(), local_entries("./plugin"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("symlink") || error.contains("contain"),
+            "{error}"
+        );
     }
 
     async fn temp_manager(
@@ -182,17 +1351,32 @@ mod tests {
     async fn disabled_and_builtin_entries_fetch_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let manager = temp_manager(dir.path()).await;
-        let contributor = contributor(entries(serde_json::json!([
+        let plugin = contributor(entries(serde_json::json!([
             {"source": "builtin", "name": "@omni/javascript"},
-            {"source": "git", "uri": "https://127.0.0.1:1/nope.git", "rev": "main", "enabled": false},
-            {"source": "local", "path": "./does-not-exist"}
+            {"source": "git", "uri": "https://127.0.0.1:1/nope.git", "rev": "main", "enabled": false}
         ])));
 
-        let refs = contributor
+        let refs = plugin
             .contribute(&manager, &InstallOptions::default(), &LeaseSet::new())
             .await
             .unwrap();
         assert!(refs.is_empty());
+        assert_eq!(plugin.resolver.entries.len(), 2);
+        assert!(
+            plugin
+                .resolver
+                .entries
+                .iter()
+                .any(|entry| !entry.is_enabled())
+        );
+
+        let sources = plugin
+            .resolver
+            .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
+            .await
+            .unwrap();
+        assert_eq!(sources.descriptors.len(), 1);
+        assert_eq!(sources.descriptors[0].effective_id(), "@omni/javascript");
     }
 
     #[tokio::test]

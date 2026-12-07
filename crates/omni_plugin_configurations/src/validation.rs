@@ -98,6 +98,61 @@ fn validate_artifact_relative(
     Ok(())
 }
 
+/// Normalize an artifact-relative path used by a plugin manifest or a git
+/// source `subdir`.
+///
+/// Trailing/duplicate separators and `.` segments are removed. Backslashes,
+/// NUL, absolute/drive-prefixed values, `..` and an empty result are rejected.
+/// The returned value is the one stored in descriptors and artifact identity.
+pub fn normalize_artifact_relative(
+    value: &str,
+    field: &str,
+) -> Result<String, ManifestValidationError> {
+    if value.is_empty() {
+        return Err(ManifestValidationError::new(format!(
+            "plugin `{field}` must not be empty"
+        )));
+    }
+    if value.contains('\0') {
+        return Err(ManifestValidationError::new(format!(
+            "plugin `{field}` must not contain NUL"
+        )));
+    }
+    if value.contains('\\') {
+        return Err(ManifestValidationError::new(format!(
+            "plugin `{field}` must use `/` separators: `{value}`"
+        )));
+    }
+    let bytes = value.as_bytes();
+    if value.starts_with('/')
+        || (bytes.len() >= 2
+            && bytes[1] == b':'
+            && (bytes[0] as char).is_ascii_alphabetic())
+    {
+        return Err(ManifestValidationError::new(format!(
+            "plugin `{field}` must be artifact-relative, not absolute: `{value}`"
+        )));
+    }
+    let mut parts = Vec::new();
+    for part in value.split('/') {
+        match part {
+            "" | "." => continue,
+            ".." => {
+                return Err(ManifestValidationError::new(format!(
+                    "plugin `{field}` must not escape the artifact directory: `{value}`"
+                )));
+            }
+            part => parts.push(part),
+        }
+    }
+    if parts.is_empty() {
+        return Err(ManifestValidationError::new(format!(
+            "plugin `{field}` must name a file or directory: `{value}`"
+        )));
+    }
+    Ok(parts.join("/"))
+}
+
 fn validate_marker(marker: &str) -> Result<(), ManifestValidationError> {
     let invalid = marker.is_empty()
         || marker == "."
@@ -481,5 +536,29 @@ mod pipeline_tests {
     fn plugin_sources_validate_empty() {
         let empty: Vec<PluginSourceConfiguration> = Vec::new();
         assert!(PluginSourcesValidator::validate(&empty).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod artifact_path_tests {
+    use super::normalize_artifact_relative;
+
+    #[test]
+    fn artifact_paths_normalize_only_safe_segments() {
+        assert_eq!(
+            normalize_artifact_relative("plugins/frontend/", "subdir").unwrap(),
+            "plugins/frontend"
+        );
+        assert_eq!(
+            normalize_artifact_relative("dist//./plugin.wasm", "entry")
+                .unwrap(),
+            "dist/plugin.wasm"
+        );
+        for invalid in ["", ".", "..", "../x", "/x", "C:/x", "a\\b", "a\0b"] {
+            assert!(
+                normalize_artifact_relative(invalid, "entry").is_err(),
+                "{invalid:?} should be rejected"
+            );
+        }
     }
 }

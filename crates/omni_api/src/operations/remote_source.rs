@@ -15,7 +15,7 @@ use omni_remote_source::{
 };
 use omni_remote_source_contributors::{
     GeneratorRemoteContributor, PackRemoteContributor, PluginRemoteContributor,
-    ProjectionRemoteContributor, ToolRemoteContributor,
+    PluginSourceLimits, ProjectionRemoteContributor, ToolRemoteContributor,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -319,7 +319,7 @@ where
     if select.projections {
         contributors.push(Box::new(ProjectionRemoteContributor::new(
             ws.projections.clone(),
-            workspace_root,
+            workspace_root.clone(),
         )));
     }
     if select.tools {
@@ -327,8 +327,17 @@ where
             .push(Box::new(ToolRemoteContributor::new(ws.tools.clone())));
     }
     if select.plugins {
-        contributors
-            .push(Box::new(PluginRemoteContributor::new(ws.plugins.clone())));
+        let fs = ws.containment.fs_read_limits().map_err(|error| {
+            eyre::eyre!("invalid `containment` configuration: {error}")
+        })?;
+        let limits = PluginSourceLimits::from_input_limits(
+            omni_contained_read::input_limits(&fs),
+        )?;
+        contributors.push(Box::new(PluginRemoteContributor::new(
+            ws.plugins.clone(),
+            workspace_root.clone(),
+            limits,
+        )));
     }
     if !ws.packs.is_empty() {
         contributors.push(Box::new(PackRemoteContributor::new(
@@ -662,7 +671,14 @@ mod tests {
             id_of(&ProjectionRemoteContributor::new(Vec::new(), ".")),
             "projection"
         );
-        assert_eq!(id_of(&PluginRemoteContributor::new(Vec::new())), "plugin");
+        assert_eq!(
+            id_of(&PluginRemoteContributor::new(
+                Vec::new(),
+                ".",
+                PluginSourceLimits::default()
+            )),
+            "plugin"
+        );
     }
 
     struct StubContributor {
@@ -790,7 +806,11 @@ mod tests {
         let manager = temp_manager(dir.path()).await;
         let response = run_contributors(
             &manager,
-            vec![Box::new(PluginRemoteContributor::new(Vec::new()))],
+            vec![Box::new(PluginRemoteContributor::new(
+                Vec::new(),
+                ".",
+                PluginSourceLimits::default(),
+            ))],
             &InstallOptions::default(),
         )
         .await

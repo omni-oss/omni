@@ -876,10 +876,10 @@ reviewers. Build approved by the user.
 | 1 | FAIL | FAIL | FAIL | FAIL | FAIL | FAIL | PASS |
 | 2 | FAIL | FAIL | FAIL | FAIL | FAIL | FAIL | PASS |
 
-Slice review SHAs: P09.1 implementation `0c1449b3`; independent review BLOCKED,
-fixes in progress (tests, MCP defaults, generated reference). Re-review pending.
+Slice review SHAs: P09.1 implementation `0c1449b3`; review BLOCKED and fixed in
+`567174c0`; independent re-review PASS at `567174c0`.
 
 ## Status
 
-Slice P09.1: implemented, review fixes in progress. Slice P09.2: planned.
-Slice P09.3: planned.
+Slice P09.1: implemented and reviewed PASS (`567174c0`). Slice P09.2: in
+progress. Slice P09.3: planned.
