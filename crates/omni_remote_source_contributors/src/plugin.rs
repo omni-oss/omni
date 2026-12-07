@@ -1137,6 +1137,7 @@ mod tests {
 
         let lowered = limits.clone().with_max_total_module_bytes(1).unwrap();
         assert!(lowered.module_limits().max_total_bytes <= 1);
+        assert!(lowered.clone().with_max_total_module_bytes(2).is_err());
         assert!(limits.clone().with_max_total_module_bytes(0).is_err());
         assert!(
             limits
@@ -1148,6 +1149,7 @@ mod tests {
         let lowered = limits.clone().with_max_module_files(1).unwrap();
         assert!(lowered.module_limits().max_tracked_inputs <= 1);
         assert!(lowered.module_limits().max_operations <= 1);
+        assert!(lowered.clone().with_max_module_files(2).is_err());
         assert!(limits.clone().with_max_module_files(0).is_err());
         assert!(
             limits
@@ -1368,60 +1370,102 @@ mod tests {
         );
     }
 
-    fn write_local_plugin_with_entry_size(
+    fn write_local_plugin_with_sizes(
         root: &std::path::Path,
         manifest_name: &str,
+        manifest_size: usize,
         entry_size: usize,
     ) {
         std::fs::create_dir_all(root.join("dist")).unwrap();
         std::fs::write(root.join("dist/plugin.wasm"), vec![0u8; entry_size])
             .unwrap();
-        std::fs::write(
-            root.join("plugin.omni.yaml"),
-            format!(
-                "name: \"{manifest_name}\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {{}}\n"
-            ),
-        )
-        .unwrap();
+        let body = format!(
+            "name: \"{manifest_name}\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {{}}\n"
+        );
+        let mut manifest = body.into_bytes();
+        assert!(manifest.len() <= manifest_size);
+        manifest.resize(manifest_size, b'\n');
+        std::fs::write(root.join("plugin.omni.yaml"), manifest).unwrap();
     }
 
     #[tokio::test]
-    async fn module_total_boundary_accepts_the_limit_and_rejects_one_over() {
+    async fn default_bounds_fit_one_boundary_artifact_and_reject_two() {
+        let workspace = tempfile::tempdir().unwrap();
+        for dir in ["one", "two"] {
+            write_local_plugin_with_sizes(
+                &workspace.path().join(dir),
+                &format!("@acme/{dir}"),
+                1024 * 1024,
+                8 * 1024 * 1024,
+            );
+        }
+        let manager = temp_manager(workspace.path()).await;
+        let one = PluginSourceResolver::new(
+            local_entries("./one"),
+            workspace.path(),
+            PluginSourceLimits::from_input_limits(InputLimits::default())
+                .unwrap(),
+        );
+        one.resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
+            .await
+            .expect("one boundary artifact fits");
+        let two = PluginSourceResolver::new(
+            entries(serde_json::json!([
+                {"source": "local", "path": "./one"},
+                {"source": "local", "path": "./two"}
+            ])),
+            workspace.path(),
+            PluginSourceLimits::from_input_limits(InputLimits::default())
+                .unwrap(),
+        );
+        let error = two
+            .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            omni_diagnostic::find(&eyre::Report::new(error))
+                .unwrap()
+                .code(),
+            "input_view.command_budget_exhausted"
+        );
+    }
+
+    #[tokio::test]
+    async fn module_total_boundary_rejects_on_the_total_not_the_file_limit() {
         let workspace = tempfile::tempdir().unwrap();
         let plugin = workspace.path().join("plugin");
-        write_local_plugin_with_entry_size(
+        write_local_plugin_with_sizes(
             &plugin,
             "@acme/boundary",
-            8 * 1024 * 1024,
+            1024 * 1024,
+            4 * 1024 * 1024,
         );
         let limits =
             PluginSourceLimits::from_input_limits(InputLimits::default())
                 .unwrap()
-                .with_max_total_module_bytes(8 * 1024 * 1024)
+                .with_max_total_module_bytes(4 * 1024 * 1024)
                 .unwrap();
         let manager = temp_manager(workspace.path()).await;
         let resolver = PluginSourceResolver::new(
             local_entries("./plugin"),
             workspace.path(),
-            limits,
+            limits.clone(),
         );
         resolver
             .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
             .await
-            .expect("boundary artifact fits");
+            .expect("manifest plus entry fits the total");
 
-        std::fs::write(
-            plugin.join("dist/plugin.wasm"),
-            vec![0u8; 8 * 1024 * 1024 + 1],
-        )
-        .unwrap();
+        write_local_plugin_with_sizes(
+            &plugin,
+            "@acme/boundary",
+            1024 * 1024,
+            4 * 1024 * 1024 + 1,
+        );
         let resolver = PluginSourceResolver::new(
             local_entries("./plugin"),
             workspace.path(),
-            PluginSourceLimits::from_input_limits(InputLimits::default())
-                .unwrap()
-                .with_max_total_module_bytes(8 * 1024 * 1024)
-                .unwrap(),
+            limits,
         );
         let error = resolver
             .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
@@ -1431,7 +1475,7 @@ mod tests {
             omni_diagnostic::find(&eyre::Report::new(error))
                 .unwrap()
                 .code(),
-            "input_view.too_large"
+            "input_view.budget_exceeded"
         );
     }
 
@@ -1439,9 +1483,10 @@ mod tests {
     async fn four_mib_module_total_allows_three_artifacts_not_four() {
         let workspace = tempfile::tempdir().unwrap();
         for index in 0..4 {
-            write_local_plugin_with_entry_size(
+            write_local_plugin_with_sizes(
                 &workspace.path().join(format!("p{index}")),
                 &format!("@acme/p{index}"),
+                1024 * 1024,
                 4 * 1024 * 1024,
             );
         }
@@ -1463,7 +1508,7 @@ mod tests {
         three
             .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
             .await
-            .expect("three small artifacts fit");
+            .expect("three boundary artifacts fit");
         let four = PluginSourceResolver::new(
             entries(serde_json::json!([
                 {"source": "local", "path": "./p0"},

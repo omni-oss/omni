@@ -930,7 +930,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_real_plugin_manifest_failure_preserves_old_refs() {
+    async fn a_missing_local_plugin_source_preserves_old_refs() {
         let dir = tempfile::tempdir().unwrap();
         let manager = temp_manager(dir.path()).await;
         let old = [git_ref("https://example.com/old.git", "main", "p0")];
