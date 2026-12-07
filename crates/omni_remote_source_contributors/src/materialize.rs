@@ -15,13 +15,22 @@ use omni_remote_source::{
 
 /// The store identity of a remote source: kind, canonical locator and
 /// selector. Two configured sources with the same key share one checkout.
-pub(crate) type StoreKey = (String, String, String);
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct StoreKey {
+    kind: String,
+    locator: String,
+    selector: String,
+}
 
 /// The key that decides whether two configured sources name the same store
 /// entry, however each one is written in configuration.
 pub(crate) fn store_key(source: &RemoteSource) -> StoreKey {
     let spec = source.spec();
-    (source.kind().to_owned(), spec.locator, spec.selector)
+    StoreKey {
+        kind: source.kind().to_owned(),
+        locator: spec.locator,
+        selector: spec.selector,
+    }
 }
 
 /// A remote source fetched into the store: its reference and checkout root.
