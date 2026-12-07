@@ -24,7 +24,7 @@ impl ResolveDependenciesHandler for Resolve {
     ) -> Result<ResolveDependenciesResponse, ProjectDiscoveryError> {
         let options = options::parse(&req.envelope.options)?;
         let page = max_page(&req);
-        let catalog = selected_catalog(ctx, page.clone()).await?;
+        let mut catalog: Option<BTreeSet<ProjectRootId>> = None;
         let max_notices = req
             .envelope
             .limits
@@ -38,10 +38,15 @@ impl ResolveDependenciesHandler for Resolve {
             let mut dependencies = Vec::new();
             let mut notices = Vec::new();
             if options.infer_project_edges.unwrap_or(true) {
+                if catalog.is_none() {
+                    catalog = Some(selected_catalog(ctx, page.clone()).await?);
+                }
+                let catalog = catalog.as_ref().expect("catalog loaded");
                 let claims =
                     own_dependency_claims(ctx, &root.root, page.clone())
                         .await?;
                 let mut seen = BTreeSet::new();
+                let mut noticed = BTreeSet::new();
                 for claim in claims {
                     let Claim::PackageDependency {
                         source_root,
@@ -71,7 +76,9 @@ impl ResolveDependenciesHandler for Resolve {
                                 project_root: project_root.clone(),
                             });
                         }
-                    } else if notice_count < notice_budget {
+                    } else if noticed.insert(project_root.clone())
+                        && notice_count < notice_budget
+                    {
                         notices.push(Notice {
                             code: "plugin_builtins_partial_workspace".to_owned(),
                             severity: NoticeSeverity::Warning,
