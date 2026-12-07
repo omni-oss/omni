@@ -22,9 +22,9 @@ fn discovery_scope_defaults_to_every_stage_and_no_activation() {
 #[test]
 fn discovery_scope_parses_a_stage_and_activation() {
     let scope: DiscoveryScope = serde_json::from_str(
-        r#"{"activation":"@omni/rust","stage":"infer-roots"}"#,
+        r#"{"activation":"@omni/rust","stage":"infer-projects"}"#,
     )
     .expect("valid discovery scope");
-    assert_eq!(scope.stage, DiscoveryStage::InferRoots);
+    assert_eq!(scope.stage, DiscoveryStage::InferProjects);
     assert_eq!(scope.activation.as_deref(), Some("@omni/rust"));
 }
