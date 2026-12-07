@@ -2266,14 +2266,47 @@ mod tests {
         Arc::new(PluginDiscoveryRuntime::new(host_registry, config()))
     }
 
+    fn runtime_with(host_registry: HostRegistry) -> PluginDiscoveryRuntime {
+        PluginDiscoveryRuntime::new(host_registry, config())
+    }
+
+    #[derive(Default)]
+    struct Tree {
+        files: Vec<(&'static str, &'static str)>,
+    }
+
+    impl Tree {
+        fn new() -> Self {
+            Self::default()
+        }
+
+        fn file(mut self, path: &'static str, contents: &'static str) -> Self {
+            self.files.push((path, contents));
+            self
+        }
+
+        fn workspace(self, yaml: &'static str) -> Self {
+            self.file("workspace.omni.yaml", yaml)
+        }
+
+        fn write_to(&self, root: &Path) {
+            for (path, contents) in &self.files {
+                let full = root.join(path);
+                if let Some(parent) = full.parent() {
+                    std::fs::create_dir_all(parent).unwrap();
+                }
+                std::fs::write(full, contents).unwrap();
+            }
+        }
+    }
+
     fn runtime_with_test_inputs(
         root: &Path,
         host_registry: HostRegistry,
     ) -> Option<Arc<PluginDiscoveryRuntime>> {
         let inputs = crate::input_view_service::test_input_evidence(root)?;
         Some(Arc::new(
-            PluginDiscoveryRuntime::new(host_registry, config())
-                .with_input_view(Arc::new(inputs)),
+            runtime_with(host_registry).with_input_view(Arc::new(inputs)),
         ))
     }
 
@@ -2292,8 +2325,9 @@ mod tests {
             "name: app\ntasks:\n  lint:\n    exec: echo lint\n",
         )
         .unwrap();
-        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
-        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+        Tree::new()
+            .file("solo/package.json", "{}")
+            .write_to(tmp.path());
 
         let manifest: PluginManifest = serde_json::from_value(json!({
             "name": "@omni/javascript",
@@ -2686,8 +2720,9 @@ mod tests {
         let yaml = tmp.path().join("workspace.omni.yaml");
         let body = "projects:\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n";
         std::fs::write(&yaml, body).unwrap();
-        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
-        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+        Tree::new()
+            .file("solo/package.json", "{}")
+            .write_to(tmp.path());
 
         let mut host_registry = HostRegistry::new();
         register(
@@ -2786,8 +2821,7 @@ mod tests {
         std::fs::create_dir_all(&other).unwrap();
 
         let aliased = Arc::new(
-            PluginDiscoveryRuntime::new(HostRegistry::new(), config())
-                .with_input_root_for_test(alias),
+            runtime_with(HostRegistry::new()).with_input_root_for_test(alias),
         );
         crate::Context::new(
             RealSys,
@@ -2805,8 +2839,7 @@ mod tests {
         .expect("the same directory under another spelling is accepted");
 
         let different = Arc::new(
-            PluginDiscoveryRuntime::new(HostRegistry::new(), config())
-                .with_input_root_for_test(other),
+            runtime_with(HostRegistry::new()).with_input_root_for_test(other),
         );
         let error = crate::Context::new(
             RealSys,
@@ -2837,8 +2870,9 @@ mod tests {
             "projects:\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
         )
         .unwrap();
-        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
-        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+        Tree::new()
+            .file("solo/package.json", "{}")
+            .write_to(tmp.path());
 
         let mut host_registry = HostRegistry::new();
         register(
@@ -2881,27 +2915,23 @@ mod tests {
     async fn containment_unsupported_runs_live_without_inference() {
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
-        let runtime =
-            PluginDiscoveryRuntime::new(HostRegistry::new(), config())
-                .with_input_root_for_test(root)
-                .with_inference(InferenceRuntime {
-                    cache: Arc::new(
-                        omni_cache::inference::MemoryInferenceCache::default(),
-                    ),
-                    inputs: Arc::new(
-                        omni_plugin_host::UnavailableInferenceInputs,
-                    ),
-                    scope:
-                        omni_cache::inference::CacheScope::from_canonical_root(
-                            tmp.path(),
-                        ),
-                    max_candidates: 4,
-                    max_body_bytes: 1 << 20,
-                    max_total_bytes: 4 << 20,
-                    max_command_lookup_bytes: 64 << 20,
-                    max_provisional_records: 8,
-                    max_provisional_bytes: 1 << 20,
-                });
+        let runtime = runtime_with(HostRegistry::new())
+            .with_input_root_for_test(root)
+            .with_inference(InferenceRuntime {
+                cache: Arc::new(
+                    omni_cache::inference::MemoryInferenceCache::default(),
+                ),
+                inputs: Arc::new(omni_plugin_host::UnavailableInferenceInputs),
+                scope: omni_cache::inference::CacheScope::from_canonical_root(
+                    tmp.path(),
+                ),
+                max_candidates: 4,
+                max_body_bytes: 1 << 20,
+                max_total_bytes: 4 << 20,
+                max_command_lookup_bytes: 64 << 20,
+                max_provisional_records: 8,
+                max_provisional_bytes: 1 << 20,
+            });
         let roots = RootIndex {
             roots: Vec::new(),
             unindexed_explicit_files: Vec::new(),
@@ -3167,8 +3197,9 @@ mod tests {
             "projects:\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
         )
         .unwrap();
-        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
-        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+        Tree::new()
+            .file("solo/package.json", "{}")
+            .write_to(tmp.path());
 
         let manifest: PluginManifest = serde_json::from_value(json!({
             "name": "@omni/javascript",
@@ -3308,15 +3339,13 @@ mod tests {
 
     /// A `solo` workspace with one javascript marker; returns the marker path.
     fn solo_workspace(root: &Path) -> std::path::PathBuf {
-        std::fs::write(
-            root.join("workspace.omni.yaml"),
-            "projects:\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
-        )
-        .unwrap();
-        std::fs::create_dir_all(root.join("solo")).unwrap();
-        let marker = root.join("solo/package.json");
-        std::fs::write(&marker, "{}").unwrap();
-        marker
+        Tree::new()
+            .workspace(
+                "projects:\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+            )
+            .file("solo/package.json", "{}")
+            .write_to(root);
+        root.join("solo/package.json")
     }
 
     fn solo_roots(marker: &Path) -> RootIndex {
@@ -3459,8 +3488,7 @@ mod tests {
         std::fs::create_dir_all(root.join("configs")).unwrap();
         let apply = root.join("configs/js.omni.yaml");
         std::fs::write(&apply, APPLY_V1).unwrap();
-        std::fs::create_dir_all(root.join("solo")).unwrap();
-        std::fs::write(root.join("solo/package.json"), "{}").unwrap();
+        Tree::new().file("solo/package.json", "{}").write_to(root);
         apply
     }
 
@@ -3744,8 +3772,9 @@ mod tests {
     fn a_differently_spelled_marker_path_resolves_to_the_same_file() {
         let tmp = tempfile::tempdir().unwrap();
         let canonical = std::fs::canonicalize(tmp.path()).unwrap();
-        std::fs::create_dir_all(canonical.join("solo")).unwrap();
-        std::fs::write(canonical.join("solo/package.json"), "{}").unwrap();
+        Tree::new()
+            .file("solo/package.json", "{}")
+            .write_to(&canonical);
         let link_dir = tempfile::tempdir().unwrap();
         let link = link_dir.path().join("ws");
         std::os::unix::fs::symlink(&canonical, &link).unwrap();
@@ -3957,7 +3986,7 @@ mod tests {
     fn javascript_runtime(
         registry: HostRegistry,
     ) -> Arc<PluginDiscoveryRuntime> {
-        Arc::new(PluginDiscoveryRuntime::new(registry, config()))
+        runtime(registry)
     }
 
     #[test]
@@ -4692,8 +4721,9 @@ mod tests {
             "projects:\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
         )
         .unwrap();
-        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
-        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+        Tree::new()
+            .file("solo/package.json", "{}")
+            .write_to(tmp.path());
         let Some(runtime) = runtime_with_test_inputs(
             tmp.path(),
             javascript_registry_for_test(Arc::new(Infer::default())),
@@ -4735,8 +4765,9 @@ mod tests {
             "tasks:\n  build:\n    description: second\n",
         )
         .unwrap();
-        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
-        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+        Tree::new()
+            .file("solo/package.json", "{}")
+            .write_to(tmp.path());
         let Some(runtime) = runtime_with_test_inputs(
             tmp.path(),
             javascript_registry_for_test(Arc::new(Infer::default())),
@@ -4769,8 +4800,9 @@ mod tests {
             "projects:\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
         )
         .unwrap();
-        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
-        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+        Tree::new()
+            .file("solo/package.json", "{}")
+            .write_to(tmp.path());
         let Some(runtime) = runtime_with_test_inputs(
             tmp.path(),
             javascript_registry_for_test(Arc::new(Infer::default())),
@@ -4870,8 +4902,9 @@ mod tests {
             "projects:\n  - app/**\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n    modules:\n      project_discovery:\n        defaults:\n          tasks:\n            cache:\n              enabled: true\n        apply:\n          - ./configs/js.omni.yaml\n",
         )
         .unwrap();
-        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
-        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+        Tree::new()
+            .file("solo/package.json", "{}")
+            .write_to(tmp.path());
         std::fs::create_dir_all(tmp.path().join("app")).unwrap();
         std::fs::write(tmp.path().join("app/package.json"), "{}").unwrap();
         std::fs::write(
@@ -4939,8 +4972,9 @@ mod tests {
             "projects:\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n    id: frontend\n    modules:\n      project_discovery:\n        options:\n          mode: strict\n",
         )
         .unwrap();
-        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
-        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+        Tree::new()
+            .file("solo/package.json", "{}")
+            .write_to(tmp.path());
         let Some(runtime) = runtime_with_test_inputs(
             tmp.path(),
             javascript_registry_for_test(Arc::new(Infer::default())),
@@ -4982,8 +5016,9 @@ mod tests {
             "projects:\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\ncontainment:\n  limits:\n    fs:\n      read:\n        max_file_bytes: 1\n",
         )
         .unwrap();
-        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
-        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+        Tree::new()
+            .file("solo/package.json", "{}")
+            .write_to(tmp.path());
         let Some(runtime) = runtime_with_test_inputs(
             tmp.path(),
             javascript_registry_for_test(Arc::new(Infer::default())),
@@ -5347,7 +5382,7 @@ mod tests {
         let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = attempts.clone();
         let runtime = Arc::new(
-            PluginDiscoveryRuntime::new(HostRegistry::new(), config())
+            runtime_with(HostRegistry::new())
                 .with_input_root_for_test(
                     std::fs::canonicalize(tmp.path()).unwrap(),
                 )
@@ -6378,10 +6413,7 @@ mod tests {
             .unwrap()
             .into_loaded()
         };
-        let runtime = Arc::new(PluginDiscoveryRuntime::new(
-            HostRegistry::new(),
-            config(),
-        ));
+        let runtime = runtime(HostRegistry::new());
 
         let plain = baseline(tmp.path()).await.unwrap();
         assert!(plain.retained_discovery().is_none());
@@ -7319,13 +7351,12 @@ mod tests {
     #[test]
     fn rebinding_the_inference_store_swaps_the_cache_and_keeps_the_runtime() {
         let tmp = tempfile::tempdir().unwrap();
-        let runtime =
-            PluginDiscoveryRuntime::new(HostRegistry::new(), config())
-                .with_discovery_root_inner(tmp.path().to_path_buf())
-                .with_inference_store_inner(inference_store_inner(
-                    &tmp.path().join("first"),
-                    tmp.path(),
-                ));
+        let runtime = runtime_with(HostRegistry::new())
+            .with_discovery_root_inner(tmp.path().to_path_buf())
+            .with_inference_store_inner(inference_store_inner(
+                &tmp.path().join("first"),
+                tmp.path(),
+            ));
         let before = runtime.inference_cache_for_test().unwrap();
         runtime.rebind_inference_cache_dir(&tmp.path().join("second"));
         let after = runtime.inference_cache_for_test().unwrap();
@@ -7335,16 +7366,12 @@ mod tests {
         );
 
         let injected = omni_cache::inference::MemoryInferenceCache::default();
-        let injected_runtime =
-            PluginDiscoveryRuntime::new(HostRegistry::new(), config())
-                .with_discovery_root_inner(tmp.path().to_path_buf())
-                .with_inference(InferenceRuntime {
-                    cache: Arc::new(injected),
-                    ..inference_store_inner(
-                        &tmp.path().join("first"),
-                        tmp.path(),
-                    )
-                });
+        let injected_runtime = runtime_with(HostRegistry::new())
+            .with_discovery_root_inner(tmp.path().to_path_buf())
+            .with_inference(InferenceRuntime {
+                cache: Arc::new(injected),
+                ..inference_store_inner(&tmp.path().join("first"), tmp.path())
+            });
         let kept = injected_runtime.inference_cache_for_test().unwrap();
         injected_runtime.rebind_inference_cache_dir(&tmp.path().join("second"));
         assert!(
@@ -7355,8 +7382,7 @@ mod tests {
             "an injected store is never replaced on reload"
         );
 
-        let unbound =
-            PluginDiscoveryRuntime::new(HostRegistry::new(), config());
+        let unbound = runtime_with(HostRegistry::new());
         unbound.rebind_inference_cache_dir(&tmp.path().join("third"));
         assert!(unbound.inference_cache_for_test().is_none());
     }
@@ -7478,8 +7504,9 @@ mod tests {
             "projects:\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n    id: frontend\n    modules:\n      project_discovery:\n        options:\n          mode: strict\n",
         )
         .unwrap();
-        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
-        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+        Tree::new()
+            .file("solo/package.json", "{}")
+            .write_to(tmp.path());
         let context = discovery_context_for_test(tmp.path(), false);
         let runtime = context.plugin_discovery_for_test().unwrap().clone();
         context.load_project_configurations().await.unwrap();
@@ -7544,8 +7571,9 @@ mod tests {
             )
         };
         std::fs::write(&config_path, with_defaults(true)).unwrap();
-        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
-        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+        Tree::new()
+            .file("solo/package.json", "{}")
+            .write_to(tmp.path());
         let context = discovery_context_for_test(tmp.path(), false);
         let first = context.finalized_projects_for_parity().await.unwrap();
         assert_eq!(solo_cache_enabled(&first), json!(true));
@@ -7576,8 +7604,9 @@ mod tests {
             "tasks:\n  build:\n    description: first\n",
         )
         .unwrap();
-        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
-        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+        Tree::new()
+            .file("solo/package.json", "{}")
+            .write_to(tmp.path());
         let context = discovery_context_for_test(tmp.path(), false);
         let first = context.load_project_configurations().await.unwrap();
         assert_eq!(
@@ -7609,8 +7638,9 @@ mod tests {
             )
         };
         std::fs::write(&config_path, with_limit(4096)).unwrap();
-        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
-        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+        Tree::new()
+            .file("solo/package.json", "{}")
+            .write_to(tmp.path());
         if crate::input_view_service::test_input_evidence(tmp.path()).is_none()
         {
             return;
@@ -7645,8 +7675,9 @@ mod tests {
             "projects:\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
         )
         .unwrap();
-        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
-        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+        Tree::new()
+            .file("solo/package.json", "{}")
+            .write_to(tmp.path());
         let context = discovery_context_for_test(tmp.path(), false);
         context.load_project_configurations().await.unwrap();
 
@@ -7673,8 +7704,9 @@ mod tests {
             "{plain}capabilities:\n  rules:\n    - access: deny\n      domain: fs.read\n      patterns: [\"@workspace/secret/**\"]\n"
         );
         std::fs::write(&config_path, plain).unwrap();
-        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
-        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+        Tree::new()
+            .file("solo/package.json", "{}")
+            .write_to(tmp.path());
         if crate::input_view_service::test_input_evidence(tmp.path()).is_none()
         {
             return;
@@ -7759,8 +7791,9 @@ mod tests {
         .unwrap();
         std::fs::write(tmp.path().join(".omniignore"), "package-lock.json\n")
             .unwrap();
-        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
-        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+        Tree::new()
+            .file("solo/package.json", "{}")
+            .write_to(tmp.path());
         std::fs::write(tmp.path().join("solo/package-lock.json"), "{}")
             .unwrap();
         std::fs::write(
@@ -8003,8 +8036,7 @@ mod tests {
             "projects:\n  - \"**\"\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
         )
         .unwrap();
-        std::fs::create_dir_all(root.join("solo")).unwrap();
-        std::fs::write(root.join("solo/package.json"), "{}").unwrap();
+        Tree::new().file("solo/package.json", "{}").write_to(&root);
         std::fs::write(root.join("solo/package-lock.json"), "{}").unwrap();
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::write(root.join(".gitignore"), "package-lock.json\n").unwrap();
