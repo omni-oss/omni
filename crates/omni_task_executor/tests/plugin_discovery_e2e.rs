@@ -1,5 +1,5 @@
 //! RFC 0024 P08.1 e2e: the composition root
-//! (`Context::attach_plugin_discovery`) with a mock inference plugin.
+//! (`Context::with_plugin_discovery`) with a mock inference plugin.
 //!
 //! The mock infers one `build` task per root that runs a counting shell
 //! command. Two workspaces are compared:
@@ -202,7 +202,7 @@ fn context(root: &Path, counter: &Path, cache: bool) -> Context<RealSys> {
         &TracingConfig::disabled(),
     )
     .expect("context")
-    .attach_plugin_discovery(
+    .with_plugin_discovery(
         registrations(counter),
         host_config(),
         DiscoveryOptions {

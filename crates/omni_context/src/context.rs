@@ -388,10 +388,11 @@ impl<TSys: ContextSys> Context<TSys> {
         &self.workspace
     }
 
-    /// Supply the plugin discovery runtime. Without it the ordinary loader
-    /// path is unchanged. This is the low-level entry point; prefer
-    /// [`Self::attach_plugin_discovery`].
-    pub fn with_plugin_discovery(
+    /// Supply an already-built plugin discovery runtime. Without it the
+    /// ordinary loader path is unchanged. This is the low-level injection
+    /// point used by [`Self::with_plugin_discovery`] and by callers that
+    /// compose their own runtime.
+    pub fn with_plugin_discovery_runtime(
         mut self,
         runtime: std::sync::Arc<
             crate::plugin_discovery::PluginDiscoveryRuntime,
@@ -407,8 +408,8 @@ impl<TSys: ContextSys> Context<TSys> {
     /// configuration (enabled entries, `id` aliases, options, bindings, defaults,
     /// apply, identity limits) is rebuilt on every load, including `reload`.
     #[allow(clippy::result_large_err)]
-    pub fn attach_plugin_discovery(
-        mut self,
+    pub fn with_plugin_discovery(
+        self,
         registrations: impl IntoIterator<
             Item = omni_plugin_host::ActivationRegistration,
         >,
@@ -441,8 +442,7 @@ impl<TSys: ContextSys> Context<TSys> {
                 ),
             );
         }
-        self.plugin_discovery = Some(std::sync::Arc::new(runtime));
-        Ok(self)
+        Ok(self.with_plugin_discovery_runtime(std::sync::Arc::new(runtime)))
     }
 
     /// Test-only: the runtime the context was composed with.

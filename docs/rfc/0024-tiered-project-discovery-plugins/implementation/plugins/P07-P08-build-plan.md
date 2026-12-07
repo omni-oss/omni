@@ -54,7 +54,7 @@ P08 can start after P07 (the rebased base already has P04.2/P04.5).
   HEAD `2f9e19bf`). Root-keyed `defaults`/`applied` (exact-root lookup, no
   fallback), `RetainedDiscovery` claims/edges/diagnostics/metrics exposed through
   `LoadedContext`, `<1 ms` warm-hit bench guard, and a production builder
-  `attach_plugin_discovery` (P08 completion Slice 6). Zero-plugin parity
+  `with_plugin_discovery` (P08 completion Slice 6). Zero-plugin parity
   and task-cache digest parity are pinned. P10/P11 handler and artifact-identity
   adapters remain consumer work.
 - **P08.2:** implemented in the P08 completion PR (Slices 1 to 3). Command-scoped
