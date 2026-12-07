@@ -26,7 +26,7 @@ full feature-matrix/CI work beyond the feature name and its production call site
 | P10.4 | JS identity and dependency claims | implemented | 33227549 |
 | P10.5 | JS project edges (no category-only policy) | implemented | dca0dd6f |
 | P10.6 | JS script tasks and manifest cache inputs | implemented | fab48593 |
-| P10.7 | JS conformance, impact and no-execution proofs | implemented | |
+| P10.7 | JS conformance, impact and no-execution proofs | implemented, awaiting review | |
 | P11.1 | Rust adapter (`@omni/rust`) package/aggregate classification and naming | planned | |
 | P11.2 | Rust identity and dependency claims | planned | |
 | P11.3 | Rust project edges and dev-only claims | planned | |

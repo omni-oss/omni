@@ -1875,3 +1875,188 @@ mod tests {
         assert!(result.is_err(), "the selected task resolves its siblings");
     }
 }
+
+#[cfg(test)]
+mod impact_provider_tests {
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
+
+    use omni_command_config::CommandConfig;
+    use omni_config_types::TeraExprBoolean;
+    use omni_core::{Project, Task};
+    use omni_glob::GlobPatterns;
+    use omni_types::OmniPath;
+    use std::str::FromStr;
+
+    use super::*;
+
+    struct ImpactContext {
+        root: PathBuf,
+        projects: Vec<Project>,
+        lib_patterns: GlobPatterns<OmniPath>,
+        impacted: BTreeSet<String>,
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("fixture")]
+    struct FixtureError;
+
+    impl Context for ImpactContext {
+        type Error = FixtureError;
+
+        fn get_project_meta_config(
+            &self,
+            _: &str,
+        ) -> Option<&MetaConfiguration> {
+            None
+        }
+
+        fn get_task_meta_config(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Option<&MetaConfiguration> {
+            None
+        }
+
+        fn get_cache_input_files(
+            &self,
+            project_name: &str,
+            _: &str,
+        ) -> &GlobPatterns<OmniPath> {
+            if project_name == "lib" {
+                &self.lib_patterns
+            } else {
+                crate::empty_cache_input_files()
+            }
+        }
+
+        fn get_project_graph(
+            &self,
+        ) -> Result<omni_core::ProjectGraph, Self::Error> {
+            omni_core::ProjectGraph::from_projects(self.projects.clone())
+                .map_err(|_| FixtureError)
+        }
+
+        fn projects(&self) -> &[Project] {
+            &self.projects
+        }
+
+        fn root_dir(&self) -> &Path {
+            &self.root
+        }
+
+        fn impacted_projects(
+            &self,
+            changed: &[PathBuf],
+        ) -> Result<Option<BTreeSet<String>>, Self::Error> {
+            Ok((!changed.is_empty()).then(|| self.impacted.clone()))
+        }
+    }
+
+    fn task() -> Task {
+        Task::new(
+            Some(CommandConfig::Shell("echo".into())),
+            None,
+            vec![],
+            None,
+            TeraExprBoolean::Boolean(true),
+            false,
+            false,
+            vec![],
+            Default::default(),
+        )
+    }
+
+    fn git_available() -> bool {
+        std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .map(|output| output.status.success())
+            .unwrap_or(false)
+    }
+
+    fn git(cwd: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "omni test")
+            .env("GIT_AUTHOR_EMAIL", "omni@example.com")
+            .env("GIT_COMMITTER_NAME", "omni test")
+            .env("GIT_COMMITTER_EMAIL", "omni@example.com")
+            .output()
+            .expect("git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn impacted_project_tasks_are_added_without_a_task_edge() {
+        if !git_available() {
+            return;
+        }
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-q", "-b", "main"]);
+        std::fs::create_dir_all(repo.path().join("lib/src")).unwrap();
+        std::fs::write(repo.path().join("lib/src/a.rs"), "a\n").unwrap();
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-q", "-m", "initial"]);
+        std::fs::write(repo.path().join("lib/src/a.rs"), "b\n").unwrap();
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-q", "-m", "change"]);
+
+        let mut app = Project::new(
+            "app",
+            repo.path().join("app"),
+            vec![],
+            Default::default(),
+        );
+        app.tasks.insert("test".into(), task());
+        let mut lib = Project::new(
+            "lib",
+            repo.path().join("lib"),
+            vec![],
+            Default::default(),
+        );
+        lib.tasks.insert("test".into(), task());
+
+        let context = ImpactContext {
+            root: repo.path().to_path_buf(),
+            projects: vec![app, lib],
+            lib_patterns: GlobPatterns {
+                include: vec![OmniPath::from_str("@project/**").unwrap()],
+                exclude: vec![],
+            },
+            impacted: BTreeSet::from(["app".to_owned()]),
+        };
+        let filter = ScmAffectedFilter::new(
+            omni_scm::SelectScm::Git,
+            Some("HEAD~1".to_owned()),
+            Some("HEAD".to_owned()),
+        );
+        let selection = DefaultExecutionPlanProvider::new(context)
+            .get_execution_selection(
+                &Call::exact_tasks(["test"]),
+                &[],
+                &[],
+                None,
+                Some(&filter),
+                false,
+                true,
+            )
+            .unwrap();
+        let planned: BTreeSet<String> = selection
+            .plan
+            .iter()
+            .flatten()
+            .map(|node| node.key().canonical_label().into_string())
+            .collect();
+        assert!(planned.contains("app#test"), "{planned:?}");
+        assert!(planned.contains("lib#test"), "{planned:?}");
+    }
+}

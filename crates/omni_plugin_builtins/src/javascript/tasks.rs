@@ -238,6 +238,23 @@ mod tests {
     }
 
     #[test]
+    fn empty_nul_and_over_limit_script_names_are_diagnosed() {
+        let long = "a".repeat(300);
+        let mut scripts = serde_json::Map::new();
+        scripts.insert(String::new(), json!("x"));
+        scripts.insert("nul\u{0}name".to_owned(), json!("x"));
+        scripts.insert(long, json!("x"));
+        let (tasks, notices) = build(
+            Manager::Npm,
+            &package(serde_json::Value::Object(scripts)),
+            &JsOptions::default(),
+            &Limits::new(),
+        );
+        assert!(tasks.is_empty());
+        assert_eq!(notices.len(), 3);
+    }
+
+    #[test]
     fn include_and_exclude_narrow_the_task_set() {
         let package = package(json!({"build": "x", "test": "y"}));
         let (tasks, _) = build(

@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use omni_context::Context;
+use omni_execution_plan::TaskSelector;
 use omni_plugin::Claim;
 use omni_tracing_subscriber::TracingConfig;
 use system_traits::impls::RealSys;
@@ -551,6 +552,98 @@ async fn scripts_become_tasks_with_literal_manager_argv() {
         "{:?}",
         cache.key_input_files.include
     );
+    assert!(!cache.cache_enabled, "the adapter emits no cache.enabled");
+    let selector: [TaskSelector; 0] = [];
+    let before = loaded
+        .get_project_hash_string("app", &selector)
+        .await
+        .unwrap();
+    write(
+        tmp.path(),
+        "packages/app/package.json",
+        r#"{"name":"app","scripts":{"build":"echo changed"}}"#,
+    );
+    let reloaded = load(tmp.path()).await;
+    let after = reloaded
+        .get_project_hash_string("app", &selector)
+        .await
+        .unwrap();
+    assert_ne!(before, after, "a manifest edit changes the task key");
+}
+
+#[tokio::test]
+async fn js03_categories_peers_and_same_name_external_are_claimed_correctly() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - packages/*");
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"workspaces":["packages/*"],"packageManager":"pnpm@9.1.0"}"#,
+    );
+    write(
+        tmp.path(),
+        "pnpm-lock.yaml",
+        "lockfileVersion: '9.0'\nimporters:\n  packages/app:\n    dependencies:\n      '@acme/lib': {version: link:../lib}\n      '@acme/peer-lib': {version: link:../peer-lib}\n      lodash: {version: 4.17.21}\n      same-name: {version: 1.0.0}\n    devDependencies:\n      '@acme/dev-lib': {version: link:../dev-lib}\n      '@acme/lib': {version: link:../lib}\n      dev-external: {version: 1.0.0}\n    optionalDependencies:\n      '@acme/opt-lib': {version: link:../opt-lib}\n      opt-missing: {version: 1.0.0}\n    peerDependencies:\n      '@acme/peer-lib': {version: link:../peer-lib}\n      peer-no: {version: 1.0.0}\n      peer-external: {version: 1.0.0}\npackages:\n  lodash@4.17.21: {resolution: {integrity: sha512-a}}\n  same-name@1.0.0: {resolution: {integrity: sha512-b}}\n  dev-external@1.0.0: {resolution: {integrity: sha512-c}}\n  peer-external@1.0.0: {resolution: {integrity: sha512-d}}\n",
+    );
+    write(
+        tmp.path(),
+        "packages/app/package.json",
+        r#"{"name":"@acme/app","dependencies":{"@acme/lib":"^1","lodash":"^4","same-name":"^1"},"devDependencies":{"@acme/dev-lib":"^1","@acme/lib":"^1","dev-external":"^1"},"optionalDependencies":{"@acme/opt-lib":"^1","opt-missing":"^1"},"peerDependencies":{"@acme/peer-lib":"^1","peer-no":"^1","peer-external":"^1"}}"#,
+    );
+    for (dir, name) in [
+        ("lib", "@acme/lib"),
+        ("dev-lib", "@acme/dev-lib"),
+        ("opt-lib", "@acme/opt-lib"),
+        ("peer-lib", "@acme/peer-lib"),
+        ("same-name", "same-name"),
+    ] {
+        write(
+            tmp.path(),
+            &format!("packages/{dir}/package.json"),
+            &format!(r#"{{"name":"{name}"}}"#),
+        );
+    }
+    let loaded = load(tmp.path()).await;
+    let app = loaded
+        .projects()
+        .iter()
+        .find(|project| project.name == "@acme/app")
+        .expect("app");
+    assert_eq!(
+        app.dependencies,
+        vec![
+            "@acme/dev-lib".to_owned(),
+            "@acme/lib".to_owned(),
+            "@acme/opt-lib".to_owned(),
+            "@acme/peer-lib".to_owned(),
+        ],
+        "all local categories edge, repeated lib is deduped, same-name external is not"
+    );
+    let claims = &loaded.retained_discovery().expect("runtime").claims;
+    let resolution = |name: &str| {
+        claims.iter().find_map(|stored| match &stored.claim {
+            Claim::PackageDependency {
+                dependency_name,
+                resolution,
+                ..
+            } if dependency_name == name => Some(match resolution {
+                omni_plugin::DependencyResolution::Workspace { .. } => {
+                    "workspace"
+                }
+                omni_plugin::DependencyResolution::External {} => "external",
+                omni_plugin::DependencyResolution::Unresolved { .. } => {
+                    "unresolved"
+                }
+            }),
+            _ => None,
+        })
+    };
+    assert_eq!(resolution("@acme/peer-lib"), Some("workspace"));
+    assert_eq!(resolution("same-name"), Some("external"));
+    assert_eq!(resolution("dev-external"), Some("external"));
+    assert_eq!(resolution("peer-external"), Some("external"));
+    assert_eq!(resolution("opt-missing"), Some("unresolved"));
+    assert_eq!(resolution("peer-no"), Some("unresolved"));
 }
 
 #[tokio::test]
@@ -726,4 +819,192 @@ async fn manifest_input_survives_disabled_default_file_inputs() {
         "{:?}",
         cache.key_input_files.include
     );
+    assert!(!cache.cache_enabled, "the adapter emits no cache.enabled");
+    let selector: [TaskSelector; 0] = [];
+    let before = loaded
+        .get_project_hash_string("app", &selector)
+        .await
+        .unwrap();
+    write(
+        tmp.path(),
+        "packages/app/package.json",
+        r#"{"name":"app","scripts":{"build":"echo changed"}}"#,
+    );
+    let reloaded = load(tmp.path()).await;
+    let after = reloaded
+        .get_project_hash_string("app", &selector)
+        .await
+        .unwrap();
+    assert_ne!(before, after, "a manifest edit changes the task key");
+}
+
+#[tokio::test]
+async fn malformed_and_duplicate_declarations_fail() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - packages/*");
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"workspaces":["packages/*"]}"#,
+    );
+    write(tmp.path(), "packages/app/package.json", "{");
+    let error = Context::new(
+        RealSys,
+        "dev",
+        tmp.path(),
+        false,
+        ".omni",
+        None,
+        &TracingConfig::disabled(),
+    )
+    .unwrap()
+    .with_builtin_plugin_discovery()
+    .unwrap()
+    .into_loaded()
+    .await
+    .expect_err("malformed package.json");
+    assert!(format!("{error}").to_lowercase().contains("eof"), "{error}");
+
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - packages/*");
+    write(
+        tmp.path(),
+        "pnpm-workspace.yaml",
+        "packages:\n  - packages/*\npackages:\n  - other/*\n",
+    );
+    write(tmp.path(), "packages/app/package.json", r#"{"name":"app"}"#);
+    let error = Context::new(
+        RealSys,
+        "dev",
+        tmp.path(),
+        false,
+        ".omni",
+        None,
+        &TracingConfig::disabled(),
+    )
+    .unwrap()
+    .with_builtin_plugin_discovery()
+    .unwrap()
+    .into_loaded()
+    .await
+    .expect_err("duplicate YAML keys");
+    assert!(
+        format!("{error}").to_lowercase().contains("duplicate"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn a_denied_required_read_is_fatal() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "workspace.omni.yaml",
+        "projects:\n  - packages/*\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\ncapabilities:\n  rules:\n    - access: deny\n      domain: fs.read\n      patterns: [\"@workspace/packages/app/package.json\"]\n",
+    );
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"workspaces":["packages/*"],"packageManager":"npm@10.0.0"}"#,
+    );
+    write(tmp.path(), "packages/app/package.json", r#"{"name":"app"}"#);
+    let error = Context::new(
+        RealSys,
+        "dev",
+        tmp.path(),
+        false,
+        ".omni",
+        None,
+        &TracingConfig::disabled(),
+    )
+    .unwrap()
+    .with_builtin_plugin_discovery()
+    .unwrap()
+    .into_loaded()
+    .await
+    .expect_err("denied package.json");
+    assert!(format!("{error}").contains("denied"), "{error}");
+}
+
+#[tokio::test]
+async fn js_impact_is_transitive_through_selected_projects() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "workspace.omni.yaml",
+        "projects:\n  - packages/*\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+    );
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"workspaces":["packages/*"],"packageManager":"pnpm@9.1.0"}"#,
+    );
+    write(
+        tmp.path(),
+        "pnpm-lock.yaml",
+        "lockfileVersion: '9.0'\nimporters:\n  packages/app:\n    dependencies:\n      app-lib: {version: link:../app-lib}\n  packages/app-lib:\n    dependencies:\n      core: {version: link:../core}\n",
+    );
+    write(
+        tmp.path(),
+        "packages/app/package.json",
+        r#"{"name":"app","dependencies":{"app-lib":"^1"}}"#,
+    );
+    write(
+        tmp.path(),
+        "packages/app-lib/package.json",
+        r#"{"name":"app-lib","dependencies":{"core":"^1"}}"#,
+    );
+    write(
+        tmp.path(),
+        "packages/core/package.json",
+        r#"{"name":"core"}"#,
+    );
+    let loaded = load(tmp.path()).await;
+    let impacted = loaded
+        .impacted_projects(&[std::path::PathBuf::from(
+            "packages/core/package.json",
+        )])
+        .unwrap()
+        .expect("plugin evidence");
+    assert!(impacted.contains("app"), "{impacted:?}");
+    assert!(impacted.contains("app-lib"), "{impacted:?}");
+    assert!(impacted.contains("core"), "{impacted:?}");
+}
+
+#[tokio::test]
+async fn js04_an_explicit_only_project_is_a_valid_edge_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "workspace.omni.yaml",
+        "projects:\n  - packages/app/**\n  - tools/explicit/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+    );
+    write(tmp.path(), ".omniignore", "tools/explicit/package.json\n");
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"packageManager":"npm@10.0.0"}"#,
+    );
+    write(
+        tmp.path(),
+        "packages/app/package.json",
+        r#"{"name":"app","dependencies":{"@tools/explicit":"link:../../tools/explicit"}}"#,
+    );
+    write(
+        tmp.path(),
+        "tools/explicit/project.omni.yaml",
+        "name: tools-explicit\n",
+    );
+    write(
+        tmp.path(),
+        "tools/explicit/package.json",
+        r#"{"name":"@tools/explicit"}"#,
+    );
+    let loaded = load(tmp.path()).await;
+    let app = loaded
+        .projects()
+        .iter()
+        .find(|project| project.name == "app")
+        .expect("app");
+    assert_eq!(app.dependencies, vec!["tools-explicit".to_owned()]);
 }
