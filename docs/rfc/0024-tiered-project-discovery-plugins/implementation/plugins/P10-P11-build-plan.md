@@ -23,7 +23,7 @@ full feature-matrix/CI work beyond the feature name and its production call site
 | P10.1 | Builtins scaffold, feature gate, manifests, production attachment | implemented | 785e4811 |
 | P10.2 | JS ownership, workspace context, naming, membership claims | implemented | 06eaf04a |
 | P10.3 | JS manager selection and lockfile evidence | implemented | c252d6ae |
-| P10.4 | JS identity and dependency claims | implemented, awaiting review | |
+| P10.4 | JS identity and dependency claims | implemented | 33227549 |
 | P10.5 | JS project edges and dependency-category state | planned | |
 | P10.6 | JS script tasks and manifest cache inputs | planned | |
 | P10.7 | JS conformance, impact and no-execution proofs | planned | |
@@ -660,8 +660,8 @@ tests plus a `Context` load for each manager.
 
 - Publish `package-identity` only for a declared name, `workspace-membership`, and
   `package-dependency` claims with the per-system source kinds.
-- Build the private category state and validate claims/state against the envelope
-  limits; cap notices per response.
+- Validate claims against the envelope limits and cap notices per response. The
+  private dependency-category state is added in P10.5 with the edge stage.
 - Declare `package_systems.publishes`/`.consumes` with `npm`.
 
 **Fixtures:** JS03 (claims half), JS07 (no `cache.enabled`), JS09. **Check:**
@@ -670,6 +670,9 @@ and renamed package.
 
 ### P10.5 JS project edges and dependency-category state
 
+- Build the private dependency-category state in inference and consume it in
+  resolution (the Rust adapter needs it for dev-only claims; JS keeps the same
+  mechanism for parity).
 - Implement `resolve-dependencies` self-claim queries, private state lookup,
   selected-catalog checks, edge emission, excluded-target notice and
   `infer_project_edges: false`.
