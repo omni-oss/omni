@@ -36,6 +36,10 @@ anything outside the rules below fails closed.
 | A root `Cargo.toml` with both `[package]` and `[workspace]`                               | Root package **and** workspace owner                                    |
 | A member manifest reached only through an excluded or missing path                       | Not a member; no claim, no inference                                    |
 
+- Implicit membership is confirmed from tracked reads: the workspace manifest's
+  own declarations, literals listed in `members`, and the path dependencies of
+  those literal member manifests. A glob member's path dependencies are
+  confirmed when that member itself is inferred.
 - Membership is published as one `workspace-membership` claim per
   `(cargo, workspace_root, member_root)` pair ([Claims](../project-discovery-v0.md#claims)).
 - `default-members` never enrolls a root that `members`/`exclude` did not, and never

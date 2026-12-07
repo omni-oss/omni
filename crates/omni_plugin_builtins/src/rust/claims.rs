@@ -1,6 +1,6 @@
 //! Cargo identity, dependency claims and private edge categories.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use omni_plugin::{
     Claim, DeclaredRelativePath, DependencyResolution, PackageSystem,
@@ -9,7 +9,9 @@ use omni_plugin::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::manifest::{CargoRoot, read_manifest, workspace_input};
+use super::manifest::{
+    CargoRoot, contains, excluded, read_manifest, workspace_input,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -68,8 +70,12 @@ pub(crate) async fn build(
                 ..
             } = &claim
                 && let Some(owner) = &cargo.owner
-                && (owner == "."
-                    || project_root.as_str().starts_with(owner.as_str()))
+                && contains(owner, project_root.as_str())
+                && !excluded(
+                    cargo.owner_manifest.as_ref(),
+                    owner,
+                    project_root.as_str(),
+                )
                 && memberships.insert(project_root.as_str().to_owned())
             {
                 let target_root =
@@ -110,6 +116,11 @@ pub(crate) async fn build(
             claims.push(claim);
         }
     }
+    let non_dev: BTreeSet<String> = entries
+        .iter()
+        .filter(|(_, category, _)| *category != Category::Dev)
+        .filter_map(|(key, _, _)| key.split('\0').next().map(str::to_owned))
+        .collect();
     let mut merged: BTreeMap<String, (Category, bool)> = BTreeMap::new();
     for (key, category, workspace) in entries {
         match merged.get(&key) {
@@ -128,6 +139,7 @@ pub(crate) async fn build(
         if *category == Category::Dev
             && *workspace
             && let Some(name) = key.split('\0').next()
+            && !non_dev.contains(name)
         {
             notices.push(omni_plugin::Notice {
                     code: "plugin_builtins_development_only_dependency"
@@ -248,16 +260,27 @@ async fn claim(
             &workspace_input(&target, "Cargo.toml"),
         )
         .await?;
-        if manifest.is_some() {
-            DependencyResolution::Workspace {
-                project_root: target_path,
+        match &manifest {
+            Some(manifest)
+                if manifest
+                    .get("package")
+                    .and_then(toml::Value::as_table)
+                    .is_some() =>
+            {
+                DependencyResolution::Workspace {
+                    project_root: target_path,
+                }
             }
-        } else {
-            DependencyResolution::Unresolved {
+            Some(_) => DependencyResolution::Unresolved {
+                reason: Some(format!(
+                    "path target `{target}` is not a Cargo package"
+                )),
+            },
+            None => DependencyResolution::Unresolved {
                 reason: Some(format!(
                     "path target `{target}` has no Cargo.toml"
                 )),
-            }
+            },
         }
     } else {
         match category {

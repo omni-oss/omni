@@ -59,10 +59,9 @@ pub(crate) async fn inspect(
             let relative = member_relative(&ancestor, root.path().as_str());
             if workspace_owns(workspace, relative)?
                 || implicit_workspace_member(
-                    workspace,
-                    &ancestor,
-                    root.path().as_str(),
+                    ctx, workspace, &candidate, &ancestor, root,
                 )
+                .await?
             {
                 owner = Some(ancestor);
                 owner_manifest = Some(candidate);
@@ -132,21 +131,14 @@ fn workspace_owns(
     workspace: &toml::Table,
     member: &str,
 ) -> Result<bool, ProjectDiscoveryError> {
-    let excluded = workspace
-        .get("exclude")
-        .and_then(toml::Value::as_array)
-        .is_some_and(|patterns| {
-            patterns.iter().any(|pattern| {
-                pattern
-                    .as_str()
-                    .is_some_and(|pattern| glob_matches(pattern, member))
-            })
-        });
-    if excluded {
+    if is_excluded(workspace, member) {
         return Ok(false);
     }
-    Ok(workspace
-        .get("members")
+    Ok(patterns_match(workspace.get("members"), member))
+}
+
+fn patterns_match(patterns: Option<&toml::Value>, member: &str) -> bool {
+    patterns
         .and_then(toml::Value::as_array)
         .is_some_and(|patterns| {
             patterns.iter().any(|pattern| {
@@ -154,29 +146,171 @@ fn workspace_owns(
                     .as_str()
                     .is_some_and(|pattern| glob_matches(pattern, member))
             })
-        }))
+        })
 }
 
-fn implicit_workspace_member(
-    workspace: &toml::Table,
+pub(super) fn is_excluded(workspace: &toml::Table, member: &str) -> bool {
+    patterns_match(workspace.get("exclude"), member)
+}
+
+/// Whether `path` is `owner` or below it at a path-segment boundary.
+pub(super) fn contains(owner: &str, path: &str) -> bool {
+    if owner == "." {
+        return true;
+    }
+    path == owner
+        || path
+            .strip_prefix(owner)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Whether the owning workspace's `exclude` patterns cover `target`.
+pub(super) fn excluded(
+    owner_manifest: Option<&toml::Value>,
     owner: &str,
-    root: &str,
+    target: &str,
 ) -> bool {
-    workspace
+    owner_manifest
+        .and_then(|manifest| manifest.get("workspace"))
+        .and_then(toml::Value::as_table)
+        .is_some_and(|workspace| {
+            is_excluded(workspace, member_relative(owner, target))
+        })
+}
+
+/// Path targets declared by a manifest's dependency tables.
+fn path_targets(manifest: &toml::Value) -> Vec<String> {
+    let mut tables = Vec::new();
+    for key in DEPENDENCY_TABLES {
+        if let Some(table) = manifest.get(key).and_then(toml::Value::as_table) {
+            tables.push(table);
+        }
+    }
+    if let Some(targets) =
+        manifest.get("target").and_then(toml::Value::as_table)
+    {
+        for target in targets.values().filter_map(toml::Value::as_table) {
+            for key in DEPENDENCY_TABLES {
+                if let Some(table) =
+                    target.get(key).and_then(toml::Value::as_table)
+                {
+                    tables.push(table);
+                }
+            }
+        }
+    }
+    table_paths(tables)
+}
+
+const DEPENDENCY_TABLES: [&str; 3] =
+    ["dependencies", "build-dependencies", "dev-dependencies"];
+
+fn table_paths<'a>(
+    tables: impl IntoIterator<Item = &'a toml::Table>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for table in tables {
+        for value in table.values() {
+            if let Some(path) = value
+                .as_table()
+                .and_then(|value| value.get("path"))
+                .and_then(toml::Value::as_str)
+            {
+                out.push(path.to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// Cargo enrols path dependencies under the workspace root as implicit
+/// members. Only tracked manifests can confirm that: the workspace manifest's
+/// own declarations and literals listed in `members` are read here; a glob
+/// member's path dependencies are confirmed when that member is inferred.
+async fn implicit_workspace_member(
+    ctx: &InferenceContext<'_>,
+    workspace: &toml::Table,
+    workspace_manifest: &toml::Value,
+    owner: &str,
+    root: &ProjectRootId,
+) -> Result<bool, ProjectDiscoveryError> {
+    if is_excluded(workspace, member_relative(owner, root.path().as_str())) {
+        return Ok(false);
+    }
+    if declared_targets(ctx, workspace, workspace_manifest, owner, root)
+        .await?
+        .iter()
+        .any(|target| target.path().as_str() == root.path().as_str())
+    {
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Path targets declared by the workspace manifest and its literal members.
+async fn declared_targets(
+    ctx: &InferenceContext<'_>,
+    workspace: &toml::Table,
+    workspace_manifest: &toml::Value,
+    owner: &str,
+    root: &ProjectRootId,
+) -> Result<Vec<ProjectRootId>, ProjectDiscoveryError> {
+    let mut targets: Vec<ProjectRootId> = Vec::new();
+    for target in path_targets(workspace_manifest) {
+        if let Some(target) = join_relative(owner, &target)
+            && let Ok(target) = ProjectRootId::try_from(target)
+        {
+            targets.push(target);
+        }
+    }
+    if let Some(dependencies) = workspace
         .get("dependencies")
         .and_then(toml::Value::as_table)
-        .is_some_and(|dependencies| {
-            dependencies.values().any(|dependency| {
-                let Some(path) = dependency
-                    .as_table()
-                    .and_then(|table| table.get("path"))
-                    .and_then(toml::Value::as_str)
-                else {
-                    return false;
-                };
-                join_relative(owner, path).is_some_and(|target| target == root)
-            })
-        })
+    {
+        for target in table_paths([dependencies]) {
+            if let Some(target) = join_relative(owner, &target)
+                && let Ok(target) = ProjectRootId::try_from(target)
+            {
+                targets.push(target);
+            }
+        }
+    }
+    let Some(members) =
+        workspace.get("members").and_then(toml::Value::as_array)
+    else {
+        return Ok(targets);
+    };
+    for member in members {
+        let Some(member) = member.as_str() else {
+            continue;
+        };
+        if member.contains(['*', '?', '[', '{']) {
+            continue;
+        }
+        let Some(member_path) = join_relative(owner, member) else {
+            continue;
+        };
+        let member_root = ProjectRootId::try_from(member_path.clone())
+            .map_err(|error| malformed(root, error.to_string()))?;
+        let Some(manifest) = read_manifest(
+            ctx,
+            root,
+            &member_root,
+            &workspace_input(&member_path, "Cargo.toml"),
+        )
+        .await?
+        else {
+            continue;
+        };
+        for target in path_targets(&manifest) {
+            if let Some(target) = join_relative(&member_path, &target)
+                && let Ok(target) = ProjectRootId::try_from(target)
+            {
+                targets.push(target);
+            }
+        }
+    }
+    Ok(targets)
 }
 
 fn glob_matches(pattern: &str, member: &str) -> bool {
@@ -324,70 +458,69 @@ pub(crate) async fn virtual_membership_claims(
     let Some(workspace) = &cargo.workspace else {
         return Ok(Vec::new());
     };
-    let mut members = Vec::new();
-    if let Some(list) = workspace.get("members").and_then(toml::Value::as_array)
-    {
-        for member in list {
-            let Some(member) = member.as_str() else {
-                continue;
-            };
-            if member.contains(['*', '?', '[', '{']) {
-                continue;
-            }
-            members.push(member.to_owned());
-        }
-    }
-    if let Some(dependencies) = workspace
-        .get("dependencies")
-        .and_then(toml::Value::as_table)
-    {
-        for dependency in dependencies.values() {
-            let Some(path) = dependency
-                .as_table()
-                .and_then(|table| table.get("path"))
-                .and_then(toml::Value::as_str)
-            else {
-                continue;
-            };
-            members.push(path.to_owned());
-        }
-    }
-    let mut claims = Vec::new();
-    for member in members {
+    let mut targets = std::collections::BTreeSet::new();
+    for member in literal_members(workspace) {
         let Some(target) = join_relative(root.path().as_str(), &member) else {
             continue;
         };
-        let excluded = workspace
-            .get("exclude")
-            .and_then(toml::Value::as_array)
-            .is_some_and(|excluded| {
-                excluded.iter().any(|pattern| {
-                    pattern
-                        .as_str()
-                        .is_some_and(|pattern| glob_matches(pattern, &target))
-                })
-            });
-        if excluded {
+        targets.insert(
+            ProjectRootId::try_from(target)
+                .map_err(|error| malformed(root, error.to_string()))?,
+        );
+    }
+    for target in declared_targets(
+        ctx,
+        workspace,
+        &cargo.manifest,
+        root.path().as_str(),
+        root,
+    )
+    .await?
+    {
+        targets.insert(target);
+    }
+    let mut claims = Vec::new();
+    for target in targets {
+        let relative =
+            member_relative(root.path().as_str(), target.path().as_str());
+        if is_excluded(workspace, relative) {
             continue;
         }
-        let target_root = ProjectRootId::try_from(target.clone())
-            .map_err(|error| malformed(root, error.to_string()))?;
-        if read_manifest(
+        let Some(manifest) = read_manifest(
             ctx,
             root,
-            &target_root,
-            &workspace_input(&target, "Cargo.toml"),
+            &target,
+            &workspace_input(target.path().as_str(), "Cargo.toml"),
         )
         .await?
-        .is_some()
+        else {
+            continue;
+        };
+        if manifest
+            .get("package")
+            .and_then(toml::Value::as_table)
+            .is_none()
         {
-            claims.push(workspace_membership(
-                &target_root,
-                root.path().as_str(),
-            )?);
+            continue;
         }
+        claims.push(workspace_membership(&target, root.path().as_str())?);
     }
     Ok(claims)
+}
+
+fn literal_members(workspace: &toml::Table) -> Vec<String> {
+    workspace
+        .get("members")
+        .and_then(toml::Value::as_array)
+        .map(|members| {
+            members
+                .iter()
+                .filter_map(toml::Value::as_str)
+                .filter(|member| !member.contains(['*', '?', '[', '{']))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub(crate) fn workspace_membership(
