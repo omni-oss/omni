@@ -563,6 +563,15 @@ async fn plugin_contributor_cap_counts_only_git_sources() {
         ("dist/plugin.wasm", "module"),
     ]);
     let (_ws, sources_root) = workspace();
+    let ws = tempfile::tempdir().unwrap();
+    let local = ws.path().join("plugin");
+    std::fs::create_dir_all(local.join("dist")).unwrap();
+    std::fs::write(
+        local.join("plugin.omni.yaml"),
+        "name: \"@acme/local\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {}\n",
+    )
+    .unwrap();
+    std::fs::write(local.join("dist/plugin.wasm"), b"module").unwrap();
     let manager = manager(&sources_root).await;
     let mut list = Vec::new();
     for index in 0..MAX_PLUGIN_SOURCES {
@@ -572,13 +581,17 @@ async fn plugin_contributor_cap_counts_only_git_sources() {
         }));
     }
     list.push(serde_json::json!({
+        "source": "local",
+        "path": "./plugin"
+    }));
+    list.push(serde_json::json!({
         "source": "git",
         "uri": url,
         "rev": "main"
     }));
     let contributor = PluginRemoteContributor::new(
         plugin_entries(serde_json::Value::Array(list)),
-        ".",
+        ws.path(),
         PluginSourceLimits::default(),
     );
 
@@ -788,11 +801,14 @@ async fn plugin_contributor_missing_source_reports_locator_and_hint() {
         .unwrap_err();
     let diagnostic = omni_diagnostic::find(&error).expect("diagnostic");
     assert_eq!(diagnostic.code(), "plugin_source.materialize");
+    let message = error.to_string();
     assert!(
-        error
-            .to_string()
-            .contains("cannot materialize plugin source"),
-        "{error}"
+        message.contains("cannot materialize plugin source"),
+        "{message}"
+    );
+    assert!(
+        message.contains(url.as_str().trim_end_matches('/')),
+        "missing source locator in {message}"
     );
     assert!(
         diagnostic

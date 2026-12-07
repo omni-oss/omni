@@ -132,6 +132,10 @@ impl PluginSourceLimits {
         self.max_sources
     }
 
+    pub fn max_total_module_bytes(&self) -> u64 {
+        self.max_total_module_bytes
+    }
+
     /// Lower the git-source cap. Zero and raises are rejected.
     pub fn with_max_sources(
         mut self,
@@ -951,7 +955,6 @@ fn is_plugin_manifest(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omni_configurations::SourceConfig;
 
     fn entries(value: serde_json::Value) -> Vec<PluginSourceConfiguration> {
         serde_json::from_value(value).unwrap()
@@ -1017,22 +1020,19 @@ mod tests {
         }
         let entries: Vec<PluginSourceConfiguration> =
             serde_json::from_value(serde_json::Value::Array(list)).unwrap();
-        let sources = entries
-            .iter()
-            .filter(|entry| {
-                matches!(
-                    entry,
-                    PluginSourceConfiguration::External(SourceConfig::Git(_))
-                )
-            })
-            .count();
-        assert_eq!(sources, MAX_PLUGIN_SOURCES + 1);
-    }
-
-    #[test]
-    fn no_entries_is_an_empty_reference_set() {
-        let contributor = contributor(Vec::new());
-        assert!(contributor.resolver.entries.is_empty());
+        let resolver = PluginSourceResolver::new(
+            entries,
+            ".",
+            PluginSourceLimits::default(),
+        );
+        assert_eq!(
+            resolver
+                .unique_git_sources(MAX_PLUGIN_SOURCES + 1)
+                .unwrap()
+                .len(),
+            MAX_PLUGIN_SOURCES + 1,
+            "builtins and local entries must not count toward the git cap"
+        );
     }
 
     #[test]
@@ -1082,11 +1082,15 @@ mod tests {
         ] {
             let error =
                 PluginSourceLimits::from_input_limits(base).unwrap_err();
+            let message = error.to_string();
+            assert!(
+                message.contains(expected),
+                "{message} should name {expected}"
+            );
             assert_eq!(
                 find(&eyre::Report::new(error)).unwrap().code(),
                 "plugin_source.limits_too_small"
             );
-            assert!(expected.len() > 0);
         }
     }
 
@@ -1103,6 +1107,15 @@ mod tests {
         let lowered = limits.clone().with_max_manifest_bytes(1).unwrap();
         assert!(lowered.manifest_limits().max_file_bytes <= 1);
         assert!(lowered.manifest_limits().max_total_bytes <= 1);
+        assert_eq!(
+            lowered.module_limits().max_total_bytes,
+            limits.module_limits().max_total_bytes
+        );
+        assert_eq!(
+            lowered.max_total_module_bytes(),
+            limits.max_total_module_bytes()
+        );
+        assert!(lowered.clone().with_max_manifest_bytes(2).is_err());
         assert!(limits.clone().with_max_manifest_bytes(0).is_err());
         assert!(
             limits
@@ -1113,6 +1126,7 @@ mod tests {
 
         let lowered = limits.clone().with_max_module_bytes(1).unwrap();
         assert!(lowered.module_limits().max_file_bytes <= 1);
+        assert!(lowered.clone().with_max_module_bytes(2).is_err());
         assert!(limits.clone().with_max_module_bytes(0).is_err());
         assert!(
             limits
@@ -1343,6 +1357,124 @@ mod tests {
             limits,
         );
         let error = resolver
+            .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            omni_diagnostic::find(&eyre::Report::new(error))
+                .unwrap()
+                .code(),
+            "input_view.command_budget_exhausted"
+        );
+    }
+
+    fn write_local_plugin_with_entry_size(
+        root: &std::path::Path,
+        manifest_name: &str,
+        entry_size: usize,
+    ) {
+        std::fs::create_dir_all(root.join("dist")).unwrap();
+        std::fs::write(root.join("dist/plugin.wasm"), vec![0u8; entry_size])
+            .unwrap();
+        std::fs::write(
+            root.join("plugin.omni.yaml"),
+            format!(
+                "name: \"{manifest_name}\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {{}}\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn module_total_boundary_accepts_the_limit_and_rejects_one_over() {
+        let workspace = tempfile::tempdir().unwrap();
+        let plugin = workspace.path().join("plugin");
+        write_local_plugin_with_entry_size(
+            &plugin,
+            "@acme/boundary",
+            8 * 1024 * 1024,
+        );
+        let limits =
+            PluginSourceLimits::from_input_limits(InputLimits::default())
+                .unwrap()
+                .with_max_total_module_bytes(8 * 1024 * 1024)
+                .unwrap();
+        let manager = temp_manager(workspace.path()).await;
+        let resolver = PluginSourceResolver::new(
+            local_entries("./plugin"),
+            workspace.path(),
+            limits,
+        );
+        resolver
+            .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
+            .await
+            .expect("boundary artifact fits");
+
+        std::fs::write(
+            plugin.join("dist/plugin.wasm"),
+            vec![0u8; 8 * 1024 * 1024 + 1],
+        )
+        .unwrap();
+        let resolver = PluginSourceResolver::new(
+            local_entries("./plugin"),
+            workspace.path(),
+            PluginSourceLimits::from_input_limits(InputLimits::default())
+                .unwrap()
+                .with_max_total_module_bytes(8 * 1024 * 1024)
+                .unwrap(),
+        );
+        let error = resolver
+            .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            omni_diagnostic::find(&eyre::Report::new(error))
+                .unwrap()
+                .code(),
+            "input_view.too_large"
+        );
+    }
+
+    #[tokio::test]
+    async fn four_mib_module_total_allows_three_artifacts_not_four() {
+        let workspace = tempfile::tempdir().unwrap();
+        for index in 0..4 {
+            write_local_plugin_with_entry_size(
+                &workspace.path().join(format!("p{index}")),
+                &format!("@acme/p{index}"),
+                4 * 1024 * 1024,
+            );
+        }
+        let limits =
+            PluginSourceLimits::from_input_limits(InputLimits::default())
+                .unwrap()
+                .with_max_total_module_bytes(4 * 1024 * 1024)
+                .unwrap();
+        let manager = temp_manager(workspace.path()).await;
+        let three = PluginSourceResolver::new(
+            entries(serde_json::json!([
+                {"source": "local", "path": "./p0"},
+                {"source": "local", "path": "./p1"},
+                {"source": "local", "path": "./p2"}
+            ])),
+            workspace.path(),
+            limits.clone(),
+        );
+        three
+            .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
+            .await
+            .expect("three small artifacts fit");
+        let four = PluginSourceResolver::new(
+            entries(serde_json::json!([
+                {"source": "local", "path": "./p0"},
+                {"source": "local", "path": "./p1"},
+                {"source": "local", "path": "./p2"},
+                {"source": "local", "path": "./p3"}
+            ])),
+            workspace.path(),
+            limits,
+        );
+        let error = four
             .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
             .await
             .unwrap_err();

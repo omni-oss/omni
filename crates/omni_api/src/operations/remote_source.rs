@@ -814,6 +814,7 @@ mod tests {
                 "limits": { "fs": { "read": {
                     "max_tracked_inputs": 1,
                     "max_operations": 1,
+                    "max_file_bytes": 512,
                     "max_total_bytes": 1024
                 }}}
             },
@@ -832,7 +833,11 @@ mod tests {
         ]);
         let workspace: WorkspaceConfiguration =
             serde_json::from_value(with_local).unwrap();
-        assert!(plugin_source_limits(&workspace).is_err());
+        let error = plugin_source_limits(&workspace).unwrap_err();
+        assert_eq!(
+            omni_diagnostic::find(&error).unwrap().code(),
+            "plugin_source.limits_too_small"
+        );
     }
 
     #[test]
@@ -867,6 +872,61 @@ mod tests {
         assert_eq!(response.subsystems[0].subsystem, "plugin");
         assert_eq!(response.subsystems[0].materialized, 0);
         assert_eq!(response.subsystems[0].deduplicated, 0);
+    }
+
+    #[tokio::test]
+    async fn a_real_plugin_manifest_failure_after_a_sibling_preserves_all_refs()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = temp_manager(dir.path()).await;
+        let old = [git_ref("https://example.com/old.git", "main", "p0")];
+        for id in ["generator", "plugin"] {
+            manager
+                .update_refs(id, RefUpdate::ReplaceComplete, &old)
+                .await
+                .unwrap();
+        }
+        let refs_dir = dir.path().join(".omni/sources/refs");
+        let before: Vec<_> = ["generator.json", "plugin.json"]
+            .iter()
+            .map(|name| std::fs::read(refs_dir.join(name)).unwrap())
+            .collect();
+
+        let plugin = dir.path().join("plugin");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(plugin.join("plugin.omni.yaml"), "not: [valid").unwrap();
+        let entries: Vec<omni_configurations::PluginSourceConfiguration> =
+            serde_json::from_value(serde_json::json!([
+                {"source": "local", "path": "./plugin"}
+            ]))
+            .unwrap();
+        let contributors: Vec<
+            Box<dyn RemoteSourceContributor<system_traits::impls::RealSys>>,
+        > = vec![
+            Box::new(StubContributor {
+                id: "generator",
+                refs: vec![],
+            }),
+            Box::new(PluginRemoteContributor::new(
+                entries,
+                dir.path(),
+                PluginSourceLimits::default(),
+            )),
+        ];
+        assert!(
+            run_contributors(
+                &manager,
+                contributors,
+                &InstallOptions::default()
+            )
+            .await
+            .is_err()
+        );
+        for (name, bytes) in
+            ["generator.json", "plugin.json"].iter().zip(before)
+        {
+            assert_eq!(std::fs::read(refs_dir.join(name)).unwrap(), bytes);
+        }
     }
 
     #[tokio::test]
