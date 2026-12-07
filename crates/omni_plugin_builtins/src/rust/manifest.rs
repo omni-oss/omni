@@ -57,7 +57,13 @@ pub(crate) async fn inspect(
                 continue;
             };
             let relative = member_relative(&ancestor, root.path().as_str());
-            if workspace_owns(workspace, relative)? {
+            if workspace_owns(workspace, relative)?
+                || implicit_workspace_member(
+                    workspace,
+                    &ancestor,
+                    root.path().as_str(),
+                )
+            {
                 owner = Some(ancestor);
                 owner_manifest = Some(candidate);
                 break;
@@ -149,6 +155,28 @@ fn workspace_owns(
                     .is_some_and(|pattern| glob_matches(pattern, member))
             })
         }))
+}
+
+fn implicit_workspace_member(
+    workspace: &toml::Table,
+    owner: &str,
+    root: &str,
+) -> bool {
+    workspace
+        .get("dependencies")
+        .and_then(toml::Value::as_table)
+        .is_some_and(|dependencies| {
+            dependencies.values().any(|dependency| {
+                let Some(path) = dependency
+                    .as_table()
+                    .and_then(|table| table.get("path"))
+                    .and_then(toml::Value::as_str)
+                else {
+                    return false;
+                };
+                join_relative(owner, path).is_some_and(|target| target == root)
+            })
+        })
 }
 
 fn glob_matches(pattern: &str, member: &str) -> bool {

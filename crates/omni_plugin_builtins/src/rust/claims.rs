@@ -1,5 +1,7 @@
 //! Cargo identity, dependency claims and private edge categories.
 
+use std::collections::BTreeMap;
+
 use omni_plugin::{
     Claim, DeclaredRelativePath, DependencyResolution, PackageSystem,
     PackageSystemCore, ProjectDiscoveryError, ProjectRootId,
@@ -35,8 +37,10 @@ pub(crate) async fn build(
     cargo: &CargoRoot,
 ) -> Result<ClaimBuild, ProjectDiscoveryError> {
     let mut claims = Vec::new();
-    let mut categories = Vec::new();
+    let mut entries: Vec<(String, Category, bool)> = Vec::new();
     let mut notices = Vec::new();
+    let mut memberships: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
     let root_path = WorkspacePath::parse(root.path().as_str())
         .map_err(|error| malformed(root, error.to_string()))?;
     if let Some(package) = &cargo.package {
@@ -49,6 +53,7 @@ pub(crate) async fn build(
     }
     if let Some(owner) = &cargo.owner {
         claims.push(super::manifest::workspace_membership(root, owner)?);
+        memberships.insert(root.path().as_str().to_owned());
     }
     for (category, table) in dependency_tables(&cargo.manifest) {
         for (name, value) in table {
@@ -58,43 +63,87 @@ pub(crate) async fn build(
             else {
                 continue;
             };
-            categories.push(CategoryEntry {
-                key: fingerprint,
-                category,
-            });
-            match &claim {
+            if let Claim::PackageDependency {
+                resolution: DependencyResolution::Workspace { project_root },
+                ..
+            } = &claim
+                && let Some(owner) = &cargo.owner
+                && (owner == "."
+                    || project_root.as_str().starts_with(owner.as_str()))
+                && memberships.insert(project_root.as_str().to_owned())
+            {
+                let target_root =
+                    ProjectRootId::try_from(project_root.as_str().to_owned())
+                        .map_err(|error| malformed(root, error.to_string()))?;
+                claims.push(super::manifest::workspace_membership(
+                    &target_root,
+                    owner,
+                )?);
+            }
+            if matches!(
+                &claim,
                 Claim::PackageDependency {
                     resolution: DependencyResolution::Unresolved { .. },
-                    dependency_name,
                     ..
-                } => notices.push(omni_plugin::Notice {
+                }
+            ) && let Claim::PackageDependency {
+                dependency_name, ..
+            } = &claim
+            {
+                notices.push(omni_plugin::Notice {
                     code: "plugin_builtins_unresolved_dependency".to_owned(),
                     severity: omni_plugin::NoticeSeverity::Warning,
                     message: format!(
                         "dependency `{dependency_name}` has no workspace or registry evidence"
                     ),
                     path: Some(root_path.clone()),
-                }),
+                });
+            }
+            let workspace = matches!(
+                &claim,
                 Claim::PackageDependency {
                     resolution: DependencyResolution::Workspace { .. },
-                    dependency_name,
                     ..
-                } if category == Category::Dev => {
-                    notices.push(omni_plugin::Notice {
-                        code: "plugin_builtins_development_only_dependency"
-                            .to_owned(),
-                        severity: omni_plugin::NoticeSeverity::Info,
-                        message: format!(
-                            "development-only dependency `{dependency_name}` is retained as impact evidence, not a project edge"
-                        ),
-                        path: Some(root_path.clone()),
-                    });
                 }
-                _ => {}
-            }
+            );
+            entries.push((fingerprint, category, workspace));
             claims.push(claim);
         }
     }
+    let mut merged: BTreeMap<String, (Category, bool)> = BTreeMap::new();
+    for (key, category, workspace) in entries {
+        match merged.get(&key) {
+            Some((Category::Normal | Category::Build, _)) => {}
+            Some((Category::Dev, old_workspace)) if *old_workspace => {
+                if category != Category::Dev || !workspace {
+                    merged.insert(key, (category, workspace));
+                }
+            }
+            _ => {
+                merged.insert(key, (category, workspace));
+            }
+        }
+    }
+    for (key, (category, workspace)) in &merged {
+        if *category == Category::Dev
+            && *workspace
+            && let Some(name) = key.split('\0').next()
+        {
+            notices.push(omni_plugin::Notice {
+                    code: "plugin_builtins_development_only_dependency"
+                        .to_owned(),
+                    severity: omni_plugin::NoticeSeverity::Info,
+                    message: format!(
+                        "development-only dependency `{name}` is retained as impact evidence, not a project edge"
+                    ),
+                path: Some(root_path.clone()),
+            });
+        }
+    }
+    let categories = merged
+        .into_iter()
+        .map(|(key, (category, _))| CategoryEntry { key, category })
+        .collect();
     Ok(ClaimBuild {
         claims,
         categories,

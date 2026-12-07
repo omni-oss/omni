@@ -516,3 +516,225 @@ async fn cargo_discovery_never_runs_build_scripts_or_toolchains() {
         "discovery must not run build scripts"
     );
 }
+
+#[tokio::test]
+async fn cg02_a_normal_and_dev_pair_keeps_the_edge_and_suppresses_the_dev_notice()
+ {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - crates/*");
+    write(
+        tmp.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/*\"]\n",
+    );
+    write(tmp.path(), "Cargo.lock", "version = 3\n");
+    write(
+        tmp.path(),
+        "crates/app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nlib = { path = \"../lib\" }\n\n[dev-dependencies]\nlib = { path = \"../lib\" }\n",
+    );
+    write(
+        tmp.path(),
+        "crates/lib/Cargo.toml",
+        "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n",
+    );
+    let loaded = load(tmp.path()).await;
+    let app = loaded
+        .projects()
+        .iter()
+        .find(|project| project.name == "app")
+        .expect("app");
+    assert_eq!(app.dependencies, vec!["lib".to_owned()]);
+    let diagnostics = loaded.discovery_diagnostics().expect("runtime");
+    assert!(
+        !diagnostics
+            .items
+            .iter()
+            .any(|item| item.code
+                == "plugin_builtins_development_only_dependency"),
+        "a normal declaration suppresses the dev-only notice: {diagnostics:?}"
+    );
+}
+
+#[tokio::test]
+async fn cg01_cg03_implicit_path_member_claims_are_published() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - crates/app/**");
+    write(
+        tmp.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/app\"]\n\n[workspace.dependencies]\nlib = { path = \"crates/lib\" }\n",
+    );
+    write(tmp.path(), "Cargo.lock", "version = 3\n");
+    write(
+        tmp.path(),
+        "crates/app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nlib = { workspace = true }\n",
+    );
+    write(
+        tmp.path(),
+        "crates/lib/Cargo.toml",
+        "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n",
+    );
+    let loaded = load(tmp.path()).await;
+    let claims = &loaded.retained_discovery().expect("runtime").claims;
+    assert!(claims.iter().any(|stored| matches!(
+        &stored.claim,
+        Claim::WorkspaceMembership { workspace_root, member_root, .. }
+            if workspace_root.as_str() == "." && member_root.as_str() == "crates/lib"
+    )));
+}
+
+#[tokio::test]
+async fn cg09_target_specific_and_renamed_dependencies_are_claims() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - crates/*");
+    write(
+        tmp.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/*\"]\n",
+    );
+    write(tmp.path(), "Cargo.lock", "version = 3\n");
+    write(
+        tmp.path(),
+        "crates/app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[target.'cfg(unix)'.dependencies]\nrenamed = { package = \"winlib\", path = \"../winlib\" }\n",
+    );
+    write(
+        tmp.path(),
+        "crates/winlib/Cargo.toml",
+        "[package]\nname = \"winlib\"\nversion = \"0.1.0\"\n",
+    );
+    let loaded = load(tmp.path()).await;
+    let app = loaded
+        .projects()
+        .iter()
+        .find(|project| project.name == "app")
+        .expect("app");
+    assert_eq!(app.dependencies, vec!["winlib".to_owned()]);
+    let claims = &loaded.retained_discovery().expect("runtime").claims;
+    assert!(claims.iter().any(|stored| matches!(
+        &stored.claim,
+        Claim::PackageDependency {
+            dependency_name,
+            requested: omni_plugin::RequestedDependency { package_name: Some(package), .. },
+            ..
+        } if dependency_name == "renamed" && package == "winlib"
+    )));
+}
+
+#[tokio::test]
+async fn cg10_rust_toolchain_and_unsupported_inheritance_do_not_change_tasks() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - crates/core/**");
+    write(
+        tmp.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/core\"]\n",
+    );
+    write(tmp.path(), "Cargo.lock", "version = 3\n");
+    write(
+        tmp.path(),
+        "rust-toolchain.toml",
+        "[toolchain]\nchannel = \"stable\"\ncomponents = [\"clippy\"]\n",
+    );
+    write(
+        tmp.path(),
+        "crates/core/Cargo.toml",
+        "[package]\nname = \"core\"\nversion = \"0.1.0\"\n\n[dependencies]\ninherited = { workspace = true }\n",
+    );
+    let loaded = load(tmp.path()).await;
+    let mut tasks: Vec<&str> = loaded.projects()[0]
+        .tasks
+        .keys()
+        .map(String::as_str)
+        .collect();
+    tasks.sort();
+    assert_eq!(
+        tasks,
+        vec!["@omni/rust::build", "@omni/rust::check", "@omni/rust::test"]
+    );
+    let claims = &loaded.retained_discovery().expect("runtime").claims;
+    assert!(claims.iter().any(|stored| matches!(
+        &stored.claim,
+        Claim::PackageDependency {
+            dependency_name,
+            resolution: omni_plugin::DependencyResolution::Unresolved { .. },
+            ..
+        } if dependency_name == "inherited"
+    )));
+}
+
+#[tokio::test]
+async fn p11_task_narrowing_and_workspace_cache_inputs() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "workspace.omni.yaml",
+        "projects:\n  - crates/core/**\nplugins:\n  - source: builtin\n    name: \"@omni/rust\"\n    modules:\n      project_discovery:\n        options:\n          tasks:\n            append: [check]\n",
+    );
+    write(
+        tmp.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/core\"]\n",
+    );
+    write(tmp.path(), "Cargo.lock", "version = 3\n");
+    write(
+        tmp.path(),
+        "crates/core/Cargo.toml",
+        "[package]\nname = \"core\"\nversion = \"0.1.0\"\n",
+    );
+    let loaded = load(tmp.path()).await;
+    let core = &loaded.projects()[0];
+    assert_eq!(
+        core.tasks.keys().map(String::as_str).collect::<Vec<_>>(),
+        vec!["@omni/rust::check"]
+    );
+    let cache = loaded
+        .get_cache_info("core", "@omni/rust::check")
+        .expect("cache info");
+    let includes: Vec<String> = cache
+        .key_input_files
+        .include
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(includes.iter().any(|path| path == "@project/Cargo.toml"));
+    assert!(includes.iter().any(|path| path == "@workspace/Cargo.toml"));
+    assert!(includes.iter().any(|path| path == "@workspace/Cargo.lock"));
+    assert!(!cache.cache_enabled);
+}
+
+#[tokio::test]
+async fn p11_notice_budget_spans_multiple_roots() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - crates/*");
+    write(
+        tmp.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/*\"]\n",
+    );
+    write(tmp.path(), "Cargo.lock", "version = 3\n");
+    for package in 0..5 {
+        let mut dev = String::new();
+        for dep in 0..20 {
+            dev.push_str(&format!(
+                "missing-{package}-{dep} = {{ path = \"../missing-{package}-{dep}\" }}\n"
+            ));
+        }
+        write(
+            tmp.path(),
+            &format!("crates/pkg-{package}/Cargo.toml"),
+            &format!(
+                "[package]\nname = \"pkg-{package}\"\nversion = \"0.1.0\"\n\n[dev-dependencies]\n{dev}"
+            ),
+        );
+    }
+    let loaded = load(tmp.path()).await;
+    let diagnostics = loaded.discovery_diagnostics().expect("runtime");
+    assert!(
+        diagnostics.items.len() <= 64,
+        "response notice budget: {}",
+        diagnostics.items.len()
+    );
+}
