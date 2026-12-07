@@ -292,12 +292,12 @@ async fn identity_and_dependency_claims_carry_resolution_evidence() {
     write(
         tmp.path(),
         "pnpm-lock.yaml",
-        "lockfileVersion: '9.0'\nimporters:\n  packages/app:\n    dependencies:\n      '@acme/lib': {version: link:../lib}\n      lodash: {version: 4.17.21}\n  packages/lib: {}\n",
+        "lockfileVersion: '9.0'\nimporters:\n  packages/app:\n    dependencies:\n      '@acme/lib': {version: link:../lib}\n      lodash: {version: 4.17.21}\n  packages/lib: {}\npackages:\n  lodash@4.17.21:\n    resolution: {integrity: sha512-x}\n",
     );
     write(
         tmp.path(),
         "packages/app/package.json",
-        r#"{"name":"@acme/app","version":"1.2.3","dependencies":{"@acme/lib":"^1.0.0","lodash":"^4.0.0","missing":"^1.0.0"}}"#,
+        r#"{"name":"@acme/app","version":"1.2.3","dependencies":{"@acme/lib":"^1.0.0","lodash":"^4.0.0","missing":"^1.0.0","git-dep":"git+https://example/repo.git"}}"#,
     );
     write(
         tmp.path(),
@@ -350,6 +350,7 @@ async fn identity_and_dependency_claims_carry_resolution_evidence() {
         resolutions,
         vec![
             ("@acme/lib", "workspace"),
+            ("git-dep", "unresolved"),
             ("lodash", "external"),
             ("missing", "unresolved"),
         ]

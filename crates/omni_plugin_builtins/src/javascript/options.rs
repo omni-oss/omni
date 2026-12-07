@@ -21,7 +21,7 @@ pub(crate) struct JsOptions {
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, Deserialize, strum::Display)]
 #[serde(rename_all = "kebab-case")]
-#[strum(serialize_all = "lowercase")]
+#[strum(serialize_all = "kebab-case")]
 pub(crate) enum PackageManager {
     Npm,
     Yarn,

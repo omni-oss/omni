@@ -168,7 +168,16 @@ fn parse_pnpm(
 }
 
 fn pnpm_package_name(key: &str) -> Option<&str> {
-    let key = key.strip_prefix('/').unwrap_or(key);
+    if let Some(rest) = key.strip_prefix('/') {
+        if rest.starts_with('@') {
+            let first = rest.find('/')?;
+            let after_scope = &rest[first + 1..];
+            let second = after_scope.find('/')?;
+            let name = &rest[..first + 1 + second];
+            return (!name.is_empty()).then_some(name);
+        }
+        return rest.split('/').next().filter(|name| !name.is_empty());
+    }
     let start = usize::from(key.starts_with('@'));
     let at = key[start..].find('@')? + start;
     let name = &key[..at];
@@ -236,7 +245,12 @@ fn parse_yarn(bytes: &[u8], base: &str, index: &mut LockfileIndex) {
                 .and_then(yarn_package_name)
                 .map(str::to_owned);
         } else if (trimmed.starts_with("resolved \"http")
-            || trimmed.starts_with("integrity "))
+            || trimmed.starts_with("integrity ")
+            || trimmed.starts_with("checksum:")
+            || trimmed == "linkType: hard"
+            || (trimmed.starts_with("resolution:")
+                && (trimmed.contains("@npm:")
+                    || trimmed.contains("@yarnpkg:"))))
             && let Some(name) = &current
         {
             index.external.insert(name.clone());
@@ -374,6 +388,23 @@ mod tests {
             other.workspace("lib").map(WorkspacePath::as_str),
             Some("packages/lib")
         );
+    }
+
+    #[test]
+    fn yarn_berry_registry_entries_are_external_evidence() {
+        let bytes = b"\"lodash@npm:^4.17.21\":\n  version: 4.17.21\n  resolution: \"lodash@npm:4.17.21\"\n  checksum: 10c0/abc\n  linkType: hard\n";
+        let mut index = LockfileIndex::default();
+        parse_yarn(bytes, ".", &mut index);
+        assert!(index.is_external("lodash"));
+    }
+
+    #[test]
+    fn pnpm_v5_package_keys_are_external_evidence() {
+        let bytes = b"lockfileVersion: 5.4\npackages:\n  /lodash/4.17.21:\n    resolution: {integrity: sha512-x}\n  /@acme/lib/1.0.0:\n    resolution: {integrity: sha512-y}\n";
+        let mut index = LockfileIndex::default();
+        parse_pnpm(bytes, ".", "packages/app", &mut index).unwrap();
+        assert!(index.is_external("lodash"));
+        assert!(index.is_external("@acme/lib"));
     }
 
     #[test]
