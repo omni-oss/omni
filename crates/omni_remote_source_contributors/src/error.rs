@@ -20,6 +20,12 @@ impl PluginSourceError {
     }
 }
 
+impl<T: Into<PluginSourceErrorInner>> From<T> for PluginSourceError {
+    fn from(inner: T) -> Self {
+        Self(inner.into())
+    }
+}
+
 #[derive(
     Debug, thiserror::Error, EnumDiscriminants, omni_diagnostic::Diagnostic,
 )]
