@@ -2,9 +2,10 @@
 
 **Baseline:** `origin/main` at `8744c157` (RFC 0024 P08 completion, PR #239).
 **Worktree:** `feat/plugin-p10-p11`, one worktree.
-**Status:** implemented, revision 3 after two independent plan reviews. P10 and
-P11 were built sequentially with independent slice reviews; final whole-change
-reviews run before the PR opens. One PR.
+**Status:** implemented in [PR #242](https://github.com/omni-oss/omni/pull/242)
+(not merged), revision 3 after two independent plan reviews. P10 and P11 were
+built sequentially with independent slice reviews, followed by two independent
+final whole-change reviews. One PR.
 
 **Scope:** P10.1-P10.7 (`@omni/javascript`: npm, Yarn, pnpm, Bun) and P11.1-P11.5
 (`@omni/rust`: Cargo), including the shared consumer wiring P08 left open: the

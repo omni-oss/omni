@@ -224,9 +224,9 @@ merged) wires the host. P07 (inference cache) is implemented, and P08 (pass
 integration and semantic identity) is complete in the P08 completion PR (not merged,
 uncommitted in this checkout): production builder, restart and cancellation budgets,
 retained discovery, prepare/commit publication and the impact relation. P10
-(`@omni/javascript`) and P11 (`@omni/rust`) are implemented in the P10/P11 PR
-(not merged); the slices and reviewed SHAs are in the
-[P10/P11 build plan](plugins/P10-P11-build-plan.md).
+(`@omni/javascript`) and P11 (`@omni/rust`) are implemented in
+[PR #242](https://github.com/omni-oss/omni/pull/242) (not merged); the slices and
+reviewed SHAs are in the [P10/P11 build plan](plugins/P10-P11-build-plan.md).
 
 ## Out of scope for part 1 (covered by part 2)
 

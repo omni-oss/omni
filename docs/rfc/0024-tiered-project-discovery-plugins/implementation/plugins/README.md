@@ -25,7 +25,8 @@ P04.2 lowering and the adapters remain out of scope. P07 (inference cache) and P
 (pass integration and semantic identity) are implemented in the P08 completion PR
 (not merged): P08.1 through P08.5 are done, with the slices and accepted skips in
 [P08-completion-build-plan.md](P08-completion-build-plan.md). P10 (JavaScript)
-and P11 (Rust) are implemented in the P10/P11 PR (not merged), with slices and
+and P11 (Rust) are implemented in
+[PR #242](https://github.com/omni-oss/omni/pull/242) (not merged), with slices and
 reviewed SHAs in [P10-P11-build-plan.md](P10-P11-build-plan.md). The P12 surfaces
 remain consumer work.
 P01's [contract](../../contract/README.md) closes the specification gaps
