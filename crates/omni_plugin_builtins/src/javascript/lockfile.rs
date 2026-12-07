@@ -168,19 +168,16 @@ fn parse_pnpm(
 }
 
 fn pnpm_package_name(key: &str) -> Option<&str> {
-    if let Some(rest) = key.strip_prefix('/') {
-        if rest.starts_with('@') {
-            let first = rest.find('/')?;
-            let after_scope = &rest[first + 1..];
-            let second = after_scope.find('/')?;
-            let name = &rest[..first + 1 + second];
-            return (!name.is_empty()).then_some(name);
-        }
-        return rest.split('/').next().filter(|name| !name.is_empty());
-    }
-    let start = usize::from(key.starts_with('@'));
-    let at = key[start..].find('@')? + start;
-    let name = &key[..at];
+    let key = key.strip_prefix('/').unwrap_or(key);
+    let end = if key.starts_with('@') {
+        let first = key.find('/')?;
+        let after_scope = &key[first + 1..];
+        let separator = after_scope.find(['@', '/'])?;
+        first + 1 + separator
+    } else {
+        key.find(['@', '/'])?
+    };
+    let name = &key[..end];
     (!name.is_empty()).then_some(name)
 }
 
@@ -246,8 +243,6 @@ fn parse_yarn(bytes: &[u8], base: &str, index: &mut LockfileIndex) {
                 .map(str::to_owned);
         } else if (trimmed.starts_with("resolved \"http")
             || trimmed.starts_with("integrity ")
-            || trimmed.starts_with("checksum:")
-            || trimmed == "linkType: hard"
             || (trimmed.starts_with("resolution:")
                 && (trimmed.contains("@npm:")
                     || trimmed.contains("@yarnpkg:"))))
@@ -396,6 +391,23 @@ mod tests {
         let mut index = LockfileIndex::default();
         parse_yarn(bytes, ".", &mut index);
         assert!(index.is_external("lodash"));
+    }
+
+    #[test]
+    fn pnpm_v6_package_keys_are_external_evidence() {
+        let bytes = b"lockfileVersion: 6.0\npackages:\n  /lodash@4.17.21:\n    resolution: {integrity: sha512-x}\n  /@acme/lib@1.0.0:\n    resolution: {integrity: sha512-y}\n";
+        let mut index = LockfileIndex::default();
+        parse_pnpm(bytes, ".", "packages/app", &mut index).unwrap();
+        assert!(index.is_external("lodash"));
+        assert!(index.is_external("@acme/lib"));
+    }
+
+    #[test]
+    fn yarn_berry_git_entries_are_not_external_evidence() {
+        let bytes = b"\"git-dep@git+https://example/repo.git\":\n  version: 1.0.0\n  resolution: \"git-dep@git+https://example/repo.git\"\n  checksum: 10c0/abc\n  linkType: hard\n";
+        let mut index = LockfileIndex::default();
+        parse_yarn(bytes, ".", &mut index);
+        assert!(!index.is_external("git-dep"));
     }
 
     #[test]

@@ -292,7 +292,7 @@ async fn identity_and_dependency_claims_carry_resolution_evidence() {
     write(
         tmp.path(),
         "pnpm-lock.yaml",
-        "lockfileVersion: '9.0'\nimporters:\n  packages/app:\n    dependencies:\n      '@acme/lib': {version: link:../lib}\n      lodash: {version: 4.17.21}\n  packages/lib: {}\npackages:\n  lodash@4.17.21:\n    resolution: {integrity: sha512-x}\n",
+        "lockfileVersion: '9.0'\nimporters:\n  packages/app:\n    dependencies:\n      '@acme/lib': {version: link:../lib}\n      git-dep: {version: link:../lib}\n      lodash: {version: 4.17.21}\n  packages/lib: {}\npackages:\n  lodash@4.17.21:\n    resolution: {integrity: sha512-x}\n",
     );
     write(
         tmp.path(),

@@ -230,6 +230,13 @@ fn claim(
                 ),
             },
         }
+    } else if matches!(source, SourceDescriptor::Git { .. }) {
+        DependencyResolution::Unresolved {
+            reason: Some(
+                "git declaration has no registry resolution evidence"
+                    .to_owned(),
+            ),
+        }
     } else if matches!(source, SourceDescriptor::Path { .. }) {
         match file_targets.get(name) {
             Some(target) => DependencyResolution::Workspace {
