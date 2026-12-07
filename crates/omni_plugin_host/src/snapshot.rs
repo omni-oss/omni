@@ -83,6 +83,10 @@ pub struct CommittedGraph {
     pub claims: Vec<StoredClaim>,
     pub notices: Vec<StoredNotice>,
     pub edges: BTreeMap<ProjectRootId, BTreeSet<ProjectRootId>>,
+    /// Resolution edges by `(source root, activation)`. Used to union each
+    /// activation's host-derived edges into its contribution before composition.
+    pub edges_by_activation:
+        BTreeMap<(ProjectRootId, String), BTreeSet<ProjectRootId>>,
 }
 
 impl CommittedGraph {
@@ -107,6 +111,8 @@ pub struct PendingCommit {
     pub claims: Vec<StoredClaim>,
     pub notices: Vec<StoredNotice>,
     pub edges: BTreeMap<ProjectRootId, BTreeSet<ProjectRootId>>,
+    pub edges_by_activation:
+        BTreeMap<(ProjectRootId, String), BTreeSet<ProjectRootId>>,
 }
 
 impl PendingCommit {
@@ -182,6 +188,13 @@ impl PendingCommit {
         }
         for (root, targets) in self.edges {
             graph.edges.entry(root).or_default().extend(targets);
+        }
+        for ((root, activation), targets) in self.edges_by_activation {
+            graph
+                .edges_by_activation
+                .entry((root, activation))
+                .or_default()
+                .extend(targets);
         }
         graph.claims.extend(self.claims);
         graph.notices.extend(self.notices);

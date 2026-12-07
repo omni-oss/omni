@@ -551,10 +551,37 @@ impl Host {
                         by_activation.get(&activation.effective_id)
                     })
                     .map(|contribution| {
+                        let mut contribution = contribution.clone();
+                        if let Some(resolved) =
+                            self.committed.edges_by_activation.get(&(
+                                root.clone(),
+                                activation.effective_id.clone(),
+                            ))
+                        {
+                            let mut dependencies =
+                                match &contribution.dependencies {
+                                    config_utils::Presence::Value(Some(
+                                        dependencies,
+                                    )) => dependencies.clone(),
+                                    _ => Vec::new(),
+                                };
+                            for target in resolved {
+                                let root_ref = omni_plugin::RootRef {
+                                    project_root: target.path().clone(),
+                                };
+                                if !dependencies.contains(&root_ref) {
+                                    dependencies.push(root_ref);
+                                }
+                            }
+                            contribution.dependencies =
+                                config_utils::Presence::Value(Some(
+                                    dependencies,
+                                ));
+                        }
                         crate::lowering::ActivationContribution {
                             activation: activation.effective_id.clone(),
                             canonical_name: activation.canonical_name.clone(),
-                            contribution: contribution.clone(),
+                            contribution,
                         }
                     })
             })
@@ -2859,6 +2886,11 @@ impl ResolutionStageState {
             self.pending
                 .edges
                 .entry(result.root.clone())
+                .or_default()
+                .insert(target.clone());
+            self.pending
+                .edges_by_activation
+                .entry((result.root.clone(), activation.to_owned()))
                 .or_default()
                 .insert(target);
         }

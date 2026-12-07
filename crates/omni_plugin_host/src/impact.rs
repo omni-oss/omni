@@ -15,13 +15,15 @@ use crate::snapshot::StoredClaim;
 #[derive(Debug, Clone, Default)]
 pub struct ImpactRelation {
     dependents: BTreeMap<ProjectRootId, BTreeSet<ProjectRootId>>,
+    membership: BTreeMap<WorkspacePath, BTreeSet<ProjectRootId>>,
     known: BTreeSet<ProjectRootId>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct ImpactQuery {
     pub changed: BTreeSet<ProjectRootId>,
-    pub changed_paths: BTreeSet<WorkspacePath>,
+    /// Workspace roots whose shared manifest/lockfile changed.
+    pub changed_shared_roots: BTreeSet<WorkspacePath>,
     pub selected: BTreeSet<ProjectRootId>,
     pub excluded: BTreeSet<ProjectRootId>,
     /// Whether the relation has complete evidence for the excluded roots.
@@ -57,6 +59,24 @@ impl ImpactRelation {
             }
         }
         for stored in claims {
+            if let omni_plugin::Claim::WorkspaceMembership {
+                workspace_root,
+                member_root,
+                ..
+            } = &stored.claim
+            {
+                let Ok(member) =
+                    ProjectRootId::try_from(member_root.as_str().to_owned())
+                else {
+                    continue;
+                };
+                relation.known.insert(member.clone());
+                relation
+                    .membership
+                    .entry(workspace_root.clone())
+                    .or_default()
+                    .insert(member);
+            }
             let omni_plugin::Claim::PackageDependency {
                 source_root,
                 resolution: DependencyResolution::Workspace { project_root },
@@ -121,13 +141,32 @@ impl ImpactRelation {
                 ));
             }
         }
-        if !query.changed_paths.is_empty() {
-            return Ok(query.selected.clone());
-        }
-        if query.changed.is_empty() {
+        if query.changed.is_empty() && query.changed_shared_roots.is_empty() {
             return Ok(BTreeSet::new());
         }
         let mut visited = BTreeSet::new();
+        for shared in &query.changed_shared_roots {
+            let mut matched = BTreeSet::new();
+            if let Some(members) = self.membership.get(shared) {
+                matched.extend(members.iter().cloned());
+            }
+            for selected in &query.selected {
+                let path = selected.as_str();
+                let shared = shared.as_str();
+                if path == shared
+                    || (path.starts_with(shared)
+                        && path.as_bytes().get(shared.len()) == Some(&b'/'))
+                {
+                    matched.insert(selected.clone());
+                }
+            }
+            if matched.is_empty() {
+                // No membership evidence for this workspace: over-select
+                // rather than miss its members.
+                matched.extend(query.selected.iter().cloned());
+            }
+            visited.extend(matched);
+        }
         let mut queue: VecDeque<ProjectRootId> =
             query.changed.iter().cloned().collect();
         while let Some(root) = queue.pop_front() {
@@ -151,8 +190,9 @@ impl ImpactRelation {
         if query.excluded_evidence_complete || query.excluded.is_empty() {
             return Ok(out);
         }
-        // Conservative fallback: an excluded root may hide a relationship, so
-        // include anything related to it. This over-selects rather than misses.
+        // Conservative fallback: include selected projects related to any
+        // excluded root through the retained relation. Never select every
+        // project merely because an excluded root exists.
         let mut related_to_excluded = BTreeSet::new();
         for excluded in &query.excluded {
             let mut queue: VecDeque<ProjectRootId> =
@@ -180,9 +220,6 @@ impl ImpactRelation {
                 out.insert(root);
             }
         }
-        // With incomplete excluded evidence even the retained edges may be
-        // missing, so any selected root may depend on an excluded one.
-        out.extend(query.selected.iter().cloned());
         Ok(out)
     }
 }
@@ -227,10 +264,40 @@ mod tests {
         values.iter().map(|value| root(value)).collect()
     }
 
+    fn membership(workspace: &str, member: &str) -> StoredClaim {
+        StoredClaim {
+            activation: "a".into(),
+            root: root(member),
+            claim: Claim::WorkspaceMembership {
+                package_system: PackageSystem::Core(PackageSystemCore::Cargo),
+                workspace_root: WorkspacePath::parse(workspace).unwrap(),
+                member_root: WorkspacePath::parse(member).unwrap(),
+            },
+        }
+    }
+
+    #[test]
+    fn a_shared_workspace_change_selects_only_its_members() {
+        let relation = ImpactRelation::new(
+            &[membership("packages", "packages/app")],
+            &BTreeMap::new(),
+            &roots(&["packages/app", "packages/lib", "standalone"]),
+        );
+        let mut query =
+            query(&[], &["packages/app", "packages/lib", "standalone"]);
+        query
+            .changed_shared_roots
+            .insert(WorkspacePath::parse("packages").unwrap());
+        let out = relation.impacted(&query).unwrap();
+        assert!(out.contains(&root("packages/app")));
+        assert!(out.contains(&root("packages/lib")));
+        assert!(!out.contains(&root("standalone")));
+    }
+
     fn query(changed: &[&str], selected: &[&str]) -> ImpactQuery {
         ImpactQuery {
             changed: changed.iter().map(|value| root(value)).collect(),
-            changed_paths: BTreeSet::new(),
+            changed_shared_roots: BTreeSet::new(),
             selected: selected.iter().map(|value| root(value)).collect(),
             excluded: BTreeSet::new(),
             excluded_evidence_complete: false,
@@ -279,7 +346,7 @@ mod tests {
         );
         let mut query = query(&["app"], &["app", "lib"]);
         query
-            .changed_paths
+            .changed_shared_roots
             .insert(WorkspacePath::parse("Cargo.lock").unwrap());
         assert_eq!(relation.impacted(&query).unwrap().len(), 2);
     }

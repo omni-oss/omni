@@ -450,13 +450,14 @@ where
                 .unwrap_or(scm.default_target()),
         )?;
 
+        let repo_root = scm.repo_root().to_path_buf();
         let changed = changed
             .into_iter()
             .map(|path| {
                 if path.is_absolute() {
                     path
                 } else {
-                    workspace_root_dir.join(path)
+                    repo_root.join(path)
                 }
             })
             .collect::<Vec<_>>();
@@ -466,6 +467,20 @@ where
             changed_files: changed,
             workspace_root_dir: workspace_root_dir.to_path_buf(),
         })
+    }
+
+    /// Changed files as workspace-relative paths. Paths outside the workspace
+    /// (possible when the workspace is a subdirectory of the repository) are
+    /// not project inputs and are skipped.
+    pub fn workspace_relative_changed_files(&self) -> Vec<PathBuf> {
+        self.changed_files
+            .iter()
+            .filter_map(|path| {
+                path.strip_prefix(&self.workspace_root_dir)
+                    .ok()
+                    .map(Path::to_path_buf)
+            })
+            .collect()
     }
 }
 

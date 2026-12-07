@@ -558,6 +558,24 @@ impl<'a, TContext: Context> DefaultExecutionPlanProvider<'a, TContext> {
             None
         };
 
+        let impacted = if with_dependents {
+            match tfscm.as_ref() {
+                Some(filter) => self
+                    .context
+                    .impacted_projects(
+                        &filter.workspace_relative_changed_files(),
+                    )
+                    .map_err(|error| {
+                        ExecutionPlanProviderErrorInner::Context(
+                            eyre::Report::msg(error.to_string()),
+                        )
+                    })?,
+                None => None,
+            }
+        } else {
+            None
+        };
+
         let passes = |n: &TaskExecutionNode| -> Result<bool, eyre::Report> {
             Ok(tf.should_include_task(n)?
                 && if let Some(tfscm) = &tfscm {
@@ -590,9 +608,22 @@ impl<'a, TContext: Context> DefaultExecutionPlanProvider<'a, TContext> {
                 None,
             )?;
 
-            x_graph.get_batched_execution_selection(
+            let dependents_filter =
+                |n: &TaskExecutionNode| -> Result<bool, eyre::Report> {
+                    Ok(tf_dependents.should_include_task(n)?)
+                };
+            let extra_dependents =
+                |n: &TaskExecutionNode| -> Result<bool, eyre::Report> {
+                    let impacted = impacted
+                        .as_ref()
+                        .is_some_and(|set| set.contains(n.project_name()));
+                    Ok(impacted && tf_dependents.should_include_task(n)?)
+                };
+
+            x_graph.get_batched_execution_selection_with_extra(
                 passes,
-                Some(&|n| Ok(tf_dependents.should_include_task(n)?)),
+                Some(&dependents_filter),
+                Some(&extra_dependents),
             )?
         } else {
             x_graph.get_batched_execution_selection(passes, None)?

@@ -26,6 +26,13 @@ impl Scm for ScmImplementation {
     }
 
     #[inline(always)]
+    fn repo_root(&self) -> &std::path::Path {
+        match self {
+            ScmImplementation::Git(git) => git.repo_root(),
+        }
+    }
+
+    #[inline(always)]
     fn default_base(&self) -> &str {
         match self {
             ScmImplementation::Git(git) => git.default_base(),

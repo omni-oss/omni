@@ -119,4 +119,11 @@ impl<'a, TSys: ContextSys> ContextTrait for ContextWrapper<'a, TSys> {
             None => omni_execution_plan::empty_cache_input_files(),
         }
     }
+
+    fn impacted_projects(
+        &self,
+        changed_workspace_paths: &[std::path::PathBuf],
+    ) -> Result<Option<std::collections::BTreeSet<String>>, Self::Error> {
+        self.inner.impacted_projects(changed_workspace_paths)
+    }
 }
