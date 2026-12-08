@@ -1012,8 +1012,9 @@ No open questions block the first slice.
 At `4dbea404` and again at `ef56a59b`, `git diff e595b68f..<sha>` (code only,
 excluding generated references and docs) applies in reverse with
 `git apply -R --check`, so the slice can be reverted without conflicts. The
-generated reference pages and docs revert independently. Only tests, docs, CLI
-help and error text changed after `4dbea404`. No cache format, remote-cache
+generated reference pages and docs revert independently. After `4dbea404` only
+tests, docs, CLI help/error text, `--raw` subscriber selection, scope rendering and
+list-entry redaction changed. No cache format, remote-cache
 protocol or `CACHE_KEY_VERSION` change is part of the range.
 
 Slice and final review entries are appended with reviewer identity, reviewed SHA,

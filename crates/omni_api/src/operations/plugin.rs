@@ -832,30 +832,20 @@ where
         }
         _ => None,
     };
-    if let Some(activation) = req.activation.as_deref() {
-        let Some(view) = inspection.as_mut() else {
+    if availability == PluginAvailability::Available
+        && let Some(activation) = req.activation.as_deref()
+        && let Some(view) = inspection.as_mut()
+        && !view.retain_activation(activation)
+    {
+        let omitted = ctx
+            .plugin_inspection()
+            .map_or(0, |inspection| inspection.omitted.activations);
+        if omitted > 0 {
             eyre::bail!(
-                "plugin inspection is unavailable ({}); cannot inspect `{activation}`",
-                match availability {
-                    PluginAvailability::NoRuntime => "no plugin runtime",
-                    PluginAvailability::NotPublished => {
-                        "no published discovery pass"
-                    }
-                    PluginAvailability::Available => "available",
-                }
+                "unknown plugin activation `{activation}` ({omitted} activation(s) omitted by the retained cap)"
             );
-        };
-        if !view.retain_activation(activation) {
-            let omitted = ctx
-                .plugin_inspection()
-                .map_or(0, |inspection| inspection.omitted.activations);
-            if omitted > 0 {
-                eyre::bail!(
-                    "unknown plugin activation `{activation}` ({omitted} activation(s) omitted by the retained cap)"
-                );
-            }
-            eyre::bail!("unknown plugin activation `{activation}`");
         }
+        eyre::bail!("unknown plugin activation `{activation}`");
     }
     let redactor = report_redactor(ctx)?;
     if let Some(value) = inspection.as_mut() {
@@ -1049,6 +1039,125 @@ mod pure_tests {
     use super::*;
 
     #[test]
+    fn retain_activation_narrows_every_attributed_list() {
+        use omni_context::plugin_inspection::{
+            ActivationDisposition, ApplySkipInfo, CacheOutcome, ClaimGroup,
+            ClaimSummary, FieldProvenance, OverriddenContributorInfo,
+            PluginActivation, PluginInspection, PluginNegotiation, PluginRoot,
+            SkippedModuleInfo,
+        };
+        let mut inspection = PluginInspection::default();
+        inspection.negotiation = Some(PluginNegotiation {
+            envelope: "0.1.0".into(),
+            api: "0.1.0".into(),
+            features: vec![],
+            skipped_modules: vec![
+                SkippedModuleInfo {
+                    activation: "a".into(),
+                    module: "m".into(),
+                    requested: "1".into(),
+                    reason: "x".into(),
+                },
+                SkippedModuleInfo {
+                    activation: "b".into(),
+                    module: "m".into(),
+                    requested: "1".into(),
+                    reason: "x".into(),
+                },
+            ],
+        });
+        for id in ["a", "b"] {
+            inspection.activations.push(PluginActivation {
+                effective_id: id.into(),
+                ..PluginActivation::default()
+            });
+        }
+        inspection.claims = ClaimSummary {
+            groups: vec![
+                ClaimGroup {
+                    activation: "a".into(),
+                    kind: "k".into(),
+                    count: 1,
+                    sample_roots: vec![],
+                },
+                ClaimGroup {
+                    activation: "b".into(),
+                    kind: "k".into(),
+                    count: 1,
+                    sample_roots: vec![],
+                },
+            ],
+            omitted_groups: 0,
+            omitted_samples: 0,
+        };
+        inspection.roots.push(PluginRoot {
+            root: "r".into(),
+            ..PluginRoot::default()
+        });
+        inspection.roots[0].dispositions = vec![
+            ActivationDisposition {
+                activation: "a".into(),
+                filter: "kept".into(),
+                inference: "accepted".into(),
+                cache: CacheOutcome::default(),
+            },
+            ActivationDisposition {
+                activation: "b".into(),
+                filter: "kept".into(),
+                inference: "accepted".into(),
+                cache: CacheOutcome::default(),
+            },
+        ];
+        inspection.roots[0].field_provenance = vec![
+            FieldProvenance {
+                field: "f".into(),
+                tier: "emitted".into(),
+                winner: "a".into(),
+                overridden: vec![],
+                overridden_omitted: 0,
+                masked_by_explicit: false,
+            },
+            FieldProvenance {
+                field: "g".into(),
+                tier: "emitted".into(),
+                winner: "b".into(),
+                overridden: vec![OverriddenContributorInfo {
+                    contributor: "a".into(),
+                    file: None,
+                }],
+                overridden_omitted: 0,
+                masked_by_explicit: false,
+            },
+        ];
+        inspection.roots[0].apply_skips = vec![
+            ApplySkipInfo {
+                activation: "a".into(),
+                file: None,
+                task: "t".into(),
+                reference: None,
+                reason: "x".into(),
+            },
+            ApplySkipInfo {
+                activation: "b".into(),
+                file: None,
+                task: "t".into(),
+                reference: None,
+                reason: "x".into(),
+            },
+        ];
+        let mut view = PluginInspectionView::from(&inspection);
+        assert!(view.retain_activation("a"));
+        assert_eq!(view.activations.len(), 1);
+        assert_eq!(view.claims.groups.len(), 1);
+        assert_eq!(view.roots.len(), 1);
+        assert_eq!(view.roots[0].dispositions.len(), 1);
+        assert_eq!(view.roots[0].apply_skips.len(), 1);
+        assert_eq!(view.roots[0].field_provenance.len(), 2);
+        assert_eq!(view.negotiation.as_ref().unwrap().skipped_modules.len(), 1);
+        assert!(!view.retain_activation("missing"));
+    }
+
+    #[test]
     fn list_entries_carry_activation_overflow() {
         use omni_context::plugin_inspection::{
             PluginActivation, PluginInspection,
@@ -1204,6 +1313,49 @@ mod pure_tests {
     }
 
     #[test]
+    fn redaction_only_and_all_keep_their_boundaries() {
+        let only: omni_configurations::WorkspaceConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "projects": ["packages/*"],
+                "redact": {"inputs": {"only": ["scripts"]}},
+                "plugins": [{
+                    "source": "builtin",
+                    "name": "@omni/javascript",
+                    "modules": {
+                        "project_discovery": {
+                            "options": {"scripts": {"exclude": {"append": ["1"]}}}
+                        }
+                    }
+                }]
+            }))
+            .unwrap();
+        let redactor = report_redactor_for(&only).unwrap();
+        assert_eq!(redactor.redact("1"), "<redacted>");
+        assert_eq!(redactor.redact("abc"), "abc");
+
+        let all: omni_configurations::WorkspaceConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "projects": ["packages/*"],
+                "redact": {"inputs": {"all": true}},
+                "plugins": [{
+                    "source": "builtin",
+                    "name": "@omni/javascript",
+                    "modules": {
+                        "project_discovery": {
+                            "options": {"scripts": {"exclude": {"append": ["abcd", "abc"]}}}
+                        }
+                    }
+                }]
+            }))
+            .unwrap();
+        let redactor = report_redactor_for(&all).unwrap();
+        assert_eq!(redactor.redact("abc"), "abc");
+        assert_eq!(redactor.redact("1"), "1");
+        assert_eq!(redactor.redact("abcd"), "<redacted>");
+        assert_eq!(redactor.redact("true"), "true");
+    }
+
+    #[test]
     fn cache_view_redacts_messages_and_files() {
         use omni_task_executor::{
             CacheEnabledProvenance, CacheInspection, CacheStatus,
@@ -1315,6 +1467,29 @@ mod pure_tests {
                 reason: None,
             },
         });
+        view.roots.push(PluginRootView {
+            root: "packages/app".into(),
+            project_name: Some("app".into()),
+            dispositions: vec![],
+            field_provenance: vec![FieldProvenanceView {
+                field: "tasks.app#build.cache.enabled".into(),
+                tier: "emitted".into(),
+                winner: "p".into(),
+                overridden: vec![OverriddenContributorView {
+                    contributor: "q".into(),
+                    file: Some("s3/base.omni.yaml".into()),
+                }],
+                overridden_omitted: 0,
+                masked_by_explicit: false,
+            }],
+            apply_skips: vec![ApplySkipView {
+                activation: "p".into(),
+                file: Some("s3/apply.omni.yaml".into()),
+                task: "app#build".into(),
+                reference: Some("s3".into()),
+                reason: "unmatched".into(),
+            }],
+        });
         let workspace: omni_configurations::WorkspaceConfiguration =
             serde_json::from_value(serde_json::json!({
                 "projects": ["packages/*"],
@@ -1339,6 +1514,24 @@ mod pure_tests {
         assert_eq!(
             view.activations[0].declared_scopes_error.as_deref(),
             Some("<redacted>")
+        );
+        assert_eq!(
+            view.roots[0].field_provenance[0].overridden[0]
+                .file
+                .as_deref(),
+            Some("<redacted>/base.omni.yaml")
+        );
+        assert_eq!(
+            view.roots[0].apply_skips[0].file.as_deref(),
+            Some("<redacted>/apply.omni.yaml")
+        );
+        assert_eq!(
+            view.roots[0].apply_skips[0].reference.as_deref(),
+            Some("<redacted>")
+        );
+        assert_eq!(
+            plugin_list_entries(&view)[0].artifact_entry.as_deref(),
+            Some("https://<redacted>@example.com/plugin")
         );
     }
 
@@ -1527,6 +1720,70 @@ mod tests {
                 .iter()
                 .any(|activation| activation.effective_id == "@omni/javascript")
         );
+        let filtered = handle_plugin_inspect(
+            &loaded,
+            PluginInspectRequest {
+                activation: Some("@omni/javascript".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(filtered.inspection.unwrap().activations.len(), 1);
+        assert!(
+            handle_plugin_inspect(
+                &loaded,
+                PluginInspectRequest {
+                    activation: Some("missing".into()),
+                }
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn inspection_load_does_not_replace_the_environment_load() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            tmp.path(),
+            "workspace.omni.yaml",
+            "projects:\n  - projects/**\nenv:\n  vars:\n    PROBE: \"$(touch envmarker)\"\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+        );
+        write(
+            tmp.path(),
+            "projects/app/project.omni.yaml",
+            "name: app\ntasks:\n  build:\n    exec: touch marker\n",
+        );
+        let ctx = Context::new(
+            system_traits::impls::RealSys,
+            "dev",
+            tmp.path(),
+            false,
+            "workspace.omni.yaml",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_builtin_plugin_discovery()
+        .unwrap();
+        let api =
+            crate::OmniApi::new_with_sys(ctx, omni_messages::NoopSubscriber);
+        api.plugin_inspect(PluginInspectRequest::default())
+            .await
+            .unwrap();
+        assert!(
+            !tmp.path().join("envmarker").exists(),
+            "inspection must not evaluate environment values"
+        );
+        api.task_run(crate::TaskRunRequest {
+            tasks: vec!["build".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        assert!(
+            tmp.path().join("envmarker").exists(),
+            "task_run still evaluates the environment after inspection"
+        );
     }
 
     #[tokio::test]
@@ -1562,6 +1819,15 @@ mod tests {
         assert_eq!(response.availability, PluginAvailability::NoRuntime);
         assert!(response.inspection.is_none());
         assert!(response.task_cache.is_none());
+        let filtered = handle_plugin_inspect(
+            &no_runtime,
+            PluginInspectRequest {
+                activation: Some("x".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(filtered.availability, PluginAvailability::NoRuntime);
+        assert!(filtered.inspection.is_none());
 
         let not_published = Context::new(
             system_traits::impls::RealSys,
@@ -1585,6 +1851,14 @@ mod tests {
         .unwrap();
         assert_eq!(response.availability, PluginAvailability::NotPublished);
         assert!(response.inspection.is_none());
+        let filtered = handle_plugin_inspect(
+            &not_published,
+            PluginInspectRequest {
+                activation: Some("x".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(filtered.availability, PluginAvailability::NotPublished);
     }
 
     #[cfg(not(target_os = "macos"))]

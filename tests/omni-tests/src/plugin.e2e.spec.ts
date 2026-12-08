@@ -68,6 +68,66 @@ describe("+plugin @plugin @e2e (P12 inspection)", () => {
     });
 });
 
+describe("+plugin @plugin @e2e (unavailable TOML)", () => {
+    it("serializes an empty report without artifact or negotiation", async () => {
+        const ws = makeWorkspace({
+            workspace: { projects: ["packages/*"] },
+            files: {
+                "package.json": JSON.stringify({
+                    workspaces: ["packages/*"],
+                    packageManager: "pnpm@9.1.0",
+                }),
+                "packages/app/package.json": JSON.stringify({ name: "app" }),
+                "packages/app/project.omni.yaml": "name: app\n",
+            },
+        });
+        const result = await runOmni(
+            ["project", "print-config", "app", "--plugins", "-f", "toml"],
+            { cwd: ws.cwd },
+        );
+        expect(result).toHaveSucceeded();
+        expect(result.stdout).toContain("availability");
+        expect(result.stdout).toContain('availability = "available"');
+        expect(result.stdout).not.toContain("[plugins.inspection.activations");
+        expect(result.stdout).not.toContain("[plugins.inspection.negotiation");
+    });
+});
+
+describe("+plugin @plugin @e2e (diagnostics)", () => {
+    it("reports an undeclared dependency slot as a binding failure", async () => {
+        const ws = makeWorkspace({
+            workspace: {
+                projects: ["packages/*"],
+                plugins: [
+                    {
+                        source: "builtin",
+                        name: "@omni/javascript",
+                        modules: {
+                            project_discovery: {
+                                dependency_bindings: {
+                                    javascript: "@omni/javascript",
+                                },
+                            },
+                        },
+                    },
+                ],
+            },
+            files: {
+                "package.json": JSON.stringify({
+                    workspaces: ["packages/*"],
+                    packageManager: "pnpm@9.1.0",
+                }),
+                "packages/app/package.json": JSON.stringify({ name: "app" }),
+                "packages/app/project.omni.yaml": "name: app\n",
+            },
+        });
+        const result = await runOmni(["project", "list"], { cwd: ws.cwd });
+        expect(result.exitCode).toBe(2);
+        expect(result.stderr).toContain("error[workspace.plugin_binding]");
+        expect(result.stderr).toContain("dependency_bindings");
+    });
+});
+
 describe("+plugin @plugin @e2e (project config flag)", () => {
     it("appends the plugin inspection report only when requested", async () => {
         const ws = makeWorkspace(spec);

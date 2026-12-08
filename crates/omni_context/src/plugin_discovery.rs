@@ -3076,7 +3076,7 @@ fn build_plugin_inspection(
     }
     let input = &workspace.input_limits;
 
-    pi::PluginInspection {
+    let mut inspection = pi::PluginInspection {
         negotiation,
         activations,
         roots: roots_out,
@@ -3102,7 +3102,9 @@ fn build_plugin_inspection(
             },
         },
         omitted,
-    }
+    };
+    crate::plugin_inspection::apply_caps(&mut inspection);
+    inspection
 }
 
 fn plugin_error_text(message: String) -> ContextError {
@@ -10505,6 +10507,23 @@ mod inspection_tests {
     }
 
     #[test]
+    fn provenance_records_are_capped_and_counted() {
+        let records: Vec<_> = (0..70)
+            .map(|index| {
+                let mut record = record(vec![]);
+                record.field =
+                    FieldPath::TaskCacheEnabled(format!("app#t{index}"));
+                record
+            })
+            .collect();
+        let (out, omitted, paths) =
+            field_provenance_for(&records, &[], std::path::Path::new("/ws"));
+        assert_eq!(out.len(), 64);
+        assert_eq!(omitted, 6);
+        assert_eq!(paths, 0);
+    }
+
+    #[test]
     fn overridden_contributors_are_capped_and_counted() {
         let overridden = (0..20)
             .map(|index| ContributorId::new(format!("c{index}")))
@@ -10555,6 +10574,193 @@ mod inspection_tests {
         let scope = &scopes["@test/invalid-scope"][0];
         assert!(scope.include.is_empty());
         assert!(scope.exclude.is_empty());
+    }
+
+    #[test]
+    fn every_collection_cap_truncates_and_counts() {
+        use crate::plugin_inspection::{
+            ActivationDisposition, ApplySkipInfo, ArtifactInfo,
+            ArtifactModuleInfo, CacheOutcome, ClaimGroup, ClaimSummary,
+            DependencySlotInfo, FieldProvenance, InferenceCacheInfo,
+            ModuleDeclaration, OverriddenContributorInfo, PackageSystemsInfo,
+            PluginActivation, PluginInspection, PluginLimits,
+            PluginNegotiation, PluginRoot, ReadGrant, SkippedModuleInfo,
+        };
+        let mut inspection = PluginInspection::default();
+        inspection.limits = PluginLimits::default();
+        inspection.negotiation = Some(PluginNegotiation {
+            envelope: "0.1.0".into(),
+            api: "0.1.0".into(),
+            features: (0..70).map(|i| format!("f{i}")).collect(),
+            skipped_modules: (0..70)
+                .map(|i| SkippedModuleInfo {
+                    activation: "a".into(),
+                    module: format!("m{i}"),
+                    requested: "1".into(),
+                    reason: "x".into(),
+                })
+                .collect(),
+        });
+        for index in 0..130 {
+            let scope = omni_plugin::hook::InputScope {
+                include: (0..40)
+                    .map(|i| {
+                        omni_plugin::PathPattern::parse(&format!(
+                            "@project/p{i}.json"
+                        ))
+                        .unwrap()
+                    })
+                    .collect(),
+                exclude: (0..40)
+                    .map(|i| {
+                        omni_plugin::PathPattern::parse(&format!(
+                            "@project/e{i}.json"
+                        ))
+                        .unwrap()
+                    })
+                    .collect(),
+            };
+            inspection.activations.push(PluginActivation {
+                effective_id: format!("a{index}"),
+                artifact: Some(ArtifactInfo {
+                    manifest_digest: "d".into(),
+                    modules: (0..40)
+                        .map(|i| ArtifactModuleInfo {
+                            name: format!("m{i}"),
+                            digest: "d".into(),
+                        })
+                        .collect(),
+                    entry: "e".into(),
+                }),
+                declared_scopes: (0..10).map(|_| scope.clone()).collect(),
+                declared: ModuleDeclaration {
+                    package_systems: PackageSystemsInfo {
+                        publishes: (0..40).map(|i| format!("p{i}")).collect(),
+                        consumes: (0..40).map(|i| format!("c{i}")).collect(),
+                    },
+                    claims: Default::default(),
+                },
+                dependencies: (0..40)
+                    .map(|i| DependencySlotInfo {
+                        slot: format!("s{i}"),
+                        declared_plugin: "p".into(),
+                        producer: "q".into(),
+                        declared: ReadGrant::default(),
+                        effective: ReadGrant::default(),
+                    })
+                    .collect(),
+                inference_cache: InferenceCacheInfo::default(),
+                ..PluginActivation::default()
+            });
+        }
+        for index in 0..260 {
+            let root = PluginRoot {
+                root: format!("r{index}"),
+                project_name: None,
+                dispositions: (0..130)
+                    .map(|_| ActivationDisposition {
+                        activation: "a".into(),
+                        filter: "kept".into(),
+                        inference: "accepted".into(),
+                        cache: CacheOutcome::default(),
+                    })
+                    .collect(),
+                field_provenance: (0..65)
+                    .map(|_| FieldProvenance {
+                        field: "f".into(),
+                        tier: "emitted".into(),
+                        winner: "a".into(),
+                        overridden: (0..18)
+                            .map(|_| OverriddenContributorInfo {
+                                contributor: "c".into(),
+                                file: None,
+                            })
+                            .collect(),
+                        overridden_omitted: 0,
+                        masked_by_explicit: false,
+                    })
+                    .collect(),
+                apply_skips: (0..65)
+                    .map(|_| ApplySkipInfo {
+                        activation: "a".into(),
+                        file: None,
+                        task: "t".into(),
+                        reference: None,
+                        reason: "x".into(),
+                    })
+                    .collect(),
+            };
+            inspection.roots.push(root);
+        }
+        inspection.claims = ClaimSummary {
+            groups: (0..65)
+                .map(|_| ClaimGroup {
+                    activation: "a".into(),
+                    kind: "k".into(),
+                    count: 1,
+                    sample_roots: (0..9).map(|i| format!("r{i}")).collect(),
+                })
+                .collect(),
+            omitted_groups: 0,
+            omitted_samples: 0,
+        };
+
+        crate::plugin_inspection::apply_caps(&mut inspection);
+        let omitted = &inspection.omitted;
+        assert_eq!(inspection.activations.len(), 128);
+        assert_eq!(omitted.activations, 2);
+        assert_eq!(inspection.negotiation.as_ref().unwrap().features.len(), 64);
+        assert_eq!(
+            inspection
+                .negotiation
+                .as_ref()
+                .unwrap()
+                .skipped_modules
+                .len(),
+            64
+        );
+        assert_eq!(omitted.features, 6);
+        assert_eq!(omitted.skipped_modules, 6);
+        assert_eq!(
+            inspection.activations[0]
+                .artifact
+                .as_ref()
+                .unwrap()
+                .modules
+                .len(),
+            32
+        );
+        assert_eq!(inspection.activations[0].dependencies.len(), 32);
+        assert_eq!(inspection.activations[0].declared_scopes.len(), 8);
+        assert_eq!(
+            inspection.activations[0].declared_scopes[0].include.len(),
+            32
+        );
+        assert_eq!(
+            inspection.activations[0]
+                .declared
+                .package_systems
+                .publishes
+                .len(),
+            32
+        );
+        assert_eq!(inspection.roots.len(), 256);
+        assert_eq!(omitted.roots, 4);
+        assert_eq!(inspection.roots[0].dispositions.len(), 128);
+        assert_eq!(inspection.roots[0].field_provenance.len(), 64);
+        assert_eq!(
+            inspection.roots[0].field_provenance[0].overridden.len(),
+            16
+        );
+        assert_eq!(inspection.roots[0].apply_skips.len(), 64);
+        assert_eq!(omitted.dispositions, 512);
+        assert_eq!(omitted.provenance, 256);
+        assert_eq!(omitted.overridden, 32768);
+        assert_eq!(omitted.apply_skips, 256);
+        assert_eq!(inspection.claims.groups.len(), 64);
+        assert_eq!(omitted.claim_groups, 1);
+        assert_eq!(inspection.claims.groups[0].sample_roots.len(), 8);
+        assert_eq!(omitted.claim_samples, 64);
     }
 
     #[test]

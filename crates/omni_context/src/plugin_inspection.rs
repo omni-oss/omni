@@ -256,3 +256,127 @@ pub struct PluginOmitted {
     pub apply_skips: u64,
     pub apply_skip_paths: u64,
 }
+
+/// Enforce every collection cap and count the overflow.
+///
+/// The builder already truncates as it pushes; this is the finalguard so an
+/// accepted pass can never publish an unbounded report, and the one place the
+/// cap contract is tested.
+pub fn apply_caps(inspection: &mut PluginInspection) {
+    fn cap<T>(items: &mut Vec<T>, max: usize, omitted: &mut u64) {
+        if items.len() > max {
+            *omitted = omitted.saturating_add((items.len() - max) as u64);
+            items.truncate(max);
+        }
+    }
+
+    cap(
+        &mut inspection.activations,
+        MAX_INSPECTION_ACTIVATIONS,
+        &mut inspection.omitted.activations,
+    );
+    if let Some(negotiation) = inspection.negotiation.as_mut() {
+        cap(
+            &mut negotiation.features,
+            MAX_INSPECTION_FEATURES,
+            &mut inspection.omitted.features,
+        );
+        cap(
+            &mut negotiation.skipped_modules,
+            MAX_INSPECTION_SKIPPED_MODULES,
+            &mut inspection.omitted.skipped_modules,
+        );
+    }
+    for activation in &mut inspection.activations {
+        if let Some(artifact) = activation.artifact.as_mut() {
+            cap(
+                &mut artifact.modules,
+                MAX_INSPECTION_ARTIFACT_MODULES,
+                &mut inspection.omitted.artifact_modules,
+            );
+        }
+        cap(
+            &mut activation.dependencies,
+            MAX_INSPECTION_DEPENDENCIES,
+            &mut inspection.omitted.dependencies,
+        );
+        cap(
+            &mut activation.declared_scopes,
+            MAX_INSPECTION_SCOPES,
+            &mut inspection.omitted.scopes,
+        );
+        for scope in &mut activation.declared_scopes {
+            cap(
+                &mut scope.include,
+                MAX_INSPECTION_SCOPE_PATTERNS,
+                &mut inspection.omitted.scope_patterns,
+            );
+            cap(
+                &mut scope.exclude,
+                MAX_INSPECTION_SCOPE_PATTERNS,
+                &mut inspection.omitted.scope_patterns,
+            );
+        }
+        cap(
+            &mut activation.declared.package_systems.publishes,
+            MAX_INSPECTION_PACKAGE_SYSTEMS,
+            &mut inspection.omitted.package_systems,
+        );
+        cap(
+            &mut activation.declared.package_systems.consumes,
+            MAX_INSPECTION_PACKAGE_SYSTEMS,
+            &mut inspection.omitted.package_systems,
+        );
+        cap(
+            &mut activation.effective.package_systems.publishes,
+            MAX_INSPECTION_PACKAGE_SYSTEMS,
+            &mut inspection.omitted.package_systems,
+        );
+        cap(
+            &mut activation.effective.package_systems.consumes,
+            MAX_INSPECTION_PACKAGE_SYSTEMS,
+            &mut inspection.omitted.package_systems,
+        );
+    }
+    cap(
+        &mut inspection.roots,
+        MAX_INSPECTION_ROOTS,
+        &mut inspection.omitted.roots,
+    );
+    for root in &mut inspection.roots {
+        cap(
+            &mut root.dispositions,
+            MAX_INSPECTION_DISPOSITIONS,
+            &mut inspection.omitted.dispositions,
+        );
+        cap(
+            &mut root.field_provenance,
+            MAX_INSPECTION_PROVENANCE,
+            &mut inspection.omitted.provenance,
+        );
+        for record in &mut root.field_provenance {
+            cap(
+                &mut record.overridden,
+                MAX_INSPECTION_OVERRIDDEN,
+                &mut inspection.omitted.overridden,
+            );
+        }
+        cap(
+            &mut root.apply_skips,
+            MAX_INSPECTION_APPLY_SKIPS,
+            &mut inspection.omitted.apply_skips,
+        );
+    }
+    cap(
+        &mut inspection.claims.groups,
+        MAX_INSPECTION_CLAIM_GROUPS,
+        &mut inspection.omitted.claim_groups,
+    );
+    for group in &mut inspection.claims.groups {
+        cap(
+            &mut group.sample_roots,
+            MAX_INSPECTION_CLAIM_SAMPLES,
+            &mut inspection.omitted.claim_samples,
+        );
+    }
+}
