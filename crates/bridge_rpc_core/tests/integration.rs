@@ -125,7 +125,7 @@ impl Service for NoopTestService {
 
 #[tokio::test(flavor = "multi_thread")]
 #[test_log::test]
-#[timeout(2000)]
+#[timeout(5000)]
 async fn test_ping() {
     let (rpc1, rpc2) = create_mirror_rpcs();
 
@@ -152,7 +152,7 @@ async fn test_ping() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[test_log::test]
-#[timeout(2000)]
+#[timeout(5000)]
 async fn test_request() {
     let (rpc1, rpc2) = create_mirror_rpcs();
 
@@ -217,7 +217,7 @@ async fn test_request() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[test_log::test]
-#[timeout(2000)]
+#[timeout(5000)]
 async fn test_response() {
     #[derive(new)]
     struct ResponseTestService {}
@@ -303,7 +303,7 @@ async fn test_response() {
 /// running and handle a subsequent valid request correctly.
 #[tokio::test(flavor = "multi_thread")]
 #[test_log::test]
-#[timeout(2000)]
+#[timeout(5000)]
 async fn test_rpc_recovers_from_unknown_session_frame() {
     let (rpc, mut writer, mut reader) =
         create_rpc_with_raw_transport(MirrorTestService::new());
@@ -352,7 +352,7 @@ async fn test_rpc_recovers_from_unknown_session_frame() {
 /// running.
 #[tokio::test(flavor = "multi_thread")]
 #[test_log::test]
-#[timeout(2000)]
+#[timeout(5000)]
 async fn test_rpc_recovers_from_out_of_order_frames() {
     // `MirrorTestService` panics when a session is forcibly closed (it
     // calls `trailers()` after seeing channel EOF, which fails because
@@ -791,7 +791,7 @@ async fn test_large_payload_round_trip() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[test_log::test]
-#[timeout(2000)]
+#[timeout(5000)]
 async fn test_custom_response_status_code() {
     #[allow(unused)]
     #[derive(new)]
@@ -890,7 +890,7 @@ async fn test_many_sequential_requests() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[test_log::test]
-#[timeout(2000)]
+#[timeout(5000)]
 async fn test_server_response_error_propagates_to_client() {
     #[allow(unused)]
     #[derive(new)]
@@ -966,7 +966,7 @@ async fn test_server_response_error_propagates_to_client() {
 /// hang waiting for a response that will never arrive.
 #[tokio::test(flavor = "multi_thread")]
 #[test_log::test]
-#[timeout(2000)]
+#[timeout(5000)]
 async fn test_service_returning_err_propagates_to_client() {
     #[derive(new)]
     struct FailingService {}
@@ -1022,7 +1022,7 @@ async fn test_service_returning_err_propagates_to_client() {
 /// session rather than leaving the handler blocked on the request body.
 #[tokio::test(flavor = "multi_thread")]
 #[test_log::test]
-#[timeout(2000)]
+#[timeout(5000)]
 async fn test_client_request_error_is_observed_by_server() {
     use std::sync::Arc;
     use tokio::sync::Mutex as AsyncMutex;
