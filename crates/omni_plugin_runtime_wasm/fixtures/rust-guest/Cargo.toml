@@ -1,0 +1,22 @@
+[package]
+name = "omni_plugin_fixture_guest"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[workspace]
+
+[dependencies]
+wit-bindgen = { version = "=0.63.0", default-features = false, features = [
+    "macros",
+    "realloc",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"

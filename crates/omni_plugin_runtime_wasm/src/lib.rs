@@ -5,3 +5,6 @@
 //! `docs/rfc/0024-tiered-project-discovery-plugins/implementation/plugins/P13-P14-build-plan.md`.
 
 #![allow(clippy::result_large_err)]
+
+#[cfg(feature = "wasm-rt")]
+pub mod engine;
