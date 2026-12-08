@@ -99,40 +99,113 @@ fn print_inspect(response: &PluginInspectionResponse) {
             for activation in activations {
                 println!(
                     "activation {} ({} {}, {})",
-                    activation
-                        .get("effective_id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("-"),
-                    activation
-                        .get("canonical_name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("-"),
-                    activation
-                        .get("version")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("-"),
-                    activation
-                        .get("runtime")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("-")
+                    text(activation, "effective_id"),
+                    text(activation, "canonical_name"),
+                    text(activation, "version"),
+                    text(activation, "runtime")
                 );
                 println!(
-                    "  negotiated api: {}",
+                    "  negotiated api: {}  cache: {}{}",
+                    text(activation, "negotiated_api"),
+                    if activation
+                        .get("inference_cache")
+                        .and_then(|v| v.get("eligible"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                    {
+                        "ready"
+                    } else {
+                        "blocked"
+                    },
                     activation
-                        .get("negotiated_api")
+                        .get("inference_cache")
+                        .and_then(|v| v.get("reason"))
                         .and_then(|v| v.as_str())
-                        .unwrap_or("-")
+                        .map(|reason| format!(" ({reason})"))
+                        .unwrap_or_default()
                 );
+                if let Some(slots) =
+                    activation.get("dependencies").and_then(|v| v.as_array())
+                {
+                    for slot in slots {
+                        println!(
+                            "  slot {} -> {} (claims {}, contributions {})",
+                            text(slot, "slot"),
+                            text(slot, "producer"),
+                            grant(slot, "declared"),
+                            grant(slot, "effective")
+                        );
+                    }
+                }
+                if let Some(scopes) =
+                    activation.get("declared_scopes").and_then(|v| v.as_array())
+                {
+                    println!("  scopes: {}", scopes.len());
+                }
             }
         }
         if let Some(roots) = inspection.get("roots").and_then(|v| v.as_array())
         {
             for root in roots {
                 println!(
-                    "root {}",
-                    root.get("root").and_then(|v| v.as_str()).unwrap_or("-")
+                    "root {} ({})",
+                    text(root, "root"),
+                    root.get("project_name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("-")
                 );
+                if let Some(rows) =
+                    root.get("dispositions").and_then(|v| v.as_array())
+                {
+                    for row in rows {
+                        let cache = row.get("cache");
+                        println!(
+                            "  {} filter:{} inference:{} cache:{}h/{}m",
+                            text(row, "activation"),
+                            text(row, "filter"),
+                            text(row, "inference"),
+                            cache
+                                .and_then(|v| v.get("hits"))
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0),
+                            cache
+                                .and_then(|v| v.get("misses"))
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0)
+                        );
+                    }
+                }
+                if let Some(records) =
+                    root.get("field_provenance").and_then(|v| v.as_array())
+                {
+                    println!("  field provenance: {} record(s)", records.len());
+                }
+                if let Some(skips) =
+                    root.get("apply_skips").and_then(|v| v.as_array())
+                {
+                    for skip in skips {
+                        println!(
+                            "  skipped apply {} ({}): {}",
+                            text(skip, "task"),
+                            text(skip, "reason"),
+                            text(skip, "activation")
+                        );
+                    }
+                }
             }
+        }
+    }
+    if let Some(task_cache) = &response.task_cache
+        && let Some(tasks) = task_cache.get("tasks").and_then(|v| v.as_array())
+    {
+        println!("task cache:");
+        for task in tasks {
+            println!(
+                "  {} {} ({})",
+                text(task, "task"),
+                text(task, "status"),
+                text(task, "cache_enabled_source")
+            );
         }
     }
     for notice in &response.notices {
@@ -141,4 +214,19 @@ fn print_inspect(response: &PluginInspectionResponse) {
     if response.notices_omitted > 0 {
         println!("{} more notice(s)", response.notices_omitted);
     }
+}
+
+fn text<'a>(value: &'a serde_json::Value, key: &str) -> &'a str {
+    value.get(key).and_then(|v| v.as_str()).unwrap_or("-")
+}
+
+fn grant(value: &serde_json::Value, key: &str) -> bool {
+    value
+        .get(key)
+        .and_then(|v| {
+            v.get("claims")
+                .and_then(|v| v.as_bool())
+                .or_else(|| v.get("contributions").and_then(|v| v.as_bool()))
+        })
+        .unwrap_or(false)
 }
