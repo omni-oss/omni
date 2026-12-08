@@ -1040,14 +1040,31 @@ fn redact_locator(value: &str, redactor: &omni_redact::Redactor) -> String {
     // Match configured values against the original text first, then mask URL
     // userinfo and any scheme-less credential fragment left when a selected
     // prefix ends inside the userinfo.
-    let value = redactor.redact(value).into_owned();
-    let value = omni_redact::redact_url_userinfo(&value).into_owned();
-    redact_bare_credentials(&value)
+    let had_credentials = has_url_credentials(value);
+    let redacted = redactor.redact(value).into_owned();
+    let policy_changed = redacted != value;
+    let value = omni_redact::redact_url_userinfo(&redacted).into_owned();
+    redact_bare_credentials(&value, had_credentials && policy_changed)
+}
+
+fn has_url_credentials(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(start) = rest.find("://") {
+        let after = &rest[start + 3..];
+        let end = after
+            .find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace())
+            .unwrap_or(after.len());
+        if after[..end].contains('@') {
+            return true;
+        }
+        rest = after;
+    }
+    false
 }
 
 /// Mask a token before `@` that still looks like `user:password` after a
 /// selected value removed the URL scheme.
-fn redact_bare_credentials(text: &str) -> String {
+fn redact_bare_credentials(text: &str, policy_changed_url: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
     for (at, _) in text.match_indices('@') {
@@ -1062,9 +1079,9 @@ fn redact_bare_credentials(text: &str) -> String {
                     )
             })
             .map_or(0, |(index, c)| index + c.len_utf8());
+        let start = start.max(copied);
         let token = &text[start..at];
-        if !token.contains("://")
-            && (token.contains(':') || token.starts_with("<redacted>"))
+        if !token.contains("://") && (policy_changed_url || token.contains(':'))
         {
             out.push_str(&text[copied..start]);
             out.push_str("<redacted>");
@@ -1471,6 +1488,54 @@ mod pure_tests {
         let partial =
             redact_locator("https://user:pw@example.test/x", &redactor);
         assert!(!partial.contains("pw@"));
+    }
+
+    #[test]
+    fn selected_prefix_after_userinfo_colon_does_not_leak_password() {
+        let workspace: omni_configurations::WorkspaceConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "projects": ["packages/*"],
+                "redact": {"inputs": {"only": ["scripts"]}},
+                "plugins": [{
+                    "source": "builtin",
+                    "name": "@omni/javascript",
+                    "modules": {
+                        "project_discovery": {
+                            "options": {"scripts": {"exclude": {"append": ["https://user:"]}}}
+                        }
+                    }
+                }]
+            }))
+            .unwrap();
+        let redactor = report_redactor_for(&workspace).unwrap();
+        assert_eq!(
+            redact_bare_credentials("url=<redacted>pw@example.test/x", true),
+            "<redacted>@example.test/x"
+        );
+        for input in [
+            "url=https://user:pw@example.test/x",
+            "<https://user:pw@example.test/x>",
+        ] {
+            let policy = redactor.redact(input).into_owned();
+            assert_ne!(policy, input, "policy did not match: {policy}");
+            let value = redact_locator(input, &redactor);
+            assert!(!value.contains("pw@"), "{value}");
+        }
+    }
+
+    #[test]
+    fn overlapping_at_signs_do_not_panic() {
+        let workspace: omni_configurations::WorkspaceConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "projects": ["packages/*"],
+                "redact": {"inputs": {"all": true}}
+            }))
+            .unwrap();
+        let redactor = report_redactor_for(&workspace).unwrap();
+        for input in ["a:b@@c", "a:b@c:d@e", "https://user:pw@@host"] {
+            let value = redact_locator(input, &redactor);
+            assert!(!value.contains("pw@"), "{value}");
+        }
     }
 
     #[test]
