@@ -1414,7 +1414,7 @@ mod pure_tests {
                         scope: Some("task".into()),
                         declared_by: Some("p".into()),
                         file: Some(std::path::PathBuf::from(
-                            "packages/app/project.omni.yaml",
+                            "s3/winning.omni.yaml",
                         )),
                         overridden: vec![OverriddenContributor {
                             contributor: "q".into(),
@@ -1454,6 +1454,10 @@ mod pure_tests {
         let redactor = report_redactor_for(&workspace).unwrap();
         view.redact(&redactor);
         assert_eq!(view.contradictions[0].message, "<redacted>");
+        assert_eq!(
+            view.tasks[0].cache_enabled_provenance.file.as_deref(),
+            Some("<redacted>/winning.omni.yaml")
+        );
         assert_eq!(
             view.tasks[0].cache_enabled_provenance.overridden[0]
                 .file

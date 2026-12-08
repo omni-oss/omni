@@ -346,3 +346,56 @@ fn grant(value: &serde_json::Value, key: &str) -> (bool, bool) {
             .unwrap_or(false),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+
+    #[derive(Parser)]
+    struct TestCli {
+        #[command(subcommand)]
+        command: PluginSubcommand,
+    }
+
+    #[test]
+    fn parses_list_and_inspect_flags() {
+        let list = TestCli::try_parse_from(["omni", "list", "--json", "--raw"])
+            .unwrap();
+        match list.command {
+            PluginSubcommand::List(args) => {
+                assert!(args.json);
+                assert!(args.raw);
+            }
+            PluginSubcommand::Inspect(_) => panic!("list expected"),
+        }
+
+        let inspect =
+            TestCli::try_parse_from(["omni", "inspect", "@omni/javascript"])
+                .unwrap();
+        match inspect.command {
+            PluginSubcommand::Inspect(args) => {
+                assert_eq!(
+                    args.activation.as_deref(),
+                    Some("@omni/javascript")
+                );
+                assert!(!args.json);
+                assert!(!args.raw);
+            }
+            PluginSubcommand::List(_) => panic!("inspect expected"),
+        }
+    }
+
+    #[test]
+    fn human_helpers_join_patterns_and_grants() {
+        assert_eq!(patterns(Some(&serde_json::json!(["a", "b"]))), "a, b");
+        assert_eq!(patterns(None), "");
+        let value = serde_json::json!({
+            "declared": {"claims": true, "contributions": false},
+            "effective": {"claims": true, "contributions": true}
+        });
+        assert_eq!(grant(&value, "declared"), (true, false));
+        assert_eq!(grant(&value, "effective"), (true, true));
+    }
+}

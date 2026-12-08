@@ -10621,6 +10621,21 @@ mod inspection_tests {
             Some("packages/app/apply.omni.yaml")
         );
         assert_eq!(omitted.apply_skip_paths, 0);
+        let absolute_inside = apply_skip_info(
+            std::path::Path::new("/ws"),
+            &SkippedApply {
+                activation: "p".into(),
+                file: Some(OmniPath::new("/ws/packages/app/abs.omni.yaml")),
+                task: "build".into(),
+                reference: None,
+                reason: ApplySkipReason::TaskNotInferred,
+            },
+            &mut omitted,
+        );
+        assert_eq!(
+            absolute_inside.file.as_deref(),
+            Some("packages/app/abs.omni.yaml")
+        );
         let outside = apply_skip_info(
             std::path::Path::new("/ws"),
             &SkippedApply {
@@ -10812,6 +10827,17 @@ mod inspection_tests {
             inspection.roots[0].field_provenance[0].overridden.len(),
             16
         );
+        assert_eq!(
+            inspection.roots[0].field_provenance[0].overridden_omitted,
+            2
+        );
+        let overridden_sum: u64 = inspection
+            .roots
+            .iter()
+            .flat_map(|root| &root.field_provenance)
+            .map(|record| record.overridden_omitted)
+            .sum();
+        assert_eq!(omitted.overridden, overridden_sum);
         assert_eq!(inspection.roots[0].apply_skips.len(), 64);
         assert_eq!(omitted.dispositions, 512);
         assert_eq!(omitted.provenance, 256);

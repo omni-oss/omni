@@ -2514,6 +2514,51 @@ describe(
             ).toContain("app");
         });
 
+        it("does not dump configured plugin option values", async () => {
+            const ws = makeWorkspace({
+                workspace: {
+                    projects: ["packages/*"],
+                    redact: { inputs: { only: ["scripts"] } },
+                    plugins: [
+                        {
+                            source: "builtin",
+                            name: "@omni/javascript",
+                            modules: {
+                                project_discovery: {
+                                    options: {
+                                        scripts: {
+                                            exclude: {
+                                                append: ["SECRET_TOKEN"],
+                                            },
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    ],
+                },
+                files: {
+                    "package.json": JSON.stringify({
+                        workspaces: ["packages/*"],
+                        packageManager: "pnpm@9.1.0",
+                    }),
+                    "packages/app/package.json": JSON.stringify({
+                        name: "app",
+                    }),
+                },
+            });
+            const { client } = await connectMcp({ cwd: ws.cwd });
+            const inspected = getContent<Record<string, unknown>>(
+                await client.callTool({
+                    name: "plugin_inspect",
+                    arguments: {},
+                }),
+            );
+            const serialized = JSON.stringify(inspected);
+            expect(serialized).not.toContain("SECRET_TOKEN");
+            expect(serialized).toContain("declared_scopes");
+        });
+
         it("includes plugins in project_config only when requested", async () => {
             const ws = makeWorkspace(pluginInspectionSpec());
             const { client } = await connectMcp({ cwd: ws.cwd });

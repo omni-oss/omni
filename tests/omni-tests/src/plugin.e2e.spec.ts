@@ -68,6 +68,63 @@ describe("+plugin @plugin @e2e (P12 inspection)", () => {
     });
 });
 
+describe("+plugin @plugin @e2e (human output)", () => {
+    it("prints compact list and inspect summaries", async () => {
+        const ws = makeWorkspace(spec);
+        const list = await runOmni(["plugin", "list"], { cwd: ws.cwd });
+        expect(list).toHaveSucceeded();
+        expect(list.stdout).toContain("@omni/javascript");
+        expect(list.stdout).toContain("ready");
+
+        const inspect = await runOmni(["plugin", "inspect"], {
+            cwd: ws.cwd,
+        });
+        expect(inspect).toHaveSucceeded();
+        expect(inspect.stdout).toContain("activation @omni/javascript");
+        expect(inspect.stdout).toContain(
+            "scope include: @project/package.json",
+        );
+        expect(inspect.stdout).toContain("task cache:");
+    });
+});
+
+describe("+plugin @plugin @e2e (redaction)", () => {
+    it("does not dump configured plugin option values", async () => {
+        const redacted = {
+            ...spec,
+            workspace: {
+                ...spec.workspace,
+                redact: { inputs: { only: ["scripts"] } },
+                plugins: [
+                    {
+                        source: "builtin",
+                        name: "@omni/javascript",
+                        modules: {
+                            project_discovery: {
+                                options: {
+                                    scripts: {
+                                        exclude: {
+                                            append: ["SECRET_TOKEN"],
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                ],
+            },
+        };
+        const ws = makeWorkspace(redacted);
+        const result = await runOmni(["plugin", "inspect", "--json"], {
+            cwd: ws.cwd,
+        });
+        expect(result).toHaveSucceeded();
+        expect(result.stdout).not.toContain("SECRET_TOKEN");
+        expect(result.stdout).toContain("declared_scopes");
+        expect(result.stdout).toContain("field_provenance");
+    });
+});
+
 describe("+plugin @plugin @e2e (unavailable TOML)", () => {
     it("serializes an empty report without artifact or negotiation", async () => {
         const ws = makeWorkspace({

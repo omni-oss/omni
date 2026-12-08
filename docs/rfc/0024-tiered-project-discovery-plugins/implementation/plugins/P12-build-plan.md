@@ -655,7 +655,10 @@ needs Slices 2-4; Slice 6 needs all slices.
   file is omitted and `omitted.apply_skip_paths == 1`. The scope-error
   fixture omits `OnWorkspace`, because that hook rejects an invalid scope before a
   report exists; filter/inference/resolution degrade with the error recorded.
-- Large-workspace bound test for every cap.
+- Large-workspace bound test for every cap. Collection caps are enforced by
+  `plugin_inspection::apply_caps` at the end of `build_plugin_inspection`; the
+  `every_collection_cap_truncates_and_counts` test exercises that authoritative guard
+  directly, including the per-record `overridden_omitted` and global sum invariant.
 - Cold/warm cache test with two activations on one root and an `OnWorkspace`-only
   pass.
 - Rejected pass keeps inspection absent and publishes no records; zero-plugin is an
