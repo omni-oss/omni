@@ -1380,6 +1380,13 @@ async fn inspection_reports_the_builtin_activation_and_root() {
     assert_eq!(activation.declared.package_systems.publishes, vec!["npm"]);
     assert_eq!(activation.effective.package_systems.consumes, vec!["npm"]);
     assert!(activation.dependencies.is_empty());
+    assert!(
+        activation
+            .declared
+            .claims
+            .publishes
+            .contains(&"package-identity".to_owned())
+    );
     assert!(!inspection.roots.is_empty());
     assert!(
         inspection
@@ -1387,6 +1394,11 @@ async fn inspection_reports_the_builtin_activation_and_root() {
             .iter()
             .any(|root| root.project_name.as_deref() == Some("app"))
     );
+    assert!(inspection.roots.iter().any(|root| {
+        root.dispositions
+            .iter()
+            .any(|disposition| disposition.activation == "@omni/javascript")
+    }));
 }
 
 #[tokio::test]

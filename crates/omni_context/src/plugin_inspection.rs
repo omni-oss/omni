@@ -78,7 +78,6 @@ pub struct PluginActivation {
     pub artifact: Option<ArtifactInfo>,
     pub negotiated_api: Option<String>,
     pub required: bool,
-    pub requested_features: Vec<String>,
     pub declared_scopes: Vec<InputScope>,
     pub declared_scopes_error: Option<String>,
     pub declared: ModuleDeclaration,

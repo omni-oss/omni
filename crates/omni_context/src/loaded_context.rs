@@ -111,7 +111,8 @@ impl<TSys: ContextSys> LoadedContext<TSys> {
     }
 
     /// What the plugin discovery pass retained, or `None` without a plugin
-    /// discovery runtime. A zero-plugin runtime retains empty data with zero metrics.
+    /// discovery runtime or on a read-only/definitions-only load. A zero-plugin
+    /// runtime retains empty data with zero metrics.
     pub fn retained_discovery(&self) -> Option<&RetainedDiscovery> {
         self.retained.as_ref()
     }

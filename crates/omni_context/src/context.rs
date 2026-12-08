@@ -482,13 +482,13 @@ impl<TSys: ContextSys> Context<TSys> {
         )
     }
 
-    /// Test-only: the runtime the context was composed with.
     /// Whether a plugin discovery runtime is configured, independently of
     /// whether the current load retained a pass.
     pub fn has_plugin_discovery(&self) -> bool {
         self.plugin_discovery.is_some()
     }
 
+    /// Test-only: the runtime the context was composed with.
     #[cfg(test)]
     pub(crate) fn plugin_discovery_for_test(
         &self,
