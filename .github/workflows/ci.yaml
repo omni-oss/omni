@@ -448,6 +448,14 @@ jobs:
         with:
           tool: wasm-tools@1.263.0
 
+      # The Rust binary embeds the bridge-service dist at compile time. This
+      # matrix only checks/builds Rust; a placeholder is enough and avoids a
+      # full TypeScript workspace build.
+      - name: Provide embedded bridge-service placeholder
+        run: |
+          mkdir -p services/bridge-service/dist
+          printf 'export {};\n' > services/bridge-service/dist/index.mjs
+
       - name: Run the plugin feature matrix
         run: scripts/check-plugin-features.sh
 
