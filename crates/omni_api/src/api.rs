@@ -520,10 +520,10 @@ where
         &self,
     ) -> eyre::Result<crate::operations::plugin::PluginListResponse> {
         let loaded = self.inspection_loaded_context().await?;
-        Ok(crate::operations::plugin::handle_plugin_list(
+        crate::operations::plugin::handle_plugin_list(
             &loaded,
             crate::operations::plugin::PluginListRequest::default(),
-        ))
+        )
     }
 
     /// Inspect the accepted plugin pass, optionally one activation.

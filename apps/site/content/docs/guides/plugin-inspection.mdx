@@ -9,8 +9,8 @@ version, runtime, negotiated `project_discovery` API and inference-cache readine
 grants for each dependency slot, declared and effective package systems, per-root
 filter/inference dispositions, per-activation cache hits and misses, field/merge
 provenance, skipped apply patches, declared input scopes, effective limits and a
-bounded claim summary. `--json` prints the stable wire shape; `--activation <id>`
-limits the view to one activation.
+bounded claim summary. `--json` prints the stable wire shape; a positional activation
+id limits the view to one activation.
 
 ```bash
 omni plugin list
@@ -44,10 +44,12 @@ records may be published like a normal load.
   `inspect_cache_eligibility` view. For the full task-cache status use
   `omni cache eligibility`.
 
-Output is bounded: activations, skipped modules, features, artifact modules,
-dependency slots, scopes, patterns, roots, dispositions, provenance, overridden
-contributors, claim groups and samples, apply skips and notices have caps, and every
-overflow is counted. Apply-skip and provenance paths are workspace-relative.
+The retained plugin inspection data and notices are bounded: activations, skipped
+modules, features, artifact modules, dependency slots, scopes, patterns, roots,
+dispositions, provenance, overridden contributors, claim groups and samples, apply
+skips and notices have caps, and every overflow is counted. Apply-skip and provenance
+paths are workspace-relative. The F09 `task_cache` view is not bounded in this slice;
+it exposes every planned task and its overridden contributors.
 
 ## Redaction
 

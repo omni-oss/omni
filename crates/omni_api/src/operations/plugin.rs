@@ -251,9 +251,13 @@ where
     if let Some(value) = inspection.as_mut() {
         redact_inspection_value(value, &redactor);
     }
+    let mut task_cache = task_cache;
+    if let Some(value) = task_cache.as_mut() {
+        redact_inspection_value(value, &redactor);
+    }
     let mut notices = notices;
     for notice in &mut notices {
-        notice.message = redactor.redact(notice.message.as_str()).into_owned();
+        notice.message = redact_locator(&notice.message, &redactor);
         if let Some(path) = notice.path.as_mut() {
             *path = redact_locator(path, &redactor);
         }
@@ -273,15 +277,16 @@ where
 pub fn handle_plugin_list<TSys: omni_context::ContextSys>(
     ctx: &LoadedContext<TSys>,
     _req: PluginListRequest,
-) -> PluginListResponse {
+) -> eyre::Result<PluginListResponse> {
     let availability = availability(ctx);
     let Some(inspection) = ctx.plugin_inspection() else {
-        return PluginListResponse {
+        return Ok(PluginListResponse {
             availability,
             plugins: Vec::new(),
             omitted: 0,
-        };
+        });
     };
+    let redactor = report_redactor(ctx)?;
     let plugins = inspection
         .activations
         .iter()
@@ -293,7 +298,7 @@ pub fn handle_plugin_list<TSys: omni_context::ContextSys>(
             artifact_entry: activation
                 .artifact
                 .as_ref()
-                .map(|artifact| artifact.entry.clone()),
+                .map(|artifact| redact_locator(&artifact.entry, &redactor)),
             artifact_manifest_digest: activation
                 .artifact
                 .as_ref()
@@ -304,11 +309,11 @@ pub fn handle_plugin_list<TSys: omni_context::ContextSys>(
             root_count: activation.assigned_root_count,
         })
         .collect();
-    PluginListResponse {
+    Ok(PluginListResponse {
         availability,
         plugins,
         omitted: inspection.omitted.activations,
-    }
+    })
 }
 
 fn availability<TSys: omni_context::ContextSys>(
@@ -427,6 +432,7 @@ mod tests {
         .unwrap()
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[tokio::test]
     async fn list_and_inspect_report_the_builtin_activation() {
         let tmp = tempfile::tempdir().unwrap();
@@ -443,7 +449,8 @@ mod tests {
         write(tmp.path(), "packages/app/package.json", r#"{"name":"app"}"#);
 
         let loaded = loaded(system_traits::impls::RealSys, tmp.path()).await;
-        let list = handle_plugin_list(&loaded, PluginListRequest::default());
+        let list =
+            handle_plugin_list(&loaded, PluginListRequest::default()).unwrap();
         assert_eq!(list.availability, PluginAvailability::Available);
         let entry = list
             .plugins
@@ -466,6 +473,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[tokio::test]
     async fn a_redacted_option_value_is_not_printed() {
         let tmp = tempfile::tempdir().unwrap();

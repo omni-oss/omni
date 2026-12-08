@@ -3024,8 +3024,11 @@ fn build_plugin_inspection(
         });
     }
 
-    let mut groups: BTreeMap<(String, &'static str), (u64, Vec<String>)> =
-        BTreeMap::new();
+    #[allow(clippy::type_complexity)]
+    let mut groups: BTreeMap<
+        (String, &'static str),
+        (u64, Vec<String>, BTreeSet<String>, u64),
+    > = BTreeMap::new();
     for stored in &host.committed().claims {
         if !retained_activations.contains(&stored.activation) {
             continue;
@@ -3035,21 +3038,24 @@ fn build_plugin_inspection(
             .or_default();
         entry.0 = entry.0.saturating_add(1);
         let root = claim_root(&stored.claim);
-        if entry.1.contains(&root) {
+        if !entry.2.insert(root.clone()) {
             continue;
         }
         if entry.1.len() < pi::MAX_INSPECTION_CLAIM_SAMPLES {
             entry.1.push(root);
         } else {
-            omitted.claim_samples = omitted.claim_samples.saturating_add(1);
+            entry.3 = entry.3.saturating_add(1);
         }
     }
     let mut claim_groups = Vec::new();
-    for ((activation, kind), (count, sample_roots)) in groups {
+    for ((activation, kind), (count, sample_roots, _, sample_omitted)) in groups
+    {
         if claim_groups.len() >= pi::MAX_INSPECTION_CLAIM_GROUPS {
             omitted.claim_groups = omitted.claim_groups.saturating_add(1);
             continue;
         }
+        omitted.claim_samples =
+            omitted.claim_samples.saturating_add(sample_omitted);
         claim_groups.push(pi::ClaimGroup {
             activation,
             kind: kind.to_owned(),
@@ -10399,6 +10405,22 @@ mod inspection_tests {
         declared_claim_kind_label, declared_scopes, field_provenance_for,
     };
 
+    struct NoopInfer;
+
+    #[async_trait::async_trait]
+    impl omni_plugin::InferProjectsHandler for NoopInfer {
+        async fn infer_projects(
+            &self,
+            _ctx: &omni_plugin::InferenceContext<'_>,
+            _req: omni_plugin::InferProjectsRequest,
+        ) -> Result<
+            omni_plugin::InferProjectsResponse,
+            omni_plugin::ProjectDiscoveryError,
+        > {
+            unreachable!("the scope test never dispatches a hook")
+        }
+    }
+
     fn record(overridden: Vec<ContributorId>) -> FieldOverride {
         FieldOverride {
             root: OmniPath::new("app"),
@@ -10464,30 +10486,37 @@ mod inspection_tests {
 
     #[test]
     fn invalid_declared_scope_fails_closed() {
-        let builtins = omni_plugin_builtins::registrations().unwrap();
-        let base = builtins.first().expect("a builtin registration");
-        let mut manifest = base.manifest().clone();
-        manifest
-            .modules
-            .project_discovery
-            .as_mut()
-            .unwrap()
-            .discovery
-            .as_mut()
-            .unwrap()
-            .inputs
-            .include = vec!["@project/[".to_owned()];
+        let manifest: omni_plugin_configurations::PluginManifest =
+            serde_json::from_value(serde_json::json!({
+                "name": "@test/invalid-scope",
+                "version": "1.0.0",
+                "protocol": ">=0.1.0, <0.2.0",
+                "runtime": "native",
+                "entry": "plugin.js",
+                "modules": {
+                    "project_discovery": {
+                        "api": ">=0.1.0, <0.2.0",
+                        "hooks": ["infer-projects"],
+                        "discovery": {"inputs": {"include": ["@project/["]}}
+                    }
+                }
+            }))
+            .unwrap();
         let mut modules = ModuleRegistry::new();
+        let handlers = omni_plugin::ProjectDiscoveryHandlers {
+            infer_projects: Some(std::sync::Arc::new(NoopInfer)),
+            ..Default::default()
+        };
         modules
-            .register_project_discovery(manifest, base.handlers().clone())
+            .register_project_discovery(manifest, handlers)
             .unwrap();
         let mut registry = omni_plugin_host::HostRegistry::new();
         registry.register(omni_plugin_host::ActivationRegistration::new(
             modules.project_discovery().unwrap(),
         ));
         let (scopes, errors) = declared_scopes(&registry);
-        assert!(errors.contains_key("@omni/javascript"));
-        let scope = &scopes["@omni/javascript"][0];
+        assert!(errors.contains_key("@test/invalid-scope"));
+        let scope = &scopes["@test/invalid-scope"][0];
         assert!(scope.include.is_empty());
         assert!(scope.exclude.is_empty());
     }
