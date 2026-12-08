@@ -243,6 +243,17 @@ where
         name: &str,
         args: Option<Value>,
     ) -> Result<CallToolResponse, rmcp::model::ErrorData> {
+        // Tool dispatch grows with every tool; keep its state machine off the
+        // caller's stack so small stacks (macOS threads, Windows workers) can
+        // still run shared calls.
+        Box::pin(self.dispatch_inner(name, args)).await
+    }
+
+    async fn dispatch_inner(
+        &self,
+        name: &str,
+        args: Option<Value>,
+    ) -> Result<CallToolResponse, rmcp::model::ErrorData> {
         let mut args = args.unwrap_or(Value::Object(Default::default()));
         if let ServerState::Shared {
             sys,
