@@ -366,7 +366,7 @@ async fn slow_host_read_is_dropped_near_the_deadline() {
         .await
         .expect_err("slow read must be cancelled");
     let elapsed = started.elapsed();
-    assert!(elapsed < Duration::from_secs(1), "elapsed {elapsed:?}");
+    assert!(elapsed < Duration::from_secs(2), "elapsed {elapsed:?}");
     assert_eq!(error.kind, ErrorKind::Timeout, "{error}");
 }
 

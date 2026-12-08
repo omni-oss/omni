@@ -15,13 +15,13 @@ path = "src/lib.rs"
 default = []
 wasm-rt = [
     "dep:thiserror",
-    "dep:tokio",
     "dep:wasmtime",
 ]
 plugin = [
     "wasm-rt",
     "dep:async-trait",
     "dep:blake3",
+    "dep:tokio",
     "dep:omni_configurations",
     "dep:omni_diagnostic",
     "dep:omni_plugin",

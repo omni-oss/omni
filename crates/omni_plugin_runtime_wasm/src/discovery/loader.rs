@@ -106,18 +106,39 @@ where
             PluginSourceLimits::default(),
         );
         let leases = LeaseSet::new();
-        let sources = resolver
-            .resolve(&manager, &InstallOptions { update: false }, &leases)
-            .await
-            .map_err(|error| {
+        let resolve = resolver.resolve(
+            &manager,
+            &InstallOptions { update: false },
+            &leases,
+        );
+        tokio::pin!(resolve);
+        let deadline_future = tokio::time::sleep_until(
+            tokio::time::Instant::from_std(deadline),
+        );
+        tokio::pin!(deadline_future);
+        let sources = tokio::select! {
+            result = &mut resolve => result.map_err(|error| {
                 ExternalPluginLoadError::new(
                     "plugin_source.materialize",
                     error.to_string(),
                 )
-            })?;
+            })?,
+            () = &mut deadline_future => {
+                return Err(ExternalPluginLoadError::new(
+                    "plugin_runtime.cancelled",
+                    "external plugin source resolution exceeded the command deadline",
+                ));
+            }
+        };
 
         let mut out = Vec::new();
         for descriptor in sources.descriptors {
+            if cancellation.is_cancelled() || Instant::now() >= deadline {
+                return Err(ExternalPluginLoadError::new(
+                    "plugin_runtime.cancelled",
+                    "external plugin loading was cancelled",
+                ));
+            }
             let PluginDescriptorKind::External {
                 source,
                 manifest,
