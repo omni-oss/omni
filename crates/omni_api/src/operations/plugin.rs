@@ -1065,8 +1065,9 @@ fn redact_bare_credentials(text: &str, policy_changed_url: bool) -> String {
             .map_or(0, |(index, c)| index + c.len_utf8());
         let start = start.max(copied);
         let token = &text[start..at];
-        let masked_url_userinfo =
-            token.contains("://") && token.ends_with("<redacted>");
+        let masked_url_userinfo = text[..at]
+            .rfind("://")
+            .is_some_and(|scheme| &text[scheme + 3..at] == "<redacted>");
         if !masked_url_userinfo && (policy_changed_url || token.contains(':')) {
             out.push_str(&text[copied..start]);
             out.push_str("<redacted>");
@@ -1564,6 +1565,48 @@ mod pure_tests {
         let redactor = report_redactor_for(&nested).unwrap();
         let value = redact_locator("http://a/https://user:pw@host", &redactor);
         assert!(!value.contains("pw@"), "{value}");
+    }
+
+    #[test]
+    fn url_path_credentials_are_not_mistaken_for_masked_userinfo() {
+        let workspace: omni_configurations::WorkspaceConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "projects": ["packages/*"],
+                "redact": {"inputs": {"only": ["scripts"]}},
+                "plugins": [{
+                    "source": "builtin",
+                    "name": "@omni/javascript",
+                    "modules": {
+                        "project_discovery": {
+                            "options": {"scripts": {"exclude": {"append": ["SECRET"]}}}
+                        }
+                    }
+                }]
+            }))
+            .unwrap();
+        let redactor = report_redactor_for(&workspace).unwrap();
+        let value = redact_locator("http://a/user:pwSECRET@host", &redactor);
+        assert!(!value.contains("user:pw"), "{value}");
+
+        let nested: omni_configurations::WorkspaceConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "projects": ["packages/*"],
+                "redact": {"inputs": {"only": ["scripts"]}},
+                "plugins": [{
+                    "source": "builtin",
+                    "name": "@omni/javascript",
+                    "modules": {
+                        "project_discovery": {
+                            "options": {"scripts": {"exclude": {"append": ["https://user:", "SECRET"]}}}
+                        }
+                    }
+                }]
+            }))
+            .unwrap();
+        let redactor = report_redactor_for(&nested).unwrap();
+        let value =
+            redact_locator("http://a/https://user:pwSECRET@host", &redactor);
+        assert!(!value.contains("pw"), "{value}");
     }
 
     #[test]
