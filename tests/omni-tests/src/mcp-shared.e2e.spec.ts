@@ -486,3 +486,49 @@ describe(
         );
     },
 );
+
+describe(
+    "+mcp @mcp @cli (shared plugin inspection)",
+    { tags: ["mcp"], timeout: 60_000 },
+    () => {
+        it("runs plugin tools and include_plugins against an explicit working_dir", async () => {
+            const ws = makeWorkspace({
+                workspace: {
+                    projects: ["packages/*"],
+                    plugins: [{ source: "builtin", name: "@omni/javascript" }],
+                },
+                files: {
+                    "package.json": JSON.stringify({
+                        workspaces: ["packages/*"],
+                        packageManager: "pnpm@9.1.0",
+                    }),
+                    "packages/app/package.json": JSON.stringify({
+                        name: "app",
+                    }),
+                },
+            });
+            const { client } = await connectMcp({
+                cwd: ws.cwd,
+                shared: true,
+            });
+
+            const list = await content(client, "plugin_list", ws.cwd);
+            expect(list.availability).toBe("available");
+            expect(
+                (list.plugins as Array<{ effective_id: string }>).some(
+                    (plugin) => plugin.effective_id === "@omni/javascript",
+                ),
+            ).toBe(true);
+
+            const inspected = await content(client, "plugin_inspect", ws.cwd);
+            expect(inspected.availability).toBe("available");
+            expect(inspected.inspection.activations.length).toBeGreaterThan(0);
+
+            const config = await content(client, "project_config", ws.cwd, {
+                name: "app",
+                include_plugins: true,
+            });
+            expect(config.plugins.availability).toBe("available");
+        });
+    },
+);

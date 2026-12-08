@@ -8327,10 +8327,20 @@ mod tests {
             .into_loaded()
             .await
             .unwrap();
-        let cold = cold.retained_discovery().expect("plugin runtime").metrics;
+        let cold_retained = cold.retained_discovery().expect("plugin runtime");
+        let cold = cold_retained.metrics;
         assert_eq!(cold.inference_hits, 0, "nothing is cached yet");
         assert!(cold.inference_misses > 0, "the cold lookup misses");
         assert!(cold.dispatches > 0, "the cold pass runs the handler");
+        assert!(
+            cold_retained
+                .inspection
+                .roots
+                .iter()
+                .flat_map(|root| &root.dispositions)
+                .any(|row| row.cache.misses > 0 && row.cache.hits == 0),
+            "the cold per-root disposition counts a miss"
+        );
 
         let runtime = Arc::new(
             PluginDiscoveryRuntime::new(
@@ -8347,10 +8357,20 @@ mod tests {
             .into_loaded()
             .await
             .unwrap();
-        let warm = warm.retained_discovery().expect("plugin runtime").metrics;
+        let warm_retained = warm.retained_discovery().expect("plugin runtime");
+        let warm = warm_retained.metrics;
         assert!(warm.inference_lookups > 0);
         assert!(warm.inference_hits > 0, "the warm lookup hits");
         assert_eq!(warm.dispatches, 0, "a warm hit runs no plugin work");
+        assert!(
+            warm_retained
+                .inspection
+                .roots
+                .iter()
+                .flat_map(|root| &root.dispositions)
+                .any(|row| row.cache.hits > 0),
+            "the warm per-root disposition counts a hit"
+        );
     }
 
     #[tokio::test]

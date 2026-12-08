@@ -4,6 +4,8 @@ use omni_api::{
 };
 use omni_context::Context;
 use omni_messages::NoopSubscriber;
+use omni_tracing_subscriber::noop_subscriber;
+use tracing_futures::WithSubscriber as _;
 
 #[derive(Args, Debug)]
 pub struct PluginCommand {
@@ -47,8 +49,11 @@ pub async fn run(command: &PluginCommand, ctx: &Context) -> eyre::Result<()> {
     let api = OmniApi::new_with_sys(ctx.clone(), NoopSubscriber);
     match &command.subcommand {
         PluginSubcommand::List(args) => {
-            let _ = args.raw;
-            let response = api.plugin_list().await?;
+            let response = if args.raw {
+                api.plugin_list().with_subscriber(noop_subscriber()).await?
+            } else {
+                api.plugin_list().await?
+            };
             if args.json {
                 println!("{}", serde_json::to_string_pretty(&response)?);
             } else {
@@ -56,12 +61,16 @@ pub async fn run(command: &PluginCommand, ctx: &Context) -> eyre::Result<()> {
             }
         }
         PluginSubcommand::Inspect(args) => {
-            let _ = args.raw;
-            let response = api
-                .plugin_inspect(PluginInspectRequest {
-                    activation: args.activation.clone(),
-                })
-                .await?;
+            let request = PluginInspectRequest {
+                activation: args.activation.clone(),
+            };
+            let response = if args.raw {
+                api.plugin_inspect(request)
+                    .with_subscriber(noop_subscriber())
+                    .await?
+            } else {
+                api.plugin_inspect(request).await?
+            };
             if args.json {
                 println!("{}", serde_json::to_string_pretty(&response)?);
             } else {
@@ -181,13 +190,9 @@ fn print_inspect(response: &PluginInspectionResponse) {
                 {
                     for scope in scopes {
                         println!(
-                            "  scope include: {:?} exclude: {:?}",
-                            scope
-                                .get("include")
-                                .unwrap_or(&serde_json::Value::Null),
-                            scope
-                                .get("exclude")
-                                .unwrap_or(&serde_json::Value::Null)
+                            "  scope include: {} exclude: {}",
+                            patterns(scope.get("include")),
+                            patterns(scope.get("exclude"))
                         );
                     }
                 }
@@ -317,6 +322,19 @@ fn print_inspect(response: &PluginInspectionResponse) {
             );
         }
     }
+}
+
+fn patterns(value: Option<&serde_json::Value>) -> String {
+    value
+        .and_then(|value| value.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default()
 }
 
 fn text<'a>(value: &'a serde_json::Value, key: &str) -> &'a str {

@@ -832,15 +832,30 @@ where
         }
         _ => None,
     };
-    if let Some(activation) = req.activation.as_deref()
-        && let Some(view) = inspection.as_mut()
-        && !view.retain_activation(activation)
-    {
-        eyre::bail!(
-            "unknown plugin activation `{activation}` ({} activation(s) omitted by the retained cap)",
-            ctx.plugin_inspection()
-                .map_or(0, |inspection| inspection.omitted.activations)
-        );
+    if let Some(activation) = req.activation.as_deref() {
+        let Some(view) = inspection.as_mut() else {
+            eyre::bail!(
+                "plugin inspection is unavailable ({}); cannot inspect `{activation}`",
+                match availability {
+                    PluginAvailability::NoRuntime => "no plugin runtime",
+                    PluginAvailability::NotPublished => {
+                        "no published discovery pass"
+                    }
+                    PluginAvailability::Available => "available",
+                }
+            );
+        };
+        if !view.retain_activation(activation) {
+            let omitted = ctx
+                .plugin_inspection()
+                .map_or(0, |inspection| inspection.omitted.activations);
+            if omitted > 0 {
+                eyre::bail!(
+                    "unknown plugin activation `{activation}` ({omitted} activation(s) omitted by the retained cap)"
+                );
+            }
+            eyre::bail!("unknown plugin activation `{activation}`");
+        }
     }
     let redactor = report_redactor(ctx)?;
     if let Some(value) = inspection.as_mut() {
@@ -1025,6 +1040,339 @@ fn redact_locator(value: &str, redactor: &omni_redact::Redactor) -> String {
     redactor.redact(value).into_owned()
 }
 
+#[cfg(test)]
+mod pure_tests {
+    use super::*;
+
+    #[test]
+    fn inspection_view_carries_slots_provenance_and_omitted() {
+        use omni_context::plugin_inspection::{
+            DependencySlotInfo, FieldProvenance, ModuleDeclaration,
+            OverriddenContributorInfo, PluginActivation, PluginInspection,
+            PluginOmitted, PluginRoot, ReadGrant,
+        };
+        let mut inspection = PluginInspection::default();
+        inspection.omitted = PluginOmitted {
+            activations: 3,
+            provenance_paths: 2,
+            ..PluginOmitted::default()
+        };
+        let mut activation = PluginActivation {
+            effective_id: "p".into(),
+            canonical_name: "p".into(),
+            version: "1".into(),
+            runtime: "native".into(),
+            assigned_root_count: 1,
+            ..PluginActivation::default()
+        };
+        activation.dependencies.push(DependencySlotInfo {
+            slot: "package-manager".into(),
+            declared_plugin: "p".into(),
+            producer: "q".into(),
+            declared: ReadGrant {
+                claims: true,
+                contributions: false,
+            },
+            effective: ReadGrant {
+                claims: true,
+                contributions: true,
+            },
+        });
+        activation.declared = ModuleDeclaration::default();
+        inspection.activations.push(activation);
+        let mut root = PluginRoot {
+            root: "packages/app".into(),
+            project_name: Some("app".into()),
+            ..PluginRoot::default()
+        };
+        root.field_provenance.push(FieldProvenance {
+            field: "tasks.app#build.cache.enabled".into(),
+            tier: "emitted".into(),
+            winner: "p".into(),
+            overridden: vec![OverriddenContributorInfo {
+                contributor: "q".into(),
+                file: Some("base.omni.yaml".into()),
+            }],
+            overridden_omitted: 1,
+            masked_by_explicit: true,
+        });
+        inspection.roots.push(root);
+
+        let value =
+            serde_json::to_value(PluginInspectionView::from(&inspection))
+                .unwrap();
+        assert_eq!(
+            value["activations"][0]["dependencies"][0]["declared"]["claims"],
+            true
+        );
+        assert_eq!(
+            value["activations"][0]["dependencies"][0]["effective"]["contributions"],
+            true
+        );
+        assert_eq!(
+            value["roots"][0]["field_provenance"][0]["overridden"][0]["file"],
+            "base.omni.yaml"
+        );
+        assert_eq!(
+            value["roots"][0]["field_provenance"][0]["masked_by_explicit"],
+            true
+        );
+        assert_eq!(value["omitted"]["activations"], 3);
+        assert_eq!(value["omitted"]["provenance_paths"], 2);
+        assert_eq!(
+            value["activations"][0]["declared_scopes"],
+            serde_json::json!([])
+        );
+    }
+
+    #[test]
+    fn cache_view_redacts_messages_and_files() {
+        use omni_task_executor::{
+            CacheEnabledProvenance, CacheInspection, CacheStatus,
+            InspectedContradiction, InspectedTask, OverriddenContributor,
+        };
+        let mut view = bounded_cache_inspection(
+            std::path::Path::new("/workspace"),
+            CacheInspection {
+                tasks: vec![InspectedTask {
+                    task: "app#build".into(),
+                    status: CacheStatus::Eligible,
+                    cache_enabled_source: "task-explicit".into(),
+                    condition_unevaluated: false,
+                    cache_enabled_provenance: CacheEnabledProvenance {
+                        scope: Some("task".into()),
+                        declared_by: Some("p".into()),
+                        file: Some(std::path::PathBuf::from(
+                            "packages/app/project.omni.yaml",
+                        )),
+                        overridden: vec![OverriddenContributor {
+                            contributor: "q".into(),
+                            file: Some(std::path::PathBuf::from(
+                                "s3/base.omni.yaml",
+                            )),
+                        }],
+                    },
+                }],
+                contradictions: vec![InspectedContradiction {
+                    dependent: "app#a".into(),
+                    dependent_source: "task-explicit".into(),
+                    dependent_file: None,
+                    dependency: "app#b".into(),
+                    dependency_source: "task-explicit".into(),
+                    dependency_file: None,
+                    message: "s3".into(),
+                }],
+                unevaluated_conditions: vec![],
+            },
+        );
+        let workspace: omni_configurations::WorkspaceConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "projects": ["packages/*"],
+                "redact": {"inputs": {"only": ["scripts"]}},
+                "plugins": [{
+                    "source": "builtin",
+                    "name": "@omni/javascript",
+                    "modules": {
+                        "project_discovery": {
+                            "options": {"scripts": {"exclude": {"append": ["s3"]}}}
+                        }
+                    }
+                }]
+            }))
+            .unwrap();
+        let redactor = report_redactor_for(&workspace).unwrap();
+        view.redact(&redactor);
+        assert_eq!(view.contradictions[0].message, "<redacted>");
+        assert_eq!(
+            view.tasks[0].cache_enabled_provenance.overridden[0]
+                .file
+                .as_deref(),
+            Some("<redacted>/base.omni.yaml")
+        );
+    }
+
+    #[test]
+    fn inspection_view_redacts_locators_and_user_text() {
+        let mut view = PluginInspectionView::from(
+            &omni_context::plugin_inspection::PluginInspection::default(),
+        );
+        view.activations.push(PluginActivationView {
+            effective_id: "p".into(),
+            canonical_name: "p".into(),
+            version: "1".into(),
+            runtime: "native".into(),
+            artifact: Some(ArtifactView {
+                manifest_digest: "d".into(),
+                modules: vec![],
+                entry: "https://user:secret@example.com/plugin".into(),
+            }),
+            negotiated_api: None,
+            required: false,
+            declared_scopes: vec![],
+            declared_scopes_error: Some("s3".into()),
+            declared: ModuleDeclarationView {
+                package_systems: PackageSystemsView {
+                    publishes: vec![],
+                    consumes: vec![],
+                },
+                claims: ClaimKindsView {
+                    publishes: vec![],
+                    consumes: vec![],
+                },
+            },
+            effective: ModuleDeclarationView {
+                package_systems: PackageSystemsView {
+                    publishes: vec![],
+                    consumes: vec![],
+                },
+                claims: ClaimKindsView {
+                    publishes: vec![],
+                    consumes: vec![],
+                },
+            },
+            dependencies: vec![],
+            assigned_root_count: 0,
+            inference_cache: InferenceCacheView {
+                eligible: true,
+                reason: None,
+            },
+        });
+        let workspace: omni_configurations::WorkspaceConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "projects": ["packages/*"],
+                "redact": {"inputs": {"only": ["scripts"]}},
+                "plugins": [{
+                    "source": "builtin",
+                    "name": "@omni/javascript",
+                    "modules": {
+                        "project_discovery": {
+                            "options": {"scripts": {"exclude": {"append": ["s3"]}}}
+                        }
+                    }
+                }]
+            }))
+            .unwrap();
+        let redactor = report_redactor_for(&workspace).unwrap();
+        view.redact(&redactor);
+        assert_eq!(
+            view.activations[0].artifact.as_ref().unwrap().entry,
+            "https://<redacted>@example.com/plugin"
+        );
+        assert_eq!(
+            view.activations[0].declared_scopes_error.as_deref(),
+            Some("<redacted>")
+        );
+    }
+
+    #[test]
+    fn task_cache_bounds_paths_and_contradictions() {
+        use omni_task_executor::{
+            CacheEnabledProvenance, CacheInspection, CacheStatus,
+            InspectedContradiction, InspectedTask, OverriddenContributor,
+        };
+        let tasks = (0..300)
+            .map(|index| InspectedTask {
+                task: format!("app#t{index}"),
+                status: CacheStatus::Eligible,
+                cache_enabled_source: "task-explicit".into(),
+                condition_unevaluated: false,
+                cache_enabled_provenance: CacheEnabledProvenance {
+                    scope: Some("task".into()),
+                    declared_by: Some("p".into()),
+                    file: Some(std::path::PathBuf::from(
+                        "C:\\outside\\project.omni.yaml",
+                    )),
+                    overridden: (0..18)
+                        .map(|i| OverriddenContributor {
+                            contributor: format!("c{i}"),
+                            file: Some(std::path::PathBuf::from(
+                                "packages/app/project.omni.yaml",
+                            )),
+                        })
+                        .collect(),
+                },
+            })
+            .collect();
+        let inspection = CacheInspection {
+            tasks,
+            contradictions: (0..65)
+                .map(|i| InspectedContradiction {
+                    dependent: format!("a{i}"),
+                    dependent_source: "task-explicit".into(),
+                    dependent_file: None,
+                    dependency: "b".into(),
+                    dependency_source: "task-explicit".into(),
+                    dependency_file: None,
+                    message: "m".into(),
+                })
+                .collect(),
+            unevaluated_conditions: (0..65).map(|i| format!("t{i}")).collect(),
+        };
+        let view = bounded_cache_inspection(
+            std::path::Path::new("/workspace"),
+            inspection,
+        );
+        assert_eq!(view.tasks.len(), 256);
+        assert_eq!(view.contradictions.len(), 64);
+        assert_eq!(view.unevaluated_conditions.len(), 64);
+        assert_eq!(view.omitted.tasks, 44);
+        assert_eq!(view.omitted.contradictions, 1);
+        assert_eq!(view.omitted.unevaluated_conditions, 1);
+        assert_eq!(view.omitted.paths, 256);
+        let provenance = &view.tasks[0].cache_enabled_provenance;
+        assert_eq!(provenance.overridden.len(), 16);
+        assert_eq!(provenance.overridden_omitted, 2);
+        assert!(provenance.file.is_none());
+        assert_eq!(
+            provenance.overridden[0].file.as_deref(),
+            Some("packages/app/project.omni.yaml")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cache_view_normalizes_windows_paths_inside_the_root() {
+        use omni_task_executor::{
+            CacheEnabledProvenance, CacheInspection, CacheStatus,
+            InspectedTask, OverriddenContributor,
+        };
+        let inspection = CacheInspection {
+            tasks: vec![InspectedTask {
+                task: "app#build".into(),
+                status: CacheStatus::Eligible,
+                cache_enabled_source: "task-explicit".into(),
+                condition_unevaluated: false,
+                cache_enabled_provenance: CacheEnabledProvenance {
+                    scope: Some("task".into()),
+                    declared_by: Some("p".into()),
+                    file: Some(std::path::PathBuf::from(
+                        r"C:\ws\packages\app\project.omni.yaml",
+                    )),
+                    overridden: vec![OverriddenContributor {
+                        contributor: "c".into(),
+                        file: Some(std::path::PathBuf::from(
+                            r"\\srv\share\ws\base.omni.yaml",
+                        )),
+                    }],
+                },
+            }],
+            contradictions: vec![],
+            unevaluated_conditions: vec![],
+        };
+        let view = bounded_cache_inspection(
+            std::path::Path::new(r"C:\ws"),
+            inspection,
+        );
+        let provenance = &view.tasks[0].cache_enabled_provenance;
+        assert_eq!(
+            provenance.file.as_deref(),
+            Some("packages/app/project.omni.yaml")
+        );
+        assert!(provenance.overridden[0].file.is_none());
+        assert_eq!(view.omitted.paths, 1);
+    }
+}
+
 #[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use omni_context::{Context, ContextSys};
@@ -1161,145 +1509,7 @@ mod tests {
         assert!(response.inspection.is_none());
     }
 
-    #[test]
-    fn inspection_view_redacts_locators_and_user_text() {
-        let mut view = PluginInspectionView::from(
-            &omni_context::plugin_inspection::PluginInspection::default(),
-        );
-        view.activations.push(PluginActivationView {
-            effective_id: "p".into(),
-            canonical_name: "p".into(),
-            version: "1".into(),
-            runtime: "native".into(),
-            artifact: Some(ArtifactView {
-                manifest_digest: "d".into(),
-                modules: vec![],
-                entry: "https://user:secret@example.com/plugin".into(),
-            }),
-            negotiated_api: None,
-            required: false,
-            declared_scopes: vec![],
-            declared_scopes_error: Some("s3".into()),
-            declared: ModuleDeclarationView {
-                package_systems: PackageSystemsView {
-                    publishes: vec![],
-                    consumes: vec![],
-                },
-                claims: ClaimKindsView {
-                    publishes: vec![],
-                    consumes: vec![],
-                },
-            },
-            effective: ModuleDeclarationView {
-                package_systems: PackageSystemsView {
-                    publishes: vec![],
-                    consumes: vec![],
-                },
-                claims: ClaimKindsView {
-                    publishes: vec![],
-                    consumes: vec![],
-                },
-            },
-            dependencies: vec![],
-            assigned_root_count: 0,
-            inference_cache: InferenceCacheView {
-                eligible: true,
-                reason: None,
-            },
-        });
-        let workspace: omni_configurations::WorkspaceConfiguration =
-            serde_json::from_value(serde_json::json!({
-                "projects": ["packages/*"],
-                "redact": {"inputs": {"only": ["scripts"]}},
-                "plugins": [{
-                    "source": "builtin",
-                    "name": "@omni/javascript",
-                    "modules": {
-                        "project_discovery": {
-                            "options": {"scripts": {"exclude": {"append": ["s3"]}}}
-                        }
-                    }
-                }]
-            }))
-            .unwrap();
-        let redactor = report_redactor_for(&workspace).unwrap();
-        view.redact(&redactor);
-        assert_eq!(
-            view.activations[0].artifact.as_ref().unwrap().entry,
-            "https://<redacted>@example.com/plugin"
-        );
-        assert_eq!(
-            view.activations[0].declared_scopes_error.as_deref(),
-            Some("<redacted>")
-        );
-    }
-
     #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn task_cache_bounds_paths_and_contradictions() {
-        use omni_task_executor::{
-            CacheEnabledProvenance, CacheInspection, CacheStatus,
-            InspectedContradiction, InspectedTask, OverriddenContributor,
-        };
-        let tasks = (0..300)
-            .map(|index| InspectedTask {
-                task: format!("app#t{index}"),
-                status: CacheStatus::Eligible,
-                cache_enabled_source: "task-explicit".into(),
-                condition_unevaluated: false,
-                cache_enabled_provenance: CacheEnabledProvenance {
-                    scope: Some("task".into()),
-                    declared_by: Some("p".into()),
-                    file: Some(std::path::PathBuf::from(
-                        "C:\\outside\\project.omni.yaml",
-                    )),
-                    overridden: (0..18)
-                        .map(|i| OverriddenContributor {
-                            contributor: format!("c{i}"),
-                            file: Some(std::path::PathBuf::from(
-                                "packages/app/project.omni.yaml",
-                            )),
-                        })
-                        .collect(),
-                },
-            })
-            .collect();
-        let inspection = CacheInspection {
-            tasks,
-            contradictions: (0..65)
-                .map(|i| InspectedContradiction {
-                    dependent: format!("a{i}"),
-                    dependent_source: "task-explicit".into(),
-                    dependent_file: None,
-                    dependency: "b".into(),
-                    dependency_source: "task-explicit".into(),
-                    dependency_file: None,
-                    message: "m".into(),
-                })
-                .collect(),
-            unevaluated_conditions: (0..65).map(|i| format!("t{i}")).collect(),
-        };
-        let view = bounded_cache_inspection(
-            std::path::Path::new("/workspace"),
-            inspection,
-        );
-        assert_eq!(view.tasks.len(), 256);
-        assert_eq!(view.contradictions.len(), 64);
-        assert_eq!(view.unevaluated_conditions.len(), 64);
-        assert_eq!(view.omitted.tasks, 44);
-        assert_eq!(view.omitted.contradictions, 1);
-        assert_eq!(view.omitted.unevaluated_conditions, 1);
-        assert_eq!(view.omitted.paths, 256);
-        let provenance = &view.tasks[0].cache_enabled_provenance;
-        assert_eq!(provenance.overridden.len(), 16);
-        assert_eq!(provenance.overridden_omitted, 2);
-        assert!(provenance.file.is_none());
-        assert_eq!(
-            provenance.overridden[0].file.as_deref(),
-            Some("packages/app/project.omni.yaml")
-        );
-    }
-
     #[tokio::test]
     async fn project_config_includes_plugins_only_when_requested() {
         let tmp = tempfile::tempdir().unwrap();

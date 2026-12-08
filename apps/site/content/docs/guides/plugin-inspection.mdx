@@ -26,6 +26,17 @@ The MCP server exposes the same data as the read-only `plugin_list` and
 evaluate environment values or run command substitution, but accepted inference
 records may be published like a normal load.
 
+`omni project print-config <project> --plugins` appends the same plugin report to the
+project configuration. The MCP `project_config` tool exposes it with
+`include_plugins: true`. That surface has no `task_cache` view; use `plugin inspect`
+for task cache eligibility.
+
+Spellings on the wire are stable: `availability` is `available`, `no-runtime` or
+`not-published`; a disposition `filter` is `kept`, `declined` or `not-assigned` and
+its `inference` is `accepted`, `declined`, `not-run` or `not-assigned`; provenance
+`tier` values are the F07 tier spellings; `omitted` counters use the field names
+shown in `--json`.
+
 ## What the fields mean
 
 - **Declared vs effective read grants**: the manifest's requested `read.claims` and
