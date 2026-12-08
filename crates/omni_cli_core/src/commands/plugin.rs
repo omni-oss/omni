@@ -146,7 +146,17 @@ fn print_inspect(response: &PluginInspectionResponse) {
                 if let Some(scopes) =
                     activation.get("declared_scopes").and_then(|v| v.as_array())
                 {
-                    println!("  scopes: {}", scopes.len());
+                    for scope in scopes {
+                        println!(
+                            "  scope include: {:?} exclude: {:?}",
+                            scope
+                                .get("include")
+                                .unwrap_or(&serde_json::Value::Null),
+                            scope
+                                .get("exclude")
+                                .unwrap_or(&serde_json::Value::Null)
+                        );
+                    }
                 }
             }
         }
@@ -184,7 +194,38 @@ fn print_inspect(response: &PluginInspectionResponse) {
                 if let Some(records) =
                     root.get("field_provenance").and_then(|v| v.as_array())
                 {
-                    println!("  field provenance: {} record(s)", records.len());
+                    for record in records {
+                        let overridden = record
+                            .get("overridden")
+                            .and_then(|v| v.as_array())
+                            .map(|items| {
+                                items
+                                    .iter()
+                                    .filter_map(|item| {
+                                        item.get("contributor")
+                                            .and_then(|v| v.as_str())
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(",")
+                            })
+                            .unwrap_or_default();
+                        println!(
+                            "  provenance {} {}: winner {} overridden [{}]{}",
+                            text(record, "field"),
+                            text(record, "tier"),
+                            text(record, "winner"),
+                            overridden,
+                            if record
+                                .get("masked_by_explicit")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false)
+                            {
+                                " masked"
+                            } else {
+                                ""
+                            }
+                        );
+                    }
                 }
                 if let Some(skips) =
                     root.get("apply_skips").and_then(|v| v.as_array())
