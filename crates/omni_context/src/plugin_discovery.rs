@@ -1453,10 +1453,15 @@ impl PluginDiscoveryRuntime {
             );
             let (provenance, provenance_omitted, provenance_paths) =
                 field_provenance_for(&overrides, &locations, root_dir);
-            composed_field_provenance.insert(
-                root,
-                (provenance, provenance_omitted, provenance_paths),
-            );
+            if !provenance.is_empty()
+                || provenance_omitted > 0
+                || provenance_paths > 0
+            {
+                composed_field_provenance.insert(
+                    root,
+                    (provenance, provenance_omitted, provenance_paths),
+                );
+            }
             projects.push(project);
         }
         #[cfg(test)]
@@ -2867,14 +2872,24 @@ fn build_plugin_inspection(
             };
         }
     }
+    let provenance_roots: BTreeSet<String> = provenance
+        .iter()
+        .filter(|(_, (records, omitted, paths))| {
+            !records.is_empty() || *omitted > 0 || *paths > 0
+        })
+        .map(|(root, _)| root.path().as_str().to_owned())
+        .collect();
+    let apply_skip_roots: BTreeSet<String> = apply_skips
+        .iter()
+        .filter(|(_, skipped)| {
+            retained_activations.contains(&skipped.activation)
+        })
+        .map(|(root, _)| root.path().as_str().to_owned())
+        .collect();
     let reportable = |root: &str| {
         root_rows.get(root).is_some_and(|rows| !rows.is_empty())
-            || provenance
-                .keys()
-                .any(|candidate| candidate.path().as_str() == root)
-            || apply_skips
-                .iter()
-                .any(|(candidate, _)| candidate.path().as_str() == root)
+            || provenance_roots.contains(root)
+            || apply_skip_roots.contains(root)
     };
     let mut involved: Vec<String> = plugin_involved_roots
         .iter()

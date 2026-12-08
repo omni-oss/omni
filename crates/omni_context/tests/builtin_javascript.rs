@@ -1380,10 +1380,10 @@ async fn inspection_reports_the_builtin_activation_and_root() {
     assert_eq!(activation.declared.package_systems.publishes, vec!["npm"]);
     assert_eq!(activation.effective.package_systems.consumes, vec!["npm"]);
     assert!(activation.dependencies.is_empty());
-    assert_ne!(
-        activation.inference_cache.reason.as_deref(),
-        Some("inference-inputs-unavailable"),
-        "the pass uses the captured input view, not the unavailable stored runtime"
+    assert!(
+        activation.inference_cache.eligible,
+        "the normal builtin pass is cache eligible; got {:?}",
+        activation.inference_cache.reason
     );
     assert!(
         activation
