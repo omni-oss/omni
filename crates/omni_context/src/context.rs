@@ -67,9 +67,6 @@ pub struct Context<TSys: ContextSys = RealSysSync> {
     tracing_config: TracingConfig,
     plugin_discovery:
         Option<std::sync::Arc<crate::plugin_discovery::PluginDiscoveryRuntime>>,
-    /// Give this inspection load its own command input budget instead of
-    /// charging the runtime's long-lived budget.
-    fresh_plugin_input_budget: bool,
     sys: TSys,
 }
 
@@ -265,7 +262,6 @@ impl<TSys: ContextSys> Context<TSys> {
             sys,
             tracing_config: tracing_config.clone(),
             plugin_discovery: None,
-            fresh_plugin_input_budget: false,
         };
 
         tracing::trace!(
@@ -302,7 +298,6 @@ impl<TSys: ContextSys> Context<TSys> {
             self.working_dir.clone(),
         )?;
         context.plugin_discovery = self.plugin_discovery.clone();
-        context.fresh_plugin_input_budget = self.fresh_plugin_input_budget;
         Ok(context)
     }
 
@@ -541,12 +536,45 @@ impl<TSys: ContextSys> Context<TSys> {
         ),
         ContextError,
     > {
+        self.load_project_config_entries_with_discovery_inner(false)
+            .await
+    }
+
+    /// Like [`Self::load_project_config_entries_with_discovery`], but gives the
+    /// accepted pass fresh command budgets so repeated bare-context inspection
+    /// requests do not inherit a spent ledger.
+    #[allow(clippy::result_large_err)]
+    pub async fn load_project_config_entries_with_discovery_fresh(
+        &self,
+    ) -> Result<
+        (
+            Vec<ProjectConfigEntry>,
+            Option<crate::plugin_discovery::RetainedDiscovery>,
+        ),
+        ContextError,
+    > {
+        self.load_project_config_entries_with_discovery_inner(true)
+            .await
+    }
+
+    #[allow(clippy::result_large_err)]
+    async fn load_project_config_entries_with_discovery_inner(
+        &self,
+        fresh_budgets: bool,
+    ) -> Result<
+        (
+            Vec<ProjectConfigEntry>,
+            Option<crate::plugin_discovery::RetainedDiscovery>,
+        ),
+        ContextError,
+    > {
         let start = std::time::Instant::now();
         let project_paths = self.discover_project_paths().await?;
         let loaded = self
             .load_discovered_project_configs(
                 project_paths,
                 self.default_marker_reselect(),
+                fresh_budgets,
             )
             .await?;
 
@@ -602,6 +630,7 @@ impl<TSys: ContextSys> Context<TSys> {
                 LoadEnvironment::Normal,
                 PublicationMode::Publish,
                 reselect,
+                false,
             )
             .await;
 
@@ -632,6 +661,7 @@ impl<TSys: ContextSys> Context<TSys> {
                 LoadEnvironment::Normal,
                 PublicationMode::Publish,
                 reselect,
+                false,
             )
             .await;
 
@@ -651,6 +681,7 @@ impl<TSys: ContextSys> Context<TSys> {
         environment: LoadEnvironment,
         publication: PublicationMode,
         reselect: crate::plugin_discovery::MarkerReselect,
+        fresh_budgets: bool,
     ) -> Result<LoadedContext<TSys>, ContextError> {
         let LoadedProjectConfigs {
             configs: project_configs,
@@ -661,7 +692,11 @@ impl<TSys: ContextSys> Context<TSys> {
             prepared,
             ..
         } = self
-            .load_discovered_project_configs(project_paths, reselect)
+            .load_discovered_project_configs(
+                project_paths,
+                reselect,
+                fresh_budgets,
+            )
             .await?;
 
         let mut env_loader = self.create_env_loader();
@@ -816,6 +851,7 @@ impl<TSys: ContextSys> Context<TSys> {
             .load_discovered_project_configs(
                 paths,
                 self.default_marker_reselect(),
+                false,
             )
             .await?;
         if let Some(prepared) = loaded.prepared.take() {
@@ -835,6 +871,7 @@ impl<TSys: ContextSys> Context<TSys> {
         &self,
         project_paths: DiscoveredProjectPaths,
         reselect: crate::plugin_discovery::MarkerReselect,
+        fresh_budgets: bool,
     ) -> Result<LoadedProjectConfigs, ContextError> {
         let discovered_paths = project_paths.explicit_files().to_vec();
         let marker_hits = project_paths.marker_hits().to_vec();
@@ -942,11 +979,12 @@ impl<TSys: ContextSys> Context<TSys> {
                     &self.workspace_source.0,
                 )?;
             workspace_inputs.reselect_markers = Some(reselect);
-            let input_budget = self.fresh_plugin_input_budget.then(|| {
+            let input_budget = fresh_budgets.then(|| {
                 std::sync::Arc::new(omni_input_view::InputBudget::new(
                     workspace_inputs.input_limits.clone(),
                 ))
             });
+            let host_budget = fresh_budgets.then(|| runtime.new_budget());
             let mut discovered = runtime
                 .inferred_projects(
                     self.root_dir(),
@@ -955,6 +993,7 @@ impl<TSys: ContextSys> Context<TSys> {
                     &explicit_layers,
                     &workspace_inputs,
                     input_budget,
+                    host_budget,
                 )
                 .await?;
             let discovered_projects = discovered.take_projects();
@@ -1067,6 +1106,7 @@ impl<TSys: ContextSys> Context<TSys> {
             environment,
             PublicationMode::ReadOnly,
             reselect,
+            false,
         )
         .await
     }
@@ -1084,6 +1124,7 @@ impl<TSys: ContextSys> Context<TSys> {
             LoadEnvironment::DefinitionsOnly,
             PublicationMode::ReadOnly,
             reselect,
+            false,
         )
         .await
     }
@@ -1093,9 +1134,8 @@ impl<TSys: ContextSys> Context<TSys> {
     /// inference records like a normal load.
     #[allow(clippy::result_large_err)]
     pub async fn into_loaded_definitions_only_publishing(
-        mut self,
+        self,
     ) -> Result<LoadedContext<TSys>, ContextError> {
-        self.fresh_plugin_input_budget = true;
         let project_paths = self.discover_project_paths().await?;
         let reselect = self.default_marker_reselect();
         self.into_loaded_impl(
@@ -1103,6 +1143,7 @@ impl<TSys: ContextSys> Context<TSys> {
             LoadEnvironment::DefinitionsOnly,
             PublicationMode::Publish,
             reselect,
+            true,
         )
         .await
     }

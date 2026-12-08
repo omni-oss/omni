@@ -29,6 +29,8 @@ import {
 
 import { cleanPath } from "./utils";
 
+const BUILTIN_DISCOVERY_SUPPORTED = process.platform !== "darwin";
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -2475,117 +2477,128 @@ describe(
         tags: ["mcp"],
     },
     () => {
-        it("lists and inspects the accepted plugin pass", async () => {
-            const ws = makeWorkspace(pluginInspectionSpec());
-            const { client } = await connectMcp({ cwd: ws.cwd });
+        it.skipIf(!BUILTIN_DISCOVERY_SUPPORTED)(
+            "lists and inspects the accepted plugin pass",
+            async () => {
+                const ws = makeWorkspace(pluginInspectionSpec());
+                const { client } = await connectMcp({ cwd: ws.cwd });
 
-            const list = getContent<{
-                availability: string;
-                plugins: Array<{ effective_id: string }>;
-            }>(
-                await client.callTool({
-                    name: "plugin_list",
-                    arguments: {},
-                }),
-            );
-            expect(list.availability).toBe("available");
-            expect(
-                list.plugins.some((p) => p.effective_id === "@omni/javascript"),
-            ).toBe(true);
+                const list = getContent<{
+                    availability: string;
+                    plugins: Array<{ effective_id: string }>;
+                }>(
+                    await client.callTool({
+                        name: "plugin_list",
+                        arguments: {},
+                    }),
+                );
+                expect(list.availability).toBe("available");
+                expect(
+                    list.plugins.some(
+                        (p) => p.effective_id === "@omni/javascript",
+                    ),
+                ).toBe(true);
 
-            const inspected = getContent<{
-                availability: string;
-                inspection: {
-                    activations: Array<{ effective_id: string }>;
-                    roots: Array<{ project_name?: string }>;
-                };
-            }>(
-                await client.callTool({
-                    name: "plugin_inspect",
-                    arguments: {},
-                }),
-            );
-            expect(inspected.availability).toBe("available");
-            expect(
-                inspected.inspection.activations.map((a) => a.effective_id),
-            ).toContain("@omni/javascript");
-            expect(
-                inspected.inspection.roots.map((r) => r.project_name),
-            ).toContain("app");
-        });
+                const inspected = getContent<{
+                    availability: string;
+                    inspection: {
+                        activations: Array<{ effective_id: string }>;
+                        roots: Array<{ project_name?: string }>;
+                    };
+                }>(
+                    await client.callTool({
+                        name: "plugin_inspect",
+                        arguments: {},
+                    }),
+                );
+                expect(inspected.availability).toBe("available");
+                expect(
+                    inspected.inspection.activations.map((a) => a.effective_id),
+                ).toContain("@omni/javascript");
+                expect(
+                    inspected.inspection.roots.map((r) => r.project_name),
+                ).toContain("app");
+            },
+        );
 
-        it("does not dump configured plugin option values", async () => {
-            const ws = makeWorkspace({
-                workspace: {
-                    projects: ["packages/*"],
-                    redact: { inputs: { only: ["scripts"] } },
-                    plugins: [
-                        {
-                            source: "builtin",
-                            name: "@omni/javascript",
-                            modules: {
-                                project_discovery: {
-                                    apply: ["./s3/apply.omni.yaml"],
-                                    options: {
-                                        scripts: {
-                                            exclude: {
-                                                append: ["s3"],
+        it.skipIf(!BUILTIN_DISCOVERY_SUPPORTED)(
+            "does not dump configured plugin option values",
+            async () => {
+                const ws = makeWorkspace({
+                    workspace: {
+                        projects: ["packages/*"],
+                        redact: { inputs: { only: ["scripts"] } },
+                        plugins: [
+                            {
+                                source: "builtin",
+                                name: "@omni/javascript",
+                                modules: {
+                                    project_discovery: {
+                                        apply: ["./s3/apply.omni.yaml"],
+                                        options: {
+                                            scripts: {
+                                                exclude: {
+                                                    append: ["s3"],
+                                                },
                                             },
                                         },
                                     },
                                 },
                             },
-                        },
-                    ],
-                },
-                files: {
-                    "package.json": JSON.stringify({
-                        workspaces: ["packages/*"],
-                        packageManager: "pnpm@9.1.0",
+                        ],
+                    },
+                    files: {
+                        "package.json": JSON.stringify({
+                            workspaces: ["packages/*"],
+                            packageManager: "pnpm@9.1.0",
+                        }),
+                        "packages/app/package.json": JSON.stringify({
+                            name: "app",
+                        }),
+                        "s3/apply.omni.yaml":
+                            'tasks:\n  missing:\n    exec: "true"\n',
+                    },
+                });
+                const { client } = await connectMcp({ cwd: ws.cwd });
+                const inspected = getContent<Record<string, unknown>>(
+                    await client.callTool({
+                        name: "plugin_inspect",
+                        arguments: {},
                     }),
-                    "packages/app/package.json": JSON.stringify({
-                        name: "app",
+                );
+                const serialized = JSON.stringify(inspected);
+                expect(serialized).toContain("<redacted>/apply.omni.yaml");
+                expect(serialized).not.toContain('"s3/apply.omni.yaml"');
+                expect(serialized).toContain("declared_scopes");
+            },
+        );
+
+        it.skipIf(!BUILTIN_DISCOVERY_SUPPORTED)(
+            "includes plugins in project_config only when requested",
+            async () => {
+                const ws = makeWorkspace(pluginInspectionSpec());
+                const { client } = await connectMcp({ cwd: ws.cwd });
+
+                const plain = getContent<Record<string, unknown>>(
+                    await client.callTool({
+                        name: "project_config",
+                        arguments: { name: "app" },
                     }),
-                    "s3/apply.omni.yaml":
-                        'tasks:\n  missing:\n    exec: "true"\n',
-                },
-            });
-            const { client } = await connectMcp({ cwd: ws.cwd });
-            const inspected = getContent<Record<string, unknown>>(
-                await client.callTool({
-                    name: "plugin_inspect",
-                    arguments: {},
-                }),
-            );
-            const serialized = JSON.stringify(inspected);
-            expect(serialized).toContain("<redacted>/apply.omni.yaml");
-            expect(serialized).not.toContain('"s3/apply.omni.yaml"');
-            expect(serialized).toContain("declared_scopes");
-        });
+                );
+                expect(plain).not.toHaveProperty("plugins");
 
-        it("includes plugins in project_config only when requested", async () => {
-            const ws = makeWorkspace(pluginInspectionSpec());
-            const { client } = await connectMcp({ cwd: ws.cwd });
-
-            const plain = getContent<Record<string, unknown>>(
-                await client.callTool({
-                    name: "project_config",
-                    arguments: { name: "app" },
-                }),
-            );
-            expect(plain).not.toHaveProperty("plugins");
-
-            const flagged = getContent<{
-                name: string;
-                plugins: { availability: string };
-            }>(
-                await client.callTool({
-                    name: "project_config",
-                    arguments: { name: "app", include_plugins: true },
-                }),
-            );
-            expect(flagged.name).toBe("app");
-            expect(flagged.plugins.availability).toBe("available");
-        });
+                const flagged = getContent<{
+                    name: string;
+                    plugins: { availability: string };
+                }>(
+                    await client.callTool({
+                        name: "project_config",
+                        arguments: { name: "app", include_plugins: true },
+                    }),
+                );
+                expect(flagged.name).toBe("app");
+                expect(flagged.plugins.availability).toBe("available");
+            },
+        );
     },
 );

@@ -385,4 +385,6 @@ pub fn apply_caps(inspection: &mut PluginInspection) {
             &mut inspection.omitted.claim_samples,
         );
     }
+    inspection.claims.omitted_groups = inspection.omitted.claim_groups;
+    inspection.claims.omitted_samples = inspection.omitted.claim_samples;
 }

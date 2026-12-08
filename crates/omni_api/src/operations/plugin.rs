@@ -1037,8 +1037,10 @@ fn report_redactor_for(
 }
 
 fn redact_locator(value: &str, redactor: &omni_redact::Redactor) -> String {
-    let value = omni_redact::redact_url_userinfo(value).into_owned();
-    redactor.redact(value).into_owned()
+    // Match configured values against the original text first; rewriting the
+    // URL userinfo would otherwise break a selected-value match.
+    let value = redactor.redact(value).into_owned();
+    omni_redact::redact_url_userinfo(&value).into_owned()
 }
 
 #[cfg(test)]
@@ -1361,6 +1363,33 @@ mod pure_tests {
         assert_eq!(redactor.redact("1"), "1");
         assert_eq!(redactor.redact("abcd"), "<redacted>");
         assert_eq!(redactor.redact("true"), "<redacted>");
+    }
+
+    #[test]
+    fn selected_url_is_masked_before_userinfo_rewriting() {
+        let workspace: omni_configurations::WorkspaceConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "projects": ["packages/*"],
+                "redact": {"inputs": {"only": ["scripts"]}},
+                "plugins": [{
+                    "source": "builtin",
+                    "name": "@omni/javascript",
+                    "modules": {
+                        "project_discovery": {
+                            "options": {"scripts": {"exclude": {"append": [
+                                "https://user:pw@example.test/repo?token=private"
+                            ]}}}
+                        }
+                    }
+                }]
+            }))
+            .unwrap();
+        let redactor = report_redactor_for(&workspace).unwrap();
+        let value = redact_locator(
+            "see https://user:pw@example.test/repo?token=private now",
+            &redactor,
+        );
+        assert_eq!(value, "see <redacted> now");
     }
 
     #[test]
@@ -1788,15 +1817,21 @@ mod tests {
     #[tokio::test]
     async fn inspection_load_does_not_replace_the_environment_load() {
         let tmp = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let (probe, task) = ("cmd /C type nul > envmarker", "cmd /C echo ok");
+        #[cfg(not(windows))]
+        let (probe, task) = ("touch envmarker", "echo ok");
         write(
             tmp.path(),
             "workspace.omni.yaml",
-            "projects:\n  - projects/**\nenv:\n  vars:\n    PROBE: \"$(touch envmarker)\"\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+            &format!(
+                "projects:\n  - projects/**\nenv:\n  vars:\n    PROBE: \"$({probe})\"\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n"
+            ),
         );
         write(
             tmp.path(),
             "projects/app/project.omni.yaml",
-            "name: app\ntasks:\n  build:\n    exec: touch marker\n",
+            &format!("name: app\ntasks:\n  build:\n    exec: {task}\n"),
         );
         let ctx = Context::new(
             system_traits::impls::RealSys,

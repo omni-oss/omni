@@ -47,9 +47,10 @@ shown in `--json`; `required` marks a manifest-required activation.
   inference accepted, declined or did not run. A pair the pass never assigned is
   `not-assigned`.
 - **Inference cache**: per activation/root hit and miss counts, plus readiness and a
-  reason (`inference-not-allowed`, `missing-cached-hook`, `no-artifact-identity`,
-  `inference-cache-disabled`, `inference-inputs-unavailable`,
-  `host-identity-unavailable`, `invalid-input-scopes`). This is not the task cache.
+  reason (`module-not-scheduled`, `inference-not-allowed`,
+  `missing-cached-hook`, `no-artifact-identity`, `inference-cache-disabled`,
+  `inference-inputs-unavailable`, `host-identity-unavailable`,
+  `invalid-input-scopes`). This is not the task cache.
 - **Provenance**: F07 override records for tracked fields: winner, overridden
   contributors, whether an explicit layer masked the record, and overridden
   `cache.enabled` files. A field without an override is not listed; files for
@@ -67,8 +68,10 @@ configuration and plugin output. Apply-skip and provenance paths are
 workspace-relative. A dropped claim group counts only in `omitted_groups`; its nested
 sample overflow is not added to `omitted_samples`; parent omissions can likewise subsume
 nested apply skips when an activation or root is dropped. The F09 `task_cache` view has its own
-task, contradiction, unevaluated-condition, overridden-contributor and path caps
-with omitted counters.
+task, contradiction and unevaluated-condition caps, plus an
+overridden-contributor cap per task. Its `omitted.paths` counter is separate: it
+counts files that fail workspace-path conversion, not files removed by a
+collection cap.
 
 ## Redaction
 

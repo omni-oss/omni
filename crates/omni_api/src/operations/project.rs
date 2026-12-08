@@ -154,8 +154,9 @@ pub async fn handle_project_config_with_plugins<TSys: ContextSys>(
     if !include_plugins {
         return handle_project_config(ctx, selector).await;
     }
-    let (entries, retained) =
-        ctx.load_project_config_entries_with_discovery().await?;
+    let (entries, retained) = ctx
+        .load_project_config_entries_with_discovery_fresh()
+        .await?;
     let mut response = match selector {
         ProjectSelector::Name(name) => {
             select_by_name(ctx.root_dir(), entries, &name)?

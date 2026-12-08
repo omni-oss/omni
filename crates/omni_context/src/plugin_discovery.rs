@@ -538,6 +538,14 @@ impl PluginDiscoveryRuntime {
         Arc::clone(&self.budget)
     }
 
+    /// A fresh command ledger for one inspection load, leaving the runtime's
+    /// shared ledger untouched.
+    pub fn new_budget(&self) -> Arc<Mutex<BudgetLedger>> {
+        Arc::new(Mutex::new(BudgetLedger::new(resolve_budget_config(
+            &self.config,
+        ))))
+    }
+
     /// The command input budget shared by every pass of this runtime. `None`
     /// until the first load sizes it from the resolved input limits.
     pub fn input_budget(&self) -> Option<Arc<InputBudget>> {
@@ -825,7 +833,7 @@ impl PluginDiscoveryRuntime {
     /// A pass whose captured inputs changed is retried up to `max_restarts`
     /// times. Each attempt gets a fresh view, host and per-attempt state, but
     /// shares the command ledger and input budget, so spent work is not refunded.
-    #[allow(clippy::result_large_err)]
+    #[allow(clippy::result_large_err, clippy::too_many_arguments)]
     pub(crate) async fn inferred_projects(
         &self,
         root_dir: &Path,
@@ -837,6 +845,7 @@ impl PluginDiscoveryRuntime {
         >,
         workspace: &WorkspaceLoadInputs,
         input_budget: Option<Arc<InputBudget>>,
+        host_budget: Option<Arc<Mutex<BudgetLedger>>>,
     ) -> Result<PreparedDiscovery, ContextError> {
         let mut prepared = self
             .inferred_projects_pass(
@@ -846,6 +855,7 @@ impl PluginDiscoveryRuntime {
                 explicit_layers,
                 workspace,
                 input_budget,
+                host_budget,
             )
             .await?;
         for name in &workspace.unmatched {
@@ -865,7 +875,7 @@ impl PluginDiscoveryRuntime {
         Ok(prepared)
     }
 
-    #[allow(clippy::result_large_err)]
+    #[allow(clippy::result_large_err, clippy::too_many_arguments)]
     async fn inferred_projects_pass(
         &self,
         root_dir: &Path,
@@ -877,6 +887,7 @@ impl PluginDiscoveryRuntime {
         >,
         workspace: &WorkspaceLoadInputs,
         input_budget: Option<Arc<InputBudget>>,
+        host_budget: Option<Arc<Mutex<BudgetLedger>>>,
     ) -> Result<PreparedDiscovery, ContextError> {
         if let Some(input_root) = &self.input_root {
             let root = root_dir
@@ -913,6 +924,7 @@ impl PluginDiscoveryRuntime {
                     attempt,
                     &classification_changed,
                     input_budget.clone(),
+                    host_budget.clone(),
                 )
                 .await
             {
@@ -944,6 +956,7 @@ impl PluginDiscoveryRuntime {
         attempt: u32,
         classification_changed: &std::sync::atomic::AtomicBool,
         input_budget: Option<Arc<InputBudget>>,
+        host_budget: Option<Arc<Mutex<BudgetLedger>>>,
     ) -> Result<PreparedDiscovery, ContextError> {
         #[cfg(test)]
         if let Some(checkpoint) = &self.attempt_checkpoint {
@@ -990,6 +1003,7 @@ impl PluginDiscoveryRuntime {
                                     false,
                                     attempt,
                                     classification_changed,
+                                    host_budget.clone(),
                                 )
                                 .await;
                         }
@@ -1213,6 +1227,7 @@ impl PluginDiscoveryRuntime {
             true,
             attempt,
             classification_changed,
+            host_budget,
         )
         .await
     }
@@ -1231,6 +1246,7 @@ impl PluginDiscoveryRuntime {
         allow_inference: bool,
         attempt: u32,
         classification_changed: &std::sync::atomic::AtomicBool,
+        host_budget: Option<Arc<Mutex<BudgetLedger>>>,
     ) -> Result<PreparedDiscovery, ContextError> {
         let infer_capable: BTreeSet<String> = workspace
             .registry
@@ -1293,7 +1309,7 @@ impl PluginDiscoveryRuntime {
             &workspace.registry,
             workspace.config.clone(),
             Arc::new(self.cancellation.clone()),
-            Arc::clone(&self.budget),
+            host_budget.unwrap_or_else(|| Arc::clone(&self.budget)),
         )
         .map_err(host_start_error)?;
         if let Some(inputs) = inputs {
@@ -2645,6 +2661,8 @@ fn build_plugin_inspection(
         let scope_error = workspace.scope_errors.get(&activation.effective_id);
         let reason = if !allow_inference {
             Some("inference-not-allowed")
+        } else if negotiated_api.is_none() {
+            Some("module-not-scheduled")
         } else if !has_cached_hook {
             Some("missing-cached-hook")
         } else if artifact.is_none() {
@@ -4012,6 +4030,7 @@ mod tests {
                 )
                 .unwrap(),
                 None,
+                None,
             )
             .await;
         assert!(
@@ -4091,6 +4110,7 @@ mod tests {
                 )
                 .unwrap(),
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -4158,6 +4178,7 @@ mod tests {
                     Path::new("."),
                 )
                 .unwrap(),
+                None,
                 None,
             )
             .await
@@ -6689,6 +6710,7 @@ mod tests {
                 )
                 .unwrap(),
                 None,
+                None,
             )
             .await
             .unwrap()
@@ -6710,6 +6732,7 @@ mod tests {
                     Path::new("."),
                 )
                 .unwrap(),
+                None,
                 None,
             )
             .await
@@ -9127,6 +9150,7 @@ mod tests {
                 )
                 .unwrap(),
                 None,
+                None,
             )
             .await
         else {
@@ -9169,6 +9193,7 @@ mod tests {
                     Path::new("."),
                 )
                 .unwrap(),
+                None,
                 None,
             )
             .await
@@ -10310,6 +10335,7 @@ mod tests {
                 )
                 .unwrap(),
                 None,
+                None,
             )
             .await
         else {
@@ -10384,6 +10410,7 @@ mod tests {
                 )
                 .unwrap(),
                 None,
+                None,
             )
             .await
             .unwrap()
@@ -10441,6 +10468,7 @@ mod tests {
                     Path::new("."),
                 )
                 .unwrap(),
+                None,
                 None,
             )
             .await;
@@ -10850,6 +10878,8 @@ mod inspection_tests {
         assert_eq!(omitted.package_systems, 2048);
         assert_eq!(inspection.claims.groups.len(), 64);
         assert_eq!(omitted.claim_groups, 1);
+        assert_eq!(inspection.claims.omitted_groups, omitted.claim_groups);
+        assert_eq!(inspection.claims.omitted_samples, omitted.claim_samples);
         assert_eq!(inspection.claims.groups[0].sample_roots.len(), 8);
         assert_eq!(omitted.claim_samples, 64);
     }

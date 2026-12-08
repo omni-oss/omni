@@ -101,7 +101,8 @@ No configuration changes are needed.
    The line also names the level that decided `cache.enabled` (`scope`), the
    declaring file when one exists, and, when a plugin composed `cache.enabled`,
    the plugin that won (`declared by`) and the plugins it overrode (`overridden`).
-   An empty value means no plugin contributed. It prints names and
+   An empty value means no plugin has effective attribution; an authored value
+   may have masked a plugin contribution. It prints names and
    workspace-relative paths only, never values. The `--json` output and
    the `cache_eligibility` MCP tool carry the same `cache_enabled_provenance`
    fields.
