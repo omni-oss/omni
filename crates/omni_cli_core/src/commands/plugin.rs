@@ -21,7 +21,11 @@ pub enum PluginSubcommand {
 pub struct PluginListArgs {
     #[arg(long, help = "Print the result as JSON")]
     json: bool,
-    #[arg(long, short, help = "Suppress load logs")]
+    #[arg(
+        long,
+        short,
+        help = "Suppress load logs (accepted for parity; inspection loads emit none)"
+    )]
     raw: bool,
 }
 
@@ -31,7 +35,11 @@ pub struct PluginInspectArgs {
     activation: Option<String>,
     #[arg(long, help = "Print the result as JSON")]
     json: bool,
-    #[arg(long, short, help = "Suppress load logs")]
+    #[arg(
+        long,
+        short,
+        help = "Suppress load logs (accepted for parity; inspection loads emit none)"
+    )]
     raw: bool,
 }
 

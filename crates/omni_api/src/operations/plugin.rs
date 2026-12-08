@@ -130,8 +130,6 @@ pub struct ArtifactView {
     pub manifest_digest: String,
     pub modules: Vec<ArtifactModuleView>,
     pub entry: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -332,7 +330,6 @@ impl From<&omni_context::plugin_inspection::PluginInspection>
                                 })
                                 .collect(),
                             entry: artifact.entry.clone(),
-                            source: artifact.source.clone(),
                         }
                     }),
                     negotiated_api: activation.negotiated_api.clone(),
@@ -558,9 +555,6 @@ impl PluginInspectionView {
         for activation in &mut self.activations {
             if let Some(artifact) = activation.artifact.as_mut() {
                 artifact.entry = redact_locator(&artifact.entry, redactor);
-                if let Some(source) = artifact.source.as_mut() {
-                    *source = redact_locator(source, redactor);
-                }
             }
             if let Some(error) = activation.declared_scopes_error.as_mut() {
                 *error = redact_locator(error, redactor);
@@ -1181,7 +1175,6 @@ mod tests {
                 manifest_digest: "d".into(),
                 modules: vec![],
                 entry: "https://user:secret@example.com/plugin".into(),
-                source: None,
             }),
             negotiated_api: None,
             required: false,

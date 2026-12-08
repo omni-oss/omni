@@ -2505,7 +2505,6 @@ fn build_plugin_inspection(
                 manifest_digest: identity.manifest_digest_hex(),
                 modules,
                 entry: identity.entry().to_owned(),
-                source: None,
             }
         });
         let mut scopes = Vec::new();

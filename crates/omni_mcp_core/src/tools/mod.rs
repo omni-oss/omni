@@ -37,12 +37,12 @@ pub fn tool_list_for_mode(shared: bool) -> Vec<rmcp::model::Tool> {
         ),
         schemas.typed::<PluginListParams>(
             "plugin_list",
-            "List enabled plugin activations from the accepted discovery pass",
+            "List enabled plugin activations from the accepted discovery pass; the read-only load may publish accepted inference records",
             true,
         ),
         schemas.typed::<PluginInspectParams>(
             "plugin_inspect",
-            "Inspect the accepted plugin discovery pass, optionally one activation",
+            "Inspect the accepted plugin discovery pass, optionally one activation; the read-only load may publish accepted inference records",
             true,
         ),
         schemas.noargs(

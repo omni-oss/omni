@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 
 use omni_plugin::InputScope;
-use omni_plugin_configurations::ArtifactSourceIdentity;
 use serde::{Deserialize, Serialize};
 
 /// The most activations an accepted pass retains for inspection.
@@ -96,8 +95,6 @@ pub struct ArtifactInfo {
     pub manifest_digest: String,
     pub modules: Vec<ArtifactModuleInfo>,
     pub entry: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -258,12 +255,4 @@ pub struct PluginOmitted {
     pub claim_samples: u64,
     pub apply_skips: u64,
     pub apply_skip_paths: u64,
-}
-
-/// A stable artifact source spelling for inspection.
-pub fn artifact_source_label(source: &ArtifactSourceIdentity) -> String {
-    match source {
-        ArtifactSourceIdentity::Local => "local".to_owned(),
-        ArtifactSourceIdentity::Git { pin, .. } => format!("git:{pin}"),
-    }
 }
