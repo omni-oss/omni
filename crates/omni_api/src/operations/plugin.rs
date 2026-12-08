@@ -750,6 +750,16 @@ impl CacheInspectionView {
     }
 }
 
+fn redact_notice(
+    notice: &mut PluginNoticeView,
+    redactor: &omni_redact::Redactor,
+) {
+    notice.message = redact_locator(&notice.message, redactor);
+    if let Some(path) = notice.path.as_mut() {
+        *path = redact_locator(path, redactor);
+    }
+}
+
 fn redact_opt(value: &mut Option<String>, redactor: &omni_redact::Redactor) {
     if let Some(value) = value.as_mut() {
         *value = redact_locator(value, redactor);
@@ -857,10 +867,7 @@ where
     }
     let mut notices = notices;
     for notice in &mut notices {
-        notice.message = redact_locator(&notice.message, &redactor);
-        if let Some(path) = notice.path.as_mut() {
-            *path = redact_locator(path, &redactor);
-        }
+        redact_notice(notice, &redactor);
     }
     Ok(PluginInspectionResponse {
         availability,
@@ -1323,7 +1330,7 @@ mod pure_tests {
                     "name": "@omni/javascript",
                     "modules": {
                         "project_discovery": {
-                            "options": {"scripts": {"exclude": {"append": ["1"]}}}
+                            "options": {"scripts": {"exclude": {"append": ["1"]}, "flag": true, "count": 1}}
                         }
                     }
                 }]
@@ -1331,6 +1338,7 @@ mod pure_tests {
             .unwrap();
         let redactor = report_redactor_for(&only).unwrap();
         assert_eq!(redactor.redact("1"), "<redacted>");
+        assert_eq!(redactor.redact("true"), "<redacted>");
         assert_eq!(redactor.redact("abc"), "abc");
 
         let all: omni_configurations::WorkspaceConfiguration =
@@ -1342,7 +1350,7 @@ mod pure_tests {
                     "name": "@omni/javascript",
                     "modules": {
                         "project_discovery": {
-                            "options": {"scripts": {"exclude": {"append": ["abcd", "abc"]}}}
+                            "options": {"scripts": {"exclude": {"append": ["abcd", "abc"]}, "flag": true, "count": 1}}
                         }
                     }
                 }]
@@ -1352,7 +1360,40 @@ mod pure_tests {
         assert_eq!(redactor.redact("abc"), "abc");
         assert_eq!(redactor.redact("1"), "1");
         assert_eq!(redactor.redact("abcd"), "<redacted>");
-        assert_eq!(redactor.redact("true"), "true");
+        assert_eq!(redactor.redact("true"), "<redacted>");
+    }
+
+    #[test]
+    fn notice_message_and_path_are_redacted() {
+        let workspace: omni_configurations::WorkspaceConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "projects": ["packages/*"],
+                "redact": {"inputs": {"only": ["scripts"]}},
+                "plugins": [{
+                    "source": "builtin",
+                    "name": "@omni/javascript",
+                    "modules": {
+                        "project_discovery": {
+                            "options": {"scripts": {"exclude": {"append": ["s3"]}}}
+                        }
+                    }
+                }]
+            }))
+            .unwrap();
+        let redactor = report_redactor_for(&workspace).unwrap();
+        let mut notice = PluginNoticeView {
+            code: "workspace.plugin_unmatched".into(),
+            severity: "warning".into(),
+            message: "s3".into(),
+            activation: None,
+            hook: None,
+            root: None,
+            path: Some("s3/base.omni.yaml".into()),
+            count: 1,
+        };
+        redact_notice(&mut notice, &redactor);
+        assert_eq!(notice.message, "<redacted>");
+        assert_eq!(notice.path.as_deref(), Some("<redacted>/base.omni.yaml"));
     }
 
     #[test]

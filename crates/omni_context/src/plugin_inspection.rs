@@ -355,11 +355,17 @@ pub fn apply_caps(inspection: &mut PluginInspection) {
             &mut inspection.omitted.provenance,
         );
         for record in &mut root.field_provenance {
-            cap(
-                &mut record.overridden,
-                MAX_INSPECTION_OVERRIDDEN,
-                &mut inspection.omitted.overridden,
-            );
+            if record.overridden.len() > MAX_INSPECTION_OVERRIDDEN {
+                let removed =
+                    record.overridden.len() - MAX_INSPECTION_OVERRIDDEN;
+                record.overridden_omitted =
+                    record.overridden_omitted.saturating_add(removed as u64);
+                record.overridden.truncate(MAX_INSPECTION_OVERRIDDEN);
+                inspection.omitted.overridden = inspection
+                    .omitted
+                    .overridden
+                    .saturating_add(removed as u64);
+            }
         }
         cap(
             &mut root.apply_skips,

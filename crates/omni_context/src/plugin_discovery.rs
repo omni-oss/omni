@@ -2331,6 +2331,27 @@ fn override_tier_label(tier: OverrideTier) -> &'static str {
     }
 }
 
+fn apply_skip_info(
+    workspace_root: &Path,
+    skipped: &SkippedApply,
+    omitted: &mut crate::plugin_inspection::PluginOmitted,
+) -> crate::plugin_inspection::ApplySkipInfo {
+    let file = skipped
+        .file
+        .as_ref()
+        .and_then(|file| workspace_relative(workspace_root, file));
+    if file.is_none() && skipped.file.is_some() {
+        omitted.apply_skip_paths = omitted.apply_skip_paths.saturating_add(1);
+    }
+    crate::plugin_inspection::ApplySkipInfo {
+        activation: skipped.activation.clone(),
+        file,
+        task: skipped.task.clone(),
+        reference: skipped.reference.clone(),
+        reason: skipped.reason.as_str().to_owned(),
+    }
+}
+
 fn workspace_relative(
     root_dir: &Path,
     path: &omni_types::OmniPath,
@@ -2998,20 +3019,11 @@ fn build_plugin_inspection(
                 omitted.apply_skips = omitted.apply_skips.saturating_add(1);
                 continue;
             }
-            let file = skipped.file.as_ref().and_then(|file| {
-                workspace_relative(&workspace.workspace_root, file)
-            });
-            if file.is_none() && skipped.file.is_some() {
-                omitted.apply_skip_paths =
-                    omitted.apply_skip_paths.saturating_add(1);
-            }
-            skipped_out.push(pi::ApplySkipInfo {
-                activation: skipped.activation.clone(),
-                file,
-                task: skipped.task.clone(),
-                reference: skipped.reference.clone(),
-                reason: skipped.reason.as_str().to_owned(),
-            });
+            skipped_out.push(apply_skip_info(
+                &workspace.workspace_root,
+                skipped,
+                &mut omitted,
+            ));
         }
         omitted.provenance_paths =
             omitted.provenance_paths.saturating_add(provenance_paths);
@@ -8310,7 +8322,18 @@ mod tests {
     #[tokio::test]
     async fn cold_and_warm_passes_count_inference_lookups_and_dispatches() {
         let tmp = tempfile::tempdir().unwrap();
-        solo_workspace(tmp.path());
+        std::fs::write(
+            tmp.path().join("workspace.omni.yaml"),
+            "projects:\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n    id: js-a\n  - source: builtin\n    name: \"@omni/javascript\"\n    id: js-b\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
+        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+        std::fs::write(
+            tmp.path().join("solo/project.omni.yaml"),
+            "name: solo\ntasks:\n  build:\n    exec: \"true\"\n",
+        )
+        .unwrap();
         let cache = Arc::new(CountingCache::default());
         let Some(inputs) =
             crate::input_view_service::test_input_evidence(tmp.path())
@@ -8334,15 +8357,15 @@ mod tests {
         assert_eq!(cold.inference_hits, 0, "nothing is cached yet");
         assert!(cold.inference_misses > 0, "the cold lookup misses");
         assert!(cold.dispatches > 0, "the cold pass runs the handler");
-        assert!(
-            cold_retained
-                .inspection
-                .roots
-                .iter()
-                .flat_map(|root| &root.dispositions)
-                .any(|row| row.cache.misses > 0 && row.cache.hits == 0),
-            "the cold per-root disposition counts a miss"
-        );
+        let cold_misses: std::collections::BTreeSet<_> = cold_retained
+            .inspection
+            .roots
+            .iter()
+            .flat_map(|root| &root.dispositions)
+            .filter(|row| row.cache.misses > 0 && row.cache.hits == 0)
+            .map(|row| row.activation.clone())
+            .collect();
+        assert_eq!(cold_misses.len(), 2, "each activation misses on the root");
 
         let runtime = Arc::new(
             PluginDiscoveryRuntime::new(
@@ -8364,15 +8387,15 @@ mod tests {
         assert!(warm.inference_lookups > 0);
         assert!(warm.inference_hits > 0, "the warm lookup hits");
         assert_eq!(warm.dispatches, 0, "a warm hit runs no plugin work");
-        assert!(
-            warm_retained
-                .inspection
-                .roots
-                .iter()
-                .flat_map(|root| &root.dispositions)
-                .any(|row| row.cache.hits > 0),
-            "the warm per-root disposition counts a hit"
-        );
+        let warm_hits: std::collections::BTreeSet<_> = warm_retained
+            .inspection
+            .roots
+            .iter()
+            .flat_map(|root| &root.dispositions)
+            .filter(|row| row.cache.hits > 0)
+            .map(|row| row.activation.clone())
+            .collect();
+        assert_eq!(warm_hits.len(), 2, "each activation hits on the root");
     }
 
     #[tokio::test]
@@ -10577,6 +10600,43 @@ mod inspection_tests {
     }
 
     #[test]
+    fn apply_skip_paths_are_relativized_or_counted() {
+        use super::apply_skip_info;
+        use omni_plugin_host::{ApplySkipReason, SkippedApply};
+        use omni_types::OmniPath;
+        let mut omitted = crate::plugin_inspection::PluginOmitted::default();
+        let inside = apply_skip_info(
+            std::path::Path::new("/ws"),
+            &SkippedApply {
+                activation: "p".into(),
+                file: Some(OmniPath::new("packages/app/apply.omni.yaml")),
+                task: "build".into(),
+                reference: None,
+                reason: ApplySkipReason::TaskNotInferred,
+            },
+            &mut omitted,
+        );
+        assert_eq!(
+            inside.file.as_deref(),
+            Some("packages/app/apply.omni.yaml")
+        );
+        assert_eq!(omitted.apply_skip_paths, 0);
+        let outside = apply_skip_info(
+            std::path::Path::new("/ws"),
+            &SkippedApply {
+                activation: "p".into(),
+                file: Some(OmniPath::new("/outside/apply.omni.yaml")),
+                task: "build".into(),
+                reference: None,
+                reason: ApplySkipReason::TaskNotInferred,
+            },
+            &mut omitted,
+        );
+        assert!(outside.file.is_none());
+        assert_eq!(omitted.apply_skip_paths, 1);
+    }
+
+    #[test]
     fn every_collection_cap_truncates_and_counts() {
         use crate::plugin_inspection::{
             ActivationDisposition, ApplySkipInfo, ArtifactInfo,
@@ -10757,6 +10817,11 @@ mod inspection_tests {
         assert_eq!(omitted.provenance, 256);
         assert_eq!(omitted.overridden, 32768);
         assert_eq!(omitted.apply_skips, 256);
+        assert_eq!(omitted.artifact_modules, 1024);
+        assert_eq!(omitted.dependencies, 1024);
+        assert_eq!(omitted.scopes, 256);
+        assert_eq!(omitted.scope_patterns, 16384);
+        assert_eq!(omitted.package_systems, 2048);
         assert_eq!(inspection.claims.groups.len(), 64);
         assert_eq!(omitted.claim_groups, 1);
         assert_eq!(inspection.claims.groups[0].sample_roots.len(), 8);
