@@ -514,6 +514,46 @@ where
         )
         .await
     }
+
+    /// List the enabled plugin activations from the accepted pass.
+    pub async fn plugin_list(
+        &self,
+    ) -> eyre::Result<crate::operations::plugin::PluginListResponse> {
+        let loaded = self.inspection_loaded_context().await?;
+        Ok(crate::operations::plugin::handle_plugin_list(
+            &loaded,
+            crate::operations::plugin::PluginListRequest::default(),
+        ))
+    }
+
+    /// Inspect the accepted plugin pass, optionally one activation.
+    pub async fn plugin_inspect(
+        &self,
+        req: crate::operations::plugin::PluginInspectRequest,
+    ) -> eyre::Result<crate::operations::plugin::PluginInspectionResponse>
+    where
+        TSys: omni_task_executor::TaskExecutorSys + Clone,
+    {
+        let loaded = self.inspection_loaded_context().await?;
+        crate::operations::plugin::handle_plugin_inspect(&loaded, req)
+    }
+
+    async fn inspection_loaded_context(
+        &self,
+    ) -> eyre::Result<LoadedContext<TSys>> {
+        let existing = {
+            let ctx = self.ctx.lock().await;
+            ctx.try_as_loaded_context().cloned()
+        };
+        if let Some(loaded) = existing {
+            return Ok(loaded);
+        }
+        let context = {
+            let ctx = self.ctx.lock().await;
+            ctx.as_context().clone()
+        };
+        Ok(context.into_loaded_definitions_only_publishing().await?)
+    }
 }
 
 // ── Generator operations ──────────────────────────────────────────────────────

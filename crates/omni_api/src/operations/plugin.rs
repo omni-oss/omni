@@ -1,0 +1,397 @@
+//! P12 plugin inspection API operations.
+
+use omni_configurations::RedactCategory;
+use omni_context::LoadedContext;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// Why inspection data is or is not available.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum PluginAvailability {
+    NoRuntime,
+    NotPublished,
+    Available,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct PluginListRequest {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PluginListEntry {
+    pub effective_id: String,
+    pub canonical_name: String,
+    pub version: String,
+    pub runtime: String,
+    pub artifact_entry: Option<String>,
+    pub artifact_manifest_digest: Option<String>,
+    pub negotiated_api: Option<String>,
+    pub inference_cache_eligible: bool,
+    pub inference_cache_reason: Option<String>,
+    pub root_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PluginListResponse {
+    pub availability: PluginAvailability,
+    pub plugins: Vec<PluginListEntry>,
+    pub omitted: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct PluginInspectRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activation: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct PluginMetricsView {
+    pub graph_builds: u64,
+    pub negotiations: u64,
+    pub dispatches: u64,
+    pub inference_lookups: u64,
+    pub inference_hits: u64,
+    pub inference_misses: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PluginNoticeView {
+    pub code: String,
+    pub severity: String,
+    pub message: String,
+    pub activation: Option<String>,
+    pub hook: Option<String>,
+    pub root: Option<String>,
+    pub path: Option<String>,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PluginInspectionResponse {
+    pub availability: PluginAvailability,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<serde_json::Value>")]
+    pub inspection: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<serde_json::Value>")]
+    pub task_cache: Option<serde_json::Value>,
+    pub metrics: PluginMetricsView,
+    pub notices: Vec<PluginNoticeView>,
+    pub notices_omitted: u64,
+}
+
+/// Build the inspection report for a loaded context.
+pub fn handle_plugin_inspect<TSys>(
+    ctx: &LoadedContext<TSys>,
+    req: PluginInspectRequest,
+) -> eyre::Result<PluginInspectionResponse>
+where
+    TSys:
+        omni_context::ContextSys + omni_task_executor::TaskExecutorSys + Clone,
+{
+    let availability = availability(ctx);
+    let task_cache = if availability == PluginAvailability::Available {
+        let config = omni_task_executor::ExecutionConfigBuilder::default()
+            .call(omni_execution_plan::Call::all_tasks())
+            .build()?;
+        Some(serde_json::to_value(
+            omni_task_executor::inspect_cache_eligibility(ctx, &config)?,
+        )?)
+    } else {
+        None
+    };
+    let retained = ctx.retained_discovery();
+    let metrics =
+        retained.map_or_else(PluginMetricsView::default, |retained| {
+            PluginMetricsView {
+                graph_builds: retained.metrics.graph_builds,
+                negotiations: retained.metrics.negotiations,
+                dispatches: retained.metrics.dispatches,
+                inference_lookups: retained.metrics.inference_lookups,
+                inference_hits: retained.metrics.inference_hits,
+                inference_misses: retained.metrics.inference_misses,
+            }
+        });
+    let notices = retained.map_or_else(Vec::new, |retained| {
+        retained
+            .diagnostics
+            .items
+            .iter()
+            .filter(|notice| {
+                req.activation.as_deref().is_none_or(|activation| {
+                    notice.activation.as_deref() == Some(activation)
+                        || notice.activation.is_none()
+                })
+            })
+            .map(|notice| PluginNoticeView {
+                code: notice.code.clone(),
+                severity: format!("{:?}", notice.severity).to_lowercase(),
+                message: notice.message.clone(),
+                activation: notice.activation.clone(),
+                hook: notice.hook.clone(),
+                root: notice
+                    .root
+                    .as_ref()
+                    .map(|root| root.path().as_str().to_owned()),
+                path: notice.path.as_ref().map(|path| path.as_str().to_owned()),
+                count: notice.count,
+            })
+            .collect()
+    });
+    let mut inspection = match (availability, ctx.plugin_inspection()) {
+        (PluginAvailability::Available, Some(inspection)) => {
+            Some(serde_json::to_value(inspection)?)
+        }
+        _ => None,
+    };
+    if let Some(activation) = req.activation.as_deref()
+        && let Some(value) = inspection.as_mut()
+    {
+        if let Some(activations) =
+            value.get_mut("activations").and_then(|v| v.as_array_mut())
+        {
+            activations.retain(|value| {
+                value.get("effective_id").and_then(|v| v.as_str())
+                    == Some(activation)
+            });
+        }
+        if let Some(roots) =
+            value.get_mut("roots").and_then(|v| v.as_array_mut())
+        {
+            roots.retain(|root| {
+                root.get("dispositions")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|rows| {
+                        rows.iter().any(|row| {
+                            row.get("activation").and_then(|v| v.as_str())
+                                == Some(activation)
+                        })
+                    })
+            });
+        }
+    }
+    let redactor = report_redactor(ctx)?;
+    if let Some(value) = inspection.as_mut() {
+        redact_value(value, &redactor);
+    }
+    let mut notices = notices;
+    for notice in &mut notices {
+        notice.message = redactor.redact(notice.message.as_str()).into_owned();
+        if let Some(path) = notice.path.as_mut() {
+            *path = redact_locator(path, &redactor);
+        }
+    }
+    Ok(PluginInspectionResponse {
+        availability,
+        inspection,
+        task_cache,
+        metrics,
+        notices,
+        notices_omitted: retained
+            .map_or(0, |retained| retained.diagnostics.omitted),
+    })
+}
+
+/// Build the activation list.
+pub fn handle_plugin_list<TSys: omni_context::ContextSys>(
+    ctx: &LoadedContext<TSys>,
+    _req: PluginListRequest,
+) -> PluginListResponse {
+    let availability = availability(ctx);
+    let Some(inspection) = ctx.plugin_inspection() else {
+        return PluginListResponse {
+            availability,
+            plugins: Vec::new(),
+            omitted: 0,
+        };
+    };
+    let plugins = inspection
+        .activations
+        .iter()
+        .map(|activation| PluginListEntry {
+            effective_id: activation.effective_id.clone(),
+            canonical_name: activation.canonical_name.clone(),
+            version: activation.version.clone(),
+            runtime: activation.runtime.clone(),
+            artifact_entry: activation
+                .artifact
+                .as_ref()
+                .map(|artifact| artifact.entry.clone()),
+            artifact_manifest_digest: activation
+                .artifact
+                .as_ref()
+                .map(|artifact| artifact.manifest_digest.clone()),
+            negotiated_api: activation.negotiated_api.clone(),
+            inference_cache_eligible: activation.inference_cache.eligible,
+            inference_cache_reason: activation.inference_cache.reason.clone(),
+            root_count: activation.assigned_root_count,
+        })
+        .collect();
+    PluginListResponse {
+        availability,
+        plugins,
+        omitted: inspection.omitted.activations,
+    }
+}
+
+fn availability<TSys: omni_context::ContextSys>(
+    ctx: &LoadedContext<TSys>,
+) -> PluginAvailability {
+    if !ctx.has_plugin_discovery() {
+        return PluginAvailability::NoRuntime;
+    }
+    if ctx.retained_discovery().is_none() {
+        return PluginAvailability::NotPublished;
+    }
+    PluginAvailability::Available
+}
+
+fn report_redactor<TSys: omni_context::ContextSys>(
+    ctx: &LoadedContext<TSys>,
+) -> eyre::Result<omni_redact::Redactor> {
+    let workspace = ctx.workspace_configuration();
+    let policy =
+        omni_configurations::RedactPolicy::resolve(&[&workspace.redact]);
+    let entries: Vec<(String, serde_json::Value)> = workspace
+        .plugins
+        .iter()
+        .filter_map(|entry| entry.base().modules.project_discovery.as_ref())
+        .flat_map(|module| {
+            module
+                .options
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+        })
+        .collect();
+    let refs: Vec<(&str, &serde_json::Value)> = entries
+        .iter()
+        .map(|(name, value)| (name.as_str(), value))
+        .collect();
+    Ok(policy.redactor_for_json(RedactCategory::Inputs, refs))
+}
+
+fn redact_locator(value: &str, redactor: &omni_redact::Redactor) -> String {
+    let value = omni_redact::redact_url_userinfo(value).into_owned();
+    redactor.redact(value).into_owned()
+}
+
+fn redact_value(
+    value: &mut serde_json::Value,
+    redactor: &omni_redact::Redactor,
+) {
+    match value {
+        serde_json::Value::String(text) => {
+            *text = redact_locator(text, redactor);
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                redact_value(item, redactor);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for value in map.values_mut() {
+                redact_value(value, redactor);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use omni_context::{Context, ContextSys};
+    use omni_tracing_subscriber::TracingConfig;
+
+    use super::*;
+
+    fn write(root: &std::path::Path, path: &str, contents: &str) {
+        let path = root.join(path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, contents).unwrap();
+    }
+
+    async fn loaded<TSys: ContextSys>(
+        sys: TSys,
+        root: &std::path::Path,
+    ) -> omni_context::LoadedContext<TSys> {
+        Context::new(
+            sys,
+            "dev",
+            root,
+            false,
+            "workspace.omni.yaml",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_builtin_plugin_discovery()
+        .unwrap()
+        .into_loaded_definitions_only_publishing()
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn list_and_inspect_report_the_builtin_activation() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            tmp.path(),
+            "workspace.omni.yaml",
+            "projects:\n  - packages/*\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+        );
+        write(
+            tmp.path(),
+            "package.json",
+            r#"{"workspaces":["packages/*"],"packageManager":"pnpm@9.1.0"}"#,
+        );
+        write(tmp.path(), "packages/app/package.json", r#"{"name":"app"}"#);
+
+        let loaded = loaded(system_traits::impls::RealSys, tmp.path()).await;
+        let list = handle_plugin_list(&loaded, PluginListRequest::default());
+        assert_eq!(list.availability, PluginAvailability::Available);
+        let entry = list
+            .plugins
+            .iter()
+            .find(|entry| entry.effective_id == "@omni/javascript")
+            .expect("javascript activation");
+        assert_eq!(entry.canonical_name, "@omni/javascript");
+        assert!(entry.artifact_manifest_digest.is_some());
+        assert_eq!(entry.negotiated_api.as_deref(), Some("0.1.0"));
+
+        let response =
+            handle_plugin_inspect(&loaded, PluginInspectRequest::default())
+                .unwrap();
+        assert_eq!(response.availability, PluginAvailability::Available);
+        let inspection = response.inspection.expect("inspection");
+        assert!(
+            inspection["activations"]
+                .as_array()
+                .is_some_and(|activations| !activations.is_empty())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_redacted_option_value_is_not_printed() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            tmp.path(),
+            "workspace.omni.yaml",
+            "projects:\n  - packages/*\nredact:\n  inputs:\n    only: [scripts]\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n    modules:\n      project_discovery:\n        options:\n          scripts:\n            exclude:\n              append: [s3]\n",
+        );
+        write(
+            tmp.path(),
+            "package.json",
+            r#"{"workspaces":["packages/*"],"packageManager":"pnpm@9.1.0"}"#,
+        );
+        write(tmp.path(), "packages/app/package.json", r#"{"name":"s3"}"#);
+
+        let loaded = loaded(system_traits::impls::RealSys, tmp.path()).await;
+        let redactor = report_redactor(&loaded).unwrap();
+        assert_eq!(redactor.redact("s3"), "<redacted>");
+        assert_eq!(redactor.redact("available"), "available");
+    }
+}
