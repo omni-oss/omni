@@ -1,0 +1,17 @@
+{
+  "target": "x86_64-unknown-linux-gnu",
+  "profile": "release",
+  "strip": "debuginfo",
+  "baseline_commit": "7de3de37",
+  "measured_on": "2026-12-08",
+  "note": "Post-feature measurements from `cargo build -p omni --release` in this branch. The minimal binary is the like-for-like regression baseline; the pre-feature origin/main default binary was not rebuilt for this batch and is not recorded. The 2 MiB allowance absorbs compiler and linker noise across CI runners.",
+  "default": {
+    "bytes": 89604112,
+    "max_bytes": 91701264
+  },
+  "minimal": {
+    "bytes": 72454648,
+    "max_bytes": 74551800,
+    "pre_feature_default_bytes": null
+  }
+}

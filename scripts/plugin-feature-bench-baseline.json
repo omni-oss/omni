@@ -1,0 +1,11 @@
+{
+  "measured": false,
+  "baseline_commit": null,
+  "target": "x86_64-unknown-linux-gnu",
+  "profile": "bench",
+  "benchmark": "task_execution/load_and_run",
+  "configuration": "minimal",
+  "tolerance_percent": 10,
+  "median_nanos": null,
+  "note": "No post-feature minimal median has been recorded on the pinned runner yet. scripts/check-plugin-features.sh reports the skip instead of claiming a regression guard. Record the first post-feature minimal median, set measured=true, and then treat it as the like-for-like baseline."
+}
