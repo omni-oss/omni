@@ -52,12 +52,7 @@ fn runtime_parser_and_wasm_tools_validate_the_production_fixture() {
         .output()
     {
         Ok(output) => output,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!(
-                "skipping wasm-tools cross-check: wasm-tools is not installed"
-            );
-            return;
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
         Err(error) => panic!("wasm-tools failed to start: {error}"),
     };
     assert!(
