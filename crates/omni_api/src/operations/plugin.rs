@@ -1037,35 +1037,42 @@ fn report_redactor_for(
 }
 
 fn redact_locator(value: &str, redactor: &omni_redact::Redactor) -> String {
-    // Match configured values against the original text first; rewriting the
-    // URL userinfo would otherwise break a selected-value match. If the policy
-    // replaces a URL prefix and leaves credentials behind, retry after masking
-    // the original userinfo so no `user:password@` survives.
-    let redacted = redactor.redact(value).into_owned();
-    if redacted != value
-        && url_credentials(value).iter().any(|c| redacted.contains(c))
-    {
-        let masked = omni_redact::redact_url_userinfo(value);
-        return redactor.redact(masked.as_ref()).into_owned();
-    }
-    omni_redact::redact_url_userinfo(&redacted).into_owned()
+    // Match configured values against the original text first, then mask URL
+    // userinfo and any scheme-less credential fragment left when a selected
+    // prefix ends inside the userinfo.
+    let value = redactor.redact(value).into_owned();
+    let value = omni_redact::redact_url_userinfo(&value).into_owned();
+    redact_bare_credentials(&value)
 }
 
-/// The `user[:password]` spans of URLs in `text`, if any.
-fn url_credentials(text: &str) -> Vec<&str> {
-    let mut credentials = Vec::new();
-    let mut rest = text;
-    while let Some(start) = rest.find("://") {
-        let after = &rest[start + 3..];
-        let end = after
-            .find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace())
-            .unwrap_or(after.len());
-        if let Some(at) = after[..end].rfind('@') {
-            credentials.push(&after[..at]);
+/// Mask a token before `@` that still looks like `user:password` after a
+/// selected value removed the URL scheme.
+fn redact_bare_credentials(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (at, _) in text.match_indices('@') {
+        let start = text[..at]
+            .char_indices()
+            .rev()
+            .find(|(_, c)| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '(' | ')' | '[' | ']' | '{' | '}' | '"' | '\\'
+                    )
+            })
+            .map_or(0, |(index, c)| index + c.len_utf8());
+        let token = &text[start..at];
+        if !token.contains("://")
+            && (token.contains(':') || token.starts_with("<redacted>"))
+        {
+            out.push_str(&text[copied..start]);
+            out.push_str("<redacted>");
+            copied = at;
         }
-        rest = after;
     }
-    credentials
+    out.push_str(&text[copied..]);
+    out
 }
 
 #[cfg(test)]
@@ -1438,6 +1445,32 @@ mod pure_tests {
             &redactor,
         );
         assert_eq!(value, "see <redacted> now");
+    }
+
+    #[test]
+    fn selected_prefix_inside_userinfo_does_not_leave_password() {
+        let workspace: omni_configurations::WorkspaceConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "projects": ["packages/*"],
+                "redact": {"inputs": {"only": ["scripts"]}},
+                "plugins": [{
+                    "source": "builtin",
+                    "name": "@omni/javascript",
+                    "modules": {
+                        "project_discovery": {
+                            "options": {"scripts": {"exclude": {"append": ["https://user"]}}}
+                        }
+                    }
+                }]
+            }))
+            .unwrap();
+        let redactor = report_redactor_for(&workspace).unwrap();
+        let value = redact_locator("https://user:pw@example.test/x", &redactor);
+        assert!(!value.contains("pw@"));
+        assert!(!value.contains("user:pw"));
+        let partial =
+            redact_locator("https://user:pw@example.test/x", &redactor);
+        assert!(!partial.contains("pw@"));
     }
 
     #[test]
