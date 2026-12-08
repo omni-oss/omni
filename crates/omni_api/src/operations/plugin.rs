@@ -698,6 +698,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn repeated_inspection_loads_use_a_fresh_input_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            tmp.path(),
+            "workspace.omni.yaml",
+            "projects:\n  - packages/*\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+        );
+        write(
+            tmp.path(),
+            "package.json",
+            r#"{"workspaces":["packages/*"],"packageManager":"pnpm@9.1.0"}"#,
+        );
+        write(tmp.path(), "packages/app/package.json", r#"{"name":"app"}"#);
+        let ctx = Context::new(
+            system_traits::impls::RealSys,
+            "dev",
+            tmp.path(),
+            false,
+            "workspace.omni.yaml",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_builtin_plugin_discovery()
+        .unwrap();
+        let api =
+            crate::OmniApi::new_with_sys(ctx, omni_messages::NoopSubscriber);
+        for _ in 0..3 {
+            let response = api.plugin_list().await.unwrap();
+            assert_eq!(response.availability, PluginAvailability::Available);
+        }
+    }
+
+    #[tokio::test]
     async fn a_redacted_option_value_is_not_printed() {
         let tmp = tempfile::tempdir().unwrap();
         write(

@@ -249,7 +249,14 @@ fn print_inspect(response: &PluginInspectionResponse) {
             .get("contradictions")
             .and_then(|v| v.as_array())
             .map_or(0, Vec::len);
-        println!("task cache: {contradictions} contradiction(s)");
+        let contradictions_omitted = task_cache
+            .get("omitted")
+            .and_then(|v| v.get("contradictions"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        println!(
+            "task cache: {contradictions} contradiction(s), {contradictions_omitted} omitted"
+        );
         for task in tasks {
             println!(
                 "  {} {} ({})",
@@ -273,8 +280,32 @@ fn print_inspect(response: &PluginInspectionResponse) {
                     .get("declared_by")
                     .and_then(|v| v.as_str())
                     .unwrap_or("-");
+                let scope = provenance
+                    .get("scope")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("-");
+                let overridden = provenance
+                    .get("overridden")
+                    .and_then(|v| v.as_array())
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| {
+                                item.get("contributor").and_then(|v| v.as_str())
+                            })
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    })
+                    .unwrap_or_default();
                 println!(
-                    "    cache.enabled declared by {declared_by}, file {file}"
+                    "    cache.enabled scope {scope}, declared by {declared_by}, file {file}, overridden [{overridden}]"
+                );
+            }
+            if text(task, "status") == "demoted" {
+                println!(
+                    "    demoted via {} caused by {}",
+                    text(task, "direct_dependency"),
+                    text(task, "root_cause")
                 );
             }
         }
