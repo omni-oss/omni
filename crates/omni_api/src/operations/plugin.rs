@@ -965,8 +965,17 @@ pub fn handle_plugin_list<TSys: omni_context::ContextSys>(
         });
     };
     let redactor = report_redactor(ctx)?;
-    let plugins = inspection
-        .activations
+    let mut view = PluginInspectionView::from(inspection);
+    view.redact(&redactor);
+    Ok(PluginListResponse {
+        availability,
+        plugins: plugin_list_entries(&view),
+        omitted: view.omitted.activations,
+    })
+}
+
+fn plugin_list_entries(view: &PluginInspectionView) -> Vec<PluginListEntry> {
+    view.activations
         .iter()
         .map(|activation| PluginListEntry {
             effective_id: activation.effective_id.clone(),
@@ -976,7 +985,7 @@ pub fn handle_plugin_list<TSys: omni_context::ContextSys>(
             artifact_entry: activation
                 .artifact
                 .as_ref()
-                .map(|artifact| redact_locator(&artifact.entry, &redactor)),
+                .map(|artifact| artifact.entry.clone()),
             artifact_manifest_digest: activation
                 .artifact
                 .as_ref()
@@ -986,12 +995,7 @@ pub fn handle_plugin_list<TSys: omni_context::ContextSys>(
             inference_cache_reason: activation.inference_cache.reason.clone(),
             root_count: activation.assigned_root_count,
         })
-        .collect();
-    Ok(PluginListResponse {
-        availability,
-        plugins,
-        omitted: inspection.omitted.activations,
-    })
+        .collect()
 }
 
 fn availability<TSys: omni_context::ContextSys>(
@@ -1043,6 +1047,80 @@ fn redact_locator(value: &str, redactor: &omni_redact::Redactor) -> String {
 #[cfg(test)]
 mod pure_tests {
     use super::*;
+
+    #[test]
+    fn list_entries_carry_activation_overflow() {
+        use omni_context::plugin_inspection::{
+            PluginActivation, PluginInspection,
+        };
+        let mut inspection = PluginInspection::default();
+        inspection.omitted.activations = 3;
+        for index in 0..130 {
+            inspection.activations.push(PluginActivation {
+                effective_id: format!("p{index}"),
+                canonical_name: "p".into(),
+                version: "1".into(),
+                runtime: "native".into(),
+                ..PluginActivation::default()
+            });
+        }
+        let view = PluginInspectionView::from(&inspection);
+        let response = PluginListResponse {
+            availability: PluginAvailability::Available,
+            plugins: plugin_list_entries(&view),
+            omitted: view.omitted.activations,
+        };
+        assert_eq!(response.plugins.len(), 130);
+        assert_eq!(response.omitted, 3);
+    }
+
+    #[test]
+    fn every_omitted_counter_reaches_the_wire_view() {
+        use omni_context::plugin_inspection::{
+            PluginInspection, PluginOmitted,
+        };
+        let mut inspection = PluginInspection::default();
+        inspection.omitted = PluginOmitted {
+            activations: 1,
+            skipped_modules: 2,
+            features: 3,
+            artifact_modules: 4,
+            dependencies: 5,
+            scopes: 6,
+            scope_patterns: 7,
+            package_systems: 8,
+            roots: 9,
+            dispositions: 10,
+            provenance: 11,
+            provenance_paths: 12,
+            overridden: 13,
+            claim_groups: 14,
+            claim_samples: 15,
+            apply_skips: 16,
+            apply_skip_paths: 17,
+        };
+        let value =
+            serde_json::to_value(PluginInspectionView::from(&inspection))
+                .unwrap();
+        let omitted = &value["omitted"];
+        assert_eq!(omitted["activations"], 1);
+        assert_eq!(omitted["skipped_modules"], 2);
+        assert_eq!(omitted["features"], 3);
+        assert_eq!(omitted["artifact_modules"], 4);
+        assert_eq!(omitted["dependencies"], 5);
+        assert_eq!(omitted["scopes"], 6);
+        assert_eq!(omitted["scope_patterns"], 7);
+        assert_eq!(omitted["package_systems"], 8);
+        assert_eq!(omitted["roots"], 9);
+        assert_eq!(omitted["dispositions"], 10);
+        assert_eq!(omitted["provenance"], 11);
+        assert_eq!(omitted["provenance_paths"], 12);
+        assert_eq!(omitted["overridden"], 13);
+        assert_eq!(omitted["claim_groups"], 14);
+        assert_eq!(omitted["claim_samples"], 15);
+        assert_eq!(omitted["apply_skips"], 16);
+        assert_eq!(omitted["apply_skip_paths"], 17);
+    }
 
     #[test]
     fn inspection_view_carries_slots_provenance_and_omitted() {
