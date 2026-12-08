@@ -2525,10 +2525,11 @@ describe(
                             name: "@omni/javascript",
                             modules: {
                                 project_discovery: {
+                                    apply: ["./s3/apply.omni.yaml"],
                                     options: {
                                         scripts: {
                                             exclude: {
-                                                append: ["SECRET_TOKEN"],
+                                                append: ["s3"],
                                             },
                                         },
                                     },
@@ -2545,6 +2546,8 @@ describe(
                     "packages/app/package.json": JSON.stringify({
                         name: "app",
                     }),
+                    "s3/apply.omni.yaml":
+                        'tasks:\n  missing:\n    exec: "true"\n',
                 },
             });
             const { client } = await connectMcp({ cwd: ws.cwd });
@@ -2555,7 +2558,8 @@ describe(
                 }),
             );
             const serialized = JSON.stringify(inspected);
-            expect(serialized).not.toContain("SECRET_TOKEN");
+            expect(serialized).toContain("<redacted>/apply.omni.yaml");
+            expect(serialized).not.toContain('"s3/apply.omni.yaml"');
             expect(serialized).toContain("declared_scopes");
         });
 

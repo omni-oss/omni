@@ -101,10 +101,11 @@ describe("+plugin @plugin @e2e (redaction)", () => {
                         name: "@omni/javascript",
                         modules: {
                             project_discovery: {
+                                apply: ["./s3/apply.omni.yaml"],
                                 options: {
                                     scripts: {
                                         exclude: {
-                                            append: ["SECRET_TOKEN"],
+                                            append: ["s3"],
                                         },
                                     },
                                 },
@@ -114,12 +115,19 @@ describe("+plugin @plugin @e2e (redaction)", () => {
                 ],
             },
         };
-        const ws = makeWorkspace(redacted);
+        const ws = makeWorkspace({
+            ...redacted,
+            files: {
+                ...redacted.files,
+                "s3/apply.omni.yaml": 'tasks:\n  missing:\n    exec: "true"\n',
+            },
+        });
         const result = await runOmni(["plugin", "inspect", "--json"], {
             cwd: ws.cwd,
         });
         expect(result).toHaveSucceeded();
-        expect(result.stdout).not.toContain("SECRET_TOKEN");
+        expect(result.stdout).toContain("<redacted>/apply.omni.yaml");
+        expect(result.stdout).not.toContain('"s3/apply.omni.yaml"');
         expect(result.stdout).toContain("declared_scopes");
         expect(result.stdout).toContain("field_provenance");
     });
