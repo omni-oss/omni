@@ -26,9 +26,7 @@ where
         _params: PluginListParams,
     ) -> eyre::Result<PluginListResult> {
         let response = self.make_api()?.plugin_list().await?;
-        Ok(PluginListResult {
-            result: serde_json::to_value(response)?,
-        })
+        Ok(PluginListResult { result: response })
     }
 
     pub(crate) async fn tool_plugin_inspect(
@@ -41,8 +39,6 @@ where
                 activation: params.activation,
             })
             .await?;
-        Ok(PluginInspectResult {
-            result: serde_json::to_value(response)?,
-        })
+        Ok(PluginInspectResult { result: response })
     }
 }

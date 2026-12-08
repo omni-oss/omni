@@ -81,6 +81,10 @@ table row changes. Checked against `omni_context::context` and
 - `workspace.plugin_unmatched`: a warning (not an error) once per load for each
   `workspace.plugins` entry that matches no registration or is an external source;
   the entry is skipped and the load succeeds.
+- `workspace.plugin_binding`: activation ids, dependency bindings, slot producers
+  or package-system ownership are inconsistent.
+- `workspace.plugin_incompatible_module`: a manifest module, protocol or feature
+  requirement does not match the host.
 - `input_view.command_budget_exhausted`: the command-scoped input budget
   (operations or bytes) was exhausted across all views of one command.
 

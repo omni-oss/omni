@@ -297,6 +297,7 @@ fn entry_lines(entries: &[ProjectListEntry]) -> Vec<String> {
 #[derive(Serialize)]
 struct ProjectConfigPluginsOutput {
     config: omni_configurations::ProjectConfiguration,
+    #[serde(skip_serializing_if = "Option::is_none")]
     plugins: Option<omni_api::PluginInspectionResponse>,
 }
 

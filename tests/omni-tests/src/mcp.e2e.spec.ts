@@ -2448,3 +2448,95 @@ describe(
         });
     },
 );
+
+// ---------------------------------------------------------------------------
+// plugin_list / plugin_inspect / project_config include_plugins
+// ---------------------------------------------------------------------------
+
+function pluginInspectionSpec(): WorkspaceSpec {
+    return {
+        workspace: {
+            projects: ["packages/*"],
+            plugins: [{ source: "builtin", name: "@omni/javascript" }],
+        },
+        files: {
+            "package.json": JSON.stringify({
+                workspaces: ["packages/*"],
+                packageManager: "pnpm@9.1.0",
+            }),
+            "packages/app/package.json": JSON.stringify({ name: "app" }),
+        },
+    };
+}
+
+describe(
+    "+mcp @mcp @cli (plugin inspection)",
+    {
+        tags: ["mcp"],
+    },
+    () => {
+        it("lists and inspects the accepted plugin pass", async () => {
+            const ws = makeWorkspace(pluginInspectionSpec());
+            const { client } = await connectMcp({ cwd: ws.cwd });
+
+            const list = getContent<{
+                availability: string;
+                plugins: Array<{ effective_id: string }>;
+            }>(
+                await client.callTool({
+                    name: "plugin_list",
+                    arguments: {},
+                }),
+            );
+            expect(list.availability).toBe("available");
+            expect(
+                list.plugins.some((p) => p.effective_id === "@omni/javascript"),
+            ).toBe(true);
+
+            const inspected = getContent<{
+                availability: string;
+                inspection: {
+                    activations: Array<{ effective_id: string }>;
+                    roots: Array<{ project_name?: string }>;
+                };
+            }>(
+                await client.callTool({
+                    name: "plugin_inspect",
+                    arguments: {},
+                }),
+            );
+            expect(inspected.availability).toBe("available");
+            expect(
+                inspected.inspection.activations.map((a) => a.effective_id),
+            ).toContain("@omni/javascript");
+            expect(
+                inspected.inspection.roots.map((r) => r.project_name),
+            ).toContain("app");
+        });
+
+        it("includes plugins in project_config only when requested", async () => {
+            const ws = makeWorkspace(pluginInspectionSpec());
+            const { client } = await connectMcp({ cwd: ws.cwd });
+
+            const plain = getContent<Record<string, unknown>>(
+                await client.callTool({
+                    name: "project_config",
+                    arguments: { name: "app" },
+                }),
+            );
+            expect(plain).not.toHaveProperty("plugins");
+
+            const flagged = getContent<{
+                name: string;
+                plugins: { availability: string };
+            }>(
+                await client.callTool({
+                    name: "project_config",
+                    arguments: { name: "app", include_plugins: true },
+                }),
+            );
+            expect(flagged.name).toBe("app");
+            expect(flagged.plugins.availability).toBe("available");
+        });
+    },
+);

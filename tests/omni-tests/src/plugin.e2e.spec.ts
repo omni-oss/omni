@@ -93,5 +93,16 @@ describe("+plugin @plugin @e2e (project config flag)", () => {
                 }),
             ]),
         );
+
+        for (const format of ["yaml", "toml"] as const) {
+            const rendered = await runOmni(
+                ["project", "print-config", "app", "--plugins", "-f", format],
+                { cwd: ws.cwd },
+            );
+            expect(rendered).toHaveSucceeded();
+            expect(rendered.stdout).toContain("availability");
+            expect(rendered.stdout).toContain("@omni/javascript");
+            expect(rendered.stdout).not.toContain("null");
+        }
     });
 });

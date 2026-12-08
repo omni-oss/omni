@@ -76,15 +76,699 @@ pub struct PluginNoticeView {
     pub count: u32,
 }
 
+/// Schema'd wire mirror of the internal plugin inspection data.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PluginInspectionView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub negotiation: Option<PluginNegotiationView>,
+    pub activations: Vec<PluginActivationView>,
+    pub roots: Vec<PluginRootView>,
+    pub claims: ClaimSummaryView,
+    pub limits: PluginLimitsView,
+    pub omitted: PluginInspectionOmittedView,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PluginNegotiationView {
+    pub envelope: String,
+    pub api: String,
+    pub features: Vec<String>,
+    pub skipped_modules: Vec<SkippedModuleView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SkippedModuleView {
+    pub activation: String,
+    pub module: String,
+    pub requested: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PluginActivationView {
+    pub effective_id: String,
+    pub canonical_name: String,
+    pub version: String,
+    pub runtime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<ArtifactView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub negotiated_api: Option<String>,
+    pub required: bool,
+    pub declared_scopes: Vec<InputScopeView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_scopes_error: Option<String>,
+    pub declared: ModuleDeclarationView,
+    pub effective: ModuleDeclarationView,
+    pub dependencies: Vec<DependencySlotView>,
+    pub assigned_root_count: u64,
+    pub inference_cache: InferenceCacheView,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ArtifactView {
+    pub manifest_digest: String,
+    pub modules: Vec<ArtifactModuleView>,
+    pub entry: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ArtifactModuleView {
+    pub name: String,
+    pub digest: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct InputScopeView {
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ModuleDeclarationView {
+    pub package_systems: PackageSystemsView,
+    pub claims: ClaimKindsView,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PackageSystemsView {
+    pub publishes: Vec<String>,
+    pub consumes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ClaimKindsView {
+    pub publishes: Vec<String>,
+    pub consumes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DependencySlotView {
+    pub slot: String,
+    pub declared_plugin: String,
+    pub producer: String,
+    pub declared: ReadGrantView,
+    pub effective: ReadGrantView,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+pub struct ReadGrantView {
+    pub claims: bool,
+    pub contributions: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct InferenceCacheView {
+    pub eligible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PluginRootView {
+    pub root: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    pub dispositions: Vec<ActivationDispositionView>,
+    pub field_provenance: Vec<FieldProvenanceView>,
+    pub apply_skips: Vec<ApplySkipView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ActivationDispositionView {
+    pub activation: String,
+    pub filter: String,
+    pub inference: String,
+    pub cache: CacheOutcomeView,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+pub struct CacheOutcomeView {
+    pub hits: u64,
+    pub misses: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FieldProvenanceView {
+    pub field: String,
+    pub tier: String,
+    pub winner: String,
+    pub overridden: Vec<OverriddenContributorView>,
+    pub overridden_omitted: u64,
+    pub masked_by_explicit: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ApplySkipView {
+    pub activation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    pub task: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ClaimSummaryView {
+    pub groups: Vec<ClaimGroupView>,
+    pub omitted_groups: u64,
+    pub omitted_samples: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ClaimGroupView {
+    pub activation: String,
+    pub kind: String,
+    pub count: u64,
+    pub sample_roots: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PluginLimitsView {
+    pub effective: std::collections::BTreeMap<String, u64>,
+    pub input: InputLimitsView,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct InputLimitsView {
+    pub max_path_bytes: usize,
+    pub max_path_depth: usize,
+    pub max_file_bytes: u64,
+    pub max_total_bytes: u64,
+    pub max_tracked_inputs: usize,
+    pub max_dir_entries: usize,
+    pub max_total_dir_entries: usize,
+    pub max_dir_scan_entries: usize,
+    pub max_operations: usize,
+    pub max_reported_changes: usize,
+    pub max_observations_per_path: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PluginInspectionOmittedView {
+    pub activations: u64,
+    pub skipped_modules: u64,
+    pub features: u64,
+    pub artifact_modules: u64,
+    pub dependencies: u64,
+    pub scopes: u64,
+    pub scope_patterns: u64,
+    pub package_systems: u64,
+    pub roots: u64,
+    pub dispositions: u64,
+    pub provenance: u64,
+    pub provenance_paths: u64,
+    pub overridden: u64,
+    pub claim_groups: u64,
+    pub claim_samples: u64,
+    pub apply_skips: u64,
+    pub apply_skip_paths: u64,
+}
+
+impl From<&omni_context::plugin_inspection::PluginInspection>
+    for PluginInspectionView
+{
+    fn from(
+        inspection: &omni_context::plugin_inspection::PluginInspection,
+    ) -> Self {
+        Self {
+            negotiation: inspection.negotiation.as_ref().map(|negotiation| {
+                PluginNegotiationView {
+                    envelope: negotiation.envelope.clone(),
+                    api: negotiation.api.clone(),
+                    features: negotiation.features.clone(),
+                    skipped_modules: negotiation
+                        .skipped_modules
+                        .iter()
+                        .map(|module| SkippedModuleView {
+                            activation: module.activation.clone(),
+                            module: module.module.clone(),
+                            requested: module.requested.clone(),
+                            reason: module.reason.clone(),
+                        })
+                        .collect(),
+                }
+            }),
+            activations: inspection
+                .activations
+                .iter()
+                .map(|activation| PluginActivationView {
+                    effective_id: activation.effective_id.clone(),
+                    canonical_name: activation.canonical_name.clone(),
+                    version: activation.version.clone(),
+                    runtime: activation.runtime.clone(),
+                    artifact: activation.artifact.as_ref().map(|artifact| {
+                        ArtifactView {
+                            manifest_digest: artifact.manifest_digest.clone(),
+                            modules: artifact
+                                .modules
+                                .iter()
+                                .map(|module| ArtifactModuleView {
+                                    name: module.name.clone(),
+                                    digest: module.digest.clone(),
+                                })
+                                .collect(),
+                            entry: artifact.entry.clone(),
+                            source: artifact.source.clone(),
+                        }
+                    }),
+                    negotiated_api: activation.negotiated_api.clone(),
+                    required: activation.required,
+                    declared_scopes: activation
+                        .declared_scopes
+                        .iter()
+                        .map(|scope| InputScopeView {
+                            include: scope
+                                .include
+                                .iter()
+                                .map(|pattern| pattern.as_str().to_owned())
+                                .collect(),
+                            exclude: scope
+                                .exclude
+                                .iter()
+                                .map(|pattern| pattern.as_str().to_owned())
+                                .collect(),
+                        })
+                        .collect(),
+                    declared_scopes_error: activation
+                        .declared_scopes_error
+                        .clone(),
+                    declared: ModuleDeclarationView::from(&activation.declared),
+                    effective: ModuleDeclarationView::from(
+                        &activation.effective,
+                    ),
+                    dependencies: activation
+                        .dependencies
+                        .iter()
+                        .map(|slot| DependencySlotView {
+                            slot: slot.slot.clone(),
+                            declared_plugin: slot.declared_plugin.clone(),
+                            producer: slot.producer.clone(),
+                            declared: ReadGrantView {
+                                claims: slot.declared.claims,
+                                contributions: slot.declared.contributions,
+                            },
+                            effective: ReadGrantView {
+                                claims: slot.effective.claims,
+                                contributions: slot.effective.contributions,
+                            },
+                        })
+                        .collect(),
+                    assigned_root_count: activation.assigned_root_count,
+                    inference_cache: InferenceCacheView {
+                        eligible: activation.inference_cache.eligible,
+                        reason: activation.inference_cache.reason.clone(),
+                    },
+                })
+                .collect(),
+            roots: inspection
+                .roots
+                .iter()
+                .map(|root| PluginRootView {
+                    root: root.root.clone(),
+                    project_name: root.project_name.clone(),
+                    dispositions: root
+                        .dispositions
+                        .iter()
+                        .map(|row| ActivationDispositionView {
+                            activation: row.activation.clone(),
+                            filter: row.filter.clone(),
+                            inference: row.inference.clone(),
+                            cache: CacheOutcomeView {
+                                hits: row.cache.hits,
+                                misses: row.cache.misses,
+                            },
+                        })
+                        .collect(),
+                    field_provenance: root
+                        .field_provenance
+                        .iter()
+                        .map(|record| FieldProvenanceView {
+                            field: record.field.clone(),
+                            tier: record.tier.clone(),
+                            winner: record.winner.clone(),
+                            overridden: record
+                                .overridden
+                                .iter()
+                                .map(|item| OverriddenContributorView {
+                                    contributor: item.contributor.clone(),
+                                    file: item.file.clone(),
+                                })
+                                .collect(),
+                            overridden_omitted: record.overridden_omitted,
+                            masked_by_explicit: record.masked_by_explicit,
+                        })
+                        .collect(),
+                    apply_skips: root
+                        .apply_skips
+                        .iter()
+                        .map(|skip| ApplySkipView {
+                            activation: skip.activation.clone(),
+                            file: skip.file.clone(),
+                            task: skip.task.clone(),
+                            reference: skip.reference.clone(),
+                            reason: skip.reason.clone(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+            claims: ClaimSummaryView {
+                groups: inspection
+                    .claims
+                    .groups
+                    .iter()
+                    .map(|group| ClaimGroupView {
+                        activation: group.activation.clone(),
+                        kind: group.kind.clone(),
+                        count: group.count,
+                        sample_roots: group.sample_roots.clone(),
+                    })
+                    .collect(),
+                omitted_groups: inspection.claims.omitted_groups,
+                omitted_samples: inspection.claims.omitted_samples,
+            },
+            limits: PluginLimitsView {
+                effective: inspection.limits.effective.clone(),
+                input: InputLimitsView {
+                    max_path_bytes: inspection.limits.input.max_path_bytes,
+                    max_path_depth: inspection.limits.input.max_path_depth,
+                    max_file_bytes: inspection.limits.input.max_file_bytes,
+                    max_total_bytes: inspection.limits.input.max_total_bytes,
+                    max_tracked_inputs: inspection
+                        .limits
+                        .input
+                        .max_tracked_inputs,
+                    max_dir_entries: inspection.limits.input.max_dir_entries,
+                    max_total_dir_entries: inspection
+                        .limits
+                        .input
+                        .max_total_dir_entries,
+                    max_dir_scan_entries: inspection
+                        .limits
+                        .input
+                        .max_dir_scan_entries,
+                    max_operations: inspection.limits.input.max_operations,
+                    max_reported_changes: inspection
+                        .limits
+                        .input
+                        .max_reported_changes,
+                    max_observations_per_path: inspection
+                        .limits
+                        .input
+                        .max_observations_per_path,
+                },
+            },
+            omitted: PluginInspectionOmittedView {
+                activations: inspection.omitted.activations,
+                skipped_modules: inspection.omitted.skipped_modules,
+                features: inspection.omitted.features,
+                artifact_modules: inspection.omitted.artifact_modules,
+                dependencies: inspection.omitted.dependencies,
+                scopes: inspection.omitted.scopes,
+                scope_patterns: inspection.omitted.scope_patterns,
+                package_systems: inspection.omitted.package_systems,
+                roots: inspection.omitted.roots,
+                dispositions: inspection.omitted.dispositions,
+                provenance: inspection.omitted.provenance,
+                provenance_paths: inspection.omitted.provenance_paths,
+                overridden: inspection.omitted.overridden,
+                claim_groups: inspection.omitted.claim_groups,
+                claim_samples: inspection.omitted.claim_samples,
+                apply_skips: inspection.omitted.apply_skips,
+                apply_skip_paths: inspection.omitted.apply_skip_paths,
+            },
+        }
+    }
+}
+
+impl From<&omni_context::plugin_inspection::ModuleDeclaration>
+    for ModuleDeclarationView
+{
+    fn from(
+        declaration: &omni_context::plugin_inspection::ModuleDeclaration,
+    ) -> Self {
+        Self {
+            package_systems: PackageSystemsView {
+                publishes: declaration.package_systems.publishes.clone(),
+                consumes: declaration.package_systems.consumes.clone(),
+            },
+            claims: ClaimKindsView {
+                publishes: declaration.claims.publishes.clone(),
+                consumes: declaration.claims.consumes.clone(),
+            },
+        }
+    }
+}
+
+impl PluginInspectionView {
+    fn retain_activation(&mut self, activation: &str) -> bool {
+        self.activations
+            .retain(|item| item.effective_id == activation);
+        let matched = !self.activations.is_empty();
+        if let Some(negotiation) = self.negotiation.as_mut() {
+            negotiation
+                .skipped_modules
+                .retain(|module| module.activation == activation);
+        }
+        self.roots.retain_mut(|root| {
+            root.dispositions.retain(|row| row.activation == activation);
+            root.field_provenance.retain(|record| {
+                record.winner == activation
+                    || record
+                        .overridden
+                        .iter()
+                        .any(|item| item.contributor == activation)
+            });
+            root.apply_skips
+                .retain(|skip| skip.activation == activation);
+            !root.dispositions.is_empty()
+                || !root.field_provenance.is_empty()
+                || !root.apply_skips.is_empty()
+        });
+        self.claims
+            .groups
+            .retain(|group| group.activation == activation);
+        matched
+    }
+
+    fn redact(&mut self, redactor: &omni_redact::Redactor) {
+        for activation in &mut self.activations {
+            if let Some(artifact) = activation.artifact.as_mut() {
+                artifact.entry = redact_locator(&artifact.entry, redactor);
+                if let Some(source) = artifact.source.as_mut() {
+                    *source = redact_locator(source, redactor);
+                }
+            }
+            if let Some(error) = activation.declared_scopes_error.as_mut() {
+                *error = redact_locator(error, redactor);
+            }
+        }
+        for root in &mut self.roots {
+            for record in &mut root.field_provenance {
+                for item in &mut record.overridden {
+                    redact_opt(&mut item.file, redactor);
+                }
+            }
+            for skip in &mut root.apply_skips {
+                redact_opt(&mut skip.file, redactor);
+                redact_opt(&mut skip.reference, redactor);
+            }
+        }
+    }
+}
+
+/// Bounded, typed wire view of the F09 task-cache inspection.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CacheInspectionView {
+    pub tasks: Vec<InspectedTaskView>,
+    pub contradictions: Vec<InspectedContradictionView>,
+    pub unevaluated_conditions: Vec<String>,
+    pub omitted: CacheInspectionOmittedView,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct InspectedTaskView {
+    pub task: String,
+    #[serde(flatten)]
+    #[schemars(flatten)]
+    pub status: omni_task_context::cache_status::CacheStatus,
+    pub cache_enabled_source: String,
+    pub condition_unevaluated: bool,
+    pub cache_enabled_provenance: CacheEnabledProvenanceView,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CacheEnabledProvenanceView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    pub overridden: Vec<OverriddenContributorView>,
+    pub overridden_omitted: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct OverriddenContributorView {
+    pub contributor: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct InspectedContradictionView {
+    pub dependent: String,
+    pub dependent_source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependent_file: Option<String>,
+    pub dependency: String,
+    pub dependency_source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependency_file: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct CacheInspectionOmittedView {
+    pub tasks: u64,
+    pub contradictions: u64,
+    pub unevaluated_conditions: u64,
+    pub paths: u64,
+}
+
+/// The F09 caps: enough context for diagnosis without republishing a whole
+/// workspace.
+pub const MAX_INSPECTION_TASKS: usize = 256;
+pub const MAX_INSPECTION_CONTRADICTIONS: usize = 64;
+pub const MAX_INSPECTION_UNEVALUATED: usize = 64;
+pub const MAX_INSPECTION_TASK_OVERRIDDEN: usize = 16;
+
+fn bounded_cache_inspection(
+    root: &std::path::Path,
+    inspection: omni_task_executor::CacheInspection,
+) -> CacheInspectionView {
+    let mut omitted = CacheInspectionOmittedView::default();
+    let mut view_path = |path: &std::path::Path| {
+        match omni_path_utils::WorkspacePath::from_os_path(root, path) {
+            Ok(path) => Some(path.as_str().to_owned()),
+            Err(_) => {
+                omitted.paths += 1;
+                None
+            }
+        }
+    };
+    let mut tasks = inspection.tasks;
+    if tasks.len() > MAX_INSPECTION_TASKS {
+        omitted.tasks = (tasks.len() - MAX_INSPECTION_TASKS) as u64;
+        tasks.truncate(MAX_INSPECTION_TASKS);
+    }
+    let tasks: Vec<InspectedTaskView> = tasks
+        .into_iter()
+        .map(|task| {
+            let mut overridden = Vec::new();
+            let overridden_len = task.cache_enabled_provenance.overridden.len();
+            for contributor in task.cache_enabled_provenance.overridden {
+                if overridden.len() == MAX_INSPECTION_TASK_OVERRIDDEN {
+                    break;
+                }
+                overridden.push(OverriddenContributorView {
+                    contributor: contributor.contributor,
+                    file: contributor.file.as_deref().and_then(&mut view_path),
+                });
+            }
+            InspectedTaskView {
+                task: task.task,
+                status: task.status,
+                cache_enabled_source: task.cache_enabled_source,
+                condition_unevaluated: task.condition_unevaluated,
+                cache_enabled_provenance: CacheEnabledProvenanceView {
+                    scope: task.cache_enabled_provenance.scope,
+                    declared_by: task.cache_enabled_provenance.declared_by,
+                    file: task
+                        .cache_enabled_provenance
+                        .file
+                        .as_deref()
+                        .and_then(&mut view_path),
+                    overridden,
+                    overridden_omitted: overridden_len
+                        .saturating_sub(MAX_INSPECTION_TASK_OVERRIDDEN)
+                        as u64,
+                },
+            }
+        })
+        .collect();
+    let mut contradictions = inspection.contradictions;
+    if contradictions.len() > MAX_INSPECTION_CONTRADICTIONS {
+        omitted.contradictions =
+            (contradictions.len() - MAX_INSPECTION_CONTRADICTIONS) as u64;
+        contradictions.truncate(MAX_INSPECTION_CONTRADICTIONS);
+    }
+    let contradictions: Vec<InspectedContradictionView> = contradictions
+        .into_iter()
+        .map(|c| InspectedContradictionView {
+            dependent: c.dependent,
+            dependent_source: c.dependent_source,
+            dependent_file: c
+                .dependent_file
+                .as_deref()
+                .and_then(&mut view_path),
+            dependency: c.dependency,
+            dependency_source: c.dependency_source,
+            dependency_file: c
+                .dependency_file
+                .as_deref()
+                .and_then(&mut view_path),
+            message: c.message,
+        })
+        .collect();
+    let mut unevaluated_conditions = inspection.unevaluated_conditions;
+    if unevaluated_conditions.len() > MAX_INSPECTION_UNEVALUATED {
+        omitted.unevaluated_conditions =
+            (unevaluated_conditions.len() - MAX_INSPECTION_UNEVALUATED) as u64;
+        unevaluated_conditions.truncate(MAX_INSPECTION_UNEVALUATED);
+    }
+    CacheInspectionView {
+        tasks,
+        contradictions,
+        unevaluated_conditions,
+        omitted,
+    }
+}
+
+impl CacheInspectionView {
+    fn redact(&mut self, redactor: &omni_redact::Redactor) {
+        for task in &mut self.tasks {
+            redact_opt(&mut task.cache_enabled_provenance.file, redactor);
+            for item in &mut task.cache_enabled_provenance.overridden {
+                redact_opt(&mut item.file, redactor);
+            }
+        }
+        for contradiction in &mut self.contradictions {
+            contradiction.message =
+                redact_locator(&contradiction.message, redactor);
+            redact_opt(&mut contradiction.dependent_file, redactor);
+            redact_opt(&mut contradiction.dependency_file, redactor);
+        }
+    }
+}
+
+fn redact_opt(value: &mut Option<String>, redactor: &omni_redact::Redactor) {
+    if let Some(value) = value.as_mut() {
+        *value = redact_locator(value, redactor);
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PluginInspectionResponse {
     pub availability: PluginAvailability,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(with = "Option<serde_json::Value>")]
-    pub inspection: Option<serde_json::Value>,
+    pub inspection: Option<PluginInspectionView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(with = "Option<serde_json::Value>")]
-    pub task_cache: Option<serde_json::Value>,
+    pub task_cache: Option<CacheInspectionView>,
     pub metrics: PluginMetricsView,
     pub notices: Vec<PluginNoticeView>,
     pub notices_omitted: u64,
@@ -104,9 +788,9 @@ where
         let config = omni_task_executor::ExecutionConfigBuilder::default()
             .call(omni_execution_plan::Call::all_tasks())
             .build()?;
-        Some(serde_json::to_value(
-            omni_task_executor::inspect_cache_eligibility(ctx, &config)?,
-        )?)
+        let inspection =
+            omni_task_executor::inspect_cache_eligibility(ctx, &config)?;
+        Some(bounded_cache_inspection(ctx.root_dir(), inspection))
     } else {
         None
     };
@@ -150,111 +834,27 @@ where
     });
     let mut inspection = match (availability, ctx.plugin_inspection()) {
         (PluginAvailability::Available, Some(inspection)) => {
-            Some(serde_json::to_value(inspection)?)
+            Some(PluginInspectionView::from(inspection))
         }
         _ => None,
     };
     if let Some(activation) = req.activation.as_deref()
-        && let Some(value) = inspection.as_mut()
+        && let Some(view) = inspection.as_mut()
+        && !view.retain_activation(activation)
     {
-        let mut matched = false;
-        if let Some(activations) =
-            value.get_mut("activations").and_then(|v| v.as_array_mut())
-        {
-            activations.retain(|value| {
-                value.get("effective_id").and_then(|v| v.as_str())
-                    == Some(activation)
-            });
-            matched = !activations.is_empty();
-        }
-        if let Some(roots) =
-            value.get_mut("roots").and_then(|v| v.as_array_mut())
-        {
-            roots.retain_mut(|root| {
-                if let Some(rows) =
-                    root.get_mut("dispositions").and_then(|v| v.as_array_mut())
-                {
-                    rows.retain(|row| {
-                        row.get("activation").and_then(|v| v.as_str())
-                            == Some(activation)
-                    });
-                }
-                if let Some(records) = root
-                    .get_mut("field_provenance")
-                    .and_then(|v| v.as_array_mut())
-                {
-                    records.retain(|record| {
-                        record.get("winner").and_then(|v| v.as_str())
-                            == Some(activation)
-                            || record
-                                .get("overridden")
-                                .and_then(|v| v.as_array())
-                                .is_some_and(|items| {
-                                    items.iter().any(|item| {
-                                        item.get("contributor")
-                                            .and_then(|v| v.as_str())
-                                            == Some(activation)
-                                    })
-                                })
-                    });
-                }
-                if let Some(skips) =
-                    root.get_mut("apply_skips").and_then(|v| v.as_array_mut())
-                {
-                    skips.retain(|skip| {
-                        skip.get("activation").and_then(|v| v.as_str())
-                            == Some(activation)
-                    });
-                }
-                root.get("dispositions")
-                    .and_then(|v| v.as_array())
-                    .is_some_and(|rows| !rows.is_empty())
-                    || root
-                        .get("field_provenance")
-                        .and_then(|v| v.as_array())
-                        .is_some_and(|records| !records.is_empty())
-                    || root
-                        .get("apply_skips")
-                        .and_then(|v| v.as_array())
-                        .is_some_and(|skips| !skips.is_empty())
-            });
-        }
-        if let Some(groups) = value
-            .get_mut("claims")
-            .and_then(|claims| claims.get_mut("groups"))
-            .and_then(|v| v.as_array_mut())
-        {
-            groups.retain(|group| {
-                group.get("activation").and_then(|v| v.as_str())
-                    == Some(activation)
-            });
-        }
-        if let Some(skipped) = value
-            .get_mut("negotiation")
-            .and_then(|negotiation| negotiation.get_mut("skipped_modules"))
-            .and_then(|v| v.as_array_mut())
-        {
-            skipped.retain(|module| {
-                module.get("activation").and_then(|v| v.as_str())
-                    == Some(activation)
-            });
-        }
-        if !matched {
-            eyre::bail!(
-                "unknown plugin activation `{activation}` ({} activation(s) omitted by the retained cap)",
-                ctx.plugin_inspection()
-                    .map_or(0, |inspection| inspection.omitted.activations)
-            );
-        }
+        eyre::bail!(
+            "unknown plugin activation `{activation}` ({} activation(s) omitted by the retained cap)",
+            ctx.plugin_inspection()
+                .map_or(0, |inspection| inspection.omitted.activations)
+        );
     }
     let redactor = report_redactor(ctx)?;
     if let Some(value) = inspection.as_mut() {
-        redact_inspection_value(value, &redactor);
+        value.redact(&redactor);
     }
     let mut task_cache = task_cache;
     if let Some(value) = task_cache.as_mut() {
-        redact_inspection_value(value, &redactor);
-        bound_task_cache(value);
+        value.redact(&redactor);
     }
     let mut notices = notices;
     for notice in &mut notices {
@@ -324,12 +924,12 @@ pub fn handle_plugin_inspect_retained<TSys: omni_context::ContextSys>(
     });
     let mut inspection = match (availability, retained) {
         (PluginAvailability::Available, Some(retained)) => {
-            Some(serde_json::to_value(retained.inspection.as_ref())?)
+            Some(PluginInspectionView::from(retained.inspection.as_ref()))
         }
         _ => None,
     };
     if let Some(value) = inspection.as_mut() {
-        redact_inspection_value(value, &redactor);
+        value.redact(&redactor);
     }
     Ok(PluginInspectionResponse {
         availability,
@@ -431,147 +1031,6 @@ fn redact_locator(value: &str, redactor: &omni_redact::Redactor) -> String {
     redactor.redact(value).into_owned()
 }
 
-fn bound_task_cache(value: &mut serde_json::Value) {
-    let mut omitted = serde_json::json!({
-        "tasks": 0,
-        "contradictions": 0,
-        "unevaluated_conditions": 0,
-        "paths": 0,
-    });
-    if let Some(tasks) = value.get_mut("tasks").and_then(|v| v.as_array_mut()) {
-        if tasks.len() > 256 {
-            omitted["tasks"] = serde_json::json!(tasks.len() - 256);
-            tasks.truncate(256);
-        }
-        for task in tasks {
-            if let Some(provenance) = task
-                .get_mut("cache_enabled_provenance")
-                .and_then(|v| v.as_object_mut())
-            {
-                let omitted_count = provenance
-                    .get_mut("overridden")
-                    .and_then(|v| v.as_array_mut())
-                    .map(|overridden| {
-                        let omitted_count = overridden.len().saturating_sub(16);
-                        if omitted_count > 0 {
-                            overridden.truncate(16);
-                        }
-                        normalize_paths(overridden, "file", &mut omitted);
-                        omitted_count
-                    })
-                    .unwrap_or(0);
-                if omitted_count > 0 {
-                    provenance.insert(
-                        "overridden_omitted".into(),
-                        serde_json::json!(omitted_count),
-                    );
-                }
-                normalize_path_object(provenance, "file", &mut omitted);
-            }
-        }
-    }
-    for key in ["contradictions", "unevaluated_conditions"] {
-        if let Some(items) = value.get_mut(key).and_then(|v| v.as_array_mut()) {
-            if items.len() > 64 {
-                omitted[key] = serde_json::json!(items.len() - 64);
-                items.truncate(64);
-            }
-            for item in items {
-                if key == "contradictions"
-                    && let Some(object) = item.as_object_mut()
-                {
-                    normalize_path_object(
-                        object,
-                        "dependent_file",
-                        &mut omitted,
-                    );
-                    normalize_path_object(
-                        object,
-                        "dependency_file",
-                        &mut omitted,
-                    );
-                }
-            }
-        }
-    }
-    if let Some(object) = value.as_object_mut() {
-        object.insert("omitted".into(), omitted);
-    }
-}
-
-fn normalize_path_object(
-    object: &mut serde_json::Map<String, serde_json::Value>,
-    key: &str,
-    omitted: &mut serde_json::Value,
-) {
-    if let Some(serde_json::Value::String(path)) = object.get_mut(key) {
-        let normalized = path.replace('\\', "/");
-        if normalized != *path {
-            *path = normalized;
-        }
-    }
-    // A path that is still absolute is omitted and counted.
-    if let Some(serde_json::Value::String(path)) = object.get_mut(key)
-        && path.starts_with('/')
-        && !path.starts_with("//")
-    {
-        *object.get_mut(key).unwrap() = serde_json::Value::Null;
-        omitted["paths"] =
-            serde_json::json!(omitted["paths"].as_u64().unwrap_or(0) + 1);
-    }
-}
-
-fn normalize_paths(
-    items: &mut [serde_json::Value],
-    key: &str,
-    omitted: &mut serde_json::Value,
-) {
-    for item in items {
-        if let Some(object) = item.as_object_mut() {
-            normalize_path_object(object, key, omitted);
-        }
-    }
-}
-
-fn redact_inspection_value(
-    value: &mut serde_json::Value,
-    redactor: &omni_redact::Redactor,
-) {
-    fn field_is_user_text(key: &str) -> bool {
-        matches!(
-            key,
-            "message"
-                | "path"
-                | "file"
-                | "reference"
-                | "entry"
-                | "declared_scopes_error"
-                | "dependent_file"
-                | "dependency_file"
-        )
-    }
-    match value {
-        serde_json::Value::Array(items) => {
-            for item in items {
-                redact_inspection_value(item, redactor);
-            }
-        }
-        serde_json::Value::Object(map) => {
-            for (key, value) in map.iter_mut() {
-                if field_is_user_text(key)
-                    && let Some(text) = value.as_str()
-                {
-                    let redacted = redact_locator(text, redactor);
-                    *value = serde_json::Value::String(redacted);
-                    continue;
-                }
-                redact_inspection_value(value, redactor);
-            }
-        }
-        _ => {}
-    }
-}
-
 #[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use omni_context::{Context, ContextSys};
@@ -643,13 +1102,211 @@ mod tests {
         assert_eq!(response.availability, PluginAvailability::Available);
         let inspection = response.inspection.expect("inspection");
         assert!(
-            inspection["activations"]
-                .as_array()
-                .is_some_and(|activations| !activations.is_empty())
+            inspection
+                .activations
+                .iter()
+                .any(|activation| activation.effective_id == "@omni/javascript")
+        );
+    }
+
+    #[tokio::test]
+    async fn availability_reports_no_runtime_and_not_published() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            tmp.path(),
+            "workspace.omni.yaml",
+            "projects:\n  - packages/*\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
+        );
+        write(
+            tmp.path(),
+            "package.json",
+            r#"{"workspaces":["packages/*"],"packageManager":"pnpm@9.1.0"}"#,
+        );
+        write(tmp.path(), "packages/app/package.json", r#"{"name":"app"}"#);
+        let no_runtime = Context::new(
+            system_traits::impls::RealSys,
+            "dev",
+            tmp.path(),
+            false,
+            "workspace.omni.yaml",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .into_loaded_definitions_only_publishing()
+        .await
+        .unwrap();
+        let response =
+            handle_plugin_inspect(&no_runtime, PluginInspectRequest::default())
+                .unwrap();
+        assert_eq!(response.availability, PluginAvailability::NoRuntime);
+        assert!(response.inspection.is_none());
+        assert!(response.task_cache.is_none());
+
+        let not_published = Context::new(
+            system_traits::impls::RealSys,
+            "dev",
+            tmp.path(),
+            false,
+            "workspace.omni.yaml",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_builtin_plugin_discovery()
+        .unwrap()
+        .into_loaded_definitions_only()
+        .await
+        .unwrap();
+        let response = handle_plugin_inspect(
+            &not_published,
+            PluginInspectRequest::default(),
+        )
+        .unwrap();
+        assert_eq!(response.availability, PluginAvailability::NotPublished);
+        assert!(response.inspection.is_none());
+    }
+
+    #[test]
+    fn inspection_view_redacts_locators_and_user_text() {
+        let mut view = PluginInspectionView::from(
+            &omni_context::plugin_inspection::PluginInspection::default(),
+        );
+        view.activations.push(PluginActivationView {
+            effective_id: "p".into(),
+            canonical_name: "p".into(),
+            version: "1".into(),
+            runtime: "native".into(),
+            artifact: Some(ArtifactView {
+                manifest_digest: "d".into(),
+                modules: vec![],
+                entry: "https://user:secret@example.com/plugin".into(),
+                source: None,
+            }),
+            negotiated_api: None,
+            required: false,
+            declared_scopes: vec![],
+            declared_scopes_error: Some("s3".into()),
+            declared: ModuleDeclarationView {
+                package_systems: PackageSystemsView {
+                    publishes: vec![],
+                    consumes: vec![],
+                },
+                claims: ClaimKindsView {
+                    publishes: vec![],
+                    consumes: vec![],
+                },
+            },
+            effective: ModuleDeclarationView {
+                package_systems: PackageSystemsView {
+                    publishes: vec![],
+                    consumes: vec![],
+                },
+                claims: ClaimKindsView {
+                    publishes: vec![],
+                    consumes: vec![],
+                },
+            },
+            dependencies: vec![],
+            assigned_root_count: 0,
+            inference_cache: InferenceCacheView {
+                eligible: true,
+                reason: None,
+            },
+        });
+        let workspace: omni_configurations::WorkspaceConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "projects": ["packages/*"],
+                "redact": {"inputs": {"only": ["scripts"]}},
+                "plugins": [{
+                    "source": "builtin",
+                    "name": "@omni/javascript",
+                    "modules": {
+                        "project_discovery": {
+                            "options": {"scripts": {"exclude": {"append": ["s3"]}}}
+                        }
+                    }
+                }]
+            }))
+            .unwrap();
+        let redactor = report_redactor_for(&workspace).unwrap();
+        view.redact(&redactor);
+        assert_eq!(
+            view.activations[0].artifact.as_ref().unwrap().entry,
+            "https://<redacted>@example.com/plugin"
+        );
+        assert_eq!(
+            view.activations[0].declared_scopes_error.as_deref(),
+            Some("<redacted>")
         );
     }
 
     #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn task_cache_bounds_paths_and_contradictions() {
+        use omni_task_executor::{
+            CacheEnabledProvenance, CacheInspection, CacheStatus,
+            InspectedContradiction, InspectedTask, OverriddenContributor,
+        };
+        let tasks = (0..300)
+            .map(|index| InspectedTask {
+                task: format!("app#t{index}"),
+                status: CacheStatus::Eligible,
+                cache_enabled_source: "task-explicit".into(),
+                condition_unevaluated: false,
+                cache_enabled_provenance: CacheEnabledProvenance {
+                    scope: Some("task".into()),
+                    declared_by: Some("p".into()),
+                    file: Some(std::path::PathBuf::from(
+                        "C:\\outside\\project.omni.yaml",
+                    )),
+                    overridden: (0..18)
+                        .map(|i| OverriddenContributor {
+                            contributor: format!("c{i}"),
+                            file: Some(std::path::PathBuf::from(
+                                "packages/app/project.omni.yaml",
+                            )),
+                        })
+                        .collect(),
+                },
+            })
+            .collect();
+        let inspection = CacheInspection {
+            tasks,
+            contradictions: (0..65)
+                .map(|i| InspectedContradiction {
+                    dependent: format!("a{i}"),
+                    dependent_source: "task-explicit".into(),
+                    dependent_file: None,
+                    dependency: "b".into(),
+                    dependency_source: "task-explicit".into(),
+                    dependency_file: None,
+                    message: "m".into(),
+                })
+                .collect(),
+            unevaluated_conditions: (0..65).map(|i| format!("t{i}")).collect(),
+        };
+        let view = bounded_cache_inspection(
+            std::path::Path::new("/workspace"),
+            inspection,
+        );
+        assert_eq!(view.tasks.len(), 256);
+        assert_eq!(view.contradictions.len(), 64);
+        assert_eq!(view.unevaluated_conditions.len(), 64);
+        assert_eq!(view.omitted.tasks, 44);
+        assert_eq!(view.omitted.contradictions, 1);
+        assert_eq!(view.omitted.unevaluated_conditions, 1);
+        assert_eq!(view.omitted.paths, 256);
+        let provenance = &view.tasks[0].cache_enabled_provenance;
+        assert_eq!(provenance.overridden.len(), 16);
+        assert_eq!(provenance.overridden_omitted, 2);
+        assert!(provenance.file.is_none());
+        assert_eq!(
+            provenance.overridden[0].file.as_deref(),
+            Some("packages/app/project.omni.yaml")
+        );
+    }
+
     #[tokio::test]
     async fn project_config_includes_plugins_only_when_requested() {
         let tmp = tempfile::tempdir().unwrap();

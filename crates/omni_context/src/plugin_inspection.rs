@@ -43,6 +43,7 @@ pub const MAX_INSPECTION_APPLY_SKIPS: usize = 64;
 /// The accepted pass's plugin inspection data.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PluginInspection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub negotiation: Option<PluginNegotiation>,
     pub activations: Vec<PluginActivation>,
     pub roots: Vec<PluginRoot>,
@@ -75,10 +76,13 @@ pub struct PluginActivation {
     pub canonical_name: String,
     pub version: String,
     pub runtime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact: Option<ArtifactInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub negotiated_api: Option<String>,
     pub required: bool,
     pub declared_scopes: Vec<InputScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declared_scopes_error: Option<String>,
     pub declared: ModuleDeclaration,
     pub effective: ModuleDeclaration,
@@ -92,6 +96,7 @@ pub struct ArtifactInfo {
     pub manifest_digest: String,
     pub modules: Vec<ArtifactModuleInfo>,
     pub entry: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
 }
 
@@ -139,6 +144,7 @@ pub struct ReadGrant {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InferenceCacheInfo {
     pub eligible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
 
@@ -146,6 +152,7 @@ pub struct InferenceCacheInfo {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PluginRoot {
     pub root: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_name: Option<String>,
     pub dispositions: Vec<ActivationDisposition>,
     pub field_provenance: Vec<FieldProvenance>,
@@ -181,14 +188,17 @@ pub struct FieldProvenance {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OverriddenContributorInfo {
     pub contributor: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ApplySkipInfo {
     pub activation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     pub task: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
     pub reason: String,
 }

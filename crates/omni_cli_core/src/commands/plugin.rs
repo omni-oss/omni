@@ -65,6 +65,13 @@ pub async fn run(command: &PluginCommand, ctx: &Context) -> eyre::Result<()> {
 }
 
 fn print_list(response: &PluginListResponse) {
+    if response.availability != omni_api::PluginAvailability::Available {
+        println!(
+            "plugin inspection unavailable ({})",
+            availability_label(response.availability)
+        );
+        return;
+    }
     if response.plugins.is_empty() {
         println!("no enabled plugins");
     }
@@ -91,8 +98,26 @@ fn print_list(response: &PluginListResponse) {
     }
 }
 
+fn availability_label(
+    availability: omni_api::PluginAvailability,
+) -> &'static str {
+    match availability {
+        omni_api::PluginAvailability::NoRuntime => "no plugin runtime",
+        omni_api::PluginAvailability::NotPublished => "no published discovery",
+        omni_api::PluginAvailability::Available => "available",
+    }
+}
+
 fn print_inspect(response: &PluginInspectionResponse) {
-    if let Some(inspection) = &response.inspection {
+    if response.availability != omni_api::PluginAvailability::Available {
+        println!(
+            "plugin inspection unavailable ({})",
+            availability_label(response.availability)
+        );
+    }
+    if let Some(view) = &response.inspection {
+        let inspection =
+            serde_json::to_value(view).unwrap_or(serde_json::Value::Null);
         if let Some(activations) =
             inspection.get("activations").and_then(|v| v.as_array())
         {
@@ -242,9 +267,19 @@ fn print_inspect(response: &PluginInspectionResponse) {
             }
         }
     }
-    if let Some(task_cache) = &response.task_cache
-        && let Some(tasks) = task_cache.get("tasks").and_then(|v| v.as_array())
-    {
+    for notice in &response.notices {
+        println!("{}[{}] {}", notice.severity, notice.code, notice.message);
+    }
+    if response.notices_omitted > 0 {
+        println!("{} more notice(s)", response.notices_omitted);
+    }
+    if let Some(view) = &response.task_cache {
+        let task_cache =
+            serde_json::to_value(view).unwrap_or(serde_json::Value::Null);
+        let Some(tasks) = task_cache.get("tasks").and_then(|v| v.as_array())
+        else {
+            return;
+        };
         let contradictions = task_cache
             .get("contradictions")
             .and_then(|v| v.as_array())
@@ -273,12 +308,6 @@ fn print_inspect(response: &PluginInspectionResponse) {
                 text(task, "cache_enabled_source")
             );
         }
-    }
-    for notice in &response.notices {
-        println!("{}[{}] {}", notice.severity, notice.code, notice.message);
-    }
-    if response.notices_omitted > 0 {
-        println!("{} more notice(s)", response.notices_omitted);
     }
 }
 

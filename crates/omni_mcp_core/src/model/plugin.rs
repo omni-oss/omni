@@ -6,8 +6,9 @@ pub struct PluginListParams {}
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct PluginListResult {
-    #[schemars(with = "serde_json::Value")]
-    pub result: serde_json::Value,
+    #[serde(flatten)]
+    #[schemars(flatten)]
+    pub result: omni_api::PluginListResponse,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -18,6 +19,7 @@ pub struct PluginInspectParams {
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct PluginInspectResult {
-    #[schemars(with = "serde_json::Value")]
-    pub result: serde_json::Value,
+    #[serde(flatten)]
+    #[schemars(flatten)]
+    pub result: omni_api::PluginInspectionResponse,
 }
