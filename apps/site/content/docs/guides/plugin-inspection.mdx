@@ -53,8 +53,9 @@ samples, apply skips and notices have caps, and every overflow is counted. These
 do not impose a total byte bound: identifier and message lengths come from validated
 configuration and plugin output. Apply-skip and provenance paths are
 workspace-relative. A dropped claim group counts only in `omitted_groups`; its nested
-sample overflow is not added to `omitted_samples`. The F09 `task_cache` view is not
-bounded in this slice; it exposes every planned task and its overridden contributors.
+sample overflow is not added to `omitted_samples`. The F09 `task_cache` view has its own
+task, contradiction, unevaluated-condition, overridden-contributor and path caps
+with omitted counters.
 
 ## Redaction
 

@@ -78,6 +78,9 @@ pub struct PrintConfigArgs {
 
     #[arg(long, short, action = ArgAction::SetTrue, help = "Only print the raw configuration syntax, no logs will be added")]
     raw: bool,
+
+    #[arg(long, action = ArgAction::SetTrue, help = "Also print plugin inspection data for this workspace")]
+    plugins: bool,
 }
 
 impl PrintConfigArgs {
@@ -102,11 +105,12 @@ async fn run_print_config(
     let selector = command.args.selector(&ctx.current_dir()?)?;
 
     let result = if command.args.raw {
-        api.project_config(selector)
+        api.project_config_with_plugins(selector, command.args.plugins)
             .with_subscriber(noop_subscriber())
             .await
     } else {
-        api.project_config(selector).await
+        api.project_config_with_plugins(selector, command.args.plugins)
+            .await
     };
 
     match result {
@@ -114,11 +118,22 @@ async fn run_print_config(
             for warning in &response.warnings {
                 eprintln!("{} {}", "warning:".yellow(), warning);
             }
-            omni_file_data_serde::to_writer(
-                &mut std::io::stdout(),
-                &response.config,
-                command.args.format.to_serde_format(),
-            )?;
+            if command.args.plugins {
+                omni_file_data_serde::to_writer(
+                    &mut std::io::stdout(),
+                    &ProjectConfigPluginsOutput {
+                        config: response.config,
+                        plugins: response.plugins,
+                    },
+                    command.args.format.to_serde_format(),
+                )?;
+            } else {
+                omni_file_data_serde::to_writer(
+                    &mut std::io::stdout(),
+                    &response.config,
+                    command.args.format.to_serde_format(),
+                )?;
+            }
         }
         Err(e) => {
             eprintln!("error: {e}");
@@ -277,6 +292,12 @@ fn entry_lines(entries: &[ProjectListEntry]) -> Vec<String> {
             )
         })
         .collect()
+}
+
+#[derive(Serialize)]
+struct ProjectConfigPluginsOutput {
+    config: omni_configurations::ProjectConfiguration,
+    plugins: Option<omni_api::PluginInspectionResponse>,
 }
 
 #[derive(Serialize, new)]

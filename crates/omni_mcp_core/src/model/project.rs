@@ -37,6 +37,9 @@ pub struct ProjectConfigParams {
     /// can be passed unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// Also include plugin inspection data.
+    #[serde(default)]
+    pub include_plugins: bool,
 }
 
 impl<'de> Deserialize<'de> for ProjectConfigParams {
@@ -49,33 +52,47 @@ impl<'de> Deserialize<'de> for ProjectConfigParams {
             name: Option<String>,
             #[serde(default)]
             path: Option<String>,
+            #[serde(default)]
+            include_plugins: bool,
         }
 
-        let Raw { name, path } = Raw::deserialize(deserializer)?;
+        let Raw {
+            name,
+            path,
+            include_plugins,
+        } = Raw::deserialize(deserializer)?;
         if name.is_some() == path.is_some() {
             return Err(D::Error::custom(
                 "exactly one of `name` or `path` is required",
             ));
         }
 
-        Ok(Self { name, path })
+        Ok(Self {
+            name,
+            path,
+            include_plugins,
+        })
     }
 }
 
 impl ProjectConfigParams {
-    pub(crate) fn into_selector(
+    pub(crate) fn into_parts(
         self,
         workspace_root: &Path,
-    ) -> eyre::Result<ProjectSelector> {
-        match (self.name, self.path) {
-            (Some(name), None) => Ok(ProjectSelector::Name(name)),
+    ) -> eyre::Result<(ProjectSelector, bool)> {
+        let include_plugins = self.include_plugins;
+        let selector = match (self.name, self.path) {
+            (Some(name), None) => ProjectSelector::Name(name),
             (None, Some(path)) => {
-                Ok(ProjectSelector::Path(workspace_root.join(path)))
+                ProjectSelector::Path(workspace_root.join(path))
             }
             (Some(_), Some(_)) | (None, None) => {
-                Err(eyre::eyre!("exactly one of `name` or `path` is required"))
+                return Err(eyre::eyre!(
+                    "exactly one of `name` or `path` is required"
+                ));
             }
-        }
+        };
+        Ok((selector, include_plugins))
     }
 }
 
@@ -88,6 +105,9 @@ pub struct ProjectConfigResult {
     /// Non-fatal notes about the selection, such as other configs sharing
     /// the requested name.
     pub warnings: Vec<String>,
+    /// Plugin inspection data when requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugins: Option<omni_api::PluginInspectionResponse>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -110,14 +130,14 @@ mod tests {
     fn project_config_params_accept_exactly_one_selector() {
         let by_name = parse(json!({ "name": "app" })).unwrap();
         assert_eq!(
-            by_name.into_selector(Path::new("/ws")).unwrap(),
+            by_name.into_parts(Path::new("/ws")).unwrap().0,
             ProjectSelector::Name("app".to_string())
         );
 
         let by_path =
             parse(json!({ "path": "apps/app/project.omni.yaml" })).unwrap();
         assert_eq!(
-            by_path.into_selector(Path::new("/ws")).unwrap(),
+            by_path.into_parts(Path::new("/ws")).unwrap().0,
             ProjectSelector::Path(
                 Path::new("/ws").join("apps/app/project.omni.yaml")
             )

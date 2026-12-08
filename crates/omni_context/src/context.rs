@@ -67,6 +67,9 @@ pub struct Context<TSys: ContextSys = RealSysSync> {
     tracing_config: TracingConfig,
     plugin_discovery:
         Option<std::sync::Arc<crate::plugin_discovery::PluginDiscoveryRuntime>>,
+    /// Give this inspection load its own command input budget instead of
+    /// charging the runtime's long-lived budget.
+    fresh_plugin_input_budget: bool,
     sys: TSys,
 }
 
@@ -262,6 +265,7 @@ impl<TSys: ContextSys> Context<TSys> {
             sys,
             tracing_config: tracing_config.clone(),
             plugin_discovery: None,
+            fresh_plugin_input_budget: false,
         };
 
         tracing::trace!(
@@ -298,6 +302,7 @@ impl<TSys: ContextSys> Context<TSys> {
             self.working_dir.clone(),
         )?;
         context.plugin_discovery = self.plugin_discovery.clone();
+        context.fresh_plugin_input_budget = self.fresh_plugin_input_budget;
         Ok(context)
     }
 
@@ -937,6 +942,11 @@ impl<TSys: ContextSys> Context<TSys> {
                     &self.workspace_source.0,
                 )?;
             workspace_inputs.reselect_markers = Some(reselect);
+            let input_budget = self.fresh_plugin_input_budget.then(|| {
+                std::sync::Arc::new(omni_input_view::InputBudget::new(
+                    workspace_inputs.input_limits.clone(),
+                ))
+            });
             let mut discovered = runtime
                 .inferred_projects(
                     self.root_dir(),
@@ -944,6 +954,7 @@ impl<TSys: ContextSys> Context<TSys> {
                     bootstrap,
                     &explicit_layers,
                     &workspace_inputs,
+                    input_budget,
                 )
                 .await?;
             let discovered_projects = discovered.take_projects();
@@ -1082,8 +1093,9 @@ impl<TSys: ContextSys> Context<TSys> {
     /// inference records like a normal load.
     #[allow(clippy::result_large_err)]
     pub async fn into_loaded_definitions_only_publishing(
-        self,
+        mut self,
     ) -> Result<LoadedContext<TSys>, ContextError> {
+        self.fresh_plugin_input_budget = true;
         let project_paths = self.discover_project_paths().await?;
         let reselect = self.default_marker_reselect();
         self.into_loaded_impl(

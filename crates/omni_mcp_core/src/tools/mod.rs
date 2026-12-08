@@ -399,7 +399,7 @@ mod tests {
         assert_eq!(list_required, None);
 
         let (config_keys, config_required) = properties("project_config");
-        assert_eq!(config_keys, ["name", "path"]);
+        assert_eq!(config_keys, ["include_plugins", "name", "path"]);
         assert_eq!(config_required, None);
     }
 }

@@ -836,6 +836,7 @@ impl PluginDiscoveryRuntime {
             Vec<omni_configurations::LoadedLayer>,
         >,
         workspace: &WorkspaceLoadInputs,
+        input_budget: Option<Arc<InputBudget>>,
     ) -> Result<PreparedDiscovery, ContextError> {
         let mut prepared = self
             .inferred_projects_pass(
@@ -844,6 +845,7 @@ impl PluginDiscoveryRuntime {
                 bootstrap,
                 explicit_layers,
                 workspace,
+                input_budget,
             )
             .await?;
         for name in &workspace.unmatched {
@@ -874,6 +876,7 @@ impl PluginDiscoveryRuntime {
             Vec<omni_configurations::LoadedLayer>,
         >,
         workspace: &WorkspaceLoadInputs,
+        input_budget: Option<Arc<InputBudget>>,
     ) -> Result<PreparedDiscovery, ContextError> {
         if let Some(input_root) = &self.input_root {
             let root = root_dir
@@ -909,6 +912,7 @@ impl PluginDiscoveryRuntime {
                     workspace,
                     attempt,
                     &classification_changed,
+                    input_budget.clone(),
                 )
                 .await
             {
@@ -939,6 +943,7 @@ impl PluginDiscoveryRuntime {
         workspace: &WorkspaceLoadInputs,
         attempt: u32,
         classification_changed: &std::sync::atomic::AtomicBool,
+        input_budget: Option<Arc<InputBudget>>,
     ) -> Result<PreparedDiscovery, ContextError> {
         #[cfg(test)]
         if let Some(checkpoint) = &self.attempt_checkpoint {
@@ -949,7 +954,9 @@ impl PluginDiscoveryRuntime {
         // loader-captured bootstrap bytes are re-applied.
         let inputs = match &self.input_root {
             Some(root) => {
-                let budget = self.input_budget_for(&workspace.input_limits);
+                let budget = input_budget.clone().unwrap_or_else(|| {
+                    self.input_budget_for(&workspace.input_limits)
+                });
                 let view =
                     match crate::input_view_service::InputViewEvidence::open_with(
                         root,
@@ -3991,6 +3998,7 @@ mod tests {
                     Path::new("."),
                 )
                 .unwrap(),
+                None,
             )
             .await;
         assert!(
@@ -4069,6 +4077,7 @@ mod tests {
                     Path::new("."),
                 )
                 .unwrap(),
+                None,
             )
             .await
             .unwrap();
@@ -4136,6 +4145,7 @@ mod tests {
                     Path::new("."),
                 )
                 .unwrap(),
+                None,
             )
             .await
             .err()
@@ -6665,6 +6675,7 @@ mod tests {
                     Path::new("."),
                 )
                 .unwrap(),
+                None,
             )
             .await
             .unwrap()
@@ -6686,6 +6697,7 @@ mod tests {
                     Path::new("."),
                 )
                 .unwrap(),
+                None,
             )
             .await
             .unwrap()
@@ -9070,6 +9082,7 @@ mod tests {
                     Path::new("."),
                 )
                 .unwrap(),
+                None,
             )
             .await
         else {
@@ -9112,6 +9125,7 @@ mod tests {
                     Path::new("."),
                 )
                 .unwrap(),
+                None,
             )
             .await
             .unwrap();
@@ -10251,6 +10265,7 @@ mod tests {
                     Path::new("."),
                 )
                 .unwrap(),
+                None,
             )
             .await
         else {
@@ -10324,6 +10339,7 @@ mod tests {
                     Path::new("."),
                 )
                 .unwrap(),
+                None,
             )
             .await
             .unwrap()
@@ -10381,6 +10397,7 @@ mod tests {
                     Path::new("."),
                 )
                 .unwrap(),
+                None,
             )
             .await;
         assert!(result.is_err(), "the workspace operation cap rejects");

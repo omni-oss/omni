@@ -7,6 +7,8 @@ use path_clean::clean;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::operations::plugin::PluginInspectionResponse;
+
 // ── Request ───────────────────────────────────────────────────────────────────
 
 /// Which project configurations to list besides the runnable projects.
@@ -63,6 +65,9 @@ pub struct ProjectConfigResponse {
     /// Non-fatal notes about the selection, such as other configs sharing
     /// the requested name.
     pub warnings: Vec<String>,
+    /// Plugin inspection data when explicitly requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugins: Option<PluginInspectionResponse>,
 }
 
 impl ProjectConfigResponse {
@@ -72,6 +77,7 @@ impl ProjectConfigResponse {
             dir: entry.root_dir,
             config: entry.config,
             warnings: Vec::new(),
+            plugins: None,
         }
     }
 }
@@ -137,6 +143,33 @@ pub async fn handle_project_config<TSys: ContextSys>(
             select_by_path(ctx.sys(), entries, &path)
         }
     }
+}
+
+/// Like [`handle_project_config`], optionally attaching plugin inspection data.
+pub async fn handle_project_config_with_plugins<TSys: ContextSys>(
+    ctx: &Context<TSys>,
+    selector: ProjectSelector,
+    include_plugins: bool,
+) -> eyre::Result<ProjectConfigResponse> {
+    if !include_plugins {
+        return handle_project_config(ctx, selector).await;
+    }
+    let (entries, retained) =
+        ctx.load_project_config_entries_with_discovery().await?;
+    let mut response = match selector {
+        ProjectSelector::Name(name) => {
+            select_by_name(ctx.root_dir(), entries, &name)?
+        }
+        ProjectSelector::Path(path) => {
+            select_by_path(ctx.sys(), entries, &path)?
+        }
+    };
+    response.plugins =
+        Some(crate::operations::plugin::handle_plugin_inspect_retained(
+            ctx,
+            retained.as_ref(),
+        )?);
+    Ok(response)
 }
 
 fn select_by_name(

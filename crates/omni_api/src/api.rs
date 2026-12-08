@@ -515,6 +515,21 @@ where
         .await
     }
 
+    /// Like [`Self::project_config`], optionally attaching plugin inspection.
+    pub async fn project_config_with_plugins(
+        &self,
+        selector: ProjectSelector,
+        include_plugins: bool,
+    ) -> eyre::Result<ProjectConfigResponse> {
+        let ctx = self.ctx.lock().await;
+        crate::operations::project::handle_project_config_with_plugins(
+            ctx.as_context(),
+            selector,
+            include_plugins,
+        )
+        .await
+    }
+
     /// List the enabled plugin activations from the accepted pass.
     pub async fn plugin_list(
         &self,

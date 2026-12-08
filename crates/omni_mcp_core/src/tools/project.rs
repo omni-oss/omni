@@ -43,9 +43,9 @@ where
         params: ProjectConfigParams,
     ) -> eyre::Result<ProjectConfigResult> {
         let ctx = self.context()?;
-        let selector = params.into_selector(ctx.root_dir())?;
+        let (selector, include_plugins) = params.into_parts(ctx.root_dir())?;
         let response = OmniApi::new_with_sys(ctx, NoopSubscriber)
-            .project_config(selector)
+            .project_config_with_plugins(selector, include_plugins)
             .await?;
         Ok(project_config_result(response))
     }
@@ -58,6 +58,7 @@ fn project_config_result(
         config,
         dir,
         warnings,
+        plugins,
         ..
     } = response;
     let tasks = config
@@ -74,6 +75,7 @@ fn project_config_result(
         description: config.description.clone(),
         tasks,
         warnings,
+        plugins,
     }
 }
 
@@ -99,6 +101,7 @@ mod tests {
                 "/ws/apps/app/project.omni.yaml",
             )),
             warnings: vec!["note".to_string()],
+            plugins: None,
         };
 
         let value =
