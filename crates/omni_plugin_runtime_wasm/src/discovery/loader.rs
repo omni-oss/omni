@@ -112,9 +112,8 @@ where
             &leases,
         );
         tokio::pin!(resolve);
-        let deadline_future = tokio::time::sleep_until(
-            tokio::time::Instant::from_std(deadline),
-        );
+        let deadline_future =
+            tokio::time::sleep_until(tokio::time::Instant::from_std(deadline));
         tokio::pin!(deadline_future);
         let sources = tokio::select! {
             result = &mut resolve => result.map_err(|error| {
