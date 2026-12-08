@@ -8,8 +8,8 @@ They are opt-in: list an activation under `plugins` in the workspace configurati
 
 ```yaml
 plugins:
-  - source: builtin
-    name: "@omni/javascript"
+    - source: builtin
+      name: "@omni/javascript"
 ```
 
 `source: builtin` selects a plugin compiled into the running omni build. `enabled`
@@ -19,21 +19,21 @@ settings live under `modules.project_discovery`:
 
 ```yaml
 plugins:
-  - source: builtin
-    name: "@omni/javascript"
-    id: frontend
-    modules:
-      project_discovery:
-        options:
-          infer_project_edges: true
-        dependency_bindings:
-          package-manager: "@omni/javascript"
-        defaults:
-          tasks:
-            cache:
-              enabled: true
-        apply:
-          - ./configs/frontend.apply.omni.yaml
+    - source: builtin
+      name: "@omni/javascript"
+      id: frontend
+      modules:
+          project_discovery:
+              options:
+                  infer_project_edges: true
+              dependency_bindings:
+                  package-manager: "@omni/javascript"
+              defaults:
+                  tasks:
+                      cache:
+                          enabled: true
+              apply:
+                  - ./configs/frontend.apply.omni.yaml
 ```
 
 `defaults` and `apply` are workspace-owned baselines and patches for the activation's
