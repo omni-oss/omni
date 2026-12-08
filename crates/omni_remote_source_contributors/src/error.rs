@@ -147,6 +147,13 @@ pub(crate) enum PluginSourceErrorInner {
         source: omni_remote_source::error::Error,
     },
 
+    #[error("{message}")]
+    #[diagnostic(
+        code = "plugin_source.not_installed",
+        hint = "run `omni remote-sources install --plugins`"
+    )]
+    NotInstalled { message: String },
+
     #[error(
         "cannot capture plugin artifact {activation} ({locator}) at {root}: {source}"
     )]

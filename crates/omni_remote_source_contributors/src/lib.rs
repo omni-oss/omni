@@ -32,8 +32,8 @@ pub use projection::ProjectionRemoteContributor;
 pub use tool::ToolRemoteContributor;
 
 pub(crate) use materialize::{
-    MaterializedSource, StoreKey, materialize_flat_remote, materialize_source,
-    store_key,
+    MaterializedSource, StoreKey, installed_only_source,
+    materialize_flat_remote, materialize_source, store_key,
 };
 
 use omni_configurations::{GitSource, SourceConfig, SourceConfigProfile};

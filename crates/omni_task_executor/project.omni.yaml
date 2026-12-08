@@ -15,6 +15,11 @@ tasks:
         bench: cache_lookup
     enabled: true
 
+  test:
+    env:
+      vars:
+        RUST_TEST_ADDITIONAL_ARGS: --features plugin-tests
+
 dependencies:
   - omni_core
   - omni_retry_config
@@ -45,9 +50,3 @@ dependencies:
   - omni_utils
   - omni_test_utils
   - omni_tracing_subscriber
-
-tasks:
-  test:
-    env:
-      vars:
-        RUST_TEST_ADDITIONAL_ARGS: --features plugin-tests

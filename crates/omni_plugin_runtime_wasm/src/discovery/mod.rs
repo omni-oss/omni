@@ -29,18 +29,94 @@ wasmtime::component::bindgen!({
 /// The only import namespace a production component may use.
 pub const HOST_INTERFACE: &str = "omni:project-discovery/host@0.1.0";
 
+/// A store limiter that caps the aggregate linear memory across every memory
+/// in the store, not just each memory separately.
+#[derive(Clone)]
+pub struct AggregateMemoryLimiter {
+    limit: usize,
+    used: usize,
+    inner: wasmtime::StoreLimits,
+}
+
+impl AggregateMemoryLimiter {
+    pub fn new(limit: usize, inner: wasmtime::StoreLimits) -> Self {
+        Self {
+            limit,
+            used: 0,
+            inner,
+        }
+    }
+}
+
+impl wasmtime::ResourceLimiter for AggregateMemoryLimiter {
+    fn memory_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        let delta = desired.saturating_sub(current);
+        if self.used.saturating_add(delta) > self.limit {
+            return Err(wasmtime::Error::msg(format!(
+                "aggregate guest memory limit of {} bytes exceeded (used {} + requested {} bytes)",
+                self.limit, self.used, delta
+            )));
+        }
+        let allowed = self.inner.memory_growing(current, desired, maximum)?;
+        if allowed {
+            self.used = self.used.saturating_add(delta);
+        }
+        Ok(allowed)
+    }
+
+    fn memory_grow_failed(
+        &mut self,
+        error: wasmtime::Error,
+    ) -> wasmtime::Result<()> {
+        self.inner.memory_grow_failed(error)
+    }
+
+    fn table_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        self.inner.table_growing(current, desired, maximum)
+    }
+
+    fn table_grow_failed(
+        &mut self,
+        error: wasmtime::Error,
+    ) -> wasmtime::Result<()> {
+        self.inner.table_grow_failed(error)
+    }
+
+    fn instances(&self) -> usize {
+        self.inner.instances()
+    }
+
+    fn tables(&self) -> usize {
+        self.inner.tables()
+    }
+
+    fn memories(&self) -> usize {
+        self.inner.memories()
+    }
+}
+
 /// Host state for one store/instance.
 #[derive(Clone)]
 pub struct HostState {
     pub services: OwnedPluginServices,
-    pub limits: wasmtime::StoreLimits,
+    pub limits: AggregateMemoryLimiter,
     remaining_read_bytes: u64,
 }
 
 impl HostState {
     pub fn new(
         services: OwnedPluginServices,
-        limits: wasmtime::StoreLimits,
+        limits: AggregateMemoryLimiter,
     ) -> Self {
         let remaining_read_bytes = services
             .limits
@@ -326,6 +402,7 @@ impl CompiledPlugin {
             .instances(8)
             .trap_on_grow_failure(true)
             .build();
+        let limits = AggregateMemoryLimiter::new(host_memory, limits);
         let mut store = wasmtime::Store::new(
             self.engine.engine(),
             HostState::new(services, limits),
@@ -431,4 +508,26 @@ pub fn is_production_world(
 
 pub fn _arc<T>(value: T) -> Arc<T> {
     Arc::new(value)
+}
+
+#[cfg(test)]
+mod limiter_tests {
+    use super::*;
+    use wasmtime::ResourceLimiter as _;
+
+    #[test]
+    fn aggregate_memory_cap_charges_every_memory() {
+        let inner = wasmtime::StoreLimitsBuilder::new()
+            .memory_size(1024 * 1024)
+            .trap_on_grow_failure(true)
+            .build();
+        let mut limiter = AggregateMemoryLimiter::new(1024 * 1024, inner);
+
+        // One memory may use 640 KiB.
+        assert!(limiter.memory_growing(0, 640 * 1024, None).unwrap());
+        // A second 640 KiB memory would exceed the 1 MiB aggregate cap.
+        assert!(limiter.memory_growing(0, 640 * 1024, None).is_err());
+        // A smaller second memory still fits.
+        assert!(limiter.memory_growing(0, 128 * 1024, None).unwrap());
+    }
 }

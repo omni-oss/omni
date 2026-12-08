@@ -875,10 +875,8 @@ impl<TSys: ContextSys> Context<TSys> {
                 .into(),
             );
         };
-        source.rebind_paths(
-            self.sources_dir()?,
-            &self.omni_dir().join("sources").join("lock.json"),
-        );
+        let sources_dir = self.sources_dir()?;
+        let lockfile = self.omni_dir().join("sources").join("lock.json");
         let deadline = std::time::Instant::now()
             + std::time::Duration::from_millis(
                 runtime
@@ -891,6 +889,8 @@ impl<TSys: ContextSys> Context<TSys> {
             .registrations(
                 &self.workspace,
                 self.root_dir(),
+                sources_dir,
+                &lockfile,
                 runtime.cancellation(),
                 deadline,
             )

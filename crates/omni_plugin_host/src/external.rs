@@ -39,14 +39,12 @@ impl ExternalPluginLoadError {
 /// Resolves external plugin entries to host registrations.
 #[async_trait]
 pub trait ExternalPluginRegistrationSource: Send + Sync {
-    /// Update context-derived source-store paths after a reload. Runtimes that
-    /// own fixed paths may ignore this.
-    fn rebind_paths(&self, _sources_dir: &Path, _lockfile_path: &Path) {}
-
     async fn registrations(
         &self,
         workspace: &WorkspaceConfiguration,
         workspace_root: &Path,
+        sources_dir: &Path,
+        lockfile_path: &Path,
         cancellation: &dyn Cancellation,
         deadline: Instant,
     ) -> Result<Vec<ExternalPluginRegistration>, ExternalPluginLoadError>;

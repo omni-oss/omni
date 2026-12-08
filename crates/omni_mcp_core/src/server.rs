@@ -293,20 +293,9 @@ where
             .and_then(|ctx| {
                 #[cfg(feature = "plugin-wasm-rt")]
                 {
-                    if !ctx
-                        .workspace_configuration()
-                        .plugins
-                        .iter()
-                        .any(|entry| entry.is_enabled() && !entry.is_builtin())
-                    {
-                        return Ok(ctx);
-                    }
                     let loader = std::sync::Arc::new(
                         omni_plugin_runtime_wasm::discovery::WasmExternalPluginLoader::new(
                             sys.clone(),
-                            ctx.root_dir().to_path_buf(),
-                            ctx.sources_dir()?.to_path_buf(),
-                            ctx.omni_dir().join("sources").join("lock.json"),
                         ),
                     );
                     Ok(ctx.with_external_plugin_registration_source(loader)?)

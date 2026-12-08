@@ -64,23 +64,8 @@ fn attach_wasm_loader(
     ctx: Context<RealSys>,
     sys: RealSys,
 ) -> Result<Context<RealSys>, ContextError> {
-    if !ctx
-        .workspace_configuration()
-        .plugins
-        .iter()
-        .any(|entry| entry.is_enabled() && !entry.is_builtin())
-    {
-        return Ok(ctx);
-    }
-    let sources_dir = ctx.sources_dir()?.to_path_buf();
-    let lockfile = ctx.omni_dir().join("sources").join("lock.json");
     let loader = std::sync::Arc::new(
-        omni_plugin_runtime_wasm::discovery::WasmExternalPluginLoader::new(
-            sys,
-            ctx.root_dir().to_path_buf(),
-            sources_dir,
-            lockfile,
-        ),
+        omni_plugin_runtime_wasm::discovery::WasmExternalPluginLoader::new(sys),
     );
     ctx.with_external_plugin_registration_source(loader)
 }

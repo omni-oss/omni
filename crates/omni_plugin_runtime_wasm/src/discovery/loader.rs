@@ -1,7 +1,7 @@
 //! Installed-only P09 source resolution for the Wasm runtime.
 
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -13,7 +13,7 @@ use omni_plugin_host::{
     ExternalPluginRegistrationSource,
 };
 use omni_remote_source::{
-    InstallOptions, lease::LeaseSet, manager::RemoteSourceManager,
+    lease::LeaseSet, manager::RemoteSourceManager,
     manager::config::RemoteSourceConfig, sys::RemoteSourceSys,
 };
 use omni_remote_source_contributors::{
@@ -26,45 +26,52 @@ use crate::engine::{WasmEngine, WasmEngineConfig};
 
 const DEFAULT_CACHE_ENTRIES: usize = 8;
 
-static CACHE: OnceLock<Arc<CompiledCache>> = OnceLock::new();
+static CACHE: OnceLock<Result<Arc<CompiledCache>, String>> = OnceLock::new();
 
-fn global_cache() -> &'static Arc<CompiledCache> {
-    CACHE.get_or_init(|| {
-        let config = WasmEngineConfig::default();
-        let engine = WasmEngine::new(config.clone())
-            .expect("the default Wasm engine is valid");
-        Arc::new(CompiledCache::new(
-            engine,
-            DEFAULT_CACHE_ENTRIES,
-            config.max_retained_component_bytes as usize,
-        ))
-    })
+fn global_cache() -> Result<&'static Arc<CompiledCache>, String> {
+    CACHE
+        .get_or_init(|| {
+            let config = WasmEngineConfig::default();
+            let engine = WasmEngine::new(config.clone())
+                .map_err(|error| error.to_string())?;
+            Ok(Arc::new(CompiledCache::new(
+                engine,
+                DEFAULT_CACHE_ENTRIES,
+                config.max_retained_component_bytes as usize,
+            )))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+fn cancelled_error() -> ExternalPluginLoadError {
+    ExternalPluginLoadError::new(
+        "plugin_runtime.cancelled",
+        "external plugin loading was cancelled",
+    )
+}
+
+fn deadline_error() -> ExternalPluginLoadError {
+    ExternalPluginLoadError::new(
+        "plugin_runtime.cancelled",
+        "external plugin source resolution exceeded the command deadline",
+    )
 }
 
 /// Loads enabled external plugin descriptors through P09 and compiles them.
+///
+/// The loader owns no paths: the context passes its source store and lockfile
+/// on every request, so clones of one context cannot observe another's paths.
 pub struct WasmExternalPluginLoader<TSys> {
     sys: TSys,
-    workspace_root: PathBuf,
-    sources_dir: Mutex<PathBuf>,
-    lockfile_path: Mutex<PathBuf>,
 }
 
 impl<TSys> WasmExternalPluginLoader<TSys>
 where
     TSys: RemoteSourceSys + Send + Sync + 'static,
 {
-    pub fn new(
-        sys: TSys,
-        workspace_root: impl Into<PathBuf>,
-        sources_dir: impl Into<PathBuf>,
-        lockfile_path: impl Into<PathBuf>,
-    ) -> Self {
-        Self {
-            sys,
-            workspace_root: workspace_root.into(),
-            sources_dir: Mutex::new(sources_dir.into()),
-            lockfile_path: Mutex::new(lockfile_path.into()),
-        }
+    pub fn new(sys: TSys) -> Self {
+        Self { sys }
     }
 }
 
@@ -73,65 +80,55 @@ impl<TSys> ExternalPluginRegistrationSource for WasmExternalPluginLoader<TSys>
 where
     TSys: RemoteSourceSys + Send + Sync + 'static,
 {
-    fn rebind_paths(&self, sources_dir: &Path, lockfile_path: &Path) {
-        *self.sources_dir.lock().expect("sources path poisoned") =
-            sources_dir.to_path_buf();
-        *self.lockfile_path.lock().expect("lockfile path poisoned") =
-            lockfile_path.to_path_buf();
-    }
-
     async fn registrations(
         &self,
         workspace: &WorkspaceConfiguration,
-        _workspace_root: &Path,
+        workspace_root: &Path,
+        sources_dir: &Path,
+        lockfile_path: &Path,
         cancellation: &dyn Cancellation,
         deadline: Instant,
     ) -> Result<Vec<ExternalPluginRegistration>, ExternalPluginLoadError> {
-        if cancellation.is_cancelled() || Instant::now() >= deadline {
-            return Err(ExternalPluginLoadError::new(
-                "plugin_runtime.cancelled",
-                "external plugin loading was cancelled",
-            ));
+        if cancellation.is_cancelled() {
+            return Err(cancelled_error());
         }
-        let lockfile_path = self
-            .lockfile_path
-            .lock()
-            .expect("lockfile path poisoned")
-            .clone();
-        let sources_dir = self
-            .sources_dir
-            .lock()
-            .expect("sources path poisoned")
-            .clone();
-        let manager = RemoteSourceManager::new(
-            RemoteSourceConfig::builder()
-                .lockfile_path(lockfile_path)
-                .store_root_path(sources_dir)
-                .build(),
-            self.sys.clone(),
-        )
-        .await
-        .map_err(|error| {
-            ExternalPluginLoadError::new(
-                diagnostic_code(&error, "plugin_source.materialize"),
-                error.to_string(),
-            )
-        })?;
-        let resolver = PluginSourceResolver::new(
-            workspace.plugins.clone(),
-            self.workspace_root.clone(),
-            PluginSourceLimits::default(),
-        );
-        let leases = LeaseSet::new();
-        let resolve = resolver.resolve(
-            &manager,
-            &InstallOptions { update: false },
-            &leases,
-        );
-        tokio::pin!(resolve);
+        if Instant::now() >= deadline {
+            return Err(deadline_error());
+        }
+
         let deadline_future =
             tokio::time::sleep_until(tokio::time::Instant::from_std(deadline));
         tokio::pin!(deadline_future);
+
+        let manager = tokio::select! {
+            result = RemoteSourceManager::new(
+                RemoteSourceConfig::builder()
+                    .lockfile_path(lockfile_path.to_path_buf())
+                    .store_root_path(sources_dir.to_path_buf())
+                    .build(),
+                self.sys.clone(),
+            ) => result.map_err(|error| {
+                ExternalPluginLoadError::new(
+                    diagnostic_code(&error, "plugin_source.materialize"),
+                    error.to_string(),
+                )
+            })?,
+            () = &mut deadline_future => return Err(deadline_error()),
+        };
+
+        let resolver = PluginSourceResolver::new(
+            workspace.plugins.clone(),
+            workspace_root.to_path_buf(),
+            PluginSourceLimits::default(),
+        );
+        let leases = LeaseSet::new();
+        let refs_path = lockfile_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("refs")
+            .join("plugin.json");
+        let resolve = resolver.resolve_installed(&manager, &refs_path, &leases);
+        tokio::pin!(resolve);
         let sources = tokio::select! {
             result = &mut resolve => result.map_err(|error| {
                 ExternalPluginLoadError::new(
@@ -139,21 +136,16 @@ where
                     error.to_string(),
                 )
             })?,
-            () = &mut deadline_future => {
-                return Err(ExternalPluginLoadError::new(
-                    "plugin_runtime.cancelled",
-                    "external plugin source resolution exceeded the command deadline",
-                ));
-            }
+            () = &mut deadline_future => return Err(deadline_error()),
         };
 
         let mut out = Vec::new();
         for descriptor in sources.descriptors {
-            if cancellation.is_cancelled() || Instant::now() >= deadline {
-                return Err(ExternalPluginLoadError::new(
-                    "plugin_runtime.cancelled",
-                    "external plugin loading was cancelled",
-                ));
+            if cancellation.is_cancelled() {
+                return Err(cancelled_error());
+            }
+            if Instant::now() >= deadline {
+                return Err(deadline_error());
             }
             let PluginDescriptorKind::External {
                 source,
@@ -167,9 +159,12 @@ where
                 continue;
             }
             let entry: Arc<[u8]> = Arc::from(artifact.load_entry().as_slice());
+            let cache = global_cache().map_err(|error| {
+                ExternalPluginLoadError::new("plugin_runtime.load", error)
+            })?;
             let registration = registration(
                 manifest,
-                Arc::clone(global_cache()),
+                Arc::clone(cache),
                 entry,
                 source.identity(),
                 &artifact,
