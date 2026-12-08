@@ -629,7 +629,7 @@ The benchmark guard runs `task_execution/load_and_run/exec_layered_120p_3t`
 in the minimal configuration and compares its Criterion median with
 `scripts/plugin-feature-bench-baseline.json`, measured from the first
 post-feature minimal build on the same runner, with a stated tolerance
-(currently 25% to absorb GitHub-hosted runner variance). The pre-feature
+(currently 50% to absorb GitHub-hosted runner variance). The pre-feature
 default result is recorded for context but is not the regression baseline. The fixture rebuild script is owned by P13.7; it installs exactly
 `wasm-tools 1.263.0`, rebuilds the guest, prints all three pinned tool versions,
 and checks the import set plus a stable semantic hash (not necessarily byte

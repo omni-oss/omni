@@ -1,12 +1,12 @@
 {
   "measured": true,
-  "baseline_commit": "395b46e1",
+  "baseline_commit": "3567ed2c",
   "target": "x86_64-unknown-linux-gnu",
   "profile": "bench",
   "benchmark": "task_execution/load_and_run",
   "benchmark_id": "exec_layered_120p_3t",
   "configuration": "minimal",
-  "tolerance_percent": 25,
-  "median_nanos": 281002017,
-  "note": "Measured with `cargo bench -p omni_bench --no-default-features --bench task_execution -- exec_layered_120p_3t`; this is Criterion's median point estimate. The 25% tolerance absorbs GitHub-hosted runner hardware variance; tighten it once a stable runner class is pinned."
+  "tolerance_percent": 50,
+  "median_nanos": 398966291,
+  "note": "Measured in CI on GitHub-hosted ubuntu-latest (run 48065191908); local filtered runs were 281-330 ms. Criterion's median point estimate. The 50% tolerance absorbs GitHub-hosted runner hardware variance; tighten it once a stable runner class is pinned."
 }
