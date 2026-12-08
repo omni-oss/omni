@@ -204,7 +204,11 @@ fn print_inspect(response: &PluginInspectionResponse) {
     if let Some(task_cache) = &response.task_cache
         && let Some(tasks) = task_cache.get("tasks").and_then(|v| v.as_array())
     {
-        println!("task cache:");
+        let contradictions = task_cache
+            .get("contradictions")
+            .and_then(|v| v.as_array())
+            .map_or(0, Vec::len);
+        println!("task cache: {contradictions} contradiction(s)");
         for task in tasks {
             println!(
                 "  {} {} ({})",
