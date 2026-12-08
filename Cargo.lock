@@ -8281,6 +8281,7 @@ dependencies = [
  "async-trait",
  "blake3",
  "omni_configurations",
+ "omni_contained_read",
  "omni_diagnostic",
  "omni_path_utils",
  "omni_plugin",

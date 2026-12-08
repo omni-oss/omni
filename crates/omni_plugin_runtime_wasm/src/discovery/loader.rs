@@ -58,6 +58,23 @@ fn deadline_error() -> ExternalPluginLoadError {
     )
 }
 
+fn source_limits(
+    workspace: &WorkspaceConfiguration,
+) -> Result<PluginSourceLimits, ExternalPluginLoadError> {
+    let fs = workspace.containment.fs_read_limits().map_err(|error| {
+        ExternalPluginLoadError::new(
+            "plugin_source.limits",
+            format!("invalid `containment` configuration: {error}"),
+        )
+    })?;
+    PluginSourceLimits::from_input_limits(omni_contained_read::input_limits(
+        &fs,
+    ))
+    .map_err(|error| {
+        ExternalPluginLoadError::new("plugin_source.limits", error.to_string())
+    })
+}
+
 /// Loads enabled external plugin descriptors through P09 and compiles them.
 ///
 /// The loader owns no paths: the context passes its source store and lockfile
@@ -114,12 +131,13 @@ where
                 )
             })?,
             () = &mut deadline_future => return Err(deadline_error()),
+            () = cancellation.cancelled() => return Err(cancelled_error()),
         };
 
         let resolver = PluginSourceResolver::new(
             workspace.plugins.clone(),
             workspace_root.to_path_buf(),
-            PluginSourceLimits::default(),
+            source_limits(workspace)?,
         );
         let leases = LeaseSet::new();
         let refs_path = lockfile_path
@@ -137,6 +155,7 @@ where
                 )
             })?,
             () = &mut deadline_future => return Err(deadline_error()),
+            () = cancellation.cancelled() => return Err(cancelled_error()),
         };
 
         let mut out = Vec::new();

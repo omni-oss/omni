@@ -400,8 +400,6 @@ pub struct PluginDiscoveryRuntime {
     pub registry: HostRegistry,
     /// Base host config. Its identity is recomputed per load.
     pub config: HostConfig,
-    /// External markers learned by the last walk, reused by marker reselection.
-    external_markers: Mutex<Vec<omni_plugin_configurations::MarkerDeclaration>>,
     /// Optional external-plugin loader. The runtime is context-neutral.
     external_source: Mutex<
         Option<
@@ -486,7 +484,6 @@ impl PluginDiscoveryRuntime {
         Self {
             registry,
             config,
-            external_markers: Mutex::new(Vec::new()),
             external_source: Mutex::new(None),
             inference: Mutex::new(None),
             inference_is_disk_store: false,
@@ -528,19 +525,6 @@ impl PluginDiscoveryRuntime {
         >,
     ) {
         *lock_unpoisoned(&self.external_source) = Some(source);
-    }
-
-    pub fn set_external_markers(
-        &self,
-        markers: Vec<omni_plugin_configurations::MarkerDeclaration>,
-    ) {
-        *lock_unpoisoned(&self.external_markers) = markers;
-    }
-
-    pub fn external_markers(
-        &self,
-    ) -> Vec<omni_plugin_configurations::MarkerDeclaration> {
-        lock_unpoisoned(&self.external_markers).clone()
     }
 
     pub fn has_external_source(&self) -> bool {

@@ -42,6 +42,44 @@ use omni_configurations::{
     RemoteCacheConfiguration, TaskExtensionError, WorkspaceConfiguration,
 };
 
+/// Per-context external marker cache. Cloning a context starts with an empty
+/// cache and equality ignores it, so the cache never changes context identity.
+#[derive(Default)]
+struct ExternalMarkerCache(
+    std::sync::Mutex<Vec<omni_plugin_configurations::MarkerDeclaration>>,
+);
+
+impl ExternalMarkerCache {
+    fn set(&self, markers: Vec<omni_plugin_configurations::MarkerDeclaration>) {
+        *self.0.lock().unwrap_or_else(|error| error.into_inner()) = markers;
+    }
+
+    fn get(&self) -> Vec<omni_plugin_configurations::MarkerDeclaration> {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+}
+
+impl Clone for ExternalMarkerCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for ExternalMarkerCache {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for ExternalMarkerCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ExternalMarkerCache(..)")
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Context<TSys: ContextSys = RealSysSync> {
     env_root_dir_marker: String,
@@ -67,6 +105,9 @@ pub struct Context<TSys: ContextSys = RealSysSync> {
     tracing_config: TracingConfig,
     plugin_discovery:
         Option<std::sync::Arc<crate::plugin_discovery::PluginDiscoveryRuntime>>,
+    /// External marker declarations derived by this context's discovery.
+    /// Kept per context so a reload sharing the runtime cannot overwrite them.
+    external_markers: ExternalMarkerCache,
     sys: TSys,
 }
 
@@ -262,6 +303,7 @@ impl<TSys: ContextSys> Context<TSys> {
             sys,
             tracing_config: tracing_config.clone(),
             plugin_discovery: None,
+            external_markers: ExternalMarkerCache::default(),
         };
 
         tracing::trace!(
@@ -716,6 +758,19 @@ impl<TSys: ContextSys> Context<TSys> {
         self.discover_project_paths_with(&walker).await
     }
 
+    fn set_external_markers(
+        &self,
+        markers: Vec<omni_plugin_configurations::MarkerDeclaration>,
+    ) {
+        self.external_markers.set(markers);
+    }
+
+    fn external_markers(
+        &self,
+    ) -> Vec<omni_plugin_configurations::MarkerDeclaration> {
+        self.external_markers.get()
+    }
+
     /// The default walk's marker selection, for revalidation.
     pub(crate) fn default_marker_reselect(
         &self,
@@ -736,9 +791,7 @@ impl<TSys: ContextSys> Context<TSys> {
         let projects = self.workspace.projects.clone().normalize();
         let mut markers =
             omni_plugin_builtins::marker_declarations(&self.workspace.plugins);
-        if let Some(runtime) = &self.plugin_discovery {
-            markers.extend(runtime.external_markers());
-        }
+        markers.extend(self.external_markers());
         let cache_dir = self.canonical_cache_dir();
         let sys = self.sys.clone();
         std::sync::Arc::new(move || {
@@ -772,41 +825,40 @@ impl<TSys: ContextSys> Context<TSys> {
         let projects = self.workspace.projects.clone().normalize();
         let mut markers =
             omni_plugin_builtins::marker_declarations(&self.workspace.plugins);
-        if let Some(runtime) = &self.plugin_discovery {
-            if runtime.has_external_source() {
-                let external =
-                    self.external_plugin_registrations(runtime).await?;
-                runtime.set_external_markers(
-                    external
-                        .iter()
-                        .flat_map(|item| {
-                            item.registration
-                                .manifest()
-                                .modules
-                                .project_discovery
-                                .as_ref()
-                                .into_iter()
-                                .flat_map(|module| {
-                                    module
-                                        .discovery
-                                        .as_ref()
-                                        .into_iter()
-                                        .flat_map(|discovery| {
-                                            discovery.markers.iter().map(|marker| {
-                                                omni_plugin_configurations::MarkerDeclaration::new(
-                                                    item.registration.effective_id(),
-                                                    marker,
-                                                    omni_plugin_configurations::MarkerKind::Project,
-                                                )
-                                            })
+        if let Some(runtime) = &self.plugin_discovery
+            && runtime.has_external_source()
+        {
+            let external = self.external_plugin_registrations(runtime).await?;
+            self.set_external_markers(
+                external
+                    .iter()
+                    .flat_map(|item| {
+                        item.registration
+                            .manifest()
+                            .modules
+                            .project_discovery
+                            .as_ref()
+                            .into_iter()
+                            .flat_map(|module| {
+                                module
+                                    .discovery
+                                    .as_ref()
+                                    .into_iter()
+                                    .flat_map(|discovery| {
+                                        discovery.markers.iter().map(|marker| {
+                                            omni_plugin_configurations::MarkerDeclaration::new(
+                                                item.registration.effective_id(),
+                                                marker,
+                                                omni_plugin_configurations::MarkerKind::Project,
+                                            )
                                         })
-                                })
-                        })
-                        .collect(),
-                );
-            }
-            markers.extend(runtime.external_markers());
+                                    })
+                            })
+                    })
+                    .collect(),
+            );
         }
+        markers.extend(self.external_markers());
         let mut discovered = ProjectDiscovery::new(
             self.root_dir(),
             &projects.include,
@@ -1018,7 +1070,7 @@ impl<TSys: ContextSys> Context<TSys> {
             (&self.plugin_discovery, &bootstrap)
         {
             let external = self.external_plugin_registrations(runtime).await?;
-            runtime.set_external_markers(
+            self.set_external_markers(
                 external
                     .iter()
                     .flat_map(|item| {
