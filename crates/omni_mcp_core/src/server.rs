@@ -289,6 +289,24 @@ where
                 )?
                 .with_builtin_plugin_discovery()?)
             })()
+            .and_then(|ctx| {
+                #[cfg(feature = "plugin-wasm-rt")]
+                {
+                    let loader = std::sync::Arc::new(
+                        omni_plugin_runtime_wasm::discovery::WasmExternalPluginLoader::new(
+                            sys.clone(),
+                            ctx.root_dir().to_path_buf(),
+                            ctx.sources_dir()?.to_path_buf(),
+                            ctx.omni_dir().join("sources").join("lock.json"),
+                        ),
+                    );
+                    return Ok(ctx.with_external_plugin_registration_source(loader)?);
+                }
+                #[cfg(not(feature = "plugin-wasm-rt"))]
+                {
+                    Ok(ctx)
+                }
+            })
             .map_err(|e| {
                 rmcp::model::ErrorData::internal_error(
                     format!("working_dir {}: {e:#}", dir.display()),

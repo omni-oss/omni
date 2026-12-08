@@ -50,11 +50,38 @@ fn ctx(
     tracing::trace!(?args, "cli_args_received");
 
     let sys = RealSys;
-    if let Some(root) = ws_root_dir {
-        context::from_args_root_dir_and_sys(args, root, sys, tracing)
+    let ctx = if let Some(root) = ws_root_dir {
+        context::from_args_root_dir_and_sys(args, root, sys.clone(), tracing)
     } else {
-        context::from_args_and_sys(args, sys, tracing)
-    }
+        context::from_args_and_sys(args, sys.clone(), tracing)
+    }?;
+    attach_wasm_loader(ctx, sys)
+}
+
+#[cfg(feature = "plugin-wasm-rt")]
+fn attach_wasm_loader(
+    ctx: Context<RealSys>,
+    sys: RealSys,
+) -> Result<Context<RealSys>, ContextError> {
+    let sources_dir = ctx.sources_dir()?.to_path_buf();
+    let lockfile = ctx.omni_dir().join("sources").join("lock.json");
+    let loader = std::sync::Arc::new(
+        omni_plugin_runtime_wasm::discovery::WasmExternalPluginLoader::new(
+            sys,
+            ctx.root_dir().to_path_buf(),
+            sources_dir,
+            lockfile,
+        ),
+    );
+    ctx.with_external_plugin_registration_source(loader)
+}
+
+#[cfg(not(feature = "plugin-wasm-rt"))]
+fn attach_wasm_loader(
+    ctx: Context<RealSys>,
+    _sys: RealSys,
+) -> Result<Context<RealSys>, ContextError> {
+    Ok(ctx)
 }
 
 pub async fn run(

@@ -218,6 +218,7 @@ omni_plugin_configurations = { path = "crates/omni_plugin_configurations" }
 omni_plugin = { path = "crates/omni_plugin" }
 omni_plugin_builtins = { path = "crates/omni_plugin_builtins" }
 omni_plugin_host = { path = "crates/omni_plugin_host" }
+omni_plugin_runtime_wasm = { path = "crates/omni_plugin_runtime_wasm" }
 omni_glob = { path = "crates/omni_glob" }
 omni_glob_config = { path = "crates/omni_glob_config" }
 omni_meta = { path = "crates/omni_meta" }

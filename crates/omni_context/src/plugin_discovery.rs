@@ -400,6 +400,14 @@ pub struct PluginDiscoveryRuntime {
     pub registry: HostRegistry,
     /// Base host config. Its identity is recomputed per load.
     pub config: HostConfig,
+    /// Optional external-plugin loader. The runtime is context-neutral.
+    external_source: Mutex<
+        Option<
+            std::sync::Arc<
+                dyn omni_plugin_host::ExternalPluginRegistrationSource,
+            >,
+        >,
+    >,
     pub inference: Mutex<Option<InferenceRuntime>>,
     /// Whether `inference` is the disk store, which follows a
     /// cache-dir change on reload. Injected stores are never replaced.
@@ -476,6 +484,7 @@ impl PluginDiscoveryRuntime {
         Self {
             registry,
             config,
+            external_source: Mutex::new(None),
             inference: Mutex::new(None),
             inference_is_disk_store: false,
             input_root: None,
@@ -506,6 +515,28 @@ impl PluginDiscoveryRuntime {
             #[cfg(test)]
             chunk_hook: None,
         }
+    }
+
+    /// Attach the external-plugin loader.
+    pub fn set_external_source(
+        &self,
+        source: std::sync::Arc<
+            dyn omni_plugin_host::ExternalPluginRegistrationSource,
+        >,
+    ) {
+        *lock_unpoisoned(&self.external_source) = Some(source);
+    }
+
+    pub fn has_external_source(&self) -> bool {
+        lock_unpoisoned(&self.external_source).is_some()
+    }
+
+    pub(crate) fn external_source(
+        &self,
+    ) -> Option<
+        std::sync::Arc<dyn omni_plugin_host::ExternalPluginRegistrationSource>,
+    > {
+        lock_unpoisoned(&self.external_source).clone()
     }
 
     /// Pin the input-view limits instead of resolving them from containment.
@@ -1867,11 +1898,29 @@ fn plugin_composition_error(root: &str, message: String) -> ContextError {
 /// that matches no registration is listed in `unmatched` and reported as a
 /// `workspace.plugin_unmatched` warning; it never fails the load.
 #[allow(clippy::result_large_err)]
+#[allow(dead_code)]
 pub(crate) fn workspace_load_inputs(
     base: &PluginDiscoveryRuntime,
     workspace: Option<&omni_configurations::WorkspaceConfiguration>,
     workspace_root: &Path,
     declaring_file: &Path,
+) -> Result<WorkspaceLoadInputs, ContextError> {
+    workspace_load_inputs_with_external(
+        base,
+        workspace,
+        workspace_root,
+        declaring_file,
+        &[],
+    )
+}
+
+#[allow(clippy::result_large_err)]
+pub(crate) fn workspace_load_inputs_with_external(
+    base: &PluginDiscoveryRuntime,
+    workspace: Option<&omni_configurations::WorkspaceConfiguration>,
+    workspace_root: &Path,
+    declaring_file: &Path,
+    external: &[omni_plugin_host::ExternalPluginRegistration],
 ) -> Result<WorkspaceLoadInputs, ContextError> {
     let entries = workspace.map_or(&[][..], |workspace| &workspace.plugins);
     let mut registry = HostRegistry::new();
@@ -1880,9 +1929,40 @@ pub(crate) fn workspace_load_inputs(
     let mut selections = Vec::new();
     let mut unmatched = Vec::new();
     let mut configured = Vec::new();
-    for entry in entries {
+    for (entry_index, entry) in entries.iter().enumerate() {
+        if let Some(external) = external
+            .iter()
+            .find(|candidate| candidate.activation_index == entry_index)
+        {
+            if !entry.is_enabled() {
+                continue;
+            }
+            configured.push(entry);
+            let effective = entry
+                .effective_id()
+                .unwrap_or_else(|| external.registration.effective_id());
+            let mut registration =
+                external.registration.clone().with_effective_id(effective);
+            if let Some(module) =
+                entry.base().modules.project_discovery.as_ref()
+            {
+                registration = registration
+                    .with_options(module.options.clone().into_iter().collect())
+                    .with_dependency_bindings(
+                        module
+                            .dependency_bindings
+                            .clone()
+                            .into_iter()
+                            .collect(),
+                    );
+            }
+            registry.register(registration);
+            continue;
+        }
         let Some(canonical) = entry.canonical_name() else {
-            unmatched.push("an external source".to_owned());
+            if entry.is_enabled() {
+                unmatched.push("an external source".to_owned());
+            }
             continue;
         };
         let Some(index) = base
@@ -2163,7 +2243,7 @@ fn plugin_root(
         })
 }
 
-fn plugin_error_text(message: String) -> ContextError {
+pub(crate) fn plugin_error_text(message: String) -> ContextError {
     crate::context::ContextErrorInner::PluginDiscovery {
         message,
         causes: Vec::new(),

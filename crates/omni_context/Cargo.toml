@@ -8,6 +8,7 @@ repository.workspace = true
 [features]
 default = ["plugin-native-builtins"]
 plugin-native-builtins = ["omni_plugin_builtins/plugin-native-builtins"]
+plugin-wasm-rt = []
 vendored-openssl = [
     "omni_cache/vendored-openssl",
     "omni_execution_plan/vendored-openssl",

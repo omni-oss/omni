@@ -445,6 +445,24 @@ impl<TSys: ContextSys> Context<TSys> {
         Ok(self.with_plugin_discovery_runtime(std::sync::Arc::new(runtime)))
     }
 
+    /// Attach the external plugin loader to the plugin discovery runtime.
+    pub fn with_external_plugin_registration_source(
+        self,
+        source: std::sync::Arc<
+            dyn omni_plugin_host::ExternalPluginRegistrationSource,
+        >,
+    ) -> Result<Self, ContextError> {
+        let Some(runtime) = &self.plugin_discovery else {
+            return Err(ContextErrorInner::Internal(
+                "external plugin loader requires a plugin discovery runtime"
+                    .to_owned(),
+            )
+            .into());
+        };
+        runtime.set_external_source(source);
+        Ok(self)
+    }
+
     /// Attach the compiled-in builtin adapters. Production composition roots
     /// call this once after `Context` construction. It validates the builtin
     /// feature gate, then attaches the unfiltered builtin registry even when no
@@ -905,12 +923,39 @@ impl<TSys: ContextSys> Context<TSys> {
         if let (Some(runtime), Some(bootstrap)) =
             (&self.plugin_discovery, &bootstrap)
         {
+            let external = if let Some(source) = runtime.external_source() {
+                let deadline = std::time::Instant::now()
+                    + std::time::Duration::from_millis(
+                        runtime
+                            .config
+                            .limits
+                            .get(omni_plugin::LimitId::InferenceCommandDeadline)
+                            .unwrap_or(30_000),
+                    );
+                source
+                    .registrations(
+                        &self.workspace,
+                        self.root_dir(),
+                        runtime.cancellation(),
+                        deadline,
+                    )
+                    .await
+                    .map_err(|error| {
+                        crate::plugin_discovery::plugin_error_text(format!(
+                            "external plugin load failed ({}): {}",
+                            error.code, error.message
+                        ))
+                    })?
+            } else {
+                Vec::new()
+            };
             let mut workspace_inputs =
-                crate::plugin_discovery::workspace_load_inputs(
+                crate::plugin_discovery::workspace_load_inputs_with_external(
                     runtime,
                     Some(&self.workspace),
                     self.root_dir(),
                     &self.workspace_source.0,
+                    &external,
                 )?;
             workspace_inputs.reselect_markers = Some(reselect);
             let mut discovered = runtime

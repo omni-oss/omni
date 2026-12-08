@@ -9,6 +9,7 @@ version = "0.21.0"
 [features]
 default = ["plugin-native-builtins"]
 plugin-native-builtins = ["omni_context/plugin-native-builtins"]
+plugin-wasm-rt = ["omni_context/plugin-wasm-rt", "omni_api/plugin-wasm-rt", "omni_mcp_core/plugin-wasm-rt"]
 vendored-openssl = [
     "omni_cache/vendored-openssl",
     "omni_execution_plan/vendored-openssl",
