@@ -126,7 +126,9 @@ impl<TSys: ContextSys> LoadedContext<TSys> {
     pub fn plugin_inspection(
         &self,
     ) -> Option<&crate::plugin_inspection::PluginInspection> {
-        self.retained.as_ref().map(|retained| &retained.inspection)
+        self.retained
+            .as_ref()
+            .map(|retained| retained.inspection.as_ref())
     }
 
     /// Whether the context has a plugin discovery runtime at all.

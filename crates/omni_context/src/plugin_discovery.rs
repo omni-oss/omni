@@ -136,7 +136,7 @@ pub struct RetainedDiscovery {
     pub declared_markers: BTreeSet<String>,
     pub diagnostics: DiscoveryDiagnostics,
     pub metrics: omni_plugin_host::HostMetrics,
-    pub inspection: crate::plugin_inspection::PluginInspection,
+    pub inspection: Box<crate::plugin_inspection::PluginInspection>,
 }
 
 impl RetainedDiscovery {
@@ -1560,7 +1560,7 @@ impl PluginDiscoveryRuntime {
                 .collect(),
             diagnostics: DiscoveryDiagnostics::default(),
             metrics: host.metrics(),
-            inspection,
+            inspection: Box::new(inspection),
         };
         Ok(PreparedDiscovery {
             projects,

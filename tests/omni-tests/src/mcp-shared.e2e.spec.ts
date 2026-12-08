@@ -47,7 +47,7 @@ describe(
                 cwd: launch.cwd,
                 shared: true,
             });
-            expect((await client.listTools()).tools).toHaveLength(26);
+            expect((await client.listTools()).tools).toHaveLength(28);
             expect(readdirSync(launch.cwd)).toEqual([]);
         });
 
