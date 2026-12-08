@@ -67,3 +67,31 @@ describe("+plugin @plugin @e2e (P12 inspection)", () => {
         );
     });
 });
+
+describe("+plugin @plugin @e2e (project config flag)", () => {
+    it("appends the plugin inspection report only when requested", async () => {
+        const ws = makeWorkspace(spec);
+        const plain = await runOmni(
+            ["project", "print-config", "app", "-f", "json"],
+            { cwd: ws.cwd },
+        );
+        expect(plain).toHaveSucceeded();
+        expect(JSON.parse(plain.stdout)).not.toHaveProperty("plugins");
+
+        const flagged = await runOmni(
+            ["project", "print-config", "app", "--plugins", "-f", "json"],
+            { cwd: ws.cwd },
+        );
+        expect(flagged).toHaveSucceeded();
+        const response = JSON.parse(flagged.stdout);
+        expect(response.config.name).toBe("app");
+        expect(response.plugins.availability).toBe("available");
+        expect(response.plugins.inspection.activations).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    effective_id: "@omni/javascript",
+                }),
+            ]),
+        );
+    });
+});
