@@ -940,6 +940,10 @@ impl<TSys: ContextSys> Context<TSys> {
                             .get(omni_plugin::LimitId::InferenceCommandDeadline)
                             .unwrap_or(30_000),
                     );
+                source.rebind_paths(
+                    self.sources_dir()?,
+                    &self.omni_dir().join("sources").join("lock.json"),
+                );
                 source
                     .registrations(
                         &self.workspace,

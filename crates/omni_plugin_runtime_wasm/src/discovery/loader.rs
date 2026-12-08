@@ -1,7 +1,7 @@
 //! Installed-only P09 source resolution for the Wasm runtime.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -45,8 +45,8 @@ fn global_cache() -> &'static Arc<CompiledCache> {
 pub struct WasmExternalPluginLoader<TSys> {
     sys: TSys,
     workspace_root: PathBuf,
-    sources_dir: PathBuf,
-    lockfile_path: PathBuf,
+    sources_dir: Mutex<PathBuf>,
+    lockfile_path: Mutex<PathBuf>,
 }
 
 impl<TSys> WasmExternalPluginLoader<TSys>
@@ -62,8 +62,8 @@ where
         Self {
             sys,
             workspace_root: workspace_root.into(),
-            sources_dir: sources_dir.into(),
-            lockfile_path: lockfile_path.into(),
+            sources_dir: Mutex::new(sources_dir.into()),
+            lockfile_path: Mutex::new(lockfile_path.into()),
         }
     }
 }
@@ -73,6 +73,13 @@ impl<TSys> ExternalPluginRegistrationSource for WasmExternalPluginLoader<TSys>
 where
     TSys: RemoteSourceSys + Send + Sync + 'static,
 {
+    fn rebind_paths(&self, sources_dir: &Path, lockfile_path: &Path) {
+        *self.sources_dir.lock().expect("sources path poisoned") =
+            sources_dir.to_path_buf();
+        *self.lockfile_path.lock().expect("lockfile path poisoned") =
+            lockfile_path.to_path_buf();
+    }
+
     async fn registrations(
         &self,
         workspace: &WorkspaceConfiguration,
@@ -86,10 +93,20 @@ where
                 "external plugin loading was cancelled",
             ));
         }
+        let lockfile_path = self
+            .lockfile_path
+            .lock()
+            .expect("lockfile path poisoned")
+            .clone();
+        let sources_dir = self
+            .sources_dir
+            .lock()
+            .expect("sources path poisoned")
+            .clone();
         let manager = RemoteSourceManager::new(
             RemoteSourceConfig::builder()
-                .lockfile_path(self.lockfile_path.clone())
-                .store_root_path(self.sources_dir.clone())
+                .lockfile_path(lockfile_path)
+                .store_root_path(sources_dir)
                 .build(),
             self.sys.clone(),
         )
