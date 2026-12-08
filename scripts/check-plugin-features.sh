@@ -213,11 +213,12 @@ check_bench() {
         echo "==> bench: no measured baseline recorded yet; skipping the regression comparison"
         return
     fi
-    local benchmark_id
+    local benchmark benchmark_id
+    benchmark="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["benchmark"])' "$BENCH_BASELINE")"
     benchmark_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["benchmark_id"])' "$BENCH_BASELINE")"
     export CARGO_TARGET_DIR="$TARGET_ROOT/minimal"
     cargo bench -p omni_bench --no-default-features \
-        --bench task_execution -- "$benchmark_id"
+        --bench task_execution -- "$benchmark/$benchmark_id"
     local estimate
     estimate="$(find "$CARGO_TARGET_DIR/criterion" -path "*load_and_run*/$benchmark_id/new/estimates.json" -print -quit)"
     if [[ -z "$estimate" ]]; then
