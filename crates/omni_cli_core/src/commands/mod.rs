@@ -22,8 +22,9 @@ use crate::{
         cache::CacheCommand, code::CodeCommand, declspec::DeclspecCommand,
         diagnostics::DiagnosticsCommand, generator::GeneratorCommand,
         hash::HashCommand, ignore::IgnoreCommand, init::InitCommand,
-        project::ProjectCommand, projection::ProjectionCommand,
-        remote_source::RemoteSourcesCommand, tool::ToolCommand,
+        plugin::PluginCommand, project::ProjectCommand,
+        projection::ProjectionCommand, remote_source::RemoteSourcesCommand,
+        tool::ToolCommand,
     },
 };
 
@@ -43,6 +44,7 @@ pub mod ignore;
 pub mod init;
 pub mod mcp;
 pub mod pack;
+pub mod plugin;
 pub mod project;
 pub mod projection;
 pub mod remote_source;
@@ -261,6 +263,9 @@ pub enum CliSubcommands {
 
     #[command(about = "Project related commands")]
     Project(ProjectCommand),
+
+    #[command(about = "Inspect enabled plugins")]
+    Plugin(PluginCommand),
 
     #[command(
         about = "Materialize files from sources into the workspace via links"

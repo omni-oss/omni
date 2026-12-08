@@ -322,6 +322,10 @@ where
             "project_config" => {
                 call1(args, |p| self.tool_project_config(p)).await
             }
+            "plugin_list" => call1(args, |p| self.tool_plugin_list(p)).await,
+            "plugin_inspect" => {
+                call1(args, |p| self.tool_plugin_inspect(p)).await
+            }
             "generator_list" => call0(self.tool_generator_list()).await,
             "generator_inspect" => {
                 call1(args, |p| self.tool_generator_inspect(p)).await
@@ -389,6 +393,8 @@ fn shared_working_dir(
         | "tool_list" => parse::<EmptyParams>(args),
         "project_list" => parse::<ProjectListParams>(args),
         "project_config" => parse::<ProjectConfigParams>(args),
+        "plugin_list" => parse::<PluginListParams>(args),
+        "plugin_inspect" => parse::<PluginInspectParams>(args),
         "generator_inspect" => parse::<GeneratorInspectParams>(args),
         "generator_run" => parse::<GeneratorRunParams>(args),
         "generator_validate_input" => {
