@@ -487,6 +487,7 @@ mod tests {
             limits: &limits,
             cancellation: &cancellation,
             budget: &budget,
+            owned: None,
         };
         let root = ProjectRootId::try_from("packages/app".to_owned()).unwrap();
         let package = PackageJson {
@@ -709,6 +710,7 @@ mod tests {
             limits: &limits,
             cancellation: &cancellation,
             budget: &budget,
+            owned: None,
         };
         let root = ProjectRootId::try_from("packages/app".to_owned()).unwrap();
         let package = PackageJson {

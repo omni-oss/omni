@@ -8,3 +8,6 @@
 
 #[cfg(feature = "wasm-rt")]
 pub mod engine;
+
+#[cfg(feature = "plugin")]
+pub mod discovery;

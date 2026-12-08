@@ -91,7 +91,7 @@ impl WasmEngine {
         let ticker = EpochTicker::start(engine.clone(), config.epoch_tick);
         let limits = StoreLimitsBuilder::new()
             .memory_size(config.max_memory_bytes)
-            .instances(1)
+            .instances(8)
             .trap_on_grow_failure(true)
             .build();
         Ok(Self {
@@ -114,6 +114,10 @@ impl WasmEngine {
 
     pub fn limits(&self) -> &StoreLimits {
         &self.inner.limits
+    }
+
+    pub fn store_limits(&self) -> StoreLimits {
+        self.inner.limits.clone()
     }
 
     pub fn epoch_deadline(&self, deadline: Duration) -> u64 {
@@ -205,6 +209,8 @@ pub enum RuntimeError {
     Cancelled,
     #[error("guest trapped: {0}")]
     Trap(String),
+    #[error("invalid component import: {0}")]
+    InvalidImport(String),
 }
 
 impl RuntimeError {

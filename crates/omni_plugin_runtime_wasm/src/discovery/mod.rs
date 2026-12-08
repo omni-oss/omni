@@ -1,0 +1,395 @@
+//! `project_discovery` component bindings and stage-scoped host services.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use omni_plugin::{
+    ExistsRequest, InputPath, OwnedPluginServices, ProjectRootId,
+    ReadObservation, ReadRequest,
+};
+use serde::Deserialize;
+
+mod loader;
+mod registration;
+pub use loader::WasmExternalPluginLoader;
+pub use registration::{
+    WasmProjectDiscovery, WasmRegistrationError, registration,
+};
+use serde_json::json;
+
+wasmtime::component::bindgen!({
+    path: "wit/project-discovery",
+    world: "project-discovery",
+    imports: { default: async },
+    exports: { default: async },
+});
+
+/// The only import namespace a production component may use.
+pub const HOST_INTERFACE: &str = "omni:project-discovery/host@0.1.0";
+
+/// Host state for one store/instance.
+#[derive(Clone)]
+pub struct HostState {
+    pub services: OwnedPluginServices,
+    pub limits: wasmtime::StoreLimits,
+}
+
+impl HostState {
+    pub fn new(
+        services: OwnedPluginServices,
+        limits: wasmtime::StoreLimits,
+    ) -> Self {
+        Self { services, limits }
+    }
+}
+
+fn host_error(
+    kind: &str,
+    message: impl Into<String>,
+) -> omni::project_discovery::host::HostError {
+    omni::project_discovery::host::HostError {
+        kind: kind.to_owned(),
+        message: message.into(),
+    }
+}
+
+fn parse_json<T: for<'de> Deserialize<'de>>(
+    request: &str,
+    what: &str,
+) -> Result<T, omni::project_discovery::host::HostError> {
+    serde_json::from_str(request).map_err(|error| {
+        host_error("invalid_query", format!("invalid {what} request: {error}"))
+    })
+}
+
+#[derive(Deserialize)]
+struct ReadJson {
+    root: String,
+    path: String,
+}
+
+#[derive(Deserialize)]
+struct ExistsJson {
+    root: String,
+    path: String,
+}
+
+async fn read_impl(
+    services: &OwnedPluginServices,
+    request: &str,
+) -> Result<String, omni::project_discovery::host::HostError> {
+    let request: ReadJson = parse_json(request, "read")?;
+    let root = ProjectRootId::try_from(request.root)
+        .map_err(|error| host_error("invalid_query", error.to_string()))?;
+    let path = InputPath::try_from(request.path)
+        .map_err(|error| host_error("invalid_query", error.to_string()))?;
+    let inputs = services.inputs.as_ref().ok_or_else(|| {
+        host_error("read_denied", "tracked inputs are unavailable")
+    })?;
+    let observation = inputs
+        .read(ReadRequest { root, path })
+        .await
+        .map_err(|error| host_error("read_denied", error.to_string()))?;
+    Ok(match observation {
+        ReadObservation::Found { path, bytes } => json!({
+            "kind": "found",
+            "path": path.as_str(),
+            "bytes": bytes,
+        })
+        .to_string(),
+        ReadObservation::Missing { path } => json!({
+            "kind": "missing",
+            "path": path.as_str(),
+        })
+        .to_string(),
+    })
+}
+
+async fn exists_impl(
+    services: &OwnedPluginServices,
+    request: &str,
+) -> Result<String, omni::project_discovery::host::HostError> {
+    let request: ExistsJson = parse_json(request, "exists")?;
+    let root = ProjectRootId::try_from(request.root)
+        .map_err(|error| host_error("invalid_query", error.to_string()))?;
+    let path = InputPath::try_from(request.path)
+        .map_err(|error| host_error("invalid_query", error.to_string()))?;
+    let inputs = services.inputs.as_ref().ok_or_else(|| {
+        host_error("read_denied", "tracked inputs are unavailable")
+    })?;
+    let exists = inputs
+        .exists(ExistsRequest { root, path })
+        .await
+        .map_err(|error| host_error("read_denied", error.to_string()))?;
+    Ok(exists.to_string())
+}
+
+async fn claims_impl(
+    services: &OwnedPluginServices,
+    request: &str,
+) -> Result<String, omni::project_discovery::host::HostError> {
+    let request: omni_plugin::ClaimQueryRequest =
+        parse_json(request, "claim query")?;
+    let claims = services.claims.as_ref().ok_or_else(|| {
+        host_error("claim_access_denied", "claim queries are unavailable")
+    })?;
+    let response = claims.claims(request).await.map_err(|error| {
+        host_error("claim_access_denied", error.to_string())
+    })?;
+    serde_json::to_string(&response)
+        .map_err(|error| host_error("internal", error.to_string()))
+}
+
+async fn catalog_impl(
+    services: &OwnedPluginServices,
+    request: &str,
+) -> Result<String, omni::project_discovery::host::HostError> {
+    let request: omni_plugin::CatalogQueryRequest =
+        parse_json(request, "catalog query")?;
+    let catalog = services.catalog.as_ref().ok_or_else(|| {
+        host_error("claim_access_denied", "catalog queries are unavailable")
+    })?;
+    let response = catalog.catalog(request).await.map_err(|error| {
+        host_error("claim_access_denied", error.to_string())
+    })?;
+    serde_json::to_string(&response)
+        .map_err(|error| host_error("internal", error.to_string()))
+}
+
+async fn final_projects_impl(
+    services: &OwnedPluginServices,
+    request: &str,
+) -> Result<String, omni::project_discovery::host::HostError> {
+    let request: omni_plugin::FinalProjectQueryRequest =
+        parse_json(request, "final project query")?;
+    let projects = services.final_projects.as_ref().ok_or_else(|| {
+        host_error(
+            "claim_access_denied",
+            "final project queries are unavailable",
+        )
+    })?;
+    let response = projects.final_projects(request).await.map_err(|error| {
+        host_error("claim_access_denied", error.to_string())
+    })?;
+    serde_json::to_string(&response)
+        .map_err(|error| host_error("internal", error.to_string()))
+}
+
+impl omni::project_discovery::host::Host for HostState {
+    async fn read(
+        &mut self,
+        request: String,
+    ) -> Result<String, omni::project_discovery::host::HostError> {
+        read_impl(&self.services, &request).await
+    }
+
+    async fn exists(
+        &mut self,
+        request: String,
+    ) -> Result<String, omni::project_discovery::host::HostError> {
+        exists_impl(&self.services, &request).await
+    }
+
+    async fn list_index(
+        &mut self,
+        _request: String,
+    ) -> Result<String, omni::project_discovery::host::HostError> {
+        Err(host_error(
+            "claim_access_denied",
+            "index queries are not available in this stage",
+        ))
+    }
+
+    async fn claims(
+        &mut self,
+        request: String,
+    ) -> Result<String, omni::project_discovery::host::HostError> {
+        claims_impl(&self.services, &request).await
+    }
+
+    async fn catalog(
+        &mut self,
+        request: String,
+    ) -> Result<String, omni::project_discovery::host::HostError> {
+        catalog_impl(&self.services, &request).await
+    }
+
+    async fn final_projects(
+        &mut self,
+        request: String,
+    ) -> Result<String, omni::project_discovery::host::HostError> {
+        final_projects_impl(&self.services, &request).await
+    }
+}
+
+/// A compiled component plus its cached linker/`InstancePre`.
+pub struct CompiledPlugin {
+    engine: crate::engine::WasmEngine,
+    component: wasmtime::component::Component,
+    pre: wasmtime::component::InstancePre<HostState>,
+    digest: String,
+}
+
+impl CompiledPlugin {
+    pub fn new(
+        engine: &crate::engine::WasmEngine,
+        bytes: &[u8],
+    ) -> Result<Self, crate::engine::RuntimeError> {
+        let component = engine.compile(bytes)?;
+        validate_imports(&component, engine.engine())
+            .map_err(crate::engine::RuntimeError::InvalidImport)?;
+        if !is_production_world(&component, engine.engine()) {
+            return Err(crate::engine::RuntimeError::InvalidImport(
+                "component does not export the project-discovery hooks world"
+                    .into(),
+            ));
+        }
+        let digest = blake3::hash(bytes).to_hex().to_string();
+        let mut linker =
+            wasmtime::component::Linker::<HostState>::new(engine.engine());
+        ProjectDiscovery::add_to_linker::<_, wasmtime::component::HasSelf<_>>(
+            &mut linker,
+            |state| state,
+        )
+        .map_err(|error| crate::engine::RuntimeError::classify(&error))?;
+        let pre = linker
+            .instantiate_pre(&component)
+            .map_err(|error| crate::engine::RuntimeError::classify(&error))?;
+        Ok(Self {
+            engine: engine.clone(),
+            component,
+            pre,
+            digest,
+        })
+    }
+
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+
+    pub fn component(&self) -> &wasmtime::component::Component {
+        &self.component
+    }
+
+    /// Invoke one hook in a fresh store.
+    pub async fn invoke(
+        &self,
+        hook: omni_plugin_configurations::PluginHook,
+        request: String,
+        services: OwnedPluginServices,
+        deadline: Duration,
+    ) -> Result<String, InvokeError> {
+        let mut store = wasmtime::Store::new(
+            self.engine.engine(),
+            HostState::new(services, self.engine.store_limits()),
+        );
+        store.limiter(|state| &mut state.limits);
+        store
+            .set_fuel(self.engine.config().fuel_per_attempt)
+            .map_err(|error| {
+                InvokeError::Runtime(crate::engine::RuntimeError::classify(
+                    &error,
+                ))
+            })?;
+        store.set_epoch_deadline(self.engine.epoch_deadline(deadline));
+        let instance =
+            self.pre
+                .instantiate_async(&mut store)
+                .await
+                .map_err(|error| {
+                    InvokeError::Runtime(crate::engine::RuntimeError::classify(
+                        &error,
+                    ))
+                })?;
+        let plugin =
+            ProjectDiscovery::new(&mut store, &instance).map_err(|error| {
+                InvokeError::Runtime(crate::engine::RuntimeError::classify(
+                    &error,
+                ))
+            })?;
+        let call = async {
+            match hook {
+                omni_plugin_configurations::PluginHook::OnWorkspace => {
+                    plugin
+                        .omni_project_discovery_hooks()
+                        .call_on_workspace(&mut store, &request)
+                        .await
+                }
+                omni_plugin_configurations::PluginHook::FilterCandidates => {
+                    plugin
+                        .omni_project_discovery_hooks()
+                        .call_filter_candidates(&mut store, &request)
+                        .await
+                }
+                omni_plugin_configurations::PluginHook::InferProjects => {
+                    plugin
+                        .omni_project_discovery_hooks()
+                        .call_infer_projects(&mut store, &request)
+                        .await
+                }
+                omni_plugin_configurations::PluginHook::ResolveDependencies => {
+                    plugin
+                        .omni_project_discovery_hooks()
+                        .call_resolve_dependencies(&mut store, &request)
+                        .await
+                }
+                omni_plugin_configurations::PluginHook::Observe => {
+                    plugin
+                        .omni_project_discovery_hooks()
+                        .call_observe(&mut store, &request)
+                        .await
+                }
+            }
+        };
+        match tokio::time::timeout(deadline, call).await {
+            Ok(Ok(Ok(value))) => Ok(value),
+            Ok(Ok(Err(error))) => Err(InvokeError::Guest {
+                kind: error.kind,
+                message: error.message,
+            }),
+            Ok(Err(error)) => Err(InvokeError::Runtime(
+                crate::engine::RuntimeError::classify(&error),
+            )),
+            Err(_) => {
+                Err(InvokeError::Runtime(crate::engine::RuntimeError::Deadline))
+            }
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum InvokeError {
+    #[error(transparent)]
+    Runtime(#[from] crate::engine::RuntimeError),
+    #[error("guest error {kind}: {message}")]
+    Guest { kind: String, message: String },
+}
+
+/// Reject components whose import set is not the authorized host namespace.
+pub fn validate_imports(
+    component: &wasmtime::component::Component,
+    engine: &wasmtime::Engine,
+) -> Result<(), String> {
+    for (name, _) in component.component_type().imports(engine) {
+        let name = name.to_string();
+        if !name.starts_with("omni:project-discovery/") {
+            return Err(format!("unknown component import `{name}`"));
+        }
+    }
+    Ok(())
+}
+
+/// True when the component exports the production hook world.
+pub fn is_production_world(
+    component: &wasmtime::component::Component,
+    engine: &wasmtime::Engine,
+) -> bool {
+    component
+        .component_type()
+        .exports(engine)
+        .any(|(name, _)| name.to_string().contains("hooks"))
+}
+
+pub fn _arc<T>(value: T) -> Arc<T> {
+    Arc::new(value)
+}

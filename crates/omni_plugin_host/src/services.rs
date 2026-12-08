@@ -269,13 +269,13 @@ impl FinalProjectQueries for StaticFinalProjects {
 }
 
 /// A catalog view narrowed to one activation's observation subjects.
-pub struct NarrowedCatalog<'a> {
-    pub inner: &'a StaticCatalog,
+pub struct NarrowedCatalog {
+    pub inner: Arc<StaticCatalog>,
     pub allowed: BTreeSet<ProjectRootId>,
 }
 
 #[async_trait]
-impl CatalogQueries for NarrowedCatalog<'_> {
+impl CatalogQueries for NarrowedCatalog {
     async fn catalog(
         &self,
         request: CatalogQueryRequest,
@@ -294,13 +294,13 @@ impl CatalogQueries for NarrowedCatalog<'_> {
 }
 
 /// A final-project view narrowed to one activation's observation subjects.
-pub struct NarrowedFinalProjects<'a> {
-    pub inner: &'a StaticFinalProjects,
+pub struct NarrowedFinalProjects {
+    pub inner: Arc<StaticFinalProjects>,
     pub allowed: BTreeSet<ProjectRootId>,
 }
 
 #[async_trait]
-impl FinalProjectQueries for NarrowedFinalProjects<'_> {
+impl FinalProjectQueries for NarrowedFinalProjects {
     async fn final_projects(
         &self,
         request: FinalProjectQueryRequest,
@@ -463,7 +463,7 @@ mod narrowed_tests {
             projects: BTreeMap::from([(root("apps/a"), project("a"))]),
         };
         let service = NarrowedFinalProjects {
-            inner: &inner,
+            inner: Arc::new(inner),
             allowed: BTreeSet::from([root("apps/a")]),
         };
         let denied = service
