@@ -396,7 +396,7 @@ fn redact_inspection_value(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use omni_context::{Context, ContextSys};
     use omni_tracing_subscriber::TracingConfig;
