@@ -81,9 +81,17 @@ fn check_output_size(
     response: &str,
     limits: &omni_plugin::Limits,
 ) -> Result<(), ProjectDiscoveryError> {
-    let Some(max) = limits.get(LimitId::MaxOutputBytes) else {
-        return Ok(());
-    };
+    let max = limits.require(LimitId::MaxOutputBytes).map_err(|missing| {
+        ProjectDiscoveryError {
+            kind: ErrorKind::Internal,
+            message: format!("missing host limit `{}`", missing.limit),
+            root: None,
+            path: None,
+            detail: None,
+            format: None,
+            version: None,
+        }
+    })?;
     let observed = response.len() as u64;
     if observed <= max {
         return Ok(());
