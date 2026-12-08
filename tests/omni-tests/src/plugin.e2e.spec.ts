@@ -1,0 +1,69 @@
+import { describe, expect, it } from "vitest";
+
+import { makeWorkspace, runOmni } from "@/harness";
+
+const spec = {
+    workspace: {
+        projects: ["packages/*"],
+        plugins: [{ source: "builtin", name: "@omni/javascript" }],
+    },
+    files: {
+        "package.json": JSON.stringify({
+            workspaces: ["packages/*"],
+            packageManager: "pnpm@9.1.0",
+        }),
+        "packages/app/package.json": JSON.stringify({ name: "app" }),
+    },
+};
+
+describe("+plugin @plugin @e2e (P12 inspection)", () => {
+    it("lists the enabled builtin activation as JSON", async () => {
+        const ws = makeWorkspace(spec);
+        const result = await runOmni(["plugin", "list", "--json"], {
+            cwd: ws.cwd,
+        });
+        expect(result).toHaveSucceeded();
+        const response = JSON.parse(result.stdout);
+        expect(response.availability).toBe("available");
+        const activation = response.plugins.find(
+            (plugin: { effective_id: string }) =>
+                plugin.effective_id === "@omni/javascript",
+        );
+        expect(activation).toMatchObject({
+            canonical_name: "@omni/javascript",
+            version: "0.1.0",
+            runtime: "native",
+            negotiated_api: "0.1.0",
+        });
+        expect(activation.artifact_manifest_digest).toMatch(/^[0-9a-f]{64}$/);
+    });
+
+    it("inspects the accepted pass and its roots", async () => {
+        const ws = makeWorkspace(spec);
+        const result = await runOmni(["plugin", "inspect", "--json"], {
+            cwd: ws.cwd,
+        });
+        expect(result).toHaveSucceeded();
+        const response = JSON.parse(result.stdout);
+        expect(response.availability).toBe("available");
+        expect(response.inspection.activations).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    effective_id: "@omni/javascript",
+                    declared: expect.objectContaining({
+                        package_systems: expect.objectContaining({
+                            publishes: ["npm"],
+                        }),
+                    }),
+                }),
+            ]),
+        );
+        expect(response.inspection.roots).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    project_name: "app",
+                }),
+            ]),
+        );
+    });
+});

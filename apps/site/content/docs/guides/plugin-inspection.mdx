@@ -1,0 +1,79 @@
+---
+title: "Plugin inspection"
+description: "Inspect enabled plugins, negotiated modules, read grants, dispositions, cache state and hints"
+---
+
+`omni plugin list` shows each enabled activation's effective id, canonical name,
+version, runtime, negotiated `project_discovery` API and inference-cache readiness.
+`omni plugin inspect` adds the accepted pass details: declared and effective read
+grants for each dependency slot, declared and effective package systems, per-root
+filter/inference dispositions, per-activation cache hits and misses, field/merge
+provenance, skipped apply patches, declared input scopes, effective limits and a
+bounded claim summary. `--json` prints the stable wire shape; `--activation <id>`
+limits the view to one activation.
+
+```bash
+omni plugin list
+omni plugin inspect --json
+omni plugin inspect @omni/javascript --json
+```
+
+The MCP server exposes the same data as the read-only `plugin_list` and
+`plugin_inspect` tools. The commands use a definitions-only load: they do not
+evaluate environment values or run command substitution, but accepted inference
+records may be published like a normal load.
+
+## What the fields mean
+
+- **Declared vs effective read grants**: the manifest's requested `read.claims` and
+  `read.contributions` for a dependency slot, and the grant the host resolved. They
+  are equal in v0.
+- **Package systems**: the module's declared and effective `publishes`/`consumes`.
+- **Dispositions**: whether the filter kept or declined an assigned root and whether
+  inference accepted, declined or did not run. A pair the pass never assigned is
+  `not-assigned`.
+- **Inference cache**: per activation/root hit and miss counts, plus readiness and a
+  reason (`inference-not-allowed`, `missing-cached-hook`, `no-artifact-identity`,
+  `inference-cache-disabled`, `inference-inputs-unavailable`,
+  `host-identity-unavailable`, `invalid-input-scopes`). This is not the task cache.
+- **Provenance**: F07 override records for tracked fields: winner, overridden
+  contributors, whether an explicit layer masked the record, and overridden
+  `cache.enabled` files. A field without an override is not listed; files for
+  non-`cache.enabled` fields are not available yet.
+- **Task cache**: `plugin inspect` includes the existing F09
+  `inspect_cache_eligibility` view. For the full task-cache status use
+  `omni cache eligibility`.
+
+Output is bounded: activations, skipped modules, features, artifact modules,
+dependency slots, scopes, patterns, roots, dispositions, provenance, overridden
+contributors, claim groups and samples, apply skips and notices have caps, and every
+overflow is counted. Apply-skip and provenance paths are workspace-relative.
+
+## Redaction
+
+Inspection output is redacted with the workspace `redact.inputs` policy. Option
+values selected by `only` are always hidden, including short values; `all` uses the
+documented four-character bulk minimum. Stable field names, enum values and artifact
+digests are identifiers and are not value-redacted.
+
+## Diagnostics
+
+Plugin failures use stable codes:
+
+- `plugin_configuration.unsupported_feature`: the build lacks a required feature.
+- `workspace.plugin_incompatible_module`: protocol, module API, feature or hook-set
+  mismatch.
+- `workspace.plugin_binding`: activation ids, dependency bindings, slots, cycles or
+  package-system ownership.
+- `workspace.plugin_discovery`: another stage/query failure.
+- `workspace.inputs_changed` / `workspace.plugin_discovery_cancelled`: a rejected
+  pass; nothing was published.
+
+## Release note
+
+The diagnostic remap is a pre-v1 change: host-start activation and negotiation
+failures that previously reported `workspace.plugin_discovery` now report
+`workspace.plugin_binding` or `workspace.plugin_incompatible_module`. The
+production `attach_cache_enabled_overrides` wiring is inert for today's builtins, so
+`omni cache eligibility` does not visibly change until a plugin emits an actual
+`cache.enabled` override; synthetic fixtures cover that path.

@@ -970,7 +970,7 @@ No open questions block the first slice.
 
 | Slice | Status    | Reviewed SHA |
 | ----- | --------- | ------------ |
-| 1     | plan only | -            |
+| 1     | PASS      | `ec013621`   |
 | 2     | plan only | -            |
 | 3     | plan only | -            |
 | 4     | plan only | -            |

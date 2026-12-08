@@ -520,6 +520,22 @@ impl<TSys: ContextSys> Context<TSys> {
     pub async fn load_project_config_entries(
         &self,
     ) -> Result<Vec<ProjectConfigEntry>, ContextError> {
+        Ok(self.load_project_config_entries_with_discovery().await?.0)
+    }
+
+    /// Like [`Self::load_project_config_entries`], also returning the accepted
+    /// pass's retained discovery for inspection.
+    #[tracing::instrument(level = Level::DEBUG, skip_all)]
+    #[allow(clippy::result_large_err)]
+    pub async fn load_project_config_entries_with_discovery(
+        &self,
+    ) -> Result<
+        (
+            Vec<ProjectConfigEntry>,
+            Option<crate::plugin_discovery::RetainedDiscovery>,
+        ),
+        ContextError,
+    > {
         let start = std::time::Instant::now();
         let project_paths = self.discover_project_paths().await?;
         let loaded = self
@@ -547,13 +563,15 @@ impl<TSys: ContextSys> Context<TSys> {
                 .expect("path should be resolved")
             })
             .collect();
-        if let Some(prepared) = loaded.prepared {
+        let retained = if let Some(prepared) = loaded.prepared {
             #[cfg(test)]
             if let Some(runtime) = &self.plugin_discovery {
                 runtime.run_commit_checkpoint_for_test();
             }
-            prepared.commit().await?;
-        }
+            Some(prepared.commit().await?.retained)
+        } else {
+            None
+        };
 
         tracing::debug!(
             "{}",
@@ -561,7 +579,7 @@ impl<TSys: ContextSys> Context<TSys> {
                 .bold()
         );
 
-        Ok(entries)
+        Ok((entries, retained))
     }
 
     #[tracing::instrument(level = Level::DEBUG, skip_all)]

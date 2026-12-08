@@ -25,10 +25,14 @@ pub struct PluginListEntry {
     pub canonical_name: String,
     pub version: String,
     pub runtime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact_entry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact_manifest_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub negotiated_api: Option<String>,
     pub inference_cache_eligible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inference_cache_reason: Option<String>,
     pub root_count: u64,
 }
@@ -61,9 +65,13 @@ pub struct PluginNoticeView {
     pub code: String,
     pub severity: String,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     pub count: u32,
 }
@@ -149,6 +157,7 @@ where
     if let Some(activation) = req.activation.as_deref()
         && let Some(value) = inspection.as_mut()
     {
+        let mut matched = false;
         if let Some(activations) =
             value.get_mut("activations").and_then(|v| v.as_array_mut())
         {
@@ -156,25 +165,91 @@ where
                 value.get("effective_id").and_then(|v| v.as_str())
                     == Some(activation)
             });
+            matched = !activations.is_empty();
         }
         if let Some(roots) =
             value.get_mut("roots").and_then(|v| v.as_array_mut())
         {
-            roots.retain(|root| {
+            roots.retain_mut(|root| {
+                if let Some(rows) =
+                    root.get_mut("dispositions").and_then(|v| v.as_array_mut())
+                {
+                    rows.retain(|row| {
+                        row.get("activation").and_then(|v| v.as_str())
+                            == Some(activation)
+                    });
+                }
+                if let Some(records) = root
+                    .get_mut("field_provenance")
+                    .and_then(|v| v.as_array_mut())
+                {
+                    records.retain(|record| {
+                        record.get("winner").and_then(|v| v.as_str())
+                            == Some(activation)
+                            || record
+                                .get("overridden")
+                                .and_then(|v| v.as_array())
+                                .is_some_and(|items| {
+                                    items.iter().any(|item| {
+                                        item.get("contributor")
+                                            .and_then(|v| v.as_str())
+                                            == Some(activation)
+                                    })
+                                })
+                    });
+                }
+                if let Some(skips) =
+                    root.get_mut("apply_skips").and_then(|v| v.as_array_mut())
+                {
+                    skips.retain(|skip| {
+                        skip.get("activation").and_then(|v| v.as_str())
+                            == Some(activation)
+                    });
+                }
                 root.get("dispositions")
                     .and_then(|v| v.as_array())
-                    .is_some_and(|rows| {
-                        rows.iter().any(|row| {
-                            row.get("activation").and_then(|v| v.as_str())
-                                == Some(activation)
-                        })
-                    })
+                    .is_some_and(|rows| !rows.is_empty())
+                    || root
+                        .get("field_provenance")
+                        .and_then(|v| v.as_array())
+                        .is_some_and(|records| !records.is_empty())
+                    || root
+                        .get("apply_skips")
+                        .and_then(|v| v.as_array())
+                        .is_some_and(|skips| !skips.is_empty())
             });
+        }
+        if let Some(groups) = value
+            .get_mut("claims")
+            .and_then(|claims| claims.get_mut("groups"))
+            .and_then(|v| v.as_array_mut())
+        {
+            groups.retain(|group| {
+                group.get("activation").and_then(|v| v.as_str())
+                    == Some(activation)
+            });
+        }
+        if let Some(skipped) = value
+            .get_mut("negotiation")
+            .and_then(|negotiation| negotiation.get_mut("skipped_modules"))
+            .and_then(|v| v.as_array_mut())
+        {
+            skipped.retain(|module| {
+                module.get("activation").and_then(|v| v.as_str())
+                    == Some(activation)
+            });
+        }
+        if !matched {
+            eyre::bail!(
+                "unknown plugin activation `{activation}` ({} activation(s) omitted by the retained cap)",
+                ctx.plugin_inspection()
+                    .map_or(0, |inspection| inspection.omitted.activations)
+            );
         }
     }
     let redactor = report_redactor(ctx)?;
     if let Some(value) = inspection.as_mut() {
-        redact_value(value, &redactor);
+        redact_inspection_value(value, &redactor);
     }
     let mut notices = notices;
     for notice in &mut notices {
@@ -277,22 +352,39 @@ fn redact_locator(value: &str, redactor: &omni_redact::Redactor) -> String {
     redactor.redact(value).into_owned()
 }
 
-fn redact_value(
+fn redact_inspection_value(
     value: &mut serde_json::Value,
     redactor: &omni_redact::Redactor,
 ) {
+    fn field_is_user_text(key: &str) -> bool {
+        matches!(
+            key,
+            "message"
+                | "path"
+                | "file"
+                | "reference"
+                | "entry"
+                | "declared_scopes_error"
+                | "dependent_file"
+                | "dependency_file"
+        )
+    }
     match value {
-        serde_json::Value::String(text) => {
-            *text = redact_locator(text, redactor);
-        }
         serde_json::Value::Array(items) => {
             for item in items {
-                redact_value(item, redactor);
+                redact_inspection_value(item, redactor);
             }
         }
         serde_json::Value::Object(map) => {
-            for value in map.values_mut() {
-                redact_value(value, redactor);
+            for (key, value) in map.iter_mut() {
+                if field_is_user_text(key)
+                    && let Some(text) = value.as_str()
+                {
+                    let redacted = redact_locator(text, redactor);
+                    *value = serde_json::Value::String(redacted);
+                    continue;
+                }
+                redact_inspection_value(value, redactor);
             }
         }
         _ => {}
