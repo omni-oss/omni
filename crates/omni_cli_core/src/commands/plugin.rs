@@ -258,56 +258,20 @@ fn print_inspect(response: &PluginInspectionResponse) {
             "task cache: {contradictions} contradiction(s), {contradictions_omitted} omitted"
         );
         for task in tasks {
+            let status = text(task, "status");
+            if let Ok(inspected) = serde_json::from_value::<
+                omni_task_executor::InspectedTask,
+            >(task.clone())
+            {
+                println!("  {}", super::cache::task_line(&inspected, status));
+                continue;
+            }
             println!(
                 "  {} {} ({})",
                 text(task, "task"),
-                text(task, "status"),
+                status,
                 text(task, "cache_enabled_source")
             );
-            if task
-                .get("condition_unevaluated")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-            {
-                println!("    condition not evaluated");
-            }
-            if let Some(provenance) = task.get("cache_enabled_provenance") {
-                let file = provenance
-                    .get("file")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("-");
-                let declared_by = provenance
-                    .get("declared_by")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("-");
-                let scope = provenance
-                    .get("scope")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("-");
-                let overridden = provenance
-                    .get("overridden")
-                    .and_then(|v| v.as_array())
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(|item| {
-                                item.get("contributor").and_then(|v| v.as_str())
-                            })
-                            .collect::<Vec<_>>()
-                            .join(",")
-                    })
-                    .unwrap_or_default();
-                println!(
-                    "    cache.enabled scope {scope}, declared by {declared_by}, file {file}, overridden [{overridden}]"
-                );
-            }
-            if text(task, "status") == "demoted" {
-                println!(
-                    "    demoted via {} caused by {}",
-                    text(task, "direct_dependency"),
-                    text(task, "root_cause")
-                );
-            }
         }
     }
     for notice in &response.notices {
