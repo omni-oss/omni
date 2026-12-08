@@ -64,16 +64,17 @@ pub use dispositions::Dispositions;
 pub use error::{HostError, StageError};
 pub use host::{
     AssignedRoot, Assignments, FilterStageOutcome, Host, HostConfig,
-    HostMetrics, InferenceStageOutcome, ObserveStageOutcome, PublishToken,
-    ResolutionStageOutcome, materialize_prior_contributions,
-    resolve_budget_config,
+    HostMetrics, InferenceOutcomeCounts, InferenceStageOutcome,
+    ObserveStageOutcome, PublishToken, ResolutionStageOutcome,
+    materialize_prior_contributions, resolve_budget_config,
 };
 pub use identity::{
     ArtifactIdentity, CLAIM_COMPATIBILITY_VERSION, GrantIdentity,
     HOOK_SCHEMA_VERSION, HookIdentityInputs, HostIdentityInputs,
     INFERENCE_CACHE_FORMAT_VERSION, INFERENCE_HOST_IMPL_VERSION,
     InferenceCacheIdentity, ProducerContributionIdentity, SlotGrantIdentity,
-    grant_identity, host_build_id, producer_contribution_identity,
+    grant_identity, host_build_id, host_build_identity_available,
+    producer_contribution_identity,
 };
 pub use impact::{ImpactError, ImpactQuery, ImpactRelation};
 pub use inference_cache::{

@@ -1196,9 +1196,7 @@ async fn literal_workspace_names_invalidate_member_tasks() {
         write(
             tmp.path(),
             "workspace.omni.yaml",
-            &format!(
-                "projects:\n  - \"**\"\nplugins:\n  - source: builtin\n    name: \"@omni/rust\"\n    modules:\n      project_discovery:\n        apply:\n          - ./configs/apply.omni.yaml\n"
-            ),
+            "projects:\n  - \"**\"\nplugins:\n  - source: builtin\n    name: \"@omni/rust\"\n    modules:\n      project_discovery:\n        apply:\n          - ./configs/apply.omni.yaml\n",
         );
         write(
             tmp.path(),

@@ -120,6 +120,18 @@ impl<TSys: ContextSys> LoadedContext<TSys> {
         self.retained.as_ref().map(|retained| &retained.diagnostics)
     }
 
+    /// The accepted pass's plugin inspection data, when one was retained.
+    pub fn plugin_inspection(
+        &self,
+    ) -> Option<&crate::plugin_inspection::PluginInspection> {
+        self.retained.as_ref().map(|retained| &retained.inspection)
+    }
+
+    /// Whether the context has a plugin discovery runtime at all.
+    pub fn has_plugin_discovery(&self) -> bool {
+        self.unloaded_context.has_plugin_discovery()
+    }
+
     /// Project names selected by the P08.5 impact relation for the changed
     /// workspace-relative paths. `None` means no plugin evidence.
     pub fn impacted_projects(

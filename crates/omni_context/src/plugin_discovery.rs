@@ -12,7 +12,10 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use omni_capabilities::{CapabilityDomain, CapabilityRules};
-use omni_configurations::{FinalizedProject, LoadedLayer, Workspace};
+use omni_configurations::{
+    FieldPath, FinalizedProject, LoadedLayer, OverrideLocation, OverrideTier,
+    Workspace, attach_cache_enabled_overrides,
+};
 use omni_input_view::{InputBudget, InputError, InputLimits};
 use omni_plugin::{
     CatalogRoot, ExplicitProjectKind, InferenceMode, WorkspacePath,
@@ -21,8 +24,8 @@ use omni_plugin_configurations::PluginHook;
 use omni_plugin_host::{
     ActivationDefaults, ApplySelection, AssignedRoot, Assignments,
     BudgetLedger, ComposedContribution, Host, HostConfig, HostIdentityInputs,
-    HostRegistry, InferenceRuntime, PublishToken, StageError, StaticCatalog,
-    apply_files, resolve_budget_config,
+    HostRegistry, InferenceRuntime, PublishToken, SkippedApply, StageError,
+    StaticCatalog, apply_files, resolve_budget_config,
 };
 use omni_types::OmniPath;
 
@@ -71,6 +74,8 @@ pub struct WorkspaceLoadInputs {
     pub input_limits: InputLimits,
     /// Declared input scopes keyed by effective id.
     pub scopes: BTreeMap<String, Vec<omni_plugin::InputScope>>,
+    /// Declared scope parse failures keyed by effective id.
+    pub scope_errors: BTreeMap<String, String>,
     /// Canonical workspace root; apply references resolve inside it.
     pub workspace_root: std::path::PathBuf,
     /// The workspace configuration file that declares the selections.
@@ -131,6 +136,7 @@ pub struct RetainedDiscovery {
     pub declared_markers: BTreeSet<String>,
     pub diagnostics: DiscoveryDiagnostics,
     pub metrics: omni_plugin_host::HostMetrics,
+    pub inspection: crate::plugin_inspection::PluginInspection,
 }
 
 impl RetainedDiscovery {
@@ -1337,6 +1343,8 @@ impl PluginDiscoveryRuntime {
         }
 
         let mut compositions = RootCompositionMap::new();
+        let mut apply_skips: Vec<(omni_plugin::ProjectRootId, SkippedApply)> =
+            Vec::new();
         for candidate in roots.roots.iter().filter(|candidate| {
             matches!(candidate.kind, RootKind::InferredOnly | RootKind::Extend)
         }) {
@@ -1364,11 +1372,14 @@ impl PluginDiscoveryRuntime {
                     });
                 }
             };
+            for skipped in applied.skipped {
+                apply_skips.push((root.clone(), skipped));
+            }
             compositions.insert(
                 root,
                 RootComposition {
                     defaults: workspace.defaults.clone(),
-                    applied,
+                    applied: applied.by_activation,
                 },
             );
         }
@@ -1383,6 +1394,7 @@ impl PluginDiscoveryRuntime {
         }
 
         let mut projects = Vec::new();
+        let mut composed_field_provenance = BTreeMap::new();
         for candidate in roots.roots.iter().filter(|candidate| {
             matches!(candidate.kind, RootKind::InferredOnly | RootKind::Extend)
         }) {
@@ -1399,7 +1411,7 @@ impl PluginDiscoveryRuntime {
             if composed.contributions.is_empty() {
                 continue;
             }
-            let project = match omni_plugin_host::compose_project(
+            let composed = match omni_plugin_host::compose_project(
                 &composed,
                 &OmniPath::new(root_dir.join(candidate.root.path().as_str())),
                 explicit_layers
@@ -1408,12 +1420,23 @@ impl PluginDiscoveryRuntime {
                     .unwrap_or_default(),
             )
             .map_err(|error| error.to_string())
-            .and_then(|composed| {
-                composed
-                    .layer
-                    .finalize_composed()
-                    .map_err(|error| error.to_string())
-            }) {
+            {
+                Ok(composed) => composed,
+                Err(message) => {
+                    host.discard_inference_cache();
+                    return Err(plugin_composition_error(
+                        candidate.root.path().as_str(),
+                        message,
+                    ));
+                }
+            };
+            let overrides = composed.overrides.clone();
+            let locations = composed.override_locations.clone();
+            let mut project = match composed
+                .layer
+                .finalize_composed()
+                .map_err(|error| error.to_string())
+            {
                 Ok(project) => project,
                 Err(message) => {
                     host.discard_inference_cache();
@@ -1423,6 +1446,17 @@ impl PluginDiscoveryRuntime {
                     ));
                 }
             };
+            attach_cache_enabled_overrides(
+                &mut project,
+                &overrides,
+                &locations,
+            );
+            let (provenance, provenance_omitted, provenance_paths) =
+                field_provenance_for(&overrides, &locations, root_dir);
+            composed_field_provenance.insert(
+                root,
+                (provenance, provenance_omitted, provenance_paths),
+            );
             projects.push(project);
         }
         #[cfg(test)]
@@ -1494,6 +1528,16 @@ impl PluginDiscoveryRuntime {
             return Err(cancelled_error());
         }
         let token = host.accept_pass();
+        let inspection = build_plugin_inspection(
+            &host,
+            workspace,
+            roots,
+            &assignments,
+            &projects,
+            &apply_skips,
+            &composed_field_provenance,
+            allow_inference,
+        );
         let committed = host.committed();
         let retained = RetainedDiscovery {
             claims: committed.claims.clone(),
@@ -1509,6 +1553,7 @@ impl PluginDiscoveryRuntime {
                 .collect(),
             diagnostics: DiscoveryDiagnostics::default(),
             metrics: host.metrics(),
+            inspection,
         };
         Ok(PreparedDiscovery {
             projects,
@@ -1681,12 +1726,18 @@ fn inferred_tasks(
 /// the live filesystem when no view exists), restricted to the activations
 /// that contributed to that root.
 #[allow(clippy::result_large_err)]
+struct PreparedApply {
+    by_activation: BTreeMap<String, Vec<LoadedLayer>>,
+    skipped: Vec<SkippedApply>,
+}
+
+#[allow(clippy::result_large_err)]
 async fn prepare_root_apply(
     workspace: &WorkspaceLoadInputs,
     inputs: Option<&crate::input_view_service::InputViewEvidence>,
     project_dir: &Path,
     base: &ComposedContribution,
-) -> Result<BTreeMap<String, Vec<LoadedLayer>>, ContextError> {
+) -> Result<PreparedApply, ContextError> {
     let contributing = inferred_tasks(base);
     let selections: Vec<ApplySelection> = workspace
         .selections
@@ -1695,7 +1746,10 @@ async fn prepare_root_apply(
         .cloned()
         .collect();
     if selections.is_empty() {
-        return Ok(BTreeMap::new());
+        return Ok(PreparedApply {
+            by_activation: BTreeMap::new(),
+            skipped: Vec::new(),
+        });
     }
     let report = match inputs {
         Some(inputs) => {
@@ -1757,7 +1811,10 @@ async fn prepare_root_apply(
             }
         }
     }
-    Ok(report.by_activation)
+    Ok(PreparedApply {
+        by_activation: report.by_activation,
+        skipped: report.skipped,
+    })
 }
 
 /// The workspace denial behind an apply failure, when the failure chain
@@ -2001,7 +2058,7 @@ pub(crate) fn workspace_load_inputs(
             .collect();
     }
 
-    let scopes = declared_scopes(&registry);
+    let (scopes, scope_errors) = declared_scopes(&registry);
     Ok(WorkspaceLoadInputs {
         reselect_markers: None,
         unmatched,
@@ -2009,6 +2066,7 @@ pub(crate) fn workspace_load_inputs(
         config,
         input_limits,
         scopes,
+        scope_errors,
         workspace_root: workspace_root.to_path_buf(),
         declaring_file: declaring_file.to_path_buf(),
         defaults,
@@ -2058,36 +2116,53 @@ fn input_limits_encoding(limits: &InputLimits) -> String {
 /// A malformed declared scope fails closed.
 fn declared_scopes(
     registry: &HostRegistry,
-) -> BTreeMap<String, Vec<omni_plugin::InputScope>> {
+) -> (
+    BTreeMap<String, Vec<omni_plugin::InputScope>>,
+    BTreeMap<String, String>,
+) {
     let mut scopes = BTreeMap::new();
+    let mut errors = BTreeMap::new();
     for registration in registry.registrations() {
         let Some(discovery) = &registration.module().discovery else {
             continue;
         };
-        let include: Result<Vec<_>, _> = discovery
+        let direction_error = |direction: &str, patterns: &[String]| {
+            patterns.iter().enumerate().find_map(|(index, pattern)| {
+                omni_plugin::PathPattern::parse(pattern)
+                    .err()
+                    .map(|error| format!("{direction}[{index}]: {error}"))
+            })
+        };
+        let include_error =
+            direction_error("include", &discovery.inputs.include);
+        let exclude_error =
+            direction_error("exclude", &discovery.inputs.exclude);
+        let error = match (include_error, exclude_error) {
+            (Some(include), Some(exclude)) => {
+                Some(format!("{include}; {exclude}"))
+            }
+            (Some(error), None) | (None, Some(error)) => Some(error),
+            (None, None) => None,
+        };
+        let include = discovery
             .inputs
             .include
             .iter()
-            .map(|pattern| omni_plugin::PathPattern::parse(pattern))
+            .filter_map(|pattern| omni_plugin::PathPattern::parse(pattern).ok())
             .collect();
-        let exclude: Result<Vec<_>, _> = discovery
+        let exclude = discovery
             .inputs
             .exclude
             .iter()
-            .map(|pattern| omni_plugin::PathPattern::parse(pattern))
+            .filter_map(|pattern| omni_plugin::PathPattern::parse(pattern).ok())
             .collect();
-        let scope = match (include, exclude) {
-            (Ok(include), Ok(exclude)) => {
-                omni_plugin::InputScope { include, exclude }
-            }
-            _ => omni_plugin::InputScope {
-                include: Vec::new(),
-                exclude: Vec::new(),
-            },
-        };
-        scopes.insert(registration.effective_id().to_owned(), vec![scope]);
+        let id = registration.effective_id().to_owned();
+        if let Some(error) = error {
+            errors.insert(id.clone(), error);
+        }
+        scopes.insert(id, vec![omni_plugin::InputScope { include, exclude }]);
     }
-    scopes
+    (scopes, errors)
 }
 
 /// The selected-target view handed to `resolve-dependencies`.
@@ -2161,6 +2236,672 @@ fn plugin_root(
                 root
             ))
         })
+}
+
+fn field_path_label(field: &FieldPath) -> String {
+    match field {
+        FieldPath::Name => "name".into(),
+        FieldPath::Description => "description".into(),
+        FieldPath::Env => "env".into(),
+        FieldPath::Meta(path) => format!("meta.{}", path.join(".")),
+        FieldPath::Dependencies => "dependencies".into(),
+        FieldPath::ProjectCacheEnabled => "cache.enabled".into(),
+        FieldPath::TaskCacheEnabled(task) => {
+            format!("tasks.{task}.cache.enabled")
+        }
+        FieldPath::TaskDependencies(task) => {
+            format!("tasks.{task}.dependencies")
+        }
+        FieldPath::TaskWith(task) => format!("tasks.{task}.with"),
+        FieldPath::CacheKey => "cache.key".into(),
+        FieldPath::CacheKeyDefaults => "cache.key.defaults".into(),
+        FieldPath::CacheOutput => "cache.output".into(),
+        FieldPath::OutputLogs => "output_logs".into(),
+    }
+}
+
+fn override_tier_label(tier: OverrideTier) -> &'static str {
+    match tier {
+        OverrideTier::Emitted => "emitted",
+        OverrideTier::Applied => "applied",
+    }
+}
+
+fn workspace_relative(
+    root_dir: &Path,
+    path: &omni_types::OmniPath,
+) -> Option<String> {
+    let path = path.path().ok()?;
+    omni_plugin::WorkspacePath::from_os_path(root_dir, path)
+        .ok()
+        .map(|path| path.as_str().to_owned())
+}
+
+fn field_provenance_for(
+    overrides: &[omni_configurations::FieldOverride],
+    locations: &[OverrideLocation],
+    root_dir: &Path,
+) -> (Vec<crate::plugin_inspection::FieldProvenance>, u64, u64) {
+    let mut out = Vec::new();
+    let mut omitted = 0u64;
+    let mut paths = 0u64;
+    for record in overrides {
+        if out.len() >= crate::plugin_inspection::MAX_INSPECTION_PROVENANCE {
+            omitted = omitted.saturating_add(1);
+            continue;
+        }
+        let mut overridden = Vec::new();
+        let mut overridden_omitted = 0u64;
+        for contributor in &record.overridden {
+            if overridden.len()
+                >= crate::plugin_inspection::MAX_INSPECTION_OVERRIDDEN
+            {
+                overridden_omitted = overridden_omitted.saturating_add(1);
+                continue;
+            }
+            let file = locations
+                .iter()
+                .find(|location| {
+                    location.field == record.field
+                        && location.tier == record.tier
+                        && &location.contributor == contributor
+                })
+                .and_then(|location| location.origin.source.file_path())
+                .and_then(|path| workspace_relative(root_dir, path));
+            if file.is_none()
+                && locations.iter().any(|location| {
+                    location.field == record.field
+                        && location.tier == record.tier
+                        && &location.contributor == contributor
+                        && location.origin.source.file_path().is_some()
+                })
+            {
+                paths = paths.saturating_add(1);
+            }
+            overridden.push(
+                crate::plugin_inspection::OverriddenContributorInfo {
+                    contributor: contributor.as_str().to_owned(),
+                    file,
+                },
+            );
+        }
+        out.push(crate::plugin_inspection::FieldProvenance {
+            field: field_path_label(&record.field),
+            tier: override_tier_label(record.tier).to_owned(),
+            winner: record.winner.as_str().to_owned(),
+            overridden,
+            overridden_omitted,
+            masked_by_explicit: record.masked_by_explicit,
+        });
+    }
+    (out, omitted, paths)
+}
+
+fn claim_kind_label(claim: &omni_plugin::Claim) -> &'static str {
+    match claim {
+        omni_plugin::Claim::PackageIdentity { .. } => "package-identity",
+        omni_plugin::Claim::WorkspaceMembership { .. } => {
+            "workspace-membership"
+        }
+        omni_plugin::Claim::PackageDependency { .. } => "package-dependency",
+    }
+}
+
+fn claim_root(claim: &omni_plugin::Claim) -> String {
+    match claim {
+        omni_plugin::Claim::PackageIdentity { project_root, .. } => {
+            project_root.as_str().to_owned()
+        }
+        omni_plugin::Claim::WorkspaceMembership { member_root, .. } => {
+            member_root.as_str().to_owned()
+        }
+        omni_plugin::Claim::PackageDependency { source_root, .. } => {
+            source_root.as_str().to_owned()
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_plugin_inspection(
+    host: &Host,
+    workspace: &WorkspaceLoadInputs,
+    roots: &RootIndex,
+    assignments: &Assignments,
+    projects: &[FinalizedProject],
+    apply_skips: &[(omni_plugin::ProjectRootId, SkippedApply)],
+    provenance: &BTreeMap<
+        omni_plugin::ProjectRootId,
+        (Vec<crate::plugin_inspection::FieldProvenance>, u64, u64),
+    >,
+    allow_inference: bool,
+) -> crate::plugin_inspection::PluginInspection {
+    use crate::plugin_inspection as pi;
+
+    let mut omitted = pi::PluginOmitted::default();
+    let graph = host.graph();
+    let session = host.negotiated();
+    let cache_identity = workspace.config.identity.cache_enabled()
+        && omni_plugin_host::host_build_identity_available();
+    let mut project_names = BTreeMap::new();
+    for project in projects {
+        if let Ok(path) = project.dir.path()
+            && let Ok(relative) = omni_plugin::WorkspacePath::from_os_path(
+                &workspace.workspace_root,
+                path,
+            )
+        {
+            project_names.insert(
+                relative.as_str().to_owned(),
+                project.config.name.clone(),
+            );
+        }
+    }
+
+    let mut activations = Vec::new();
+    for activation in graph.activation_list() {
+        if activations.len() >= pi::MAX_INSPECTION_ACTIVATIONS {
+            omitted.activations = omitted.activations.saturating_add(1);
+            continue;
+        }
+        let module = &activation.module;
+        let artifact = activation.artifact_identity.as_ref().map(|identity| {
+            let modules: Vec<_> = identity
+                .module_digests_hex()
+                .take(pi::MAX_INSPECTION_ARTIFACT_MODULES)
+                .map(|(name, digest)| pi::ArtifactModuleInfo { name, digest })
+                .collect();
+            if identity.module_digests_hex().count() > modules.len() {
+                omitted.artifact_modules =
+                    omitted.artifact_modules.saturating_add(1);
+            }
+            pi::ArtifactInfo {
+                manifest_digest: identity.manifest_digest_hex(),
+                modules,
+                entry: identity.entry().to_owned(),
+                source: None,
+            }
+        });
+        let mut scopes = Vec::new();
+        for scope in workspace
+            .scopes
+            .get(&activation.effective_id)
+            .into_iter()
+            .flatten()
+        {
+            if scopes.len() >= pi::MAX_INSPECTION_SCOPES {
+                omitted.scopes = omitted.scopes.saturating_add(1);
+                continue;
+            }
+            let mut include = scope.include.clone();
+            let mut exclude = scope.exclude.clone();
+            if include.len() > pi::MAX_INSPECTION_SCOPE_PATTERNS {
+                omitted.scope_patterns = omitted.scope_patterns.saturating_add(
+                    (include.len() - pi::MAX_INSPECTION_SCOPE_PATTERNS) as u64,
+                );
+                include.truncate(pi::MAX_INSPECTION_SCOPE_PATTERNS);
+            }
+            if exclude.len() > pi::MAX_INSPECTION_SCOPE_PATTERNS {
+                omitted.scope_patterns = omitted.scope_patterns.saturating_add(
+                    (exclude.len() - pi::MAX_INSPECTION_SCOPE_PATTERNS) as u64,
+                );
+                exclude.truncate(pi::MAX_INSPECTION_SCOPE_PATTERNS);
+            }
+            scopes.push(omni_plugin::InputScope { include, exclude });
+        }
+        let mut dependencies = Vec::new();
+        for binding in activation.bindings.values() {
+            if dependencies.len() >= pi::MAX_INSPECTION_DEPENDENCIES {
+                omitted.dependencies = omitted.dependencies.saturating_add(1);
+                continue;
+            }
+            let declared = activation
+                .module
+                .dependencies
+                .get(&binding.slot)
+                .map(|dependency| dependency.read.grants())
+                .unwrap_or((false, false));
+            dependencies.push(pi::DependencySlotInfo {
+                slot: binding.slot.clone(),
+                declared_plugin: binding.declared_plugin.clone(),
+                producer: binding.producer.clone(),
+                declared: pi::ReadGrant {
+                    claims: declared.0,
+                    contributions: declared.1,
+                },
+                effective: pi::ReadGrant {
+                    claims: binding.read_claims,
+                    contributions: binding.read_contributions,
+                },
+            });
+        }
+        let mut publishes = module
+            .package_systems
+            .publishes
+            .iter()
+            .map(|system| system.as_str().to_owned())
+            .collect::<Vec<_>>();
+        let mut consumes = module
+            .package_systems
+            .consumes
+            .iter()
+            .map(|system| system.as_str().to_owned())
+            .collect::<Vec<_>>();
+        for list in [&mut publishes, &mut consumes] {
+            if list.len() > pi::MAX_INSPECTION_PACKAGE_SYSTEMS {
+                omitted.package_systems =
+                    omitted.package_systems.saturating_add(
+                        (list.len() - pi::MAX_INSPECTION_PACKAGE_SYSTEMS)
+                            as u64,
+                    );
+                list.truncate(pi::MAX_INSPECTION_PACKAGE_SYSTEMS);
+            }
+        }
+        let claims = pi::ClaimKindsInfo {
+            publishes: activation
+                .publishes_claims()
+                .iter()
+                .map(|kind| format!("{kind:?}").to_lowercase())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+            consumes: activation
+                .consumes_claims()
+                .iter()
+                .map(|kind| format!("{kind:?}").to_lowercase())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+        };
+        let negotiated_api = session.and_then(|session| {
+            session
+                .activations
+                .iter()
+                .find(|candidate| {
+                    candidate.activation_id == activation.effective_id
+                })
+                .and_then(|candidate| {
+                    candidate
+                        .modules
+                        .iter()
+                        .find(|module| module.name == "project_discovery")
+                        .map(|module| module.api.to_string())
+                })
+        });
+        let has_cached_hook = [
+            PluginHook::OnWorkspace,
+            PluginHook::FilterCandidates,
+            PluginHook::InferProjects,
+            PluginHook::ResolveDependencies,
+        ]
+        .iter()
+        .any(|hook| activation.has_hook(*hook));
+        let scope_error = workspace.scope_errors.get(&activation.effective_id);
+        let reason = if !allow_inference {
+            Some("inference-not-allowed")
+        } else if !has_cached_hook {
+            Some("missing-cached-hook")
+        } else if artifact.is_none() {
+            Some("no-artifact-identity")
+        } else if !cache_identity {
+            Some("inference-cache-disabled")
+        } else if scope_error.is_some() {
+            Some("invalid-input-scopes")
+        } else {
+            None
+        };
+        activations.push(pi::PluginActivation {
+            effective_id: activation.effective_id.clone(),
+            canonical_name: activation.canonical_name.clone(),
+            version: activation.manifest.version.clone(),
+            runtime: match activation.manifest.runtime {
+                omni_plugin_configurations::PluginRuntime::Native => {
+                    "native".into()
+                }
+                omni_plugin_configurations::PluginRuntime::Wasm => {
+                    "wasm".into()
+                }
+            },
+            artifact,
+            negotiated_api,
+            required: module.required,
+            requested_features: module.requires_features.clone(),
+            declared_scopes: scopes,
+            declared_scopes_error: scope_error.cloned(),
+            declared: pi::ModuleDeclaration {
+                package_systems: pi::PackageSystemsInfo {
+                    publishes: publishes.clone(),
+                    consumes: consumes.clone(),
+                },
+                claims: claims.clone(),
+            },
+            effective: pi::ModuleDeclaration {
+                package_systems: pi::PackageSystemsInfo {
+                    publishes,
+                    consumes,
+                },
+                claims,
+            },
+            dependencies,
+            assigned_root_count: assignments
+                .get(&activation.effective_id)
+                .map(|roots| {
+                    roots
+                        .iter()
+                        .filter(|assigned| {
+                            !host
+                                .dispositions()
+                                .filter_declined
+                                .get(&activation.effective_id)
+                                .is_some_and(|declined| {
+                                    declined.contains(&assigned.root)
+                                })
+                        })
+                        .count() as u64
+                })
+                .unwrap_or(0),
+            inference_cache: pi::InferenceCacheInfo {
+                eligible: reason.is_none(),
+                reason: reason.map(str::to_owned),
+            },
+        });
+    }
+
+    let negotiation = session.map(|session| {
+        let mut features = session.features.clone();
+        if features.len() > pi::MAX_INSPECTION_FEATURES {
+            omitted.features = omitted.features.saturating_add(
+                (features.len() - pi::MAX_INSPECTION_FEATURES) as u64,
+            );
+            features.truncate(pi::MAX_INSPECTION_FEATURES);
+        }
+        let mut skipped_modules = Vec::new();
+        for skipped in &session.skipped_optional {
+            if skipped_modules.len() >= pi::MAX_INSPECTION_SKIPPED_MODULES {
+                omitted.skipped_modules =
+                    omitted.skipped_modules.saturating_add(1);
+                continue;
+            }
+            skipped_modules.push(pi::SkippedModuleInfo {
+                activation: skipped.activation_id.clone(),
+                module: skipped.name.clone(),
+                requested: skipped.requested.to_string(),
+                reason: match skipped.reason {
+                    omni_plugin::SkipReason::NoSupportedApi => {
+                        "no-supported-api"
+                    }
+                    omni_plugin::SkipReason::UnsupportedModuleName => {
+                        "unsupported-module-name"
+                    }
+                    omni_plugin::SkipReason::UnsupportedRequiredFeature => {
+                        "unsupported-required-feature"
+                    }
+                }
+                .to_owned(),
+            });
+        }
+        pi::PluginNegotiation {
+            envelope: session.envelope.to_string(),
+            api: session.api.to_string(),
+            features,
+            skipped_modules,
+        }
+    });
+
+    let mut root_rows: BTreeMap<
+        String,
+        BTreeMap<String, pi::ActivationDisposition>,
+    > = BTreeMap::new();
+    for candidate in &roots.roots {
+        if !candidate.eligible_activations.is_empty() {
+            root_rows
+                .entry(candidate.root.path().as_str().to_owned())
+                .or_default();
+        }
+    }
+    for (activation, assigned) in assignments {
+        for assigned in assigned {
+            root_rows
+                .entry(assigned.root.path().as_str().to_owned())
+                .or_default();
+            root_rows
+                .entry(assigned.root.path().as_str().to_owned())
+                .or_default()
+                .entry(activation.clone())
+                .or_insert_with(|| pi::ActivationDisposition {
+                    activation: activation.clone(),
+                    filter: "kept".into(),
+                    inference: "not-run".into(),
+                    cache: pi::CacheOutcome::default(),
+                });
+        }
+    }
+    let dispositions = host.dispositions();
+    for (activation, roots) in &dispositions.filter_declined {
+        for root in roots {
+            root_rows
+                .entry(root.path().as_str().to_owned())
+                .or_default();
+            if let Some(row) = root_rows
+                .get_mut(root.path().as_str())
+                .and_then(|row| row.get_mut(activation))
+            {
+                row.filter = "declined".into();
+            }
+        }
+    }
+    for (activation, roots) in &dispositions.accepted {
+        for root in roots {
+            root_rows
+                .entry(root.path().as_str().to_owned())
+                .or_default();
+            if let Some(row) =
+                root_rows.get_mut(root.path().as_str()).map(|row| {
+                    row.entry(activation.clone()).or_insert_with(|| {
+                        pi::ActivationDisposition {
+                            activation: activation.clone(),
+                            filter: "kept".into(),
+                            inference: "not-run".into(),
+                            cache: pi::CacheOutcome::default(),
+                        }
+                    })
+                })
+            {
+                row.inference = "accepted".into();
+            }
+        }
+    }
+    for (activation, roots) in &dispositions.inference_declined {
+        for root in roots {
+            root_rows
+                .entry(root.path().as_str().to_owned())
+                .or_default();
+            if let Some(row) =
+                root_rows.get_mut(root.path().as_str()).map(|row| {
+                    row.entry(activation.clone()).or_insert_with(|| {
+                        pi::ActivationDisposition {
+                            activation: activation.clone(),
+                            filter: "kept".into(),
+                            inference: "not-run".into(),
+                            cache: pi::CacheOutcome::default(),
+                        }
+                    })
+                })
+            {
+                row.inference = "declined".into();
+            }
+        }
+    }
+    for stored in &host.committed().claims {
+        root_rows
+            .entry(stored.root.path().as_str().to_owned())
+            .or_default();
+        root_rows.get_mut(stored.root.path().as_str()).map(|row| {
+            row.entry(stored.activation.clone()).or_insert_with(|| {
+                pi::ActivationDisposition {
+                    activation: stored.activation.clone(),
+                    filter: "not-assigned".into(),
+                    inference: "not-assigned".into(),
+                    cache: pi::CacheOutcome::default(),
+                }
+            })
+        });
+    }
+    for (root, skipped) in apply_skips {
+        root_rows
+            .entry(root.path().as_str().to_owned())
+            .or_default();
+        root_rows.get_mut(root.path().as_str()).map(|row| {
+            row.entry(skipped.activation.clone()).or_insert_with(|| {
+                pi::ActivationDisposition {
+                    activation: skipped.activation.clone(),
+                    filter: "not-assigned".into(),
+                    inference: "not-assigned".into(),
+                    cache: pi::CacheOutcome::default(),
+                }
+            })
+        });
+    }
+    for ((activation, root), outcomes) in host.inference_outcomes() {
+        root_rows
+            .entry(root.path().as_str().to_owned())
+            .or_default();
+        if let Some(row) = root_rows
+            .get_mut(root.path().as_str())
+            .and_then(|row| row.get_mut(activation))
+        {
+            row.cache = pi::CacheOutcome {
+                hits: outcomes.hits,
+                misses: outcomes.misses,
+            };
+        }
+    }
+    let mut known_roots: Vec<String> = root_rows.keys().cloned().collect();
+    if known_roots.len() > pi::MAX_INSPECTION_ROOTS {
+        omitted.roots = omitted.roots.saturating_add(
+            (known_roots.len() - pi::MAX_INSPECTION_ROOTS) as u64,
+        );
+        known_roots.truncate(pi::MAX_INSPECTION_ROOTS);
+    }
+    let mut roots_out = Vec::new();
+    for root in known_roots {
+        let mut dispositions: Vec<_> = root_rows
+            .remove(&root)
+            .unwrap_or_default()
+            .into_values()
+            .collect();
+        if dispositions.len() > pi::MAX_INSPECTION_DISPOSITIONS {
+            omitted.dispositions = omitted.dispositions.saturating_add(
+                (dispositions.len() - pi::MAX_INSPECTION_DISPOSITIONS) as u64,
+            );
+            dispositions.truncate(pi::MAX_INSPECTION_DISPOSITIONS);
+        }
+        let mut field_provenance = Vec::new();
+        let mut skipped_out = Vec::new();
+        let mut provenance_paths = 0u64;
+        if let Ok(plugin_root) =
+            omni_plugin::ProjectRootId::try_from(root.clone())
+            && let Some((records, rec_omitted, paths)) =
+                provenance.get(&plugin_root)
+        {
+            field_provenance = records.clone();
+            omitted.provenance =
+                omitted.provenance.saturating_add(*rec_omitted);
+            provenance_paths = *paths;
+        }
+        for (skip_root, skipped) in apply_skips {
+            if skip_root.path().as_str() != root {
+                continue;
+            }
+            if skipped_out.len() >= pi::MAX_INSPECTION_APPLY_SKIPS {
+                omitted.apply_skips = omitted.apply_skips.saturating_add(1);
+                continue;
+            }
+            let file = skipped.file.as_ref().and_then(|file| {
+                workspace_relative(&workspace.workspace_root, file)
+            });
+            if file.is_none() && skipped.file.is_some() {
+                omitted.apply_skip_paths =
+                    omitted.apply_skip_paths.saturating_add(1);
+            }
+            skipped_out.push(pi::ApplySkipInfo {
+                activation: skipped.activation.clone(),
+                file,
+                task: skipped.task.clone(),
+                reference: skipped.reference.clone(),
+                reason: skipped.reason.as_str().to_owned(),
+            });
+        }
+        omitted.provenance_paths =
+            omitted.provenance_paths.saturating_add(provenance_paths);
+        roots_out.push(pi::PluginRoot {
+            root: root.clone(),
+            project_name: project_names.get(&root).cloned(),
+            dispositions,
+            field_provenance,
+            apply_skips: skipped_out,
+        });
+    }
+
+    let mut groups: BTreeMap<(String, &'static str), (u64, Vec<String>)> =
+        BTreeMap::new();
+    for stored in &host.committed().claims {
+        let entry = groups
+            .entry((stored.activation.clone(), claim_kind_label(&stored.claim)))
+            .or_default();
+        entry.0 = entry.0.saturating_add(1);
+        if entry.1.len() < pi::MAX_INSPECTION_CLAIM_SAMPLES {
+            entry.1.push(claim_root(&stored.claim));
+        } else {
+            omitted.claim_samples = omitted.claim_samples.saturating_add(1);
+        }
+    }
+    let mut claim_groups = Vec::new();
+    for ((activation, kind), (count, sample_roots)) in groups {
+        if claim_groups.len() >= pi::MAX_INSPECTION_CLAIM_GROUPS {
+            omitted.claim_groups = omitted.claim_groups.saturating_add(1);
+            continue;
+        }
+        claim_groups.push(pi::ClaimGroup {
+            activation,
+            kind: kind.to_owned(),
+            count,
+            sample_roots,
+        });
+    }
+
+    let mut effective_limits = BTreeMap::new();
+    for (id, value) in workspace.config.limits.iter() {
+        effective_limits.insert(id.as_ref().to_owned(), value);
+    }
+    let input = &workspace.input_limits;
+
+    pi::PluginInspection {
+        negotiation,
+        activations,
+        roots: roots_out,
+        claims: pi::ClaimSummary {
+            groups: claim_groups,
+            omitted_groups: omitted.claim_groups,
+            omitted_samples: omitted.claim_samples,
+        },
+        limits: pi::PluginLimits {
+            effective: effective_limits,
+            input: pi::InputLimitsInfo {
+                max_path_bytes: input.max_path_bytes,
+                max_path_depth: input.max_path_depth,
+                max_file_bytes: input.max_file_bytes,
+                max_total_bytes: input.max_total_bytes,
+                max_tracked_inputs: input.max_tracked_inputs,
+                max_dir_entries: input.max_dir_entries,
+                max_total_dir_entries: input.max_total_dir_entries,
+                max_dir_scan_entries: input.max_dir_scan_entries,
+                max_operations: input.max_operations,
+                max_reported_changes: input.max_reported_changes,
+                max_observations_per_path: input.max_observations_per_path,
+            },
+        },
+        omitted,
+    }
 }
 
 fn plugin_error_text(message: String) -> ContextError {

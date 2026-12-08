@@ -483,6 +483,12 @@ impl<TSys: ContextSys> Context<TSys> {
     }
 
     /// Test-only: the runtime the context was composed with.
+    /// Whether a plugin discovery runtime is configured, independently of
+    /// whether the current load retained a pass.
+    pub fn has_plugin_discovery(&self) -> bool {
+        self.plugin_discovery.is_some()
+    }
+
     #[cfg(test)]
     pub(crate) fn plugin_discovery_for_test(
         &self,
@@ -1048,6 +1054,24 @@ impl<TSys: ContextSys> Context<TSys> {
             project_paths,
             LoadEnvironment::DefinitionsOnly,
             PublicationMode::ReadOnly,
+            reselect,
+        )
+        .await
+    }
+
+    /// Load definitions without evaluating environment values or command
+    /// substitution, but keep the accepted plugin pass and publish its
+    /// inference records like a normal load.
+    #[allow(clippy::result_large_err)]
+    pub async fn into_loaded_definitions_only_publishing(
+        self,
+    ) -> Result<LoadedContext<TSys>, ContextError> {
+        let project_paths = self.discover_project_paths().await?;
+        let reselect = self.default_marker_reselect();
+        self.into_loaded_impl(
+            project_paths,
+            LoadEnvironment::DefinitionsOnly,
+            PublicationMode::Publish,
             reselect,
         )
         .await
