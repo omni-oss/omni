@@ -1,11 +1,12 @@
 {
-  "measured": false,
-  "baseline_commit": null,
+  "measured": true,
+  "baseline_commit": "395b46e1",
   "target": "x86_64-unknown-linux-gnu",
   "profile": "bench",
   "benchmark": "task_execution/load_and_run",
+  "benchmark_id": "exec_layered_120p_3t",
   "configuration": "minimal",
-  "tolerance_percent": 10,
-  "median_nanos": null,
-  "note": "No post-feature minimal median has been recorded on the pinned runner yet. scripts/check-plugin-features.sh reports the skip instead of claiming a regression guard. Record the first post-feature minimal median, set measured=true, and then treat it as the like-for-like baseline."
+  "tolerance_percent": 25,
+  "median_nanos": 281002017,
+  "note": "Measured with `cargo bench -p omni_bench --no-default-features --bench task_execution -- exec_layered_120p_3t`; this is Criterion's median point estimate. The 25% tolerance absorbs GitHub-hosted runner hardware variance; tighten it once a stable runner class is pinned."
 }

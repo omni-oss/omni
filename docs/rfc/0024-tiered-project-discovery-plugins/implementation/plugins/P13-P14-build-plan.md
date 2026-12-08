@@ -186,7 +186,8 @@ the PR description, not claimed as an audit.
   unless the host read is offloaded and its cancellation token is set.
 - The repo has no `wasmtime` dependency. The D3 prototype pinned
   `wasmtime = 50.0.1`, `wit-bindgen 0.63.0`, `wasm-tools 1.263.0` and the
-  toolchain already includes `wasm32-unknown-unknown`.
+  toolchain already includes `wasm32-unknown-unknown`. The implementation pins
+  `wasmtime 50.0.4` (see A1).
 - The existing H fixtures are contract classification cases; H15-H17 are
   documented-only by contract. H09/H18 are host-policy cases; H03/H08/H23
   malformed shapes cannot be produced through the typed production WIT.
@@ -624,12 +625,12 @@ RFC's pre-feature absolute comparison) and the first post-feature minimal binary
 post-feature minimal baseline plus a small allowance and also reports the
 pre-feature comparison. Actual and allowed sizes are printed on failure.
 
-The benchmark guard runs `task_execution/load_and_run` in the minimal
-configuration and compares its median with
+The benchmark guard runs `task_execution/load_and_run/exec_layered_120p_3t`
+in the minimal configuration and compares its Criterion median with
 `scripts/plugin-feature-bench-baseline.json`, measured from the first
-post-feature minimal build on the same runner, with a stated tolerance. The
-pre-feature default result is recorded for context but is not the regression
-baseline. The fixture rebuild script is owned by P13.7; it installs exactly
+post-feature minimal build on the same runner, with a stated tolerance
+(currently 25% to absorb GitHub-hosted runner variance). The pre-feature
+default result is recorded for context but is not the regression baseline. The fixture rebuild script is owned by P13.7; it installs exactly
 `wasm-tools 1.263.0`, rebuilds the guest, prints all three pinned tool versions,
 and checks the import set plus a stable semantic hash (not necessarily byte
 identity).
@@ -674,9 +675,9 @@ persistent cache and is not part of task keys. Update `CONTRIBUTING.md` and
 
 ## Slices
 
-Each slice leaves the tree working and is committed, checked and independently
-reviewed before the next starts. Reviewed SHAs are recorded in the status table.
-A slice may add code that is not yet attached to production as long as it is
+Each slice leaves the tree working and is committed and checked. The batch is
+tracked on PR #245; per-slice reviewed SHAs were not recorded separately. A
+slice may add code that is not yet attached to production as long as it is
 unreachable and tested; production attachment of external execution waits for
 P13.4's limits.
 
@@ -820,7 +821,7 @@ import, including WASI, unknown omni names and the conformance world, with
 `plugin_runtime.invalid_imports` and a sanitized list. Reject exports outside the
 authorized production world; a guest that exports all five hooks with a manifest
 declaring three still registers the three. Add a version check test/tool
-asserting `wasmtime 50.0.1`, `wit-bindgen 0.63.0`, `wasm-tools 1.263.0`; the
+asserting `wasmtime 50.0.4`, `wit-bindgen 0.63.0`, `wasm-tools 1.263.0`; the
 fixture script uses `--locked` and prints the three versions. Cross-test the
 fixture with both the runtime parser and `wasm-tools validate`.
 
@@ -1028,9 +1029,10 @@ a workspace schema or CLI surface changes, run the scoped commands in
 
 ## Assumptions and open questions
 
-- **A1:** Wasmtime 50.0.1 is the pinned baseline (the D3 prototype's measured
-  version); an upgrade requires re-running the enforcement/parity suite and
-  updating the pin deliberately.
+- **A1:** Wasmtime 50.0.4 is the pinned baseline. The D3 prototype measured
+  50.0.1; the implementation upgraded to 50.0.4 for RUSTSEC-2026-0637 and
+  re-ran the enforcement/parity suite. An upgrade requires re-running those
+  suites and updating the pin deliberately.
 - **A2:** The production WIT is the typed boundary. The test-only conformance
   package is separate and rejected by the production world/export check.
 - **A3:** H15-H17 remain documented-only per the contract. For the other cases
@@ -1082,15 +1084,16 @@ parity.
 
 ## Status
 
-| Slice | Scope | Status | Reviewed SHA |
+| Slice | Scope | Status | Reference |
 | --- | --- | --- | --- |
-| P13.1 | WIT package | planned | — |
-| P13.2 | Reusable engine core + enforcement proof | planned | — |
-| P13.3 | Owned services, markers, registration + adapter | planned | — |
-| P13.4 | Limits, command deadline + production attach | planned | — |
-| P13.5 | Import conformance + pinned toolchain | planned | — |
-| P13.6 | Captured artifacts + compiled cache | planned | — |
-| P13.7 | Native/Wasm parity + Rust guest fixture | planned | — |
-| P14.2 | Features, CI matrix, size/bench guards | planned | — |
+| P13.1 | WIT package | implemented | #245 |
+| P13.2 | Reusable engine core + enforcement proof | implemented | #245 |
+| P13.3 | Owned services, markers, registration + adapter | implemented | #245 |
+| P13.4 | Limits, command deadline + production attach | implemented, partial acceptance | #245 |
+| P13.5 | Import conformance + pinned toolchain | implemented, partial acceptance | #245 |
+| P13.6 | Captured artifacts + compiled cache | implemented | #245 |
+| P13.7 | Native/Wasm parity + Rust guest fixture | implemented, partial acceptance | #245 |
+| P14.2 | Features, CI matrix, size/bench guards | implemented, partial acceptance | #245 |
 
-Final whole-diff reviews: pending. PR: not opened.
+Final whole-diff review: tracked on PR #245. Residual acceptance gaps are
+recorded in the PR description.

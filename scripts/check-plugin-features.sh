@@ -213,27 +213,30 @@ check_bench() {
         echo "==> bench: no measured baseline recorded yet; skipping the regression comparison"
         return
     fi
+    local benchmark_id
+    benchmark_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["benchmark_id"])' "$BENCH_BASELINE")"
     export CARGO_TARGET_DIR="$TARGET_ROOT/minimal"
     cargo bench -p omni_bench --no-default-features \
-        --bench task_execution -- load_and_run
+        --bench task_execution -- "$benchmark_id"
     local estimate
-    estimate="$(find "$CARGO_TARGET_DIR/criterion" -path '*load_and_run*new/estimates.json' -print -quit)"
+    estimate="$(find "$CARGO_TARGET_DIR/criterion" -path "*load_and_run*/$benchmark_id/new/estimates.json" -print -quit)"
     if [[ -z "$estimate" ]]; then
-        fail "bench: criterion produced no load_and_run estimate"
+        fail "bench: criterion produced no $benchmark_id load_and_run estimate"
     fi
-    python3 - "$BENCH_BASELINE" "$estimate" <<'PY'
+    python3 - "$BENCH_BASELINE" "$estimate" "$benchmark_id" <<'PY'
 import json, sys
 baseline = json.load(open(sys.argv[1]))
 actual = json.load(open(sys.argv[2]))["median"]["point_estimate"]
 median = baseline["median_nanos"]
 tolerance = baseline["tolerance_percent"]
+benchmark_id = sys.argv[3]
 allowed = median * (1 + tolerance / 100)
 if actual > allowed:
     raise SystemExit(
-        f"plugin feature check failed: minimal load_and_run median {actual:.0f} ns "
+        f"plugin feature check failed: minimal {benchmark_id} median {actual:.0f} ns "
         f"exceeds baseline {median:.0f} ns + {tolerance}% ({allowed:.0f} ns)"
     )
-print(f"==> bench: minimal load_and_run {actual:.0f} ns within {allowed:.0f} ns")
+print(f"==> bench: minimal {benchmark_id} {actual:.0f} ns within {allowed:.0f} ns")
 PY
 }
 

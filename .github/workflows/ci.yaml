@@ -457,6 +457,8 @@ jobs:
           printf 'export {};\n' > services/bridge-service/dist/index.mjs
 
       - name: Run the plugin feature matrix
+        env:
+          PLUGIN_FEATURE_BENCH: "1"
         run: scripts/check-plugin-features.sh
 
   # Static gatekeeper: this is the ONLY status check to require in the
