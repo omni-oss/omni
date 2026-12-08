@@ -711,6 +711,7 @@ mod tests {
             r#"{"workspaces":["packages/*"],"packageManager":"pnpm@9.1.0"}"#,
         );
         write(tmp.path(), "packages/app/package.json", r#"{"name":"app"}"#);
+        let registrations = omni_plugin_builtins::registrations().unwrap();
         let ctx = Context::new(
             system_traits::impls::RealSys,
             "dev",
@@ -721,7 +722,18 @@ mod tests {
             &TracingConfig::disabled(),
         )
         .unwrap()
-        .with_builtin_plugin_discovery()
+        .with_plugin_discovery(
+            registrations,
+            omni_plugin_builtins::host_config(),
+            omni_context::plugin_discovery::DiscoveryOptions {
+                enable_inference_cache: true,
+                input_limits: Some(omni_input_view::InputLimits {
+                    max_operations: 50,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
         .unwrap();
         let api =
             crate::OmniApi::new_with_sys(ctx, omni_messages::NoopSubscriber);

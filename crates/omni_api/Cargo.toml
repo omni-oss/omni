@@ -89,6 +89,7 @@ omni_tracing_subscriber = { workspace = true }
 omni_path_utils = { workspace = true }
 omni_input_view = { workspace = true }
 omni_test_capabilities = { workspace = true }
+omni_plugin_builtins = { workspace = true }
 config_utils = { workspace = true }
 omni_input_provider = { workspace = true, features = ["test-utils"] }
 system_traits = { workspace = true, features = [
