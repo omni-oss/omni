@@ -128,12 +128,18 @@ fn print_inspect(response: &PluginInspectionResponse) {
                     activation.get("dependencies").and_then(|v| v.as_array())
                 {
                     for slot in slots {
+                        let (declared_claims, declared_contributions) =
+                            grant(slot, "declared");
+                        let (effective_claims, effective_contributions) =
+                            grant(slot, "effective");
                         println!(
-                            "  slot {} -> {} (claims {}, contributions {})",
+                            "  slot {} -> {} (declared claims {}, contributions {}; effective claims {}, contributions {})",
                             text(slot, "slot"),
                             text(slot, "producer"),
-                            grant(slot, "declared"),
-                            grant(slot, "effective")
+                            declared_claims,
+                            declared_contributions,
+                            effective_claims,
+                            effective_contributions
                         );
                     }
                 }
@@ -206,6 +212,26 @@ fn print_inspect(response: &PluginInspectionResponse) {
                 text(task, "status"),
                 text(task, "cache_enabled_source")
             );
+            if task
+                .get("condition_unevaluated")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                println!("    condition not evaluated");
+            }
+            if let Some(provenance) = task.get("cache_enabled_provenance") {
+                let file = provenance
+                    .get("file")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("-");
+                let declared_by = provenance
+                    .get("declared_by")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("-");
+                println!(
+                    "    cache.enabled declared by {declared_by}, file {file}"
+                );
+            }
         }
     }
     for notice in &response.notices {
@@ -220,13 +246,16 @@ fn text<'a>(value: &'a serde_json::Value, key: &str) -> &'a str {
     value.get(key).and_then(|v| v.as_str()).unwrap_or("-")
 }
 
-fn grant(value: &serde_json::Value, key: &str) -> bool {
-    value
-        .get(key)
-        .and_then(|v| {
-            v.get("claims")
-                .and_then(|v| v.as_bool())
-                .or_else(|| v.get("contributions").and_then(|v| v.as_bool()))
-        })
-        .unwrap_or(false)
+fn grant(value: &serde_json::Value, key: &str) -> (bool, bool) {
+    let grant = value.get(key);
+    (
+        grant
+            .and_then(|v| v.get("claims"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        grant
+            .and_then(|v| v.get("contributions"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+    )
 }

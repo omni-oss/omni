@@ -12,7 +12,8 @@ provenance, skipped apply patches, declared input scopes, effective limits and a
 bounded claim summary. `--json` prints the stable wire shape; a positional activation
 id limits activations, root dispositions, claim groups, apply skips and notices to
 that activation. It does not narrow `task_cache`, and a provenance record may still
-name another contributor in its `overridden` list.
+name another contributor in its `overridden` list. Notices without an activation,
+such as `workspace.plugin_unmatched`, remain in every filtered result.
 
 ```bash
 omni plugin list
@@ -53,7 +54,8 @@ samples, apply skips and notices have caps, and every overflow is counted. These
 do not impose a total byte bound: identifier and message lengths come from validated
 configuration and plugin output. Apply-skip and provenance paths are
 workspace-relative. A dropped claim group counts only in `omitted_groups`; its nested
-sample overflow is not added to `omitted_samples`. The F09 `task_cache` view has its own
+sample overflow is not added to `omitted_samples`; parent omissions can likewise subsume
+nested apply skips when an activation or root is dropped. The F09 `task_cache` view has its own
 task, contradiction, unevaluated-condition, overridden-contributor and path caps
 with omitted counters.
 
