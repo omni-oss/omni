@@ -2479,6 +2479,38 @@ fn claim_root(claim: &omni_plugin::Claim) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn inference_cache_reason(
+    allow_inference: bool,
+    scheduled: bool,
+    has_cached_hook: bool,
+    has_artifact: bool,
+    inference_configured: bool,
+    inputs_available: bool,
+    host_identity: bool,
+    scope_error: bool,
+) -> Option<&'static str> {
+    if !allow_inference {
+        Some("inference-not-allowed")
+    } else if !scheduled {
+        Some("module-not-scheduled")
+    } else if !has_cached_hook {
+        Some("missing-cached-hook")
+    } else if !has_artifact {
+        Some("no-artifact-identity")
+    } else if !inference_configured {
+        Some("inference-cache-disabled")
+    } else if !inputs_available {
+        Some("inference-inputs-unavailable")
+    } else if !host_identity {
+        Some("host-identity-unavailable")
+    } else if scope_error {
+        Some("invalid-input-scopes")
+    } else {
+        None
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_plugin_inspection(
     host: &Host,
     workspace: &WorkspaceLoadInputs,
@@ -2659,27 +2691,16 @@ fn build_plugin_inspection(
         .iter()
         .any(|hook| activation.has_hook(*hook));
         let scope_error = workspace.scope_errors.get(&activation.effective_id);
-        let reason = if !allow_inference {
-            Some("inference-not-allowed")
-        } else if negotiated_api.is_none() {
-            Some("module-not-scheduled")
-        } else if !has_cached_hook {
-            Some("missing-cached-hook")
-        } else if artifact.is_none() {
-            Some("no-artifact-identity")
-        } else if !inference_configured
-            || !workspace.config.identity.cache_enabled()
-        {
-            Some("inference-cache-disabled")
-        } else if !inference_inputs_available {
-            Some("inference-inputs-unavailable")
-        } else if !omni_plugin_host::host_build_identity_available() {
-            Some("host-identity-unavailable")
-        } else if scope_error.is_some() {
-            Some("invalid-input-scopes")
-        } else {
-            None
-        };
+        let reason = inference_cache_reason(
+            allow_inference,
+            negotiated_api.is_some(),
+            has_cached_hook,
+            artifact.is_some(),
+            inference_configured && workspace.config.identity.cache_enabled(),
+            inference_inputs_available,
+            omni_plugin_host::host_build_identity_available(),
+            scope_error.is_some(),
+        );
         activations.push(pi::PluginActivation {
             effective_id: activation.effective_id.clone(),
             canonical_name: activation.canonical_name.clone(),
@@ -10625,6 +10646,29 @@ mod inspection_tests {
         let scope = &scopes["@test/invalid-scope"][0];
         assert!(scope.include.is_empty());
         assert!(scope.exclude.is_empty());
+    }
+
+    #[test]
+    fn unscheduled_discovery_module_is_ineligible_before_cache_checks() {
+        use super::inference_cache_reason;
+        assert_eq!(
+            inference_cache_reason(
+                true, false, true, true, true, true, true, false
+            ),
+            Some("module-not-scheduled")
+        );
+        assert_eq!(
+            inference_cache_reason(
+                false, false, true, true, true, true, true, false
+            ),
+            Some("inference-not-allowed")
+        );
+        assert_eq!(
+            inference_cache_reason(
+                true, true, true, true, true, true, true, false
+            ),
+            None
+        );
     }
 
     #[test]

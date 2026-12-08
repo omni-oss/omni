@@ -300,8 +300,8 @@ Add read-only accessors to `omni_plugin_host` without changing identity encoding
   false case has a distinct
   stable `inference_cache.reason` string; a scope parse failure is ineligible, never
   a panic. The checks are evaluated in this precedence order, and the first false
-  condition wins: `inference-not-allowed`, `missing-cached-hook`,
-  `no-artifact-identity`, `inference-cache-disabled`,
+  condition wins: `inference-not-allowed`, `module-not-scheduled`,
+  `missing-cached-hook`, `no-artifact-identity`, `inference-cache-disabled`,
   `inference-inputs-unavailable`, `host-identity-unavailable`,
   `invalid-input-scopes`. A test covers multiple simultaneous false conditions.
 
@@ -580,7 +580,8 @@ Pinned in the API snapshot and shared by CLI/MCP:
   F09 `project#task` labels and follows the optional-field skip rule.
 - `InferenceCacheReason`: `inference-cache-disabled`, `no-artifact-identity`,
   `host-identity-unavailable`, `inference-inputs-unavailable`,
-  `inference-not-allowed`, `missing-cached-hook`, `invalid-input-scopes`. These
+  `inference-not-allowed`, `module-not-scheduled`, `missing-cached-hook`,
+  `invalid-input-scopes`. These
   describe inference-record reuse, not F09 task-cache eligibility.
 - `ClaimKind`: `package-identity`, `workspace-membership`, `package-dependency`
   (the contract spelling).

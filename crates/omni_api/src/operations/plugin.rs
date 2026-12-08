@@ -1038,9 +1038,34 @@ fn report_redactor_for(
 
 fn redact_locator(value: &str, redactor: &omni_redact::Redactor) -> String {
     // Match configured values against the original text first; rewriting the
-    // URL userinfo would otherwise break a selected-value match.
-    let value = redactor.redact(value).into_owned();
-    omni_redact::redact_url_userinfo(&value).into_owned()
+    // URL userinfo would otherwise break a selected-value match. If the policy
+    // replaces a URL prefix and leaves credentials behind, retry after masking
+    // the original userinfo so no `user:password@` survives.
+    let redacted = redactor.redact(value).into_owned();
+    if redacted != value
+        && url_credentials(value).iter().any(|c| redacted.contains(c))
+    {
+        let masked = omni_redact::redact_url_userinfo(value);
+        return redactor.redact(masked.as_ref()).into_owned();
+    }
+    omni_redact::redact_url_userinfo(&redacted).into_owned()
+}
+
+/// The `user[:password]` spans of URLs in `text`, if any.
+fn url_credentials(text: &str) -> Vec<&str> {
+    let mut credentials = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("://") {
+        let after = &rest[start + 3..];
+        let end = after
+            .find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace())
+            .unwrap_or(after.len());
+        if let Some(at) = after[..end].rfind('@') {
+            credentials.push(&after[..at]);
+        }
+        rest = after;
+    }
+    credentials
 }
 
 #[cfg(test)]
@@ -1363,6 +1388,29 @@ mod pure_tests {
         assert_eq!(redactor.redact("1"), "1");
         assert_eq!(redactor.redact("abcd"), "<redacted>");
         assert_eq!(redactor.redact("true"), "<redacted>");
+    }
+
+    #[test]
+    fn selected_url_prefix_does_not_leave_userinfo() {
+        let workspace: omni_configurations::WorkspaceConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "projects": ["packages/*"],
+                "redact": {"inputs": {"only": ["scripts"]}},
+                "plugins": [{
+                    "source": "builtin",
+                    "name": "@omni/javascript",
+                    "modules": {
+                        "project_discovery": {
+                            "options": {"scripts": {"exclude": {"append": ["https://"]}}}
+                        }
+                    }
+                }]
+            }))
+            .unwrap();
+        let redactor = report_redactor_for(&workspace).unwrap();
+        let value = redact_locator("https://user:pw@example.test/x", &redactor);
+        assert!(!value.contains("user:pw"));
+        assert!(!value.contains("pw@"));
     }
 
     #[test]
