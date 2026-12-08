@@ -1005,14 +1005,16 @@ No open questions block the first slice.
 | final reviewer A | `a43835db` build | FAIL | fixed: typed `PluginInspectionView`/`CacheInspectionView`, `WorkspacePath` conversion, test-target compile, TOML/YAML e2e, MCP e2e, generated refs, `Cargo.lock` |
 | final reviewer B | `a43835db` build | FAIL | fixed: same typed view and TOML failure; per-load input budget test; diagnostic/status docs; task-cache caps and path test |
 | final reviewer C | `18dce8cc` delta | FAIL | fixed: project-config TOML, typed wire contract, F09 path privacy, High-risk coverage, generated references |
+| final reviewer D | `4dbea404` final | FAIL | fixed: pure view tests ungated on macOS, Windows path fixture, slot/override JSON and redaction coverage, per-root cache counts, shared MCP calls, F07.5 wording, availability errors, `--raw` subscriber |
 
 ## Rollback rehearsal
 
-At `ac868594`, `git diff e595b68f..ac868594` (code only, excluding generated
-references and docs) applies in reverse with `git apply -R --check`, so the slice
-can be reverted without conflicts. The generated reference pages and docs revert
-independently. No cache format, remote-cache protocol or `CACHE_KEY_VERSION` change
-is part of the range.
+At `4dbea404` and again at `ef56a59b`, `git diff e595b68f..<sha>` (code only,
+excluding generated references and docs) applies in reverse with
+`git apply -R --check`, so the slice can be reverted without conflicts. The
+generated reference pages and docs revert independently. Only tests, docs, CLI
+help and error text changed after `4dbea404`. No cache format, remote-cache
+protocol or `CACHE_KEY_VERSION` change is part of the range.
 
 Slice and final review entries are appended with reviewer identity, reviewed SHA,
 verdict and the resolution before the next slice starts.
