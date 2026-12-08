@@ -20,16 +20,24 @@ use omni_remote_source_contributors::{
     PluginDescriptorKind, PluginSourceLimits, PluginSourceResolver,
 };
 
-use super::CompiledPlugin;
+use super::CompiledCache;
 use super::registration::registration;
 use crate::engine::{WasmEngine, WasmEngineConfig};
 
-static ENGINE: OnceLock<WasmEngine> = OnceLock::new();
+const DEFAULT_CACHE_ENTRIES: usize = 8;
 
-fn global_engine() -> &'static WasmEngine {
-    ENGINE.get_or_init(|| {
-        WasmEngine::new(WasmEngineConfig::default())
-            .expect("the default Wasm engine is valid")
+static CACHE: OnceLock<Arc<CompiledCache>> = OnceLock::new();
+
+fn global_cache() -> &'static Arc<CompiledCache> {
+    CACHE.get_or_init(|| {
+        let config = WasmEngineConfig::default();
+        let engine = WasmEngine::new(config.clone())
+            .expect("the default Wasm engine is valid");
+        Arc::new(CompiledCache::new(
+            engine,
+            DEFAULT_CACHE_ENTRIES,
+            config.max_retained_component_bytes as usize,
+        ))
     })
 }
 
@@ -121,22 +129,11 @@ where
             if manifest.runtime != PluginRuntime::Wasm {
                 continue;
             }
-            let component = CompiledPlugin::new(
-                global_engine(),
-                artifact.load_entry().as_slice(),
-            )
-            .map_err(|error| {
-                ExternalPluginLoadError::new(
-                    "plugin_runtime.load",
-                    format!(
-                        "plugin `{}` failed to compile: {error}",
-                        descriptor.canonical_name
-                    ),
-                )
-            })?;
+            let entry: Arc<[u8]> = Arc::from(artifact.load_entry().as_slice());
             let registration = registration(
                 manifest,
-                Arc::new(component),
+                Arc::clone(global_cache()),
+                entry,
                 source.identity(),
                 &artifact,
             )

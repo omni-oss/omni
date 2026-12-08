@@ -5,28 +5,33 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use omni_plugin::{
-    CandidateContext, ErrorKind, FilterCandidatesHandler,
+    CandidateContext, ErrorDetail, ErrorKind, FilterCandidatesHandler,
     FilterCandidatesRequest, FilterCandidatesResponse, InferProjectsHandler,
-    InferProjectsRequest, InferProjectsResponse, LimitId, ModuleRegistry,
-    ObservationContext, ObserveHandler, ObserveRequest, ObserveResponse,
-    OnWorkspaceHandler, OnWorkspaceRequest, OnWorkspaceResult,
-    OwnedPluginServices, ProjectDiscoveryError, ProjectDiscoveryHandlers,
-    ResolutionContext, ResolveDependenciesHandler, ResolveDependenciesRequest,
-    ResolveDependenciesResponse,
+    InferProjectsRequest, InferProjectsResponse, LimitExceededDetail, LimitId,
+    LimitScope, LimitUnit, ModuleRegistry, ObservationContext, ObserveHandler,
+    ObserveRequest, ObserveResponse, OnWorkspaceHandler, OnWorkspaceRequest,
+    OnWorkspaceResult, OwnedPluginServices, ProjectDiscoveryError,
+    ProjectDiscoveryHandlers, ResolutionContext, ResolveDependenciesHandler,
+    ResolveDependenciesRequest, ResolveDependenciesResponse,
 };
 use omni_plugin_configurations::{PluginHook, PluginManifest, PluginRuntime};
 use omni_plugin_host::{ActivationRegistration, ArtifactIdentity};
 
-use super::{CompiledPlugin, InvokeError};
+use super::{CompiledCache, InvokeError};
 
-/// One compiled Wasm plugin and its hook handlers.
+/// One Wasm plugin and its hook handlers.
+///
+/// The handler holds the captured bytes and the shared cache, not a compiled
+/// component, so cache eviction can release compiled artifacts while the
+/// registration stays usable (a later invocation recompiles).
 pub struct WasmProjectDiscovery {
-    component: Arc<CompiledPlugin>,
+    cache: Arc<CompiledCache>,
+    entry: Arc<[u8]>,
 }
 
 impl WasmProjectDiscovery {
-    pub fn new(component: Arc<CompiledPlugin>) -> Self {
-        Self { component }
+    pub fn new(cache: Arc<CompiledCache>, entry: Arc<[u8]>) -> Self {
+        Self { cache, entry }
     }
 
     pub fn handlers(self: &Arc<Self>) -> ProjectDiscoveryHandlers {
@@ -57,11 +62,51 @@ impl WasmProjectDiscovery {
             .get(LimitId::HookBatchDeadline)
             .map(Duration::from_millis)
             .unwrap_or_else(|| Duration::from_secs(5));
-        self.component
+        let component = self
+            .cache
+            .get_or_compile(&self.entry)
+            .map_err(|error| map_invoke(InvokeError::Runtime(error)))?;
+        let response = component
             .invoke(hook, request, services, deadline)
             .await
-            .map_err(map_invoke)
+            .map_err(map_invoke)?;
+        check_output_size(&response, limits)?;
+        Ok(response)
     }
+}
+
+/// Reject a normalized guest response larger than the transport byte cap before
+/// the host decodes or commits it.
+fn check_output_size(
+    response: &str,
+    limits: &omni_plugin::Limits,
+) -> Result<(), ProjectDiscoveryError> {
+    let Some(max) = limits.get(LimitId::MaxOutputBytes) else {
+        return Ok(());
+    };
+    let observed = response.len() as u64;
+    if observed <= max {
+        return Ok(());
+    }
+    let detail = LimitExceededDetail {
+        limit: LimitId::MaxOutputBytes,
+        scope: LimitScope::Transport,
+        unit: LimitUnit::Bytes,
+        configured: max,
+        observed,
+        attempt: None,
+    };
+    Err(ProjectDiscoveryError {
+        kind: ErrorKind::LimitExceeded,
+        message: format!(
+            "plugin output is {observed} bytes, over the {max}-byte limit"
+        ),
+        root: None,
+        path: None,
+        detail: Some(ErrorDetail::limit_exceeded(&detail)),
+        format: None,
+        version: None,
+    })
 }
 
 fn guest(
@@ -241,14 +286,15 @@ impl ObserveHandler for WasmProjectDiscovery {
 /// Build a host registration for a captured Wasm artifact.
 pub fn registration(
     manifest: PluginManifest,
-    component: Arc<CompiledPlugin>,
+    cache: Arc<CompiledCache>,
+    entry: Arc<[u8]>,
     source: omni_plugin_configurations::ArtifactSourceIdentity,
     artifact: &omni_plugin_configurations::CapturedArtifact,
 ) -> Result<ActivationRegistration, WasmRegistrationError> {
     if manifest.runtime != PluginRuntime::Wasm {
         return Err(WasmRegistrationError::Runtime(manifest.runtime));
     }
-    let discovery = Arc::new(WasmProjectDiscovery::new(component));
+    let discovery = Arc::new(WasmProjectDiscovery::new(cache, entry));
     let handlers = discovery.handlers();
     let mut registry = ModuleRegistry::new();
     registry

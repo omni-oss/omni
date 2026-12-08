@@ -9,8 +9,10 @@ use omni_plugin::{
 };
 use serde::Deserialize;
 
+mod cache;
 mod loader;
 mod registration;
+pub use cache::{CacheKey, CompiledCache, WIT_PACKAGE_VERSION};
 pub use loader::WasmExternalPluginLoader;
 pub use registration::{
     WasmProjectDiscovery, WasmRegistrationError, registration,
@@ -91,12 +93,27 @@ async fn read_impl(
         .await
         .map_err(|error| host_error("read_denied", error.to_string()))?;
     Ok(match observation {
-        ReadObservation::Found { path, bytes } => json!({
-            "kind": "found",
-            "path": path.as_str(),
-            "bytes": bytes,
-        })
-        .to_string(),
+        ReadObservation::Found { path, bytes } => {
+            if let Some(max) = services.limits.as_ref().and_then(|limits| {
+                limits.get(omni_plugin::LimitId::MaxReadBytes)
+            }) && bytes.len() as u64 > max
+            {
+                return Err(host_error(
+                    "limit_exceeded",
+                    format!(
+                        "read of `{}` is {} bytes, over the {max}-byte limit",
+                        path.as_str(),
+                        bytes.len()
+                    ),
+                ));
+            }
+            json!({
+                "kind": "found",
+                "path": path.as_str(),
+                "bytes": bytes,
+            })
+            .to_string()
+        }
         ReadObservation::Missing { path } => json!({
             "kind": "missing",
             "path": path.as_str(),
@@ -228,6 +245,7 @@ pub struct CompiledPlugin {
     component: wasmtime::component::Component,
     pre: wasmtime::component::InstancePre<HostState>,
     digest: String,
+    retained_bytes: usize,
 }
 
 impl CompiledPlugin {
@@ -260,11 +278,17 @@ impl CompiledPlugin {
             component,
             pre,
             digest,
+            retained_bytes: bytes.len(),
         })
     }
 
     pub fn digest(&self) -> &str {
         &self.digest
+    }
+
+    /// Captured component bytes retained by this compiled entry.
+    pub fn retained_bytes(&self) -> usize {
+        self.retained_bytes
     }
 
     pub fn component(&self) -> &wasmtime::component::Component {

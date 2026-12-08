@@ -8282,6 +8282,7 @@ dependencies = [
  "blake3",
  "omni_configurations",
  "omni_diagnostic",
+ "omni_path_utils",
  "omni_plugin",
  "omni_plugin_configurations",
  "omni_plugin_host",

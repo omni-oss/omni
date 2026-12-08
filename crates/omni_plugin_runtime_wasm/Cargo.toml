@@ -52,6 +52,7 @@ tracing = { workspace = true, optional = true }
 wasmtime = { workspace = true, optional = true }
 
 [dev-dependencies]
+omni_path_utils = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 wasmtime = { workspace = true }

@@ -44,18 +44,18 @@ impl Guest for Fixture {
         if request.contains("FLOOD") {
             return Ok("x".repeat(32 * 1024 * 1024));
         }
-        if request.contains("DECLINE") {
-            return Ok(
-                r#"{"results":[{"root":".","outcome":{"declined":{}}}]}"#.into(),
-            );
-        }
         let root = request
             .split("\"root\":\"")
             .nth(1)
             .and_then(|rest| rest.split('"').next())
             .unwrap_or(".");
+        if request.contains("DECLINE") {
+            return Ok(format!(
+                r#"{{"results":[{{"root":"{root}","outcome":{{"declined":{{}}}}}}]}}"#
+            ));
+        }
         let project = format!(
-            r#"{{"results":[{{"root":"{root}","outcome":{{"accepted":{{"project":{{"name":"fixture","tasks":{{"build":{{"exec":{{"argv":["echo","build"]}}}}}}}}}}}}}}]}}"#
+            r#"{{"results":[{{"root":"{root}","outcome":{{"accepted":{{"project":{{"name":"fixture","tasks":{{"build":{{"exec":{{"kind":"argv","argv":[{{"literal":"echo"}},{{"literal":"build"}}]}}}}}}}}}}}}}}]}}"#
         );
         Ok(project)
     }
