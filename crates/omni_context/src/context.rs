@@ -734,8 +734,11 @@ impl<TSys: ContextSys> Context<TSys> {
     {
         let root_dir = self.root_dir().to_path_buf();
         let projects = self.workspace.projects.clone().normalize();
-        let markers =
+        let mut markers =
             omni_plugin_builtins::marker_declarations(&self.workspace.plugins);
+        if let Some(runtime) = &self.plugin_discovery {
+            markers.extend(runtime.external_markers());
+        }
         let cache_dir = self.canonical_cache_dir();
         let sys = self.sys.clone();
         std::sync::Arc::new(move || {
@@ -767,8 +770,43 @@ impl<TSys: ContextSys> Context<TSys> {
         #[cfg(test)]
         walk_count::increment();
         let projects = self.workspace.projects.clone().normalize();
-        let markers =
+        let mut markers =
             omni_plugin_builtins::marker_declarations(&self.workspace.plugins);
+        if let Some(runtime) = &self.plugin_discovery {
+            if runtime.has_external_source() {
+                let external =
+                    self.external_plugin_registrations(runtime).await?;
+                runtime.set_external_markers(
+                    external
+                        .iter()
+                        .flat_map(|item| {
+                            item.registration
+                                .manifest()
+                                .modules
+                                .project_discovery
+                                .as_ref()
+                                .into_iter()
+                                .flat_map(|module| {
+                                    module
+                                        .discovery
+                                        .as_ref()
+                                        .into_iter()
+                                        .flat_map(|discovery| {
+                                            discovery.markers.iter().map(|marker| {
+                                                omni_plugin_configurations::MarkerDeclaration::new(
+                                                    item.registration.effective_id(),
+                                                    marker,
+                                                    omni_plugin_configurations::MarkerKind::Project,
+                                                )
+                                            })
+                                        })
+                                })
+                        })
+                        .collect(),
+                );
+            }
+            markers.extend(runtime.external_markers());
+        }
         let mut discovered = ProjectDiscovery::new(
             self.root_dir(),
             &projects.include,
@@ -811,6 +849,68 @@ impl<TSys: ContextSys> Context<TSys> {
         self.sys
             .fs_canonicalize(&self.cache_dir)
             .unwrap_or_else(|_| self.cache_dir.clone())
+    }
+
+    #[allow(clippy::result_large_err)]
+    async fn external_plugin_registrations(
+        &self,
+        runtime: &crate::plugin_discovery::PluginDiscoveryRuntime,
+    ) -> Result<Vec<omni_plugin_host::ExternalPluginRegistration>, ContextError>
+    {
+        if !self
+            .workspace
+            .plugins
+            .iter()
+            .any(|entry| entry.is_enabled() && !entry.is_builtin())
+        {
+            return Ok(Vec::new());
+        }
+        let Some(source) = runtime.external_source() else {
+            return Err(
+                crate::context::ContextErrorInner::PluginRuntimeUnavailable {
+                    message:
+                        "an enabled external plugin has no attached loader"
+                            .to_owned(),
+                }
+                .into(),
+            );
+        };
+        source.rebind_paths(
+            self.sources_dir()?,
+            &self.omni_dir().join("sources").join("lock.json"),
+        );
+        let deadline = std::time::Instant::now()
+            + std::time::Duration::from_millis(
+                runtime
+                    .config
+                    .limits
+                    .get(omni_plugin::LimitId::InferenceCommandDeadline)
+                    .unwrap_or(30_000),
+            );
+        source
+            .registrations(
+                &self.workspace,
+                self.root_dir(),
+                runtime.cancellation(),
+                deadline,
+            )
+            .await
+            .map_err(|error| {
+                ContextError::from(ContextErrorInner::PluginDiscovery {
+                    message: format!(
+                        "external plugin load failed: {}",
+                        error.message
+                    ),
+                    causes: vec![crate::plugin_discovery::DiscoveryCause {
+                        code: error.code,
+                        activation: None,
+                        hook: None,
+                        root: None,
+                        path: None,
+                        message: error.message,
+                    }],
+                })
+            })
     }
 
     #[allow(clippy::result_large_err)]
@@ -917,62 +1017,35 @@ impl<TSys: ContextSys> Context<TSys> {
         if let (Some(runtime), Some(bootstrap)) =
             (&self.plugin_discovery, &bootstrap)
         {
-            let has_enabled_external = self
-                .workspace
-                .plugins
-                .iter()
-                .any(|entry| entry.is_enabled() && !entry.is_builtin());
-            let external = if has_enabled_external {
-                let source = match runtime.external_source() {
-                    Some(source) => source,
-                    None => {
-                        return Err(ContextErrorInner::PluginRuntimeUnavailable {
-                            message: "an enabled external plugin has no attached loader".to_owned(),
-                        }
-                        .into());
-                    }
-                };
-                let deadline = std::time::Instant::now()
-                    + std::time::Duration::from_millis(
-                        runtime
-                            .config
-                            .limits
-                            .get(omni_plugin::LimitId::InferenceCommandDeadline)
-                            .unwrap_or(30_000),
-                    );
-                source.rebind_paths(
-                    self.sources_dir()?,
-                    &self.omni_dir().join("sources").join("lock.json"),
-                );
-                source
-                    .registrations(
-                        &self.workspace,
-                        self.root_dir(),
-                        runtime.cancellation(),
-                        deadline,
-                    )
-                    .await
-                    .map_err(|error| {
-                        ContextError::from(ContextErrorInner::PluginDiscovery {
-                            message: format!(
-                                "external plugin load failed: {}",
-                                error.message
-                            ),
-                            causes: vec![
-                                crate::plugin_discovery::DiscoveryCause {
-                                    code: error.code,
-                                    activation: None,
-                                    hook: None,
-                                    root: None,
-                                    path: None,
-                                    message: error.message,
-                                },
-                            ],
-                        })
-                    })?
-            } else {
-                Vec::new()
-            };
+            let external = self.external_plugin_registrations(runtime).await?;
+            runtime.set_external_markers(
+                external
+                    .iter()
+                    .flat_map(|item| {
+                        item.registration
+                            .manifest()
+                            .modules
+                            .project_discovery
+                            .as_ref()
+                            .into_iter()
+                            .flat_map(|module| {
+                                module
+                                    .discovery
+                                    .as_ref()
+                                    .into_iter()
+                                    .flat_map(|discovery| {
+                                        discovery.markers.iter().map(|marker| {
+                                            omni_plugin_configurations::MarkerDeclaration::new(
+                                                item.registration.effective_id(),
+                                                marker,
+                                                omni_plugin_configurations::MarkerKind::Project,
+                                            )
+                                        })
+                                    })
+                            })
+                    })
+                    .collect(),
+            );
             let mut workspace_inputs =
                 crate::plugin_discovery::workspace_load_inputs_with_external(
                     runtime,
