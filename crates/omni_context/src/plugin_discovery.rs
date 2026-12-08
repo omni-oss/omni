@@ -1537,7 +1537,8 @@ impl PluginDiscoveryRuntime {
             &apply_skips,
             &composed_field_provenance,
             allow_inference,
-            inference.as_ref(),
+            inference.is_some(),
+            inputs.is_some(),
         );
         let committed = host.committed();
         let retained = RetainedDiscovery {
@@ -2401,7 +2402,8 @@ fn build_plugin_inspection(
         (Vec<crate::plugin_inspection::FieldProvenance>, u64, u64),
     >,
     allow_inference: bool,
-    inference: Option<&InferenceRuntime>,
+    inference_configured: bool,
+    inference_inputs_available: bool,
 ) -> crate::plugin_inspection::PluginInspection {
     use crate::plugin_inspection as pi;
 
@@ -2575,13 +2577,11 @@ fn build_plugin_inspection(
             Some("missing-cached-hook")
         } else if artifact.is_none() {
             Some("no-artifact-identity")
-        } else if inference.is_none()
+        } else if !inference_configured
             || !workspace.config.identity.cache_enabled()
         {
             Some("inference-cache-disabled")
-        } else if !inference
-            .is_some_and(|runtime| runtime.inputs.is_available())
-        {
+        } else if !inference_inputs_available {
             Some("inference-inputs-unavailable")
         } else if !omni_plugin_host::host_build_identity_available() {
             Some("host-identity-unavailable")
@@ -2867,34 +2867,43 @@ fn build_plugin_inspection(
             };
         }
     }
+    let reportable = |root: &str| {
+        root_rows.get(root).is_some_and(|rows| !rows.is_empty())
+            || provenance
+                .keys()
+                .any(|candidate| candidate.path().as_str() == root)
+            || apply_skips
+                .iter()
+                .any(|(candidate, _)| candidate.path().as_str() == root)
+    };
     let mut involved: Vec<String> = plugin_involved_roots
         .iter()
-        .filter(|root| root_rows.contains_key(*root))
+        .filter(|root| reportable(root))
         .cloned()
         .collect();
     involved.sort();
     let mut index_only: Vec<String> = root_rows
         .keys()
-        .filter(|root| !plugin_involved_roots.contains(*root))
+        .filter(|root| {
+            !plugin_involved_roots.contains(*root) && reportable(root)
+        })
         .cloned()
         .collect();
     index_only.sort();
+    let reportable_count = involved.len().saturating_add(index_only.len());
     involved.truncate(pi::MAX_INSPECTION_ROOTS);
     let remaining = pi::MAX_INSPECTION_ROOTS.saturating_sub(involved.len());
     let index_kept = index_only.len().min(remaining);
     let mut known_roots = involved;
     known_roots.extend(index_only.into_iter().take(index_kept));
     omitted.roots = omitted.roots.saturating_add(
-        (root_rows.len().saturating_sub(known_roots.len())) as u64,
+        (reportable_count.saturating_sub(known_roots.len())) as u64,
     );
     let mut roots_out = Vec::new();
     for root in known_roots {
         let Some(rows) = root_rows.remove(&root) else {
             continue;
         };
-        if rows.is_empty() {
-            continue;
-        }
         let mut dispositions: Vec<_> = rows.into_values().collect();
         if dispositions.len() > pi::MAX_INSPECTION_DISPOSITIONS {
             omitted.dispositions = omitted.dispositions.saturating_add(
@@ -2945,6 +2954,12 @@ fn build_plugin_inspection(
         }
         omitted.provenance_paths =
             omitted.provenance_paths.saturating_add(provenance_paths);
+        if dispositions.is_empty()
+            && field_provenance.is_empty()
+            && skipped_out.is_empty()
+        {
+            continue;
+        }
         roots_out.push(pi::PluginRoot {
             root: root.clone(),
             project_name: project_names.get(&root).cloned(),
@@ -10323,7 +10338,11 @@ mod inspection_tests {
     };
     use omni_types::OmniPath;
 
-    use super::{declared_claim_kind_label, field_provenance_for};
+    use omni_plugin::ModuleRegistry;
+
+    use super::{
+        declared_claim_kind_label, declared_scopes, field_provenance_for,
+    };
 
     fn record(overridden: Vec<ContributorId>) -> FieldOverride {
         FieldOverride {
@@ -10386,6 +10405,36 @@ mod inspection_tests {
         assert_eq!(paths, 0);
         assert_eq!(records[0].overridden.len(), 16);
         assert_eq!(records[0].overridden_omitted, 4);
+    }
+
+    #[test]
+    fn invalid_declared_scope_fails_closed() {
+        let builtins = omni_plugin_builtins::registrations().unwrap();
+        let base = builtins.first().expect("a builtin registration");
+        let mut manifest = base.manifest().clone();
+        manifest
+            .modules
+            .project_discovery
+            .as_mut()
+            .unwrap()
+            .discovery
+            .as_mut()
+            .unwrap()
+            .inputs
+            .include = vec!["@project/[".to_owned()];
+        let mut modules = ModuleRegistry::new();
+        modules
+            .register_project_discovery(manifest, base.handlers().clone())
+            .unwrap();
+        let mut registry = omni_plugin_host::HostRegistry::new();
+        registry.register(omni_plugin_host::ActivationRegistration::new(
+            modules.project_discovery().unwrap(),
+        ));
+        let (scopes, errors) = declared_scopes(&registry);
+        assert!(errors.contains_key("@omni/javascript"));
+        let scope = &scopes["@omni/javascript"][0];
+        assert!(scope.include.is_empty());
+        assert!(scope.exclude.is_empty());
     }
 
     #[test]
