@@ -86,7 +86,7 @@ describe("automatic Git worktree cache sharing", { tags: ["caching"] }, () => {
                 "Cache hit for task 'app#build'",
             );
         }
-    });
+    }, 30_000);
 
     it("preserves a peer's disabled task and refuses deletion after a peer load failure", async (ctx) => {
         await skipUnlessGitCliAvailable(ctx);

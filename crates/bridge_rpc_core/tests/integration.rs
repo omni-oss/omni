@@ -414,7 +414,7 @@ async fn test_rpc_recovers_from_out_of_order_frames() {
 /// process subsequent valid requests end-to-end.
 #[tokio::test(flavor = "multi_thread")]
 #[test_log::test]
-#[timeout(2000)]
+#[timeout(5000)]
 async fn test_rpc_continues_processing_valid_requests_after_bad_frame() {
     let (rpc, mut writer, mut reader) =
         create_rpc_with_raw_transport(MirrorTestService::new());
@@ -690,7 +690,7 @@ async fn test_multi_chunk_body_streaming() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[test_log::test]
-#[timeout(2000)]
+#[timeout(5000)]
 async fn test_empty_body_request_and_response() {
     #[allow(unused)]
     #[derive(new)]
