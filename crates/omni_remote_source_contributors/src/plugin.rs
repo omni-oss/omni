@@ -276,14 +276,6 @@ impl PluginArtifactSource {
     }
 }
 
-/// The store identity of a git source: kind, canonical locator and selector.
-type GitSourceKey = (String, String, String);
-
-fn git_source_key(source: &RemoteSource) -> GitSourceKey {
-    let spec = source.spec();
-    (source.kind().to_owned(), spec.locator, spec.selector)
-}
-
 /// The descriptors and complete reference set from one resolution pass.
 #[derive(Debug, Clone)]
 pub struct PluginSources {
@@ -348,7 +340,7 @@ impl PluginSourceResolver {
         let budget = Arc::new(InputBudget::new(self.limits.aggregate.clone()));
         let mut descriptors = Vec::new();
         let mut refs = Vec::new();
-        let mut materialized: Vec<(GitSourceKey, RemoteSourceRef, PathBuf)> =
+        let mut cache: Vec<(crate::StoreKey, crate::MaterializedSource)> =
             Vec::new();
 
         for (index, entry) in self.entries.iter().enumerate() {
@@ -410,28 +402,20 @@ impl PluginSourceResolver {
                                 ),
                                 None => None,
                             };
-                            let key = git_source_key(&remote);
-                            let (reference, root) = match materialized
+                            let key = crate::store_key(&remote);
+                            let materialized = match cache
                                 .iter()
-                                .find(|(known, _, _)| known == &key)
+                                .find(|(known, _)| known == &key)
                             {
-                                Some((_, reference, root)) => {
-                                    (reference.clone(), root.clone())
-                                }
+                                Some((_, materialized)) => materialized.clone(),
                                 None => {
-                                    if options.update {
-                                        manager
-                                            .invalidate(&remote)
-                                            .await
-                                            .map_err(|source| {
-                                                materialize_error(
-                                                    index, &locator, &remote,
-                                                    source,
-                                                )
-                                            })?;
-                                    }
-                                    let materialized_source = manager
-                                        .materialize_into(&remote, leases)
+                                    let materialized =
+                                        crate::materialize_source(
+                                            manager,
+                                            &remote,
+                                            options.update,
+                                            leases,
+                                        )
                                         .await
                                         .map_err(|source| {
                                             materialize_error(
@@ -439,30 +423,22 @@ impl PluginSourceResolver {
                                                 source,
                                             )
                                         })?;
-                                    let reference = RemoteSourceRef {
-                                        source: remote,
-                                        pin: materialized_source.pin,
-                                    };
                                     #[cfg(test)]
                                     if let Some(hook) = &self.after_materialize
                                     {
                                         hook();
                                     }
-                                    materialized.push((
-                                        key,
-                                        reference.clone(),
-                                        materialized_source.root.clone(),
-                                    ));
-                                    refs.push(reference.clone());
-                                    (reference, materialized_source.root)
+                                    cache.push((key, materialized.clone()));
+                                    refs.push(materialized.reference.clone());
+                                    materialized
                                 }
                             };
                             (
                                 PluginArtifactSource::Git {
-                                    reference,
+                                    reference: materialized.reference,
                                     subdir: subdir.clone(),
                                 },
-                                root,
+                                materialized.root,
                                 subdir,
                             )
                         }
@@ -535,7 +511,7 @@ impl PluginSourceResolver {
         max: usize,
     ) -> Result<Vec<RemoteSource>, PluginSourceError> {
         let mut sources: Vec<RemoteSource> = Vec::new();
-        let mut keys: Vec<GitSourceKey> = Vec::new();
+        let mut keys: Vec<crate::StoreKey> = Vec::new();
         for entry in &self.entries {
             if !entry.is_enabled() {
                 continue;
@@ -546,7 +522,7 @@ impl PluginSourceResolver {
             let Some(remote) = crate::remote_source_for(source) else {
                 continue;
             };
-            let key = git_source_key(&remote);
+            let key = crate::store_key(&remote);
             if !keys.contains(&key) {
                 keys.push(key);
                 sources.push(remote);

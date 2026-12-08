@@ -364,20 +364,18 @@ where
             SourceConfig::Git(git) => {
                 let remote = crate::remote_source_for(src)
                     .expect("a git source is remote");
-                if self.update {
-                    self.manager.invalidate(&remote).await?;
-                }
-                let materialized = self
-                    .manager
-                    .materialize_into(&remote, &self.leases)
-                    .await?;
-                let pin = materialized.pin.clone();
-                self.refs.lock().expect("refs mutex poisoned").push(
-                    RemoteSourceRef {
-                        source: remote,
-                        pin: materialized.pin,
-                    },
-                );
+                let materialized = crate::materialize_source(
+                    self.manager,
+                    &remote,
+                    self.update,
+                    &self.leases,
+                )
+                .await?;
+                let pin = materialized.reference.pin.clone();
+                self.refs
+                    .lock()
+                    .expect("refs mutex poisoned")
+                    .push(materialized.reference);
                 let identity = SourceIdentity::Git {
                     uri: git.uri.clone(),
                     rev: git.rev.clone(),

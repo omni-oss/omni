@@ -71,6 +71,16 @@ for each source, `leases.absorb(&expanded.leases)` for pack roots, and the set b
 to a named variable. Never `let _ = ...`. Do not call plain `materialize` in these
 paths; a test in `omni_api` enforces it.
 
+The contributors do not call `materialize_into` directly. They call
+`omni_remote_source_contributors::materialize_source` (or `materialize_flat_remote`
+for flat lists), which invalidates a mutable ref on `--update`, materializes into
+the store, leases the checkout, and returns the `RemoteSourceRef` together with the
+checkout root. `materialize_source` is the only fetch site; a contributor that needs
+the root, a pin, or a subdir gets it from that one call instead of repeating the
+invalidate-materialize-reference sequence. Two configured sources with the same
+`store_key` (kind, canonical locator, selector) share one checkout, so a caller that
+resolves several entries of one repository keeps its own `store_key` cache.
+
 `update_ref_sets` also publishes the workspace's registration
 (`<store>/workspaces/<hash>.json`, see `omni_remote_source::registration`) as the
 first file of the same `write_batch`, so a crash cannot leave references without a

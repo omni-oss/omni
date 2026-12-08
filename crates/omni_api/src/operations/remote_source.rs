@@ -474,17 +474,19 @@ mod tests {
     }
 
     /// Operations that read store checkouts after materializing them must take a
-    /// lease (`materialize_into`), or a concurrent `remote-sources prune` can
-    /// delete the tree mid-read. Plain `materialize` is for callers that finish
-    /// with the checkout before returning; none of these do.
+    /// lease, or a concurrent `remote-sources prune` can delete the tree
+    /// mid-read. Plain `materialize` is for callers that finish with the
+    /// checkout before returning; none of these do. Every contributor fetches
+    /// through the shared `materialize_source`/`materialize_flat_remote`, whose
+    /// only fetch is `materialize_into`.
     #[test]
     fn runtime_paths_never_materialize_without_a_lease() {
         let runtime = [
             ("generator", include_str!("generator.rs")),
             (
-                "contributors",
+                "shared materializer",
                 include_str!(
-                    "../../../omni_remote_source_contributors/src/lib.rs"
+                    "../../../omni_remote_source_contributors/src/materialize.rs"
                 ),
             ),
             (
@@ -520,7 +522,13 @@ mod tests {
                 "{name} materializes without a lease; use materialize_into and keep the LeaseSet"
             );
             assert!(
-                source.contains("materialize_into("),
+                [
+                    "materialize_into(",
+                    "materialize_source(",
+                    "materialize_flat_remote(",
+                ]
+                .iter()
+                .any(|call| source.contains(call)),
                 "{name} no longer leases the checkouts it reads"
             );
         }
