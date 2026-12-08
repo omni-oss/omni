@@ -2372,6 +2372,9 @@ impl Host {
             });
             let mut live_records = Vec::new();
             let mut staged_bytes = 0u64;
+            let catalog = Arc::new(StaticCatalog {
+                roots: self.catalog.roots.clone(),
+            });
             for batch in batches {
                 self.charge_attempt(
                     &activation.effective_id,
@@ -2415,9 +2418,7 @@ impl Host {
                 ));
                 let invocation_claims =
                     Arc::new(claims_stage.fresh_invocation());
-                let catalog = Arc::new(StaticCatalog {
-                    roots: self.catalog.roots.clone(),
-                });
+                let catalog = Arc::clone(&catalog);
                 let response = {
                     let context = ResolutionContext {
                         claims: invocation_claims.as_ref(),
@@ -2583,6 +2584,8 @@ impl Host {
             .into_iter()
             .cloned()
             .collect();
+        let catalog_snapshot = Arc::new(self.catalog.clone());
+        let final_projects_snapshot = Arc::new(self.final_projects.clone());
         for activation in &participants {
             if !self.check_scheduled(activation) {
                 continue;
@@ -2653,11 +2656,11 @@ impl Host {
             ));
             self.charge_attempt(&activation.effective_id, 1)?;
             let catalog = Arc::new(NarrowedCatalog {
-                inner: Arc::new(self.catalog.clone()),
+                inner: Arc::clone(&catalog_snapshot),
                 allowed: activation_subjects.clone(),
             });
             let final_projects = Arc::new(NarrowedFinalProjects {
-                inner: Arc::new(self.final_projects.clone()),
+                inner: Arc::clone(&final_projects_snapshot),
                 allowed: activation_subjects.clone(),
             });
             let invocation_claims = Arc::new(claims_stage.fresh_invocation());
