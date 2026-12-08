@@ -1065,9 +1065,15 @@ fn redact_bare_credentials(text: &str, policy_changed_url: bool) -> String {
             .map_or(0, |(index, c)| index + c.len_utf8());
         let start = start.max(copied);
         let token = &text[start..at];
-        let masked_url_userinfo = text[..at]
-            .rfind("://")
-            .is_some_and(|scheme| &text[scheme + 3..at] == "<redacted>");
+        let masked_url_userinfo =
+            token.split_once("://").is_some_and(|(scheme, rest)| {
+                !scheme.is_empty()
+                    && scheme.chars().all(|c| {
+                        c.is_ascii_alphanumeric()
+                            || matches!(c, '+' | '-' | '.')
+                    })
+                    && rest == "<redacted>"
+            });
         if !masked_url_userinfo && (policy_changed_url || token.contains(':')) {
             out.push_str(&text[copied..start]);
             out.push_str("<redacted>");
@@ -1607,6 +1613,25 @@ mod pure_tests {
         let value =
             redact_locator("http://a/https://user:pwSECRET@host", &redactor);
         assert!(!value.contains("pw"), "{value}");
+    }
+
+    #[test]
+    fn credentials_before_a_masked_nested_url_are_masked() {
+        let workspace: omni_configurations::WorkspaceConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "projects": ["packages/*"],
+                "redact": {"inputs": {"all": true}}
+            }))
+            .unwrap();
+        let redactor = report_redactor_for(&workspace).unwrap();
+        for input in [
+            "http://a/user:pw/https://user2:pw2@host",
+            "user:pwhttps://user2:pw2@host",
+        ] {
+            let value = redact_locator(input, &redactor);
+            assert!(!value.contains("user:pw"), "{value}");
+            assert!(!value.contains("pw2@"), "{value}");
+        }
     }
 
     #[test]
