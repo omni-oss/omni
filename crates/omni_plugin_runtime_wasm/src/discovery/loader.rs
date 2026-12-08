@@ -96,7 +96,7 @@ where
         .await
         .map_err(|error| {
             ExternalPluginLoadError::new(
-                "plugin_source.materialize",
+                diagnostic_code(&error, "plugin_source.materialize"),
                 error.to_string(),
             )
         })?;
@@ -118,7 +118,7 @@ where
         let sources = tokio::select! {
             result = &mut resolve => result.map_err(|error| {
                 ExternalPluginLoadError::new(
-                    "plugin_source.materialize",
+                    diagnostic_code(&error, "plugin_source.materialize"),
                     error.to_string(),
                 )
             })?,
