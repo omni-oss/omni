@@ -2,8 +2,8 @@
 
 **Baseline:** `origin/main` at `e595b68f` (PR #243 merge).
 **Spec:** [P12-plugin-inspection-cli-mcp.md](P12-plugin-inspection-cli-mcp.md).
-**Status:** revision 18, awaiting final independent plan review. The owner approved
-the High-risk build and accepted the F07 provenance narrowing on 2026-12-08.
+**Status:** revision 18, build complete in PR #246 (draft). The owner approved the
+High-risk build and accepted the F07 provenance narrowing on 2026-12-08.
 Delivery is one PR into `main`; do not merge, force-push or watch it.
 
 ## Goal
@@ -968,14 +968,14 @@ No open questions block the first slice.
 
 ## Slice status and reviewed SHAs
 
-| Slice | Status    | Reviewed SHA |
-| ----- | --------- | ------------ |
-| 1     | PASS      | `ec013621`   |
-| 2     | plan only | -            |
-| 3     | plan only | -            |
-| 4     | plan only | -            |
-| 5     | plan only | -            |
-| 6     | plan only | -            |
+| Slice | Status | Reviewed SHA |
+| ----- | ------ | ------------ |
+| 1     | PASS   | `ec013621`   |
+| 2     | PASS   | `50575cf4`   |
+| 3     | PASS   | `e21cc720`   |
+| 4     | PASS   | `4a44f3db`   |
+| 5     | PASS   | `a43835db`   |
+| 6     | PASS   | `ac868594`   |
 
 ## Review record
 
@@ -1002,6 +1002,17 @@ No open questions block the first slice.
 | plan reviewer S  | rev 15 final    | PASS    | correctness/data-flow angle; no blockers                                                                                                  |
 | plan reviewer T  | rev 15 final    | FAIL    | fixed: review-record coverage, Goal F09 wording, e2e/unit coverage, task_line sharing, inspection-load wording                            |
 | plan reviewer U  | rev 17 delta    | FAIL    | fixed: Goal F07 location, mandatory shared task_line helper, response-only F09 view, e2e/API coverage split, redaction fixture split      |
+| final reviewer A | `a43835db` build | FAIL | fixed: typed `PluginInspectionView`/`CacheInspectionView`, `WorkspacePath` conversion, test-target compile, TOML/YAML e2e, MCP e2e, generated refs, `Cargo.lock` |
+| final reviewer B | `a43835db` build | FAIL | fixed: same typed view and TOML failure; per-load input budget test; diagnostic/status docs; task-cache caps and path test |
+| final reviewer C | `18dce8cc` delta | FAIL | fixed: project-config TOML, typed wire contract, F09 path privacy, High-risk coverage, generated references |
+
+## Rollback rehearsal
+
+At `ac868594`, `git diff e595b68f..ac868594` (code only, excluding generated
+references and docs) applies in reverse with `git apply -R --check`, so the slice
+can be reverted without conflicts. The generated reference pages and docs revert
+independently. No cache format, remote-cache protocol or `CACHE_KEY_VERSION` change
+is part of the range.
 
 Slice and final review entries are appended with reviewer identity, reviewed SHA,
 verdict and the resolution before the next slice starts.
