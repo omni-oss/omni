@@ -43,8 +43,6 @@ orcs.config.json
 /.omni/sources/lock.json.lock
 /.omni/trace/**
 /worktree.omni.*
-**/.omni/generator.json.chain
-**/.omni/generator.json.lock
 /.agents/skills/blast-radius
 /.agents/skills/bro
 /.agents/skills/grill-me
@@ -76,4 +74,4 @@ orcs.config.json
 /docs/guidelines/core
 /docs/guidelines/planning
 /docs/guidelines/reviewing
-# @@omni-managed:end 263ccdf1
+# @@omni-managed:end 0b4a7e81
