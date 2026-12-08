@@ -1288,7 +1288,7 @@ impl PluginDiscoveryRuntime {
             Arc::new(self.cancellation.clone()),
             Arc::clone(&self.budget),
         )
-        .map_err(plugin_error)?;
+        .map_err(host_start_error)?;
         if let Some(inputs) = inputs {
             host = host.with_tracked_inputs(inputs.clone());
             host = host.with_input_attribution(Arc::clone(inputs)
@@ -1572,8 +1572,48 @@ impl PluginDiscoveryRuntime {
 }
 
 #[allow(clippy::result_large_err)]
-fn plugin_error(error: impl std::fmt::Display) -> ContextError {
-    plugin_error_text(error.to_string())
+fn host_start_error(error: omni_plugin_host::HostError) -> ContextError {
+    use omni_plugin::NegotiationError as N;
+    use omni_plugin_host::HostError as H;
+
+    match error {
+        H::Activation(error) => {
+            crate::context::ContextErrorInner::PluginBinding {
+                message: error.to_string(),
+            }
+            .into()
+        }
+        H::Negotiation(error) => {
+            let binding = matches!(
+                error,
+                N::DuplicateActivation { .. }
+                    | N::UnknownActivation { .. }
+                    | N::UnknownSlot { .. }
+                    | N::UnknownProducer { .. }
+                    | N::IncompatibleBinding { .. }
+                    | N::SkippedProducerStillBound { .. }
+                    | N::BindingProducerHasNoDiscovery { .. }
+            );
+            if binding {
+                crate::context::ContextErrorInner::PluginBinding {
+                    message: error.to_string(),
+                }
+                .into()
+            } else {
+                crate::context::ContextErrorInner::PluginIncompatibleModule {
+                    message: error.to_string(),
+                }
+                .into()
+            }
+        }
+        H::HookSet(error) => {
+            crate::context::ContextErrorInner::PluginIncompatibleModule {
+                message: error.to_string(),
+            }
+            .into()
+        }
+        other => plugin_error_text(other.to_string()),
+    }
 }
 
 /// Maps a host stage failure, attaching the input failures recorded during
@@ -5812,7 +5852,7 @@ mod tests {
         .unwrap();
         let reloaded = context.reload().unwrap();
         let error = reloaded.load_project_configurations().await.unwrap_err();
-        assert_eq!(error.kind(), crate::ContextErrorKind::PluginDiscovery);
+        assert_eq!(error.kind(), crate::ContextErrorKind::PluginBinding);
         assert!(
             format!("{error}").contains("undeclared dependency slot"),
             "the reloaded binding reached graph construction: {error}"
@@ -9482,7 +9522,7 @@ mod tests {
         .unwrap();
         let reloaded = context.reload().unwrap();
         let error = reloaded.load_project_configurations().await.unwrap_err();
-        assert_eq!(error.kind(), crate::ContextErrorKind::PluginDiscovery);
+        assert_eq!(error.kind(), crate::ContextErrorKind::PluginBinding);
         assert!(
             format!("{error}").contains("undeclared dependency slot"),
             "the reloaded binding reached graph construction: {error}"

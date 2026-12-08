@@ -1678,6 +1678,22 @@ pub(crate) enum ContextErrorInner {
         causes: Vec<crate::plugin_discovery::DiscoveryCause>,
     },
 
+    /// Plugin activation ids, bindings, slots or ownership are inconsistent.
+    #[error("plugin binding failed: {message}")]
+    #[diagnostic(
+        code = "workspace.plugin_binding",
+        hint = "check the enabled plugin ids, `dependency_bindings`, declared slot producers and package-system ownership"
+    )]
+    PluginBinding { message: String },
+
+    /// A plugin manifest's module, protocol or feature requirements do not match.
+    #[error("plugin module is incompatible: {message}")]
+    #[diagnostic(
+        code = "workspace.plugin_incompatible_module",
+        hint = "check the manifest `protocol`, module `api`, `requires_features` and declared hooks against the build"
+    )]
+    PluginIncompatibleModule { message: String },
+
     /// A workspace-selected apply file failed to load or normalize.
     #[error("plugin apply failed for root `{root}`: {message}")]
     #[diagnostic(
