@@ -5,7 +5,7 @@ Wasmtime engine core (`wasm-rt`) and the `project_discovery` Wasm adapter
 
 ## Pinned toolchain
 
-- `wasmtime = 50.0.1`
+- `wasmtime = 50.0.4`
 - `wit-bindgen = 0.63.0`
 - `wasm-tools = 1.263.0`
 

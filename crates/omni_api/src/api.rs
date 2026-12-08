@@ -169,7 +169,12 @@ impl<S: OmniEventSubscriber> OmniApiBuilder<S> {
         )?
         .with_builtin_plugin_discovery()?;
         #[cfg(feature = "plugin-wasm-rt")]
-        let ctx = {
+        let ctx = if ctx
+            .workspace_configuration()
+            .plugins
+            .iter()
+            .any(|entry| entry.is_enabled() && !entry.is_builtin())
+        {
             let loader = std::sync::Arc::new(
                 omni_plugin_runtime_wasm::discovery::WasmExternalPluginLoader::new(
                     sys.clone(),
@@ -179,6 +184,8 @@ impl<S: OmniEventSubscriber> OmniApiBuilder<S> {
                 ),
             );
             ctx.with_external_plugin_registration_source(loader)?
+        } else {
+            ctx
         };
 
         let setup_guard = if self.with_setup {

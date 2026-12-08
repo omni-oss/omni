@@ -917,7 +917,21 @@ impl<TSys: ContextSys> Context<TSys> {
         if let (Some(runtime), Some(bootstrap)) =
             (&self.plugin_discovery, &bootstrap)
         {
-            let external = if let Some(source) = runtime.external_source() {
+            let has_enabled_external = self
+                .workspace
+                .plugins
+                .iter()
+                .any(|entry| entry.is_enabled() && !entry.is_builtin());
+            let external = if has_enabled_external {
+                let source = match runtime.external_source() {
+                    Some(source) => source,
+                    None => {
+                        return Err(ContextErrorInner::PluginRuntimeUnavailable {
+                            message: "an enabled external plugin has no attached loader".to_owned(),
+                        }
+                        .into());
+                    }
+                };
                 let deadline = std::time::Instant::now()
                     + std::time::Duration::from_millis(
                         runtime
@@ -935,25 +949,24 @@ impl<TSys: ContextSys> Context<TSys> {
                     )
                     .await
                     .map_err(|error| {
-                        crate::plugin_discovery::plugin_error_text(format!(
-                            "external plugin load failed ({}): {}",
-                            error.code, error.message
-                        ))
+                        ContextError::from(ContextErrorInner::PluginDiscovery {
+                            message: format!(
+                                "external plugin load failed: {}",
+                                error.message
+                            ),
+                            causes: vec![
+                                crate::plugin_discovery::DiscoveryCause {
+                                    code: error.code,
+                                    activation: None,
+                                    hook: None,
+                                    root: None,
+                                    path: None,
+                                    message: error.message,
+                                },
+                            ],
+                        })
                     })?
             } else {
-                if self
-                    .workspace
-                    .plugins
-                    .iter()
-                    .any(|entry| entry.is_enabled() && !entry.is_builtin())
-                {
-                    return Err(ContextErrorInner::PluginRuntimeUnavailable {
-                        message:
-                            "an enabled external plugin has no attached loader"
-                                .to_owned(),
-                    }
-                    .into());
-                }
                 Vec::new()
             };
             let mut workspace_inputs =
@@ -1971,7 +1984,7 @@ mod tests {
         let error = ContextErrorInner::PluginDiscovery {
             message: "read denied".into(),
             causes: vec![crate::plugin_discovery::DiscoveryCause {
-                code: "input_view.denied",
+                code: "input_view.denied".into(),
                 activation: Some("@omni/javascript".into()),
                 hook: Some("infer-projects"),
                 root: Some("solo".into()),

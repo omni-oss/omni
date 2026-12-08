@@ -34,6 +34,7 @@ pub const HOST_INTERFACE: &str = "omni:project-discovery/host@0.1.0";
 pub struct HostState {
     pub services: OwnedPluginServices,
     pub limits: wasmtime::StoreLimits,
+    remaining_read_bytes: u64,
 }
 
 impl HostState {
@@ -41,7 +42,16 @@ impl HostState {
         services: OwnedPluginServices,
         limits: wasmtime::StoreLimits,
     ) -> Self {
-        Self { services, limits }
+        let remaining_read_bytes = services
+            .limits
+            .as_ref()
+            .and_then(|limits| limits.get(omni_plugin::LimitId::MaxReadBytes))
+            .unwrap_or(u64::MAX);
+        Self {
+            services,
+            limits,
+            remaining_read_bytes,
+        }
     }
 }
 
@@ -77,7 +87,7 @@ struct ExistsJson {
 }
 
 async fn read_impl(
-    services: &OwnedPluginServices,
+    state: &mut HostState,
     request: &str,
 ) -> Result<String, omni::project_discovery::host::HostError> {
     let request: ReadJson = parse_json(request, "read")?;
@@ -85,7 +95,7 @@ async fn read_impl(
         .map_err(|error| host_error("invalid_query", error.to_string()))?;
     let path = InputPath::try_from(request.path)
         .map_err(|error| host_error("invalid_query", error.to_string()))?;
-    let inputs = services.inputs.as_ref().ok_or_else(|| {
+    let inputs = state.services.inputs.as_ref().ok_or_else(|| {
         host_error("read_denied", "tracked inputs are unavailable")
     })?;
     let observation = inputs
@@ -94,19 +104,18 @@ async fn read_impl(
         .map_err(|error| host_error("read_denied", error.to_string()))?;
     Ok(match observation {
         ReadObservation::Found { path, bytes } => {
-            if let Some(max) = services.limits.as_ref().and_then(|limits| {
-                limits.get(omni_plugin::LimitId::MaxReadBytes)
-            }) && bytes.len() as u64 > max
-            {
+            let len = bytes.len() as u64;
+            if len > state.remaining_read_bytes {
                 return Err(host_error(
                     "limit_exceeded",
                     format!(
-                        "read of `{}` is {} bytes, over the {max}-byte limit",
+                        "read of `{}` is {len} bytes, over the {} remaining batch bytes",
                         path.as_str(),
-                        bytes.len()
+                        state.remaining_read_bytes
                     ),
                 ));
             }
+            state.remaining_read_bytes -= len;
             json!({
                 "kind": "found",
                 "path": path.as_str(),
@@ -197,7 +206,7 @@ impl omni::project_discovery::host::Host for HostState {
         &mut self,
         request: String,
     ) -> Result<String, omni::project_discovery::host::HostError> {
-        read_impl(&self.services, &request).await
+        read_impl(self, &request).await
     }
 
     async fn exists(
@@ -303,9 +312,23 @@ impl CompiledPlugin {
         services: OwnedPluginServices,
         deadline: Duration,
     ) -> Result<String, InvokeError> {
+        let host_memory = services
+            .limits
+            .as_ref()
+            .and_then(|limits| {
+                limits.get(omni_plugin::LimitId::MaxRuntimeMemoryBytes)
+            })
+            .unwrap_or(usize::MAX as u64)
+            .min(self.engine.config().max_memory_bytes as u64)
+            as usize;
+        let limits = wasmtime::StoreLimitsBuilder::new()
+            .memory_size(host_memory)
+            .instances(8)
+            .trap_on_grow_failure(true)
+            .build();
         let mut store = wasmtime::Store::new(
             self.engine.engine(),
-            HostState::new(services, self.engine.store_limits()),
+            HostState::new(services, limits),
         );
         store.limiter(|state| &mut state.limits);
         store
@@ -315,23 +338,16 @@ impl CompiledPlugin {
                     &error,
                 ))
             })?;
+        let deadline = deadline.min(self.engine.config().attempt_deadline);
         store.set_epoch_deadline(self.engine.epoch_deadline(deadline));
-        let instance =
-            self.pre
-                .instantiate_async(&mut store)
-                .await
-                .map_err(|error| {
-                    InvokeError::Runtime(crate::engine::RuntimeError::classify(
-                        &error,
-                    ))
-                })?;
-        let plugin =
-            ProjectDiscovery::new(&mut store, &instance).map_err(|error| {
-                InvokeError::Runtime(crate::engine::RuntimeError::classify(
-                    &error,
-                ))
-            })?;
         let call = async {
+            let instance =
+                self.pre.instantiate_async(&mut store).await.map_err(
+                    |error| crate::engine::RuntimeError::classify(&error),
+                )?;
+            let plugin = ProjectDiscovery::new(&mut store, &instance).map_err(
+                |error| crate::engine::RuntimeError::classify(&error),
+            )?;
             match hook {
                 omni_plugin_configurations::PluginHook::OnWorkspace => {
                     plugin
@@ -364,6 +380,7 @@ impl CompiledPlugin {
                         .await
                 }
             }
+            .map_err(|error| crate::engine::RuntimeError::classify(&error))
         };
         match tokio::time::timeout(deadline, call).await {
             Ok(Ok(Ok(value))) => Ok(value),
@@ -371,9 +388,7 @@ impl CompiledPlugin {
                 kind: error.kind,
                 message: error.message,
             }),
-            Ok(Err(error)) => Err(InvokeError::Runtime(
-                crate::engine::RuntimeError::classify(&error),
-            )),
+            Ok(Err(error)) => Err(InvokeError::Runtime(error)),
             Err(_) => {
                 Err(InvokeError::Runtime(crate::engine::RuntimeError::Deadline))
             }

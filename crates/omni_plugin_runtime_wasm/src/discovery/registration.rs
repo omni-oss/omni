@@ -34,13 +34,28 @@ impl WasmProjectDiscovery {
         Self { cache, entry }
     }
 
-    pub fn handlers(self: &Arc<Self>) -> ProjectDiscoveryHandlers {
+    pub fn handlers(
+        self: &Arc<Self>,
+        manifest: &PluginManifest,
+    ) -> ProjectDiscoveryHandlers {
+        let hooks: &[PluginHook] = manifest
+            .modules
+            .project_discovery
+            .as_ref()
+            .map(|module| module.hooks.as_slice())
+            .unwrap_or(&[]);
+        let has = |hook: PluginHook| hooks.contains(&hook);
         ProjectDiscoveryHandlers {
-            on_workspace: Some(self.clone()),
-            filter_candidates: Some(self.clone()),
-            infer_projects: Some(self.clone()),
-            resolve_dependencies: Some(self.clone()),
-            observe: Some(self.clone()),
+            on_workspace: has(PluginHook::OnWorkspace)
+                .then(|| self.clone() as Arc<dyn OnWorkspaceHandler>),
+            filter_candidates: has(PluginHook::FilterCandidates)
+                .then(|| self.clone() as Arc<dyn FilterCandidatesHandler>),
+            infer_projects: has(PluginHook::InferProjects)
+                .then(|| self.clone() as Arc<dyn InferProjectsHandler>),
+            resolve_dependencies: has(PluginHook::ResolveDependencies)
+                .then(|| self.clone() as Arc<dyn ResolveDependenciesHandler>),
+            observe: has(PluginHook::Observe)
+                .then(|| self.clone() as Arc<dyn ObserveHandler>),
         }
     }
 
@@ -303,7 +318,7 @@ pub fn registration(
         return Err(WasmRegistrationError::Runtime(manifest.runtime));
     }
     let discovery = Arc::new(WasmProjectDiscovery::new(cache, entry));
-    let handlers = discovery.handlers();
+    let handlers = discovery.handlers(&manifest);
     let mut registry = ModuleRegistry::new();
     registry
         .register_project_discovery_with_runtime(

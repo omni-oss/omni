@@ -51,7 +51,7 @@ recorded here. Test-only prefixes are not listed.
 | `plugin_builtins`      | `omni_plugin_builtins`         |
 | `plugin_configuration` | `omni_plugin_configurations`   |
 | `plugin_host`          | `omni_plugin_host`             |
-| `plugin_runtime`       | `omni_plugin_runtime_wasm`     |
+| `plugin_runtime`       | `omni_context`                 |
 | `plugin_source`        | `omni_remote_source_contributors` |
 | `process`              | `omni_process`                 |
 | `project`              | `omni_core`                    |

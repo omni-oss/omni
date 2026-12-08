@@ -49,7 +49,7 @@ impl WasmEngineConfig {
             self.attempt_deadline.as_millis(),
             self.epoch_tick.as_millis(),
             self.pool_size,
-            "50.0.1",
+            "50.0.4",
             std::env::consts::ARCH,
         )
     }
@@ -58,7 +58,7 @@ impl WasmEngineConfig {
 struct EngineInner {
     engine: Engine,
     config: WasmEngineConfig,
-    ticker: EpochTicker,
+    _ticker: EpochTicker,
     limits: StoreLimits,
 }
 
@@ -88,7 +88,7 @@ impl WasmEngine {
 
         let engine = Engine::new(&wasm)
             .map_err(|error| RuntimeError::Engine(error.to_string()))?;
-        let ticker = EpochTicker::start(engine.clone(), config.epoch_tick);
+        let ticker = EpochTicker::start(engine.clone(), config.epoch_tick)?;
         let limits = StoreLimitsBuilder::new()
             .memory_size(config.max_memory_bytes)
             .instances(8)
@@ -98,7 +98,7 @@ impl WasmEngine {
             inner: Arc::new(EngineInner {
                 engine,
                 config,
-                ticker,
+                _ticker: ticker,
                 limits,
             }),
         })
@@ -121,10 +121,11 @@ impl WasmEngine {
     }
 
     pub fn epoch_deadline(&self, deadline: Duration) -> u64 {
+        // Wasmtime adds this relative budget to the engine's current epoch.
         let ticks = deadline
             .as_millis()
             .div_ceil(self.inner.config.epoch_tick.as_millis().max(1));
-        self.inner.ticker.current().saturating_add(ticks as u64 + 1)
+        ticks as u64 + 1
     }
 
     pub fn compile(
@@ -157,7 +158,7 @@ struct EpochTicker {
 }
 
 impl EpochTicker {
-    fn start(engine: Engine, interval: Duration) -> Self {
+    fn start(engine: Engine, interval: Duration) -> Result<Self, RuntimeError> {
         let epoch = Arc::new(AtomicU64::new(0));
         let stop = Arc::new(AtomicBool::new(false));
         let thread_epoch = Arc::clone(&epoch);
@@ -171,14 +172,15 @@ impl EpochTicker {
                     engine.increment_epoch();
                 }
             })
-            .ok();
-        Self {
+            .map_err(|error| RuntimeError::Engine(error.to_string()))?;
+        Ok(Self {
             epoch,
             stop,
-            handle,
-        }
+            handle: Some(handle),
+        })
     }
 
+    #[allow(dead_code)]
     fn current(&self) -> u64 {
         self.epoch.load(Ordering::Relaxed)
     }

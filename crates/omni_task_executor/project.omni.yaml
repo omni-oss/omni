@@ -45,3 +45,9 @@ dependencies:
   - omni_utils
   - omni_test_utils
   - omni_tracing_subscriber
+
+tasks:
+  test:
+    env:
+      vars:
+        RUST_TEST_ADDITIONAL_ARGS: --features plugin-tests

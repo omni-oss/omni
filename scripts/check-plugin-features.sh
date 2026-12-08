@@ -214,7 +214,7 @@ check_bench() {
         return
     fi
     export CARGO_TARGET_DIR="$TARGET_ROOT/minimal"
-    cargo bench -p omni_bench --no-default-features --features plugin \
+    cargo bench -p omni_bench --no-default-features \
         --bench task_execution -- load_and_run
 }
 

@@ -171,3 +171,12 @@ where
         Ok(out)
     }
 }
+
+fn diagnostic_code(
+    error: &(dyn std::error::Error + 'static),
+    fallback: &str,
+) -> String {
+    omni_diagnostic::find_in_error(error)
+        .map(|diagnostic| diagnostic.code().to_owned())
+        .unwrap_or_else(|| fallback.to_owned())
+}

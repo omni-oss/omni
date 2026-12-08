@@ -188,7 +188,7 @@ omni_input_schema = { path = "crates/omni_input_schema" }
 omni_task_output_logs = { path = "crates/omni_task_output_logs" }
 omni_workspace_gen = { path = "crates/omni_workspace_gen" }
 wasm-bindgen = { version = "^0.2.130" }
-wasmtime = { version = "=50.0.1", default-features = false, features = [
+wasmtime = { version = "=50.0.4", default-features = false, features = [
     "async",
     "component-model",
     "component-model-async",

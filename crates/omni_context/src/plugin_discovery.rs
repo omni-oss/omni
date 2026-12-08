@@ -93,7 +93,7 @@ pub struct WorkspaceLoadInputs {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct DiscoveryCause {
     /// Stable `input_view.*` code of the failed read.
-    pub code: &'static str,
+    pub code: String,
     pub activation: Option<String>,
     pub hook: Option<&'static str>,
     pub root: Option<String>,
@@ -104,7 +104,7 @@ pub struct DiscoveryCause {
 impl From<InputFailure> for DiscoveryCause {
     fn from(failure: InputFailure) -> Self {
         Self {
-            code: failure.code,
+            code: failure.code.to_owned(),
             activation: failure.activation,
             hook: failure.hook.map(|hook| hook.as_str()),
             root: failure.root.map(|root| root.path().as_str().to_owned()),
