@@ -7,7 +7,7 @@ authors.workspace = true
 repository.workspace = true
 
 [features]
-default = ["plugin-native-builtins"]
+default = ["plugin-native-builtins", "plugin-wasm-rt"]
 plugin-native-builtins = ["omni_context/plugin-native-builtins"]
 plugin-wasm-rt = ["omni_context/plugin-wasm-rt", "dep:omni_plugin_runtime_wasm"]
 vendored-openssl = [
@@ -41,7 +41,7 @@ system_traits = { workspace = true, features = [
 ] }
 either = { workspace = true }
 omni_messages = { workspace = true }
-omni_context = { workspace = true }
+omni_context = { workspace = true, default-features = false }
 omni_plugin_runtime_wasm = { workspace = true, optional = true, default-features = false, features = ["plugin"] }
 omni_contained_read = { workspace = true }
 omni_types = { workspace = true }
@@ -86,7 +86,7 @@ omni_utils = { workspace = true }
 tempfile = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }
-omni_context = { workspace = true }
+omni_context = { workspace = true, default-features = false }
 omni_tracing_subscriber = { workspace = true }
 omni_path_utils = { workspace = true }
 omni_input_view = { workspace = true }

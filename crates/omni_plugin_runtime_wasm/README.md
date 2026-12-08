@@ -21,6 +21,15 @@ JSON string decoded by the existing `omni_plugin` contract types. The world has
 no WASI, process, network, clock or random imports. The production loader
 enforces the exact import set and rejects the conformance world.
 
+## Features
+
+- `wasm-rt`: the engine core only (`wasmtime`, limits, epoch ticker, lifting).
+  It has no `omni_plugin` dependency.
+- `plugin`: `wasm-rt` plus the WIT bindings, host imports, compiled cache and
+  external loader.
+- `default = []`: neither. The crate is inert unless a composition root enables
+  it.
+
 ## Rebuild fixtures
 
 ```bash

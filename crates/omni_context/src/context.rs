@@ -446,6 +446,7 @@ impl<TSys: ContextSys> Context<TSys> {
     }
 
     /// Attach the external plugin loader to the plugin discovery runtime.
+    #[allow(clippy::result_large_err)]
     pub fn with_external_plugin_registration_source(
         self,
         source: std::sync::Arc<
@@ -470,18 +471,11 @@ impl<TSys: ContextSys> Context<TSys> {
     /// command-scoped budgets.
     #[allow(clippy::result_large_err)]
     pub fn with_builtin_plugin_discovery(self) -> Result<Self, ContextError> {
-        let builtin_entries: Vec<_> = self
-            .workspace
-            .plugins
-            .iter()
-            .filter(|entry| entry.is_builtin())
-            .cloned()
-            .collect();
         omni_plugin_configurations::validate_enabled_support(
-            &builtin_entries,
+            &self.workspace.plugins,
             omni_plugin_configurations::PluginFeatureSupport {
                 native_builtins: cfg!(feature = "plugin-native-builtins"),
-                wasm: false,
+                wasm: cfg!(feature = "plugin-wasm-rt"),
             },
         )?;
         let registrations =
@@ -947,6 +941,19 @@ impl<TSys: ContextSys> Context<TSys> {
                         ))
                     })?
             } else {
+                if self
+                    .workspace
+                    .plugins
+                    .iter()
+                    .any(|entry| entry.is_enabled() && !entry.is_builtin())
+                {
+                    return Err(ContextErrorInner::PluginRuntimeUnavailable {
+                        message:
+                            "an enabled external plugin has no attached loader"
+                                .to_owned(),
+                    }
+                    .into());
+                }
                 Vec::new()
             };
             let mut workspace_inputs =
@@ -1603,7 +1610,7 @@ fn enabled_activation_ids(
         .collect()
 }
 
-omni_codes::prefixes!("workspace");
+omni_codes::prefixes!("workspace", "plugin_runtime");
 
 #[derive(Debug, thiserror::Error, omni_diagnostic::Diagnostic)]
 #[error(transparent)]
@@ -1734,6 +1741,14 @@ pub(crate) enum ContextErrorInner {
     UnsupportedPluginFeature(
         #[from] omni_plugin_configurations::UnsupportedPluginFeature,
     ),
+
+    /// An enabled external plugin has no attached runtime loader.
+    #[error("external plugin loading is unavailable: {message}")]
+    #[diagnostic(
+        code = "plugin_runtime.loader_unavailable",
+        hint = "use a production entrypoint that attaches the Wasm loader, or disable the external plugin"
+    )]
+    PluginRuntimeUnavailable { message: String },
 
     /// A host-owned input-view failure (view open, bootstrap replay or
     /// revalidation). The `input_view.*` code and its hint are kept.

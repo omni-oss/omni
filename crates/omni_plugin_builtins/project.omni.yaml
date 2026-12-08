@@ -8,3 +8,13 @@ dependencies:
   - omni_plugin
   - omni_plugin_host
   - config_utils
+
+tasks:
+  check:lint:
+    env:
+      vars:
+        RUST_CHECK_ADDITIONAL_ARGS: --features plugin-native-builtins
+  test:
+    env:
+      vars:
+        RUST_TEST_ADDITIONAL_ARGS: --features plugin-native-builtins

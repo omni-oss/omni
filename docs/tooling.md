@@ -46,6 +46,10 @@ directory of real lockfiles to include the lockfile group. The `aarch64-unknown-
 - `omni remote-sources install` and `omni projection sync`: fetch and link the projected guidelines and skills (`workspace.omni.yaml`).
 - `cog` (cocogitto): commit checks and releases, configured in `cog.toml`.
 - `docker`: available for container-based tests.
+- `wasm-tools 1.263.0`: required by `crates/omni_plugin_runtime_wasm`'s WIT test
+  and the committed fixture rebuild. `scripts/build-plugin-fixtures.sh` refuses
+  another version; `crates/omni_plugin_runtime_wasm/README.md` records the
+  `wasmtime 50.0.1` / `wit-bindgen 0.63.0` pins.
 
 ## Remote-cache worker tests
 

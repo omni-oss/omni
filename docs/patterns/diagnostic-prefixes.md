@@ -51,6 +51,7 @@ recorded here. Test-only prefixes are not listed.
 | `plugin_builtins`      | `omni_plugin_builtins`         |
 | `plugin_configuration` | `omni_plugin_configurations`   |
 | `plugin_host`          | `omni_plugin_host`             |
+| `plugin_runtime`       | `omni_plugin_runtime_wasm`     |
 | `plugin_source`        | `omni_remote_source_contributors` |
 | `process`              | `omni_process`                 |
 | `project`              | `omni_core`                    |
@@ -83,6 +84,15 @@ table row changes. Checked against `omni_context::context` and
   the entry is skipped and the load succeeds.
 - `input_view.command_budget_exhausted`: the command-scoped input budget
   (operations or bytes) was exhausted across all views of one command.
+
+## Plugin runtime codes
+
+P13 adds `plugin_runtime.*` for the external Wasm runtime: `loader_unavailable`
+(an enabled external activation has no attached loader), `load` (compile or
+registration failure), `invalid_imports` (a component imports or exports outside
+the authorized world) and `cancelled`. Source resolution still reports through
+`plugin_source.*`; the runtime preserves the source code as
+`ExternalPluginLoadError.code`.
 
 ## Plugin source codes
 

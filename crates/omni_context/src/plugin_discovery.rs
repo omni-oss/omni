@@ -2256,6 +2256,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use async_trait::async_trait;
+    use omni_diagnostic::Diagnostic as _;
     use omni_plugin::{
         EnvelopeSupport, FeatureSet, HostSupport, InferProjectsHandler,
         InferProjectsRequest, InferProjectsResponse, InferProjectsResult,
@@ -7274,8 +7275,9 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "plugin-wasm-rt")]
     #[tokio::test]
-    async fn an_enabled_external_entry_loads_with_unmatched_warning() {
+    async fn an_enabled_external_entry_without_a_loader_is_an_error() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("workspace.omni.yaml"),
@@ -7284,7 +7286,7 @@ mod tests {
         .unwrap();
         std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
         std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
-        let loaded = crate::Context::new(
+        let error = crate::Context::new(
             RealSys,
             "dev",
             tmp.path(),
@@ -7298,15 +7300,34 @@ mod tests {
         .unwrap()
         .into_loaded()
         .await
+        .unwrap_err();
+        assert_eq!(error.code(), "plugin_runtime.loader_unavailable");
+    }
+
+    #[cfg(not(feature = "plugin-wasm-rt"))]
+    #[tokio::test]
+    async fn an_enabled_external_entry_without_the_feature_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("workspace.omni.yaml"),
+            "projects:\n  - solo/**\nplugins:\n  - source: local\n    path: ./ext\n",
+        )
         .unwrap();
-        let diagnostics = loaded.discovery_diagnostics().expect("runtime");
-        assert!(
-            diagnostics
-                .items
-                .iter()
-                .any(|item| item.code == "workspace.plugin_unmatched"),
-            "{diagnostics:?}"
-        );
+        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
+        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+        let error = crate::Context::new(
+            RealSys,
+            "dev",
+            tmp.path(),
+            false,
+            ".omni",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_builtin_plugin_discovery()
+        .unwrap_err();
+        assert_eq!(error.code(), "plugin_configuration.unsupported_feature");
     }
 
     #[cfg(feature = "plugin-native-builtins")]
@@ -8833,7 +8854,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         solo_workspace(tmp.path());
         let mut plugins = String::from(
-            "plugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n  - source: local\n    path: ./plugin\n  - source: local\n    path: ./plugin\n",
+            "plugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
         );
         for index in 0..70 {
             plugins.push_str(&format!(
@@ -8862,12 +8883,13 @@ mod tests {
             diagnostics.items.len()
         );
         assert!(diagnostics.omitted > 0, "the dropped warnings are counted");
-        let repeated = diagnostics
-            .items
-            .iter()
-            .find(|item| item.message.contains("external source"))
-            .expect("the repeated external entry is retained once");
-        assert_eq!(repeated.count, 2, "two identical entries are one warning");
+        assert!(
+            diagnostics
+                .items
+                .iter()
+                .any(|item| item.code == "workspace.plugin_unmatched"),
+            "{diagnostics:?}"
+        );
     }
 
     #[tokio::test]

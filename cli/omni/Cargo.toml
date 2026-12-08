@@ -16,7 +16,7 @@ vendored-openssl = ["omni_cli_core/vendored-openssl"]
 [dependencies]
 scopeguard = { workspace = true }
 dhat = { workspace = true, optional = true }
-omni_cli_core = { workspace = true }
+omni_cli_core = { workspace = true, default-features = false }
 omni_plugin_runtime_wasm = { workspace = true, optional = true, default-features = false, features = ["plugin"] }
 omni_setup = { workspace = true }
 tracing-log = { workspace = true }

@@ -25,18 +25,21 @@ harness = false
 name = "plugin_inference"
 path = "benches/plugin_inference.rs"
 harness = false
+required-features = ["plugin"]
 
 [features]
 # Expand the scenario matrix with larger scales/shapes. Off by default so the
 # suite stays runnable in a few minutes / in CI.
 full-matrix = []
+# Enables the RFC 0024 plugin inference benchmark and its context wiring.
+plugin = ["omni_context/plugin-wasm-rt", "omni_context/plugin-native-builtins"]
 
 [dependencies]
 eyre = { workspace = true }
 num_cpus = { workspace = true }
 tempfile = { workspace = true }
 omni_task_executor = { workspace = true }
-omni_context = { workspace = true }
+omni_context = { workspace = true, default-features = false }
 omni_test_utils = { workspace = true }
 omni_messages = { workspace = true }
 omni_tracing_subscriber = { workspace = true }

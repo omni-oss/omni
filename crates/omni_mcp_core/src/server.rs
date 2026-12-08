@@ -300,7 +300,7 @@ where
                             ctx.omni_dir().join("sources").join("lock.json"),
                         ),
                     );
-                    return Ok(ctx.with_external_plugin_registration_source(loader)?);
+                    Ok(ctx.with_external_plugin_registration_source(loader)?)
                 }
                 #[cfg(not(feature = "plugin-wasm-rt"))]
                 {
