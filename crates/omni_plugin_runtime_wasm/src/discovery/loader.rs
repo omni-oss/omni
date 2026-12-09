@@ -51,6 +51,16 @@ fn cancelled_error() -> ExternalPluginLoadError {
     )
 }
 
+/// Cancels the blocking P09 capture when the loader future is dropped or
+/// returns through the deadline/cancellation branch.
+struct CancelCaptureOnDrop(omni_input_view::Cancellation);
+
+impl Drop for CancelCaptureOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 fn deadline_error() -> ExternalPluginLoadError {
     ExternalPluginLoadError::new(
         "plugin_runtime.cancelled",
@@ -145,7 +155,14 @@ where
             .unwrap_or_else(|| Path::new("."))
             .join("refs")
             .join("plugin.json");
-        let resolve = resolver.resolve_installed(&manager, &refs_path, &leases);
+        let capture_cancel = omni_input_view::Cancellation::new();
+        let _capture_guard = CancelCaptureOnDrop(capture_cancel.clone());
+        let resolve = resolver.resolve_installed_with_cancellation(
+            &manager,
+            &refs_path,
+            &leases,
+            &capture_cancel,
+        );
         tokio::pin!(resolve);
         let sources = tokio::select! {
             result = &mut resolve => result.map_err(|error| {

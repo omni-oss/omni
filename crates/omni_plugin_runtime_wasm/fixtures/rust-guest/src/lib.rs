@@ -26,6 +26,32 @@ impl Guest for Fixture {
         let _ = omni::project_discovery::host::read(
             r#"{"root":".","path":"@project/package.json"}"#,
         );
+        if request.contains("EXISTS") {
+            let _ = omni::project_discovery::host::exists(
+                r#"{"root":".","path":"@project/package.json"}"#,
+            );
+        }
+        if request.contains("READ_RESULT") {
+            let outcome = omni::project_discovery::host::read(
+                r#"{"root":".","path":"@project/package.json"}"#,
+            );
+            return Ok(match outcome {
+                Ok(found) => {
+                    format!(r#"{{"results":[],"notices":[],"read":{found}}}"#)
+                }
+                Err(error) => format!(
+                    r#"{{"results":[],"notices":[],"read_error":{{"kind":"{}","message":"{}"}}}}"#,
+                    error.kind, error.message
+                ),
+            });
+        }
+        if request.contains("READ_FLOOD") {
+            for _ in 0..100_000 {
+                let _ = omni::project_discovery::host::read(
+                    r#"{"root":".","path":"@project/package.json"}"#,
+                );
+            }
+        }
         if request.contains("SPIN") {
             loop {
                 std::hint::black_box(0u64);
@@ -42,7 +68,16 @@ impl Guest for Fixture {
             panic!("fixture trap");
         }
         if request.contains("FLOOD") {
-            return Ok("x".repeat(32 * 1024 * 1024));
+            return Ok("x".repeat(4096));
+        }
+        if request.contains("EMPTY") {
+            return Ok(
+                r#"{"results":[{"root":".","outcome":{"accepted":{"project":{}}}}]}"#
+                    .into(),
+            );
+        }
+        if request.contains("CLAIMS") {
+            return Ok(r#"{"results":[{"root":".","outcome":{"declined":{}},"claims":[{"type":"workspace-membership","package_system":"cargo","workspace_root":".","member_root":"./crates/core"}],"state":{"replace":{"version":1,"bytes":""}},"notices":[{"code":"test.notice","severity":"info","message":"fixture notice","activation":null,"hook":null,"root":".","path":null,"count":1}]}]}"#.into());
         }
         let root = request
             .split("\"root\":\"")

@@ -96,18 +96,19 @@ impl Drop for TestContainmentUnsupported {
     }
 }
 
+#[allow(clippy::type_complexity)]
 pub struct InputViewEvidence {
     root: std::path::PathBuf,
     view: Arc<InputView>,
     cancellation: Cancellation,
-    evidence: Mutex<BTreeMap<EvidenceKey, EvidenceRecord>>,
-    current: Mutex<Option<(String, CachedHook)>>,
+    evidence: Arc<Mutex<BTreeMap<EvidenceKey, EvidenceRecord>>>,
+    current: Arc<Mutex<Option<(String, CachedHook)>>>,
     /// Roots assigned to an activation/hook during this pass. A batch
     /// invokes one hook for several roots, so this is a set, not the last root.
     assigned_roots:
-        Mutex<BTreeMap<(String, CachedHook), BTreeSet<ProjectRootId>>>,
-    scopes: Mutex<BTreeMap<String, Vec<omni_plugin::InputScope>>>,
-    failures: Mutex<FailureLog>,
+        Arc<Mutex<BTreeMap<(String, CachedHook), BTreeSet<ProjectRootId>>>>,
+    scopes: Arc<Mutex<BTreeMap<String, Vec<omni_plugin::InputScope>>>>,
+    failures: Arc<Mutex<FailureLog>>,
     #[cfg(test)]
     chunk_hook: Option<(String, Arc<dyn Fn() + Send + Sync>)>,
 }
@@ -132,6 +133,24 @@ pub struct InputFailure {
 struct FailureLog {
     failures: Vec<InputFailure>,
     omitted: u64,
+}
+
+/// Cancels the pass token when a dropped host-call future stops waiting for a
+/// blocking read. Disarmed once the read completes.
+struct CancelReadOnDrop(Option<Cancellation>);
+
+impl CancelReadOnDrop {
+    fn disarm(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for CancelReadOnDrop {
+    fn drop(&mut self) {
+        if let Some(cancellation) = self.0.take() {
+            cancellation.cancel();
+        }
+    }
 }
 
 impl InputViewEvidence {
@@ -176,11 +195,11 @@ impl InputViewEvidence {
             root: root.to_path_buf(),
             view: Arc::new(view),
             cancellation,
-            evidence: Mutex::new(BTreeMap::new()),
-            current: Mutex::new(None),
-            assigned_roots: Mutex::new(BTreeMap::new()),
-            scopes: Mutex::new(BTreeMap::new()),
-            failures: Mutex::new(FailureLog::default()),
+            evidence: Arc::new(Mutex::new(BTreeMap::new())),
+            current: Arc::new(Mutex::new(None)),
+            assigned_roots: Arc::new(Mutex::new(BTreeMap::new())),
+            scopes: Arc::new(Mutex::new(BTreeMap::new())),
+            failures: Arc::new(Mutex::new(FailureLog::default())),
             #[cfg(test)]
             chunk_hook: None,
         })
@@ -192,6 +211,49 @@ impl InputViewEvidence {
 
     pub fn root(&self) -> &std::path::Path {
         &self.root
+    }
+
+    /// A blocking read moved off the async worker. The guard cancels the
+    /// pass token if the future is dropped before the read completes, so a
+    /// dropped host call does not leave a thread reading indefinitely.
+    async fn read_offloaded(
+        &self,
+        path: &omni_path_utils::WorkspacePath,
+    ) -> Result<Read, InputError> {
+        let view = Arc::clone(&self.view);
+        let cancellation = self.cancellation.clone();
+        let path = path.clone();
+        #[cfg(test)]
+        let chunk_hook = self
+            .chunk_hook
+            .as_ref()
+            .filter(|(name, _)| name == path.as_str())
+            .map(|(_, hook)| Arc::clone(hook));
+        let guard = CancelReadOnDrop(Some(self.cancellation.clone()));
+        let joined = tokio::task::spawn_blocking(move || {
+            #[cfg(test)]
+            if let Some(hook) = chunk_hook {
+                return view
+                    .read_observing(&path, &cancellation, &mut || hook());
+            }
+            view.read(&path, &cancellation)
+        })
+        .await;
+        let result = match joined {
+            Ok(result) => result,
+            Err(_) => Err(InputError::Cancelled),
+        };
+        guard.disarm();
+        result
+    }
+
+    /// The async sibling of [`Self::read_workspace_file`] for callers on the
+    /// async path. The synchronous method stays for host-owned callers.
+    pub async fn read_workspace_file_async(
+        &self,
+        path: &omni_path_utils::WorkspacePath,
+    ) -> Result<Read, InputError> {
+        self.read_offloaded(path).await
     }
 
     /// Test-only: runs `hook` after each chunk of a live read of `path`.
@@ -460,7 +522,7 @@ impl TrackedInputs for InputViewEvidence {
             return Err(self.deny(&request.root, &request.path));
         }
         let path = self.root_path(&request.root, &request.path)?;
-        match self.view.read(&path, &self.cancellation) {
+        match self.read_offloaded(&path).await {
             Ok(Read::Found(bytes)) => {
                 self.record(
                     &request.root,
@@ -685,7 +747,7 @@ impl system_traits::BaseFsReadAsync for TrackedApplyRead<'_> {
                 error.to_string(),
             )
         })?;
-        match self.inputs.read_workspace_file(&relative) {
+        match self.inputs.read_workspace_file_async(&relative).await {
             Ok(Read::Found(bytes)) => {
                 Ok(std::borrow::Cow::Owned(bytes.to_vec()))
             }
@@ -869,6 +931,17 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let _unsupported = TestContainmentUnsupported::new();
         assert!(test_input_evidence(tmp.path()).is_none());
+    }
+
+    #[test]
+    fn cancel_read_on_drop_cancels_unless_disarmed() {
+        let cancelled = Cancellation::new();
+        drop(CancelReadOnDrop(Some(cancelled.clone())));
+        assert!(cancelled.is_cancelled());
+
+        let disarmed = Cancellation::new();
+        CancelReadOnDrop(Some(disarmed.clone())).disarm();
+        assert!(!disarmed.is_cancelled());
     }
 
     #[tokio::test]

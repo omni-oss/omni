@@ -1,10 +1,6 @@
 // Feature-shaped aliases resolve to `()` without the plugin host; the unit
 // expressions are intentional in that configuration.
-#![allow(
-    clippy::let_unit_value,
-    clippy::unit_arg,
-    clippy::unused_unit
-)]
+#![allow(clippy::let_unit_value, clippy::unit_arg, clippy::unused_unit)]
 
 use crate::cache_resolution::{CacheDirectorySource, CacheResolutionState};
 use crate::sources_resolution::{
@@ -430,6 +426,54 @@ pub struct ConfigFingerprint(Vec<(PathBuf, Option<FileStamp>)>);
 /// File size and, where the platform supports it, last modification time.
 type FileStamp = (u64, Option<std::time::SystemTime>);
 
+/// Bounds one command's loader + walk with `InferenceCommandDeadline`.
+///
+/// On timeout the command cancellation token is set, so in-flight blocking
+/// reads observe it, and the pass publishes nothing. A later command uses a
+/// fresh `Context` (the CLI/API/MCP composition roots create one per command),
+/// which owns a fresh token.
+#[cfg(feature = "plugin-host")]
+#[allow(clippy::result_large_err)]
+async fn run_with_command_deadline<T, F>(
+    runtime: Option<
+        std::sync::Arc<crate::plugin_discovery::PluginDiscoveryRuntime>,
+    >,
+    future: F,
+) -> Result<T, ContextError>
+where
+    F: std::future::Future<Output = Result<T, ContextError>>,
+{
+    if let Some(runtime) = runtime
+        && let Some(millis) = runtime
+            .config
+            .limits
+            .get(omni_plugin::LimitId::InferenceCommandDeadline)
+    {
+        let deadline = tokio::time::Instant::now()
+            + std::time::Duration::from_millis(millis);
+        return match tokio::time::timeout_at(deadline, future).await {
+            Ok(result) => result,
+            Err(_) => {
+                runtime.cancellation().cancel();
+                Err(ContextErrorInner::PluginDiscoveryCancelled.into())
+            }
+        };
+    }
+    future.await
+}
+
+#[cfg(not(feature = "plugin-host"))]
+#[allow(clippy::result_large_err)]
+async fn run_with_command_deadline<T, F>(
+    _runtime: (),
+    future: F,
+) -> Result<T, ContextError>
+where
+    F: std::future::Future<Output = Result<T, ContextError>>,
+{
+    future.await
+}
+
 impl<TSys: ContextSys> Context<TSys> {
     pub fn tracing_config(&self) -> &TracingConfig {
         &self.tracing_config
@@ -599,6 +643,17 @@ impl<TSys: ContextSys> Context<TSys> {
         Ok(self)
     }
 
+    #[cfg(feature = "plugin-host")]
+    fn command_runtime(
+        &self,
+    ) -> Option<std::sync::Arc<crate::plugin_discovery::PluginDiscoveryRuntime>>
+    {
+        self.plugin_discovery.clone()
+    }
+
+    #[cfg(not(feature = "plugin-host"))]
+    fn command_runtime(&self) {}
+
     /// Whether a plugin discovery runtime is configured, independently of
     /// whether the current load retained a pass.
     pub fn has_plugin_discovery(&self) -> bool {
@@ -700,14 +755,17 @@ impl<TSys: ContextSys> Context<TSys> {
     ) -> Result<(Vec<ProjectConfigEntry>, RetainedDiscoveryResult), ContextError>
     {
         let start = std::time::Instant::now();
-        let project_paths = self.discover_project_paths().await?;
-        let loaded = self
-            .load_discovered_project_configs(
+        let runtime = self.command_runtime();
+        let loaded = run_with_command_deadline(runtime, async {
+            let project_paths = self.discover_project_paths().await?;
+            self.load_discovered_project_configs(
                 project_paths,
                 self.default_marker_reselect(),
                 fresh_budgets,
             )
-            .await?;
+            .await
+        })
+        .await?;
 
         let discovered = crate::project_config_entry::DiscoveredLocations::new(
             loaded.discovered_paths,
@@ -758,18 +816,20 @@ impl<TSys: ContextSys> Context<TSys> {
         self,
     ) -> Result<LoadedContext<TSys>, ContextError> {
         let start = std::time::Instant::now();
-        let project_paths = self.discover_project_paths().await?;
-        let reselect = self.default_marker_reselect();
-
-        let result = self
-            .into_loaded_impl(
+        let runtime = self.command_runtime();
+        let result = run_with_command_deadline(runtime, async move {
+            let project_paths = self.discover_project_paths().await?;
+            let reselect = self.default_marker_reselect();
+            self.into_loaded_impl(
                 project_paths,
                 LoadEnvironment::Normal,
                 PublicationMode::Publish,
                 reselect,
                 false,
             )
-            .await;
+            .await
+        })
+        .await;
 
         tracing::debug!(
             "{}",
@@ -789,21 +849,24 @@ impl<TSys: ContextSys> Context<TSys> {
         TDirWalker: DirWalker + Clone + Send + Sync + 'static,
     {
         let start = std::time::Instant::now();
-        let project_paths = self.discover_project_paths_with(walker).await?;
-        #[cfg(feature = "plugin-host")]
-        let reselect = self.marker_reselect_inner(walker.clone());
-        #[cfg(not(feature = "plugin-host"))]
-        let reselect = ();
-
-        let result = self
-            .into_loaded_impl(
+        let runtime = self.command_runtime();
+        let result = run_with_command_deadline(runtime, async move {
+            let project_paths =
+                self.discover_project_paths_with(walker).await?;
+            #[cfg(feature = "plugin-host")]
+            let reselect = self.marker_reselect_inner(walker.clone());
+            #[cfg(not(feature = "plugin-host"))]
+            let reselect = ();
+            self.into_loaded_impl(
                 project_paths,
                 LoadEnvironment::Normal,
                 PublicationMode::Publish,
                 reselect,
                 false,
             )
-            .await;
+            .await
+        })
+        .await;
 
         tracing::debug!(
             "{}",
@@ -1422,20 +1485,24 @@ impl<TSys: ContextSys> Context<TSys> {
         self,
         needs_digests: bool,
     ) -> Result<LoadedContext<TSys>, ContextError> {
-        let project_paths = self.discover_project_paths().await?;
         let environment = if needs_digests {
             LoadEnvironment::ReadOnly
         } else {
             LoadEnvironment::DefinitionsOnly
         };
-        let reselect = self.default_marker_reselect();
-        self.into_loaded_impl(
-            project_paths,
-            environment,
-            PublicationMode::ReadOnly,
-            reselect,
-            false,
-        )
+        let runtime = self.command_runtime();
+        run_with_command_deadline(runtime, async move {
+            let project_paths = self.discover_project_paths().await?;
+            let reselect = self.default_marker_reselect();
+            self.into_loaded_impl(
+                project_paths,
+                environment,
+                PublicationMode::ReadOnly,
+                reselect,
+                false,
+            )
+            .await
+        })
         .await
     }
 
@@ -1445,15 +1512,19 @@ impl<TSys: ContextSys> Context<TSys> {
     pub async fn into_loaded_definitions_only(
         self,
     ) -> Result<LoadedContext<TSys>, ContextError> {
-        let project_paths = self.discover_project_paths().await?;
-        let reselect = self.default_marker_reselect();
-        self.into_loaded_impl(
-            project_paths,
-            LoadEnvironment::DefinitionsOnly,
-            PublicationMode::ReadOnly,
-            reselect,
-            false,
-        )
+        let runtime = self.command_runtime();
+        run_with_command_deadline(runtime, async move {
+            let project_paths = self.discover_project_paths().await?;
+            let reselect = self.default_marker_reselect();
+            self.into_loaded_impl(
+                project_paths,
+                LoadEnvironment::DefinitionsOnly,
+                PublicationMode::ReadOnly,
+                reselect,
+                false,
+            )
+            .await
+        })
         .await
     }
 
@@ -1464,15 +1535,19 @@ impl<TSys: ContextSys> Context<TSys> {
     pub async fn into_loaded_definitions_only_publishing(
         self,
     ) -> Result<LoadedContext<TSys>, ContextError> {
-        let project_paths = self.discover_project_paths().await?;
-        let reselect = self.default_marker_reselect();
-        self.into_loaded_impl(
-            project_paths,
-            LoadEnvironment::DefinitionsOnly,
-            PublicationMode::Publish,
-            reselect,
-            true,
-        )
+        let runtime = self.command_runtime();
+        run_with_command_deadline(runtime, async move {
+            let project_paths = self.discover_project_paths().await?;
+            let reselect = self.default_marker_reselect();
+            self.into_loaded_impl(
+                project_paths,
+                LoadEnvironment::DefinitionsOnly,
+                PublicationMode::Publish,
+                reselect,
+                true,
+            )
+            .await
+        })
         .await
     }
 

@@ -1121,7 +1121,7 @@ impl PluginDiscoveryRuntime {
                                 .map_err(|error| {
                                     plugin_error_text(error.to_string())
                                 })?;
-                        match view.read_workspace_file(&path) {
+                        match view.read_workspace_file_async(&path).await {
                             Ok(omni_input_view::Read::Found(_)) => {}
                             Ok(omni_input_view::Read::Missing) => {
                                 // The marker is gone, so the classified roots
@@ -11049,5 +11049,174 @@ mod inspection_tests {
             ),
             "package-dependency"
         );
+    }
+
+    use crate::plugin_discovery::DiscoveryOptions;
+    use omni_diagnostic::Diagnostic as _;
+    use omni_plugin_host::HostConfig;
+    use omni_tracing_subscriber::TracingConfig;
+    use system_traits::impls::RealSys;
+
+    struct SlowSource {
+        dropped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[async_trait::async_trait]
+    impl omni_plugin_host::ExternalPluginRegistrationSource for SlowSource {
+        async fn registrations(
+            &self,
+            _workspace: &omni_configurations::WorkspaceConfiguration,
+            _workspace_root: &std::path::Path,
+            _sources_dir: &std::path::Path,
+            _lockfile_path: &std::path::Path,
+            _cancellation: &dyn omni_plugin::Cancellation,
+            _deadline: std::time::Instant,
+        ) -> Result<
+            Vec<omni_plugin_host::ExternalPluginRegistration>,
+            omni_plugin_host::ExternalPluginLoadError,
+        > {
+            struct Guard(std::sync::Arc<std::sync::atomic::AtomicBool>);
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            let _guard = Guard(self.dropped.clone());
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            Ok(Vec::new())
+        }
+    }
+
+    struct FastSource;
+
+    #[async_trait::async_trait]
+    impl omni_plugin_host::ExternalPluginRegistrationSource for FastSource {
+        async fn registrations(
+            &self,
+            _workspace: &omni_configurations::WorkspaceConfiguration,
+            _workspace_root: &std::path::Path,
+            _sources_dir: &std::path::Path,
+            _lockfile_path: &std::path::Path,
+            _cancellation: &dyn omni_plugin::Cancellation,
+            _deadline: std::time::Instant,
+        ) -> Result<
+            Vec<omni_plugin_host::ExternalPluginRegistration>,
+            omni_plugin_host::ExternalPluginLoadError,
+        > {
+            Ok(Vec::new())
+        }
+    }
+
+    fn command_context(
+        root: &std::path::Path,
+        config: HostConfig,
+    ) -> crate::Context<RealSys> {
+        std::fs::write(
+            root.join("workspace.omni.yaml"),
+            "projects:\n  - solo/**\nplugins:\n  - source: local\n    path: ./ext\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("solo")).unwrap();
+        std::fs::write(root.join("solo/package.json"), "{}").unwrap();
+        crate::Context::new(
+            RealSys,
+            "dev",
+            root,
+            false,
+            ".omni",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_plugin_discovery(
+            std::iter::empty(),
+            config,
+            DiscoveryOptions {
+                enable_inference_cache: false,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    }
+
+    fn short_command_deadline() -> HostConfig {
+        let mut config = omni_plugin_host::discovery_host_config();
+        config
+            .limits
+            .set(omni_plugin::LimitId::InferenceCommandDeadline, 50)
+            .unwrap();
+        config
+    }
+
+    #[tokio::test]
+    async fn command_deadline_cancels_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dropped =
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let context = command_context(tmp.path(), short_command_deadline())
+            .with_external_plugin_registration_source(std::sync::Arc::new(
+                SlowSource {
+                    dropped: dropped.clone(),
+                },
+            ))
+            .unwrap();
+        let started = std::time::Instant::now();
+        let error = context.into_loaded().await.unwrap_err();
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        assert_eq!(
+            error.code(),
+            "workspace.plugin_discovery_cancelled",
+            "{error}"
+        );
+        assert!(
+            dropped.load(std::sync::atomic::Ordering::SeqCst),
+            "the slow loader future was not dropped"
+        );
+    }
+
+    #[tokio::test]
+    async fn slow_loader_is_cancelled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dropped =
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let context = command_context(tmp.path(), short_command_deadline())
+            .with_external_plugin_registration_source(std::sync::Arc::new(
+                SlowSource {
+                    dropped: dropped.clone(),
+                },
+            ))
+            .unwrap();
+        let error = context.into_loaded().await.unwrap_err();
+        assert_eq!(
+            error.code(),
+            "workspace.plugin_discovery_cancelled",
+            "{error}"
+        );
+        assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn clean_call_after_command_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let failed = command_context(tmp.path(), short_command_deadline())
+            .with_external_plugin_registration_source(std::sync::Arc::new(
+                SlowSource {
+                    dropped: std::sync::Arc::new(
+                        std::sync::atomic::AtomicBool::new(false),
+                    ),
+                },
+            ))
+            .unwrap();
+        let _ = failed.into_loaded().await.unwrap_err();
+
+        // A command owns a fresh context and token.
+        let config = omni_plugin_host::discovery_host_config();
+        let fresh = command_context(tmp.path(), config)
+            .with_external_plugin_registration_source(std::sync::Arc::new(
+                FastSource,
+            ))
+            .unwrap();
+        let loaded = fresh.into_loaded().await.expect("fresh command succeeds");
+        let _ = loaded;
     }
 }

@@ -90,6 +90,7 @@ omni_capability_sys = { workspace = true, optional = true }
 omni_contained_read = { workspace = true, optional = true }
 serde_json = { workspace = true }
 target-lexicon = { workspace = true }
+tokio = { workspace = true }
 
 [dev-dependencies]
 semver = { workspace = true }
