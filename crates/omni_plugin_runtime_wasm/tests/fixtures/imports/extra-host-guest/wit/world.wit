@@ -1,0 +1,5 @@
+package fixture:extra-host-guest@0.1.0;
+world extra-host-guest {
+    import omni:project-discovery/host@0.1.0;
+    export probe: func();
+}

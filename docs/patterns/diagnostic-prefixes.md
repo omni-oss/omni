@@ -93,12 +93,14 @@ table row changes. Checked against `omni_context::context` and
 
 P13 adds `plugin_runtime.*` for the external Wasm runtime: `loader_unavailable`
 (an enabled external activation has no attached loader), `load` (registration
-or compiled-cache initialization failure) and `cancelled`. Source resolution
-still reports through `plugin_source.*`; the runtime preserves the source code
-as `ExternalPluginLoadError.code`. A component that fails to compile or imports
-or exports outside the authorized world is caught on the first hook call, so it
-surfaces as a structured cause on `workspace.plugin_discovery`, not as a
-`plugin_runtime.*` code.
+or compiled-cache initialization failure), `invalid_imports` (a component's
+import/export set is outside the authorized `omni:project-discovery` world) and
+`cancelled`. Source resolution still reports through `plugin_source.*`; the
+runtime preserves the source code as `ExternalPluginLoadError.code`. The loader
+compiles and validates each external component before registration completes, so
+an invalid import set is a load-time `plugin_runtime.invalid_imports` error; a
+component that only fails later (for example a trap) still surfaces as a
+structured cause on `workspace.plugin_discovery`.
 
 ## Plugin source codes
 

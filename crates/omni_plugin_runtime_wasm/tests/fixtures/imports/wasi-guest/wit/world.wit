@@ -1,0 +1,5 @@
+package fixture:wasi-guest@0.1.0;
+world wasi-guest {
+    import wasi:io/streams@0.2.0;
+    export probe: func();
+}

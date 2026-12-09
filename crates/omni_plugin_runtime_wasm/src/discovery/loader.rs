@@ -181,6 +181,16 @@ where
             let cache = global_cache().map_err(|error| {
                 ExternalPluginLoadError::new("plugin_runtime.load", error)
             })?;
+            // Compile and check the import/export boundary before the
+            // registration becomes usable, so an invalid component is a
+            // load-time `plugin_runtime.invalid_imports` failure rather than a
+            // first-hook surprise.
+            cache.get_or_compile(&entry).map_err(|error| {
+                ExternalPluginLoadError::new(
+                    load_error_code(&error),
+                    error.to_string(),
+                )
+            })?;
             let registration = registration(
                 manifest,
                 Arc::clone(cache),
@@ -203,6 +213,15 @@ where
     }
 }
 
+fn load_error_code(error: &crate::engine::RuntimeError) -> &'static str {
+    match error {
+        crate::engine::RuntimeError::InvalidImport(_) => {
+            "plugin_runtime.invalid_imports"
+        }
+        _ => "plugin_runtime.load",
+    }
+}
+
 fn diagnostic_code(
     error: &(dyn std::error::Error + 'static),
     fallback: &str,
@@ -210,4 +229,23 @@ fn diagnostic_code(
     omni_diagnostic::find_in_error(error)
         .map(|diagnostic| diagnostic.code().to_owned())
         .unwrap_or_else(|| fallback.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_imports_maps_to_the_import_code() {
+        assert_eq!(
+            load_error_code(&crate::engine::RuntimeError::InvalidImport(
+                "x".into()
+            )),
+            "plugin_runtime.invalid_imports"
+        );
+        assert_eq!(
+            load_error_code(&crate::engine::RuntimeError::Trap("x".into())),
+            "plugin_runtime.load"
+        );
+    }
 }

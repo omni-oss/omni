@@ -1,0 +1,4 @@
+package wasi:io@0.2.0;
+interface streams {
+    write: func(bytes: list<u8>) -> result<u64, string>;
+}
