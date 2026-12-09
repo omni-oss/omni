@@ -273,7 +273,6 @@ The driver executes **every** H case, not a disposition table:
 | H05, H06, H07 | H05 is checked with `WorkspacePath`; H06/H07 are host-classification smoke checks (deferred with H09-H14) |
 | H09-H14, H18, H21, H22, H24, H25 | host-classification parity owned by the native contract suite; the parity driver records the disposition but does not execute the native classifier |
 | H19, H20 | the production guest executes the `READ_RESULT`/`EXISTS` switches against a mock `TrackedInputs`; this is a guest-execution smoke test, not a native parity comparison |
-| H22, H24 | `classify_h` split/paging classifiers |
 | H25 | native `PackageSystemId` test in `omni_plugin/tests/fixtures.rs`; the parity driver records the disposition |
 | H15-H17 | documented-only (`executable: false`), asserted |
 
@@ -312,8 +311,8 @@ sections, so a timeout cannot publish a partial inference set.
 Command/input budgets remain the runtime's shared ledgers unless the caller
 passes `fresh_budgets` (the inspection path). A timed-out inference section can
 therefore leave a spent ledger for a retry; this is recorded as residual. Tests
-cover a loader/deadline timeout (`slow_loader_is_cancelled`), a walk timeout
-(`command_deadline_cancels_pass`), and a same-context recovery
+cover loader/source-resolution timeouts (`slow_loader_is_cancelled`,
+`command_deadline_cancels_pass`) and a same-context recovery
 (`clean_call_after_command_failure`, `FailOnceSource`).
 
 ### D-C6: Blocking reads are offloaded with a drop guard
@@ -626,7 +625,7 @@ and update the docs in the same change.
 | Review | Rev 1 | Rev 2 | Rev 3 | Rev 4 | Rev 5 |
 | --- | --- | --- | --- | --- | --- |
 | Plan review A | FAIL | FAIL | FAIL | PASS | PASS |
-| Plan review B | FAIL | FAIL | FAIL | FAIL | PASS |
+| Plan review B | FAIL | FAIL | FAIL | FAIL | PASS (final fixes re-reviewed) |
 
 ## Status
 
@@ -635,7 +634,7 @@ and update the docs in the same change.
 | 1 | Feature graph and minimal compile-out | implemented | 1161aa8a + 74f2c18f |
 | 2 | Import-set conformance | implemented | e3940245, 00389778 |
 | 3 | Limits, enforcement, offload and command deadline | implemented | b71f7958, 00389778 |
-| 4 | Native/Wasm parity H-table | implemented (host-classification for H04/H06/H07/H09-H14/H18/H19-H22/H24/H25; literal guest parity deferred per A-C1a) | fe78e2e9, 00389778 |
+| 4 | Native/Wasm parity H-table | implemented (host-classification for H04/H06/H07/H09-H14/H18/H19-H22/H24/H25; literal guest parity deferred per A-C1a) | fe78e2e9, 0aef5302 |
 | 5 | Production-root no-native tests | implemented | 340d3496, 00389778 |
 | 6 | Baselines and docs | implemented | a20d03db, 00389778 |
 

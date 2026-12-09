@@ -1098,4 +1098,4 @@ parity.
 Final whole-diff review: tracked on PR #245; the residual acceptance batch is
 P13-P14-completion-build-plan.md. Residual deferrals: P15 calibration (including
 the pre-feature benchmark comparison), P16 stabilization and literal guest
-parity for H04/H09-H14/H18/H21/H25.
+parity for H04/H06/H07/H09-H14/H18/H19-H22/H24/H25.
