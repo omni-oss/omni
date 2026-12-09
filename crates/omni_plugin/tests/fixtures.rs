@@ -884,6 +884,25 @@ fn h25_package_system_grammar() {
 }
 
 #[test]
+fn shared_classifier_matches_the_native_fixtures() {
+    use omni_plugin::test_support::{HClassification, classify_h};
+    for id in ["H01", "H02", "H03", "H04", "H08", "H23", "H25"] {
+        let fixture = h(id);
+        let classification =
+            classify_h(id, &fixture).unwrap_or_else(|error| panic!("{error}"));
+        assert!(
+            matches!(
+                classification,
+                HClassification::Valid
+                    | HClassification::Invalid
+                    | HClassification::HostService
+            ),
+            "{id}: {classification:?}"
+        );
+    }
+}
+
+#[test]
 fn fixture_ownership_guard() {
     let root = format!(
         "{}/../../docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures",

@@ -56,4 +56,12 @@ async fn api_root_runs_external_fixture() {
         .await
         .expect("no-native API loads the external fixture");
     assert!(response.len() <= 8);
+    let plugins = api.plugin_list().await.expect("plugin inspection");
+    assert!(
+        plugins
+            .plugins
+            .iter()
+            .any(|plugin| plugin.canonical_name == "@fixture/wasm"),
+        "the external fixture was not attached: {plugins:?}"
+    );
 }

@@ -5,7 +5,7 @@
   "baseline_commit": "a20d03db",
   "pre_feature_commit": "e595b68f",
   "measured_on": "2026-12-10",
-  "note": "Default/minimal bytes are measured on this completion branch with `cargo build -p omni --release --locked` on nightly-2026-11-13 (the CI bridge placeholder at services/bridge-service/dist/index.mjs is present). The pre-feature default was rebuilt the same way from a clean `git archive e595b68f` checkout; e595b68f is the P13/P14 baseline and includes P12/#246. The 2 MiB allowance absorbs compiler and linker noise.",
+  "note": "Default/minimal bytes are measured on this completion branch with `cargo build -p omni --release --locked` on nightly-2026-11-13 (the CI bridge placeholder is present). The pre-feature default was rebuilt the same way from a clean `git archive e595b68f` checkout. e595b68f predates P12/#246 and P13/P14; it is the P13/P14 work baseline, so the pre-feature comparison is a conservative cap, not a strict like-for-like.",
   "pre_feature_default_bytes": 73262352,
   "pre_feature_default_max_bytes": 75358848,
   "default": {

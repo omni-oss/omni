@@ -17,6 +17,11 @@ use omni_plugin_runtime_wasm::discovery::{
 };
 use omni_plugin_runtime_wasm::engine::{WasmEngine, WasmEngineConfig};
 
+wasmtime::component::bindgen!({
+    path: "tests/fixtures/conformance-wit",
+    world: "conformance",
+});
+
 fn fixture() -> Vec<u8> {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("fixtures/rust-guest/plugin.wasm");
@@ -437,6 +442,89 @@ fn h15_h16_h17_remain_documented_only() {
             classify_h(id, &fixture).expect("classify"),
             HClassification::Documented
         );
+    }
+}
+
+#[tokio::test]
+async fn guest_switches_exercise_empty_claims_read_and_exists() {
+    let cache = cache();
+    let plugin = cache.get_or_compile(&fixture()).expect("compile");
+    let services = services(Arc::new(Inputs), &limits(500, 1 << 20));
+
+    let empty = plugin
+        .invoke(
+            PluginHook::InferProjects,
+            r#"{"root":".","EMPTY":true}"#.into(),
+            services.clone(),
+            Duration::from_millis(500),
+        )
+        .await
+        .expect("empty accepted project");
+    let empty: InferProjectsResponse =
+        serde_json::from_str(&empty).expect("empty response");
+    assert!(matches!(
+        empty.results[0].outcome,
+        omni_plugin::InferenceOutcome::Accepted { .. }
+    ));
+
+    let claims = plugin
+        .invoke(
+            PluginHook::InferProjects,
+            r#"{"root":".","CLAIMS":true}"#.into(),
+            services.clone(),
+            Duration::from_millis(500),
+        )
+        .await
+        .expect("decline with supporting data");
+    let claims: InferProjectsResponse =
+        serde_json::from_str(&claims).expect("claims response");
+    assert!(!claims.results[0].claims.is_empty());
+    assert!(!claims.results[0].notices.is_empty());
+
+    for switch in ["EXISTS", "READ_RESULT"] {
+        let request = format!(r#"{{"root":".","{switch}":true}}"#);
+        plugin
+            .invoke(
+                PluginHook::InferProjects,
+                request,
+                services.clone(),
+                Duration::from_millis(500),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{switch}: {error}"));
+    }
+}
+
+#[tokio::test]
+async fn conformance_guest_drives_raw_wire_cases() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/conformance-guest/conformance.wasm");
+    let bytes = std::fs::read(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let engine = WasmEngine::new(WasmEngineConfig::default()).expect("engine");
+    let component = engine.compile(&bytes).expect("conformance component");
+    let linker = wasmtime::component::Linker::<()>::new(engine.engine());
+    let mut store = wasmtime::Store::new(engine.engine(), ());
+    store.set_fuel(10_000_000).expect("fuel");
+    store.set_epoch_deadline(1_000_000);
+    let instance = linker
+        .instantiate_async(&mut store, &component)
+        .await
+        .expect("instantiate conformance guest");
+    let bindings = Conformance::new(&mut store, &instance).expect("bindings");
+    for (case, needle) in [
+        ("H03-declined-project", "declined"),
+        ("H03-sibling-project", "project"),
+        ("H03-double-tag", "accepted"),
+        ("H23-base-command", "command"),
+    ] {
+        let raw = bindings
+            .omni_conformance_case_runner()
+            .call_run_case(&mut store, case)
+            .expect("run-case");
+        let value: serde_json::Value =
+            serde_json::from_str(&raw).expect("raw JSON candidate");
+        assert!(value.to_string().contains(needle), "{case}: {value}");
     }
 }
 

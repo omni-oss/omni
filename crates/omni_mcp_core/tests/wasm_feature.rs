@@ -75,4 +75,12 @@ async fn working_dir_runs_external_fixture() {
         .await
         .expect("no-native MCP context loads the external fixture");
     assert!(loaded.has_plugin_discovery());
+    let inspection = loaded.plugin_inspection().expect("inspection data");
+    assert!(
+        inspection
+            .activations
+            .iter()
+            .any(|activation| activation.canonical_name == "@fixture/wasm"),
+        "the external fixture was not attached"
+    );
 }

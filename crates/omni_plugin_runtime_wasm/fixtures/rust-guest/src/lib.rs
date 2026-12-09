@@ -47,9 +47,14 @@ impl Guest for Fixture {
         }
         if request.contains("READ_FLOOD") {
             for _ in 0..100_000 {
-                let _ = omni::project_discovery::host::read(
+                if let Err(error) = omni::project_discovery::host::read(
                     r#"{"root":".","path":"@project/package.json"}"#,
-                );
+                ) {
+                    return Err(GuestError {
+                        kind: error.kind,
+                        message: error.message,
+                    });
+                }
             }
         }
         if request.contains("SPIN") {
@@ -77,7 +82,7 @@ impl Guest for Fixture {
             );
         }
         if request.contains("CLAIMS") {
-            return Ok(r#"{"results":[{"root":".","outcome":{"declined":{}},"claims":[{"type":"workspace-membership","package_system":"cargo","workspace_root":".","member_root":"./crates/core"}],"state":{"replace":{"version":1,"bytes":""}},"notices":[{"code":"test.notice","severity":"info","message":"fixture notice","activation":null,"hook":null,"root":".","path":null,"count":1}]}]}"#.into());
+            return Ok(r#"{"results":[{"root":".","outcome":{"declined":{}},"claims":[{"type":"workspace-membership","package_system":"cargo","workspace_root":".","member_root":"crates/core"}],"state":{"replace":{"version":1,"bytes":""}},"notices":[{"code":"test.notice","severity":"info","message":"fixture notice","path":null}]}]}"#.into());
         }
         let root = request
             .split("\"root\":\"")

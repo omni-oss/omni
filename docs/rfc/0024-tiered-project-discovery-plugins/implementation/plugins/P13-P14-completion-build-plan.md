@@ -2,7 +2,7 @@
 
 **Baseline:** `origin/main` at `8a84ce30` (PR #245 merge).
 **Branch:** `feat/plugin-p13-p14-completion`.
-**Status:** revision 5 under review. Implementation has started on slice 1.
+**Status:** implemented; final whole-diff review in progress. All slices are committed.
 **Owner approval:** the task owner asked this thread to complete the batch and
 treats that as build approval for this scoped residual work.
 
@@ -635,8 +635,9 @@ and update the docs in the same change.
   creating the CI bridge placeholder at
   `services/bridge-service/dist/index.mjs` (`export {};`), then
   `CARGO_TARGET_DIR=<separate> cargo build -p omni --release --locked` on
-  `nightly-2026-11-13` for `x86_64-unknown-linux-gnu`: 73,262,352 bytes. This is
-  "before P13/P14" and includes P12 (#246); the PR states that.
+  `nightly-2026-11-13` for `x86_64-unknown-linux-gnu`: 73,262,352 bytes. This is the
+  P13/P14 work baseline; it predates P12 (#246), so the pre-feature
+  comparison is a conservative cap rather than a strict like-for-like.
 - **A-C4:** P15 limits stay provisional; this batch does not calibrate them.
   The benchmark guard remains the post-feature minimal baseline from #245 and is
   recorded as a P15 deferral (RFC §10's pre-feature benchmark comparison is not
@@ -662,7 +663,7 @@ and update the docs in the same change.
 | 1 | Feature graph and minimal compile-out | implemented | 1161aa8a + 74f2c18f |
 | 2 | Import-set conformance | implemented | e3940245 |
 | 3 | Limits, enforcement, offload and command deadline | implemented | b71f7958 |
-| 4 | Native/Wasm parity H-table | implemented | fe78e2e9 |
+| 4 | Native/Wasm parity H-table | implemented (H04/H09-H14/H18/H21/H25 host-classification; literal guest parity deferred per A-C1a) | fe78e2e9 |
 | 5 | Production-root no-native tests | implemented | 340d3496 |
 | 6 | Baselines and docs | implemented | a20d03db |
 

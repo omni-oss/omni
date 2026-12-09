@@ -173,6 +173,11 @@ async fn read_flood_stops_at_budget() {
     .await
     .expect_err("read flood must stop");
     assert!(started.elapsed() < Duration::from_secs(3), "{error}");
+    assert!(
+        error.to_lowercase().contains("limit")
+            || error.to_lowercase().contains("read"),
+        "{error}"
+    );
     assert_usable(&plugin, &limits).await;
 }
 

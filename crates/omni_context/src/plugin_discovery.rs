@@ -316,32 +316,64 @@ pub struct BootstrapCapture(
 );
 
 /// The command's cancellation handle, as seen by the plugin host.
+///
+/// A pass token is a child of the external command token. Cancelling the pass
+/// token (a timeout or a dropped read) never poisons the external token, so the
+/// next command on the same runtime gets a fresh pass token.
 #[derive(Clone, Default)]
-pub struct DiscoveryCancellation(omni_input_view::Cancellation);
+pub struct DiscoveryCancellation {
+    local: omni_input_view::Cancellation,
+    external: Option<std::sync::Arc<DiscoveryCancellation>>,
+}
 
 impl DiscoveryCancellation {
+    /// A fresh local token.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A fresh pass token that also observes `external`.
+    pub fn child_of(external: std::sync::Arc<DiscoveryCancellation>) -> Self {
+        Self {
+            local: omni_input_view::Cancellation::new(),
+            external: Some(external),
+        }
+    }
+
     pub fn cancel(&self) {
-        self.0.cancel();
+        self.local.cancel();
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.is_cancelled()
+        self.local.is_cancelled()
+            || self
+                .external
+                .as_ref()
+                .is_some_and(|external| external.is_cancelled())
     }
 
     /// The shared handle observed by input-view reads and validation.
     pub fn input_handle(&self) -> omni_input_view::Cancellation {
-        self.0.clone()
+        self.local.clone()
     }
 }
 
 #[async_trait]
 impl omni_plugin::Cancellation for DiscoveryCancellation {
     fn is_cancelled(&self) -> bool {
-        self.0.is_cancelled()
+        DiscoveryCancellation::is_cancelled(self)
     }
 
     async fn cancelled(&self) {
-        self.0.cancelled().await;
+        match &self.external {
+            Some(external) => {
+                tokio::select! {
+                    () = self.local.cancelled() => {}
+                    () = external.cancelled() => {}
+                }
+            }
+            None => self.local.cancelled().await,
+        }
     }
 }
 
@@ -425,7 +457,11 @@ pub struct PluginDiscoveryRuntime {
     /// Command-scoped input budget shared by every view this runtime opens.
     /// Sized from the resolved input limits on the first load.
     input_budget: std::sync::OnceLock<Arc<InputBudget>>,
-    cancellation: DiscoveryCancellation,
+    /// The current pass token. A new one is created per command so a timeout
+    /// cannot poison later loads.
+    cancellation: std::sync::Mutex<DiscoveryCancellation>,
+    /// The caller-supplied external command token.
+    external_cancellation: DiscoveryCancellation,
     /// Input-view limits pinned by the composition root. `None` resolves the
     /// live containment limits on every load.
     input_limits_pin: Option<InputLimits>,
@@ -497,7 +533,8 @@ impl PluginDiscoveryRuntime {
             inputs: None,
             budget,
             input_budget: std::sync::OnceLock::new(),
-            cancellation: DiscoveryCancellation::default(),
+            cancellation: Mutex::new(DiscoveryCancellation::default()),
+            external_cancellation: DiscoveryCancellation::default(),
             input_limits_pin: None,
             #[cfg(test)]
             configured_for_test: Mutex::new(Vec::new()),
@@ -556,12 +593,25 @@ impl PluginDiscoveryRuntime {
         mut self,
         cancellation: DiscoveryCancellation,
     ) -> Self {
-        self.cancellation = cancellation;
+        self.external_cancellation = cancellation;
+        let pass = DiscoveryCancellation::child_of(std::sync::Arc::new(
+            self.external_cancellation.clone(),
+        ));
+        *lock_unpoisoned(&self.cancellation) = pass;
         self
     }
 
-    pub fn cancellation(&self) -> &DiscoveryCancellation {
-        &self.cancellation
+    /// Start one command and return its fresh pass token.
+    pub fn begin_command(&self) -> DiscoveryCancellation {
+        let pass = DiscoveryCancellation::child_of(std::sync::Arc::new(
+            self.external_cancellation.clone(),
+        ));
+        *lock_unpoisoned(&self.cancellation) = pass.clone();
+        pass
+    }
+
+    pub fn cancellation(&self) -> DiscoveryCancellation {
+        lock_unpoisoned(&self.cancellation).clone()
     }
 
     /// The host budget ledger shared by every pass of this runtime.
@@ -939,7 +989,7 @@ impl PluginDiscoveryRuntime {
             // No enabled plugin: no view, pass or revalidation runs at all.
             return Ok(PreparedDiscovery::unpublished(
                 Vec::new(),
-                self.cancellation.clone(),
+                self.cancellation(),
             ));
         }
         let mut attempt = 1;
@@ -1006,7 +1056,7 @@ impl PluginDiscoveryRuntime {
                         root,
                         workspace.input_limits.clone(),
                         Some(budget),
-                        self.cancellation.input_handle(),
+                        self.cancellation().input_handle(),
                         workspace.capabilities.clone(),
                     ) {
                         #[cfg(test)]
@@ -1339,7 +1389,7 @@ impl PluginDiscoveryRuntime {
         let mut host = Host::start_with_budget(
             &workspace.registry,
             workspace.config.clone(),
-            Arc::new(self.cancellation.clone()),
+            Arc::new(self.cancellation()),
             host_budget.unwrap_or_else(|| Arc::clone(&self.budget)),
         )
         .map_err(host_start_error)?;
@@ -1391,7 +1441,7 @@ impl PluginDiscoveryRuntime {
             host_units: self.budget.lock().expect("budget").host_used(),
             committed: host.committed().clone(),
         });
-        if self.cancellation.is_cancelled() {
+        if self.cancellation().is_cancelled() {
             host.discard_inference_cache();
             return Err(cancelled_error());
         }
@@ -1419,7 +1469,7 @@ impl PluginDiscoveryRuntime {
                 Ok(applied) => applied,
                 Err(error) => {
                     host.discard_inference_cache();
-                    return Err(if self.cancellation.is_cancelled() {
+                    return Err(if self.cancellation().is_cancelled() {
                         cancelled_error()
                     } else {
                         error
@@ -1536,7 +1586,10 @@ impl PluginDiscoveryRuntime {
             return Err(error);
         }
         if let Some(inputs) = inputs {
-            match inputs.view().revalidate(&self.cancellation.input_handle()) {
+            match inputs
+                .view()
+                .revalidate(&self.cancellation().input_handle())
+            {
                 Ok(omni_input_view::Revalidation::Unchanged) => {}
                 Ok(omni_input_view::Revalidation::Changed {
                     changes,
@@ -1582,7 +1635,7 @@ impl PluginDiscoveryRuntime {
                 }
             }
         }
-        if self.cancellation.is_cancelled() {
+        if self.cancellation().is_cancelled() {
             host.discard_inference_cache();
             return Err(cancelled_error());
         }
@@ -1620,7 +1673,7 @@ impl PluginDiscoveryRuntime {
             projects,
             retained,
             publication: Some(DiscoveryPublication { host, token }),
-            cancellation: self.cancellation.clone(),
+            cancellation: self.cancellation(),
         })
     }
 }
@@ -6865,14 +6918,16 @@ mod tests {
         else {
             return;
         };
+        let cancellation = DiscoveryCancellation::new();
+        cancellation.cancel();
         let runtime = Arc::new(
             PluginDiscoveryRuntime::new(
                 javascript_registry(Arc::new(Infer::default())),
                 config(),
             )
-            .with_input_view(Arc::new(inputs)),
+            .with_input_view(Arc::new(inputs))
+            .with_cancellation(cancellation),
         );
-        runtime.cancellation().cancel();
         let context = solo_context(tmp.path(), runtime);
         let error = context.load_project_configurations().await.unwrap_err();
         assert_eq!(
@@ -11087,10 +11142,12 @@ mod inspection_tests {
         }
     }
 
-    struct FastSource;
+    struct FailOnceSource {
+        first: std::sync::atomic::AtomicBool,
+    }
 
     #[async_trait::async_trait]
-    impl omni_plugin_host::ExternalPluginRegistrationSource for FastSource {
+    impl omni_plugin_host::ExternalPluginRegistrationSource for FailOnceSource {
         async fn registrations(
             &self,
             _workspace: &omni_configurations::WorkspaceConfiguration,
@@ -11103,6 +11160,9 @@ mod inspection_tests {
             Vec<omni_plugin_host::ExternalPluginRegistration>,
             omni_plugin_host::ExternalPluginLoadError,
         > {
+            if self.first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            }
             Ok(Vec::new())
         }
     }
@@ -11200,23 +11260,19 @@ mod inspection_tests {
         let tmp = tempfile::tempdir().unwrap();
         let failed = command_context(tmp.path(), short_command_deadline())
             .with_external_plugin_registration_source(std::sync::Arc::new(
-                SlowSource {
-                    dropped: std::sync::Arc::new(
-                        std::sync::atomic::AtomicBool::new(false),
-                    ),
+                FailOnceSource {
+                    first: std::sync::atomic::AtomicBool::new(true),
                 },
             ))
             .unwrap();
+        let retry = failed.clone();
         let _ = failed.into_loaded().await.unwrap_err();
 
-        // A command owns a fresh context and token.
-        let config = omni_plugin_host::discovery_host_config();
-        let fresh = command_context(tmp.path(), config)
-            .with_external_plugin_registration_source(std::sync::Arc::new(
-                FastSource,
-            ))
-            .unwrap();
-        let loaded = fresh.into_loaded().await.expect("fresh command succeeds");
+        // The same context/runtime gets a fresh pass token after the timeout.
+        let loaded = retry
+            .into_loaded()
+            .await
+            .expect("same context recovers after a command timeout");
         let _ = loaded;
     }
 }

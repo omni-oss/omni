@@ -201,8 +201,25 @@ where
             // Compile and check the import/export boundary before the
             // registration becomes usable, so an invalid component is a
             // load-time `plugin_runtime.invalid_imports` failure rather than a
-            // first-hook surprise.
-            cache.get_or_compile(&entry).map_err(|error| {
+            // first-hook surprise. The compile runs on the blocking pool so the
+            // deadline can stop waiting for it.
+            let compile_cache = Arc::clone(cache);
+            let compile_entry = Arc::clone(&entry);
+            let compile = tokio::task::spawn_blocking(move || {
+                compile_cache.get_or_compile(&compile_entry)
+            });
+            tokio::pin!(compile);
+            let compiled = tokio::select! {
+                result = &mut compile => result.map_err(|error| {
+                    ExternalPluginLoadError::new(
+                        "plugin_runtime.load",
+                        error.to_string(),
+                    )
+                })?,
+                () = &mut deadline_future => return Err(deadline_error()),
+                () = cancellation.cancelled() => return Err(cancelled_error()),
+            };
+            compiled.map_err(|error| {
                 ExternalPluginLoadError::new(
                     load_error_code(&error),
                     error.to_string(),
