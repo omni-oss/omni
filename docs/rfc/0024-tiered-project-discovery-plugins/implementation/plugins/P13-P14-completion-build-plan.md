@@ -2,7 +2,7 @@
 
 **Baseline:** `origin/main` at `8a84ce30` (PR #245 merge).
 **Branch:** `feat/plugin-p13-p14-completion`.
-**Status:** implemented; final whole-diff review in progress. All slices are committed.
+**Status:** implemented. Two independent final whole-diff reviews passed; PR open.
 **Owner approval:** the task owner asked this thread to complete the batch and
 treats that as build approval for this scoped residual work.
 
@@ -625,7 +625,7 @@ and update the docs in the same change.
 | Review | Rev 1 | Rev 2 | Rev 3 | Rev 4 | Rev 5 |
 | --- | --- | --- | --- | --- | --- |
 | Plan review A | FAIL | FAIL | FAIL | PASS | PASS |
-| Plan review B | FAIL | FAIL | FAIL | FAIL | PASS (final fixes re-reviewed) |
+| Plan review B | FAIL | FAIL | FAIL | FAIL | PASS |
 
 ## Status
 
