@@ -1054,6 +1054,7 @@ impl<TSys: ContextSys> Context<TSys> {
         let declared_markers: Vec<String> =
             omni_plugin_builtins::marker_declarations(&self.workspace.plugins)
                 .into_iter()
+                .chain(self.external_markers())
                 .map(|declaration| declaration.marker)
                 .collect();
         let raw = build_root_index(
