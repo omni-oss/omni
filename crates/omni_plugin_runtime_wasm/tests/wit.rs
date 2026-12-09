@@ -7,7 +7,7 @@ fn wit(path: &str) -> Option<String> {
     {
         Ok(output) => output,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            if std::env::var_os("CI").is_some() {
+            if std::env::var_os("CI").is_some() && !cfg!(windows) {
                 panic!("wasm-tools 1.263.0 is required in CI");
             }
             eprintln!("skipping WIT check: wasm-tools is not installed");

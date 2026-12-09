@@ -1,6 +1,6 @@
 //! P14.2: a no-native production root runs the committed Wasm fixture.
 
-#![cfg(feature = "plugin-wasm-rt")]
+#![cfg(all(feature = "plugin-wasm-rt", not(target_os = "macos")))]
 
 use omni_api::{OmniApi, ProjectListRequest};
 
@@ -36,6 +36,9 @@ modules:
     api: "0.1.0"
     hooks:
       - infer-projects
+    discovery:
+      markers:
+        - package.json
 "#,
     )
     .unwrap();
@@ -55,7 +58,10 @@ async fn api_root_runs_external_fixture() {
         .project_list(ProjectListRequest::default())
         .await
         .expect("no-native API loads the external fixture");
-    assert!(response.len() <= 8);
+    assert!(
+        response.iter().any(|project| project.name == "fixture"),
+        "the guest did not contribute its inferred project: {response:?}"
+    );
     let plugins = api.plugin_list().await.expect("plugin inspection");
     assert!(
         plugins

@@ -384,6 +384,13 @@ impl<TSys: ContextSys> Context<TSys> {
             self.sources_explicit.clone(),
             self.working_dir.clone(),
         )?;
+        omni_plugin_configurations::validate_enabled_support(
+            &context.workspace.plugins,
+            omni_plugin_configurations::PluginFeatureSupport {
+                native_builtins: cfg!(feature = "plugin-native-builtins"),
+                wasm: cfg!(feature = "plugin-wasm-rt"),
+            },
+        )?;
         #[cfg(feature = "plugin-host")]
         {
             context.plugin_discovery = self.plugin_discovery.clone();
@@ -443,7 +450,9 @@ where
     F: std::future::Future<Output = Result<T, ContextError>>,
 {
     if let Some(runtime) = runtime {
-        // A fresh pass token: a timeout cancels only this command's section.
+        // Serialize bounded sections and use a fresh pass token so a timeout
+        // cancels only this section.
+        let _guard = runtime.pass_lock().lock().await;
         let pass = runtime.begin_command();
         if let Some(millis) = runtime
             .config
@@ -460,6 +469,7 @@ where
                 }
             };
         }
+        return future.await;
     }
     future.await
 }

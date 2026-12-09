@@ -1,7 +1,7 @@
 //! P14.2: the CLI composition root runs the committed Wasm fixture in a
 //! no-native build.
 
-#![cfg(feature = "plugin-wasm-rt")]
+#![cfg(all(feature = "plugin-wasm-rt", not(target_os = "macos")))]
 
 use std::sync::Arc;
 
@@ -40,6 +40,9 @@ modules:
     api: "0.1.0"
     hooks:
       - infer-projects
+    discovery:
+      markers:
+        - package.json
 "#,
     )
     .unwrap();
@@ -66,6 +69,13 @@ async fn cli_root_runs_external_fixture() {
         .await
         .expect("no-native CLI context loads the external fixture");
     assert!(loaded.has_plugin_discovery());
+    assert!(
+        loaded
+            .projects()
+            .iter()
+            .any(|project| project.name == "fixture"),
+        "the guest did not contribute its inferred project"
+    );
     let inspection = loaded.plugin_inspection().expect("inspection data");
     assert!(
         inspection

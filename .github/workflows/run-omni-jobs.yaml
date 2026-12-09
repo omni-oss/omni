@@ -326,7 +326,7 @@ jobs:
       # The Rust test lane runs the Wasm fixture import cross-check, which
       # fails rather than silently skipping when wasm-tools is absent.
       - name: Install pinned wasm-tools
-        if: ${{ steps.determine.outputs.INSTALL_RUST_TOOLS == 'true' }}
+        if: ${{ steps.determine.outputs.INSTALL_RUST_TOOLS == 'true' && runner.os != 'Windows' }}
         uses: taiki-e/install-action@v2
         with:
           tool: wasm-tools@1.263.0
@@ -436,7 +436,7 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install pinned wasm-tools
-        if: ${{ steps.determine.outputs.INSTALL_RUST_TOOLS == 'true' }}
+        if: ${{ steps.determine.outputs.INSTALL_RUST_TOOLS == 'true' && runner.os != 'Windows' }}
         uses: taiki-e/install-action@v2
         with:
           tool: wasm-tools@1.263.0

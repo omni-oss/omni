@@ -40,6 +40,7 @@ fn external(root: &Path) -> Result<Context<RealSys>, ContextError> {
     context(root, "  - source: local\n    path: ./plugin\n")
 }
 
+#[allow(dead_code)]
 fn assert_unsupported(error: ContextError, feature: &str) {
     assert_eq!(
         error.code(),

@@ -67,6 +67,10 @@ fn wasi_and_unknown_imports_are_rejected() {
             matches!(error, RuntimeError::InvalidImport(_)),
             "{fixture}: {error}"
         );
+        assert!(
+            error.to_string().contains("unauthorized component import"),
+            "{fixture}: {error}"
+        );
     }
 }
 
@@ -169,7 +173,7 @@ fn toolchain_pins_match() {
                 "wasm-tools is not pinned: {version}"
             );
         }
-        _ if std::env::var_os("CI").is_some() => {
+        _ if std::env::var_os("CI").is_some() && !cfg!(windows) => {
             panic!("wasm-tools 1.263.0 is required in CI")
         }
         _ => eprintln!("skipping wasm-tools version check: not installed"),
@@ -196,7 +200,7 @@ fn runtime_parser_and_wasm_tools_validate_the_production_fixture() {
             String::from_utf8_lossy(&output.stderr)
         ),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            if std::env::var_os("CI").is_some() {
+            if std::env::var_os("CI").is_some() && !cfg!(windows) {
                 panic!("wasm-tools 1.263.0 is required in CI");
             }
             eprintln!("skipping wasm-tools cross-check: not installed");

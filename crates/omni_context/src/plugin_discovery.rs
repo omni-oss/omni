@@ -17,6 +17,7 @@ use omni_configurations::{
     Workspace, attach_cache_enabled_overrides,
 };
 use omni_input_view::{InputBudget, InputError, InputLimits};
+use omni_plugin::Cancellation as _;
 use omni_plugin::{
     CatalogRoot, ExplicitProjectKind, InferenceMode, WorkspacePath,
 };
@@ -462,6 +463,9 @@ pub struct PluginDiscoveryRuntime {
     cancellation: std::sync::Mutex<DiscoveryCancellation>,
     /// The caller-supplied external command token.
     external_cancellation: DiscoveryCancellation,
+    /// Serializes bounded sections so concurrent loads cannot overwrite each
+    /// other's pass token.
+    pass_lock: tokio::sync::Mutex<()>,
     /// Input-view limits pinned by the composition root. `None` resolves the
     /// live containment limits on every load.
     input_limits_pin: Option<InputLimits>,
@@ -535,6 +539,7 @@ impl PluginDiscoveryRuntime {
             input_budget: std::sync::OnceLock::new(),
             cancellation: Mutex::new(DiscoveryCancellation::default()),
             external_cancellation: DiscoveryCancellation::default(),
+            pass_lock: tokio::sync::Mutex::new(()),
             input_limits_pin: None,
             #[cfg(test)]
             configured_for_test: Mutex::new(Vec::new()),
@@ -606,12 +611,24 @@ impl PluginDiscoveryRuntime {
         let pass = DiscoveryCancellation::child_of(std::sync::Arc::new(
             self.external_cancellation.clone(),
         ));
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let local = pass.input_handle();
+            let external = self.external_cancellation.clone();
+            handle.spawn(async move {
+                external.cancelled().await;
+                local.cancel();
+            });
+        }
         *lock_unpoisoned(&self.cancellation) = pass.clone();
         pass
     }
 
     pub fn cancellation(&self) -> DiscoveryCancellation {
         lock_unpoisoned(&self.cancellation).clone()
+    }
+
+    pub(crate) fn pass_lock(&self) -> &tokio::sync::Mutex<()> {
+        &self.pass_lock
     }
 
     /// The host budget ledger shared by every pass of this runtime.

@@ -384,6 +384,8 @@ impl CompiledPlugin {
             .map_err(crate::engine::RuntimeError::InvalidImport)?;
         validate_exports(&component, engine.engine())
             .map_err(crate::engine::RuntimeError::InvalidImport)?;
+        validate_host_present(&component, engine.engine())
+            .map_err(crate::engine::RuntimeError::InvalidImport)?;
         let digest = blake3::hash(bytes).to_hex().to_string();
         let mut linker =
             wasmtime::component::Linker::<HostState>::new(engine.engine());
@@ -551,6 +553,21 @@ pub fn validate_imports(
         }
     }
     Ok(())
+}
+
+/// Reject a component that does not import the production host interface.
+pub fn validate_host_present(
+    component: &wasmtime::component::Component,
+    engine: &wasmtime::Engine,
+) -> Result<(), String> {
+    if component
+        .component_type()
+        .imports(engine)
+        .any(|(name, _)| name == HOST_INTERFACE)
+    {
+        return Ok(());
+    }
+    Err(format!("component does not import `{HOST_INTERFACE}`"))
 }
 
 /// Reject components whose export set is not the production hooks world.
