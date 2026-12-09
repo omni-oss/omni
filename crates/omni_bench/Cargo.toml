@@ -32,7 +32,7 @@ required-features = ["plugin"]
 # suite stays runnable in a few minutes / in CI.
 full-matrix = []
 # Enables the RFC 0024 plugin inference benchmark and its context wiring.
-plugin = ["omni_context/plugin-wasm-rt", "omni_context/plugin-native-builtins"]
+plugin = ["omni_context/plugin-wasm-rt", "omni_context/plugin-native-builtins", "omni_task_executor/plugin-host"]
 
 [dependencies]
 eyre = { workspace = true }

@@ -625,9 +625,9 @@ pub(crate) enum LoadedContextErrorInner {
     #[diagnostic(skip)]
     Expansion(#[from] ExpansionError),
 
+    #[cfg(feature = "plugin-host")]
     #[error("project impact selection failed: {message}")]
     #[diagnostic(code = "workspace.plugin_impact")]
-    #[allow(dead_code)]
     Impact { message: String },
 }
 

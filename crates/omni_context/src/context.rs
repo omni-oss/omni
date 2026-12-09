@@ -3368,7 +3368,7 @@ mod walk_count_tests {
     }
 }
 
-#[cfg(all(test, feature = "plugin-host"))]
+#[cfg(all(test, feature = "plugin-native-builtins"))]
 mod marker_tests {
     use std::path::Path;
 
@@ -3378,6 +3378,21 @@ mod marker_tests {
     use super::*;
     use crate::RootKind;
     use crate::test_fixture::{cross_path, tmp};
+
+    #[test]
+    fn builtin_marker_helper_matches_the_builtin_table() {
+        let entries: Vec<
+            omni_plugin_configurations::PluginSourceConfiguration,
+        > = serde_json::from_value(serde_json::json!([
+            {"source": "builtin", "name": "@omni/javascript"},
+            {"source": "builtin", "name": "@omni/rust"}
+        ]))
+        .expect("entries");
+        assert_eq!(
+            builtin_marker_declarations(&entries),
+            omni_plugin_builtins::marker_declarations(&entries)
+        );
+    }
 
     fn workspace(root: &Path, projects: &str, plugins: &str) {
         std::fs::write(

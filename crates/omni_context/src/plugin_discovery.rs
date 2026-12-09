@@ -3255,7 +3255,7 @@ pub(crate) fn plugin_error_text(message: String) -> ContextError {
     .into()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "plugin-native-builtins"))]
 mod tests {
     use std::collections::BTreeMap;
 

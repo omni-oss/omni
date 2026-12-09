@@ -93,3 +93,26 @@ fn minimal_rejects_builtin_and_external() {
     let external_error = external(tmp.path()).expect_err("external rejected");
     assert_unsupported(external_error, "plugin-wasm-rt");
 }
+
+#[test]
+#[cfg(not(feature = "plugin-host"))]
+fn minimal_empty_plugins_attach_no_runtime() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("workspace.omni.yaml"),
+        "projects:\n  - nothing\nplugins: []\n",
+    )
+    .expect("workspace");
+    let context = Context::new(
+        RealSys,
+        "dev",
+        tmp.path(),
+        false,
+        ".omni",
+        None,
+        &TracingConfig::disabled(),
+    )
+    .and_then(|context| context.with_builtin_plugin_discovery())
+    .expect("empty plugin list accepted");
+    assert!(!context.has_plugin_discovery());
+}
