@@ -2381,6 +2381,7 @@ fn project_config_response_with_root_references_serializes() {
         dir: Default::default(),
         file: None,
         warnings: vec![],
+        plugins: None,
     };
 
     // The `print-config` path.

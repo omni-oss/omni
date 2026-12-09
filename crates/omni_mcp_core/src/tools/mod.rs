@@ -3,6 +3,7 @@ pub mod code;
 pub mod generator;
 pub mod hash;
 pub mod ignore;
+pub mod plugin;
 pub mod project;
 pub mod projection;
 pub mod remote_source;
@@ -32,6 +33,16 @@ pub fn tool_list_for_mode(shared: bool) -> Vec<rmcp::model::Tool> {
         schemas.typed::<ProjectConfigParams>(
             "project_config",
             "Return full configuration for a project, selected by name or by config file path, including its tasks",
+            true,
+        ),
+        schemas.typed::<PluginListParams>(
+            "plugin_list",
+            "List enabled plugin activations from the accepted discovery pass; the read-only load may publish accepted inference records",
+            true,
+        ),
+        schemas.typed::<PluginInspectParams>(
+            "plugin_inspect",
+            "Inspect the accepted plugin discovery pass, optionally one activation; the read-only load may publish accepted inference records",
             true,
         ),
         schemas.noargs(
@@ -388,7 +399,7 @@ mod tests {
         assert_eq!(list_required, None);
 
         let (config_keys, config_required) = properties("project_config");
-        assert_eq!(config_keys, ["name", "path"]);
+        assert_eq!(config_keys, ["include_plugins", "name", "path"]);
         assert_eq!(config_required, None);
     }
 }

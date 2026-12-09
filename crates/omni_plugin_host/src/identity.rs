@@ -426,6 +426,23 @@ impl ArtifactIdentity {
         &self.entry
     }
 
+    /// Lowercase hex of the captured manifest digest.
+    pub fn manifest_digest_hex(&self) -> String {
+        blake3::Hash::from(self.manifest).to_hex().to_string()
+    }
+
+    /// Lowercase hex of every captured module digest, ordered by module name.
+    pub fn module_digests_hex(
+        &self,
+    ) -> impl Iterator<Item = (String, String)> + '_ {
+        self.modules.iter().map(|(name, digest)| {
+            (
+                name.clone(),
+                blake3::Hash::from(*digest).to_hex().to_string(),
+            )
+        })
+    }
+
     fn encode(&self, encoder: &mut CanonicalEncoder) {
         encoder.bytes(&self.manifest);
         encoder.u64(self.modules.len() as u64);

@@ -85,6 +85,13 @@ pub struct AssignedRoot {
 /// Per-activation stage assignments.
 pub type Assignments = BTreeMap<String, Vec<AssignedRoot>>;
 
+/// Per-`(activation, root)` inference-cache outcomes for inspection.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InferenceOutcomeCounts {
+    pub hits: u64,
+    pub misses: u64,
+}
+
 /// Counters used to prove that a no-plugin pass does nothing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HostMetrics {
@@ -164,6 +171,8 @@ pub struct Host {
     final_projects: StaticFinalProjects,
     explicit_roots: BTreeSet<ProjectRootId>,
     inference_identities: BTreeMap<(String, ProjectRootId), String>,
+    inference_outcomes:
+        BTreeMap<(String, ProjectRootId), InferenceOutcomeCounts>,
     inference_ran: bool,
     inference: Option<crate::inference_cache::InferenceRuntime>,
     input_attribution: Option<Arc<dyn crate::inference_cache::InferenceInputs>>,
@@ -241,6 +250,7 @@ impl Host {
                 final_projects: StaticFinalProjects::default(),
                 explicit_roots: BTreeSet::new(),
                 inference_identities: BTreeMap::new(),
+                inference_outcomes: BTreeMap::new(),
                 inference_ran: false,
                 inference: None,
                 input_attribution: None,
@@ -275,6 +285,7 @@ impl Host {
             final_projects: StaticFinalProjects::default(),
             explicit_roots: BTreeSet::new(),
             inference_identities: BTreeMap::new(),
+            inference_outcomes: BTreeMap::new(),
             inference_ran: false,
             inference: None,
             input_attribution: None,
@@ -532,6 +543,36 @@ impl Host {
     ) -> Option<&String> {
         self.inference_identities
             .get(&(activation.to_owned(), root.clone()))
+    }
+
+    pub fn negotiated(&self) -> Option<&omni_plugin::NegotiatedSession> {
+        self.negotiated.as_ref()
+    }
+
+    pub fn inference_outcomes(
+        &self,
+    ) -> &BTreeMap<(String, ProjectRootId), InferenceOutcomeCounts> {
+        &self.inference_outcomes
+    }
+
+    fn note_inference_outcome(
+        &mut self,
+        activation: &str,
+        root: Option<&ProjectRootId>,
+        hit: bool,
+    ) {
+        let Some(root) = root else {
+            return;
+        };
+        let entry = self
+            .inference_outcomes
+            .entry((activation.to_owned(), root.clone()))
+            .or_default();
+        if hit {
+            entry.hits = entry.hits.saturating_add(1);
+        } else {
+            entry.misses = entry.misses.saturating_add(1);
+        }
     }
 
     /// Compose validated contributions for one root in resolved activation
@@ -1137,6 +1178,11 @@ impl Host {
                                 Ok(()) => {
                                     state = trial;
                                     self.metrics.inference_hits += 1;
+                                    self.note_inference_outcome(
+                                        &activation.effective_id,
+                                        Some(&root.root),
+                                        true,
+                                    );
                                     hit = true;
                                     break;
                                 }
@@ -1153,6 +1199,11 @@ impl Host {
                                 }
                                 Err(_) => {
                                     self.metrics.inference_misses += 1;
+                                    self.note_inference_outcome(
+                                        &activation.effective_id,
+                                        Some(&root.root),
+                                        false,
+                                    );
                                 }
                             }
                         }
@@ -1617,6 +1668,11 @@ impl Host {
                                 Ok(()) => {
                                     state = trial;
                                     self.metrics.inference_hits += 1;
+                                    self.note_inference_outcome(
+                                        &activation.effective_id,
+                                        Some(&root.root),
+                                        true,
+                                    );
                                     hit = Some(record);
                                     break;
                                 }
@@ -1633,6 +1689,11 @@ impl Host {
                                 }
                                 Err(_) => {
                                     self.metrics.inference_misses += 1;
+                                    self.note_inference_outcome(
+                                        &activation.effective_id,
+                                        Some(&root.root),
+                                        false,
+                                    );
                                 }
                             }
                         }
@@ -1909,6 +1970,7 @@ impl Host {
             .await?;
         if records.is_empty() {
             self.metrics.inference_misses += 1;
+            self.note_inference_outcome(activation, root, false);
         }
         Ok(records)
     }
@@ -2047,6 +2109,7 @@ impl Host {
             }
             Ok(EvidenceValidation::Changed { .. }) => {
                 self.metrics.inference_misses += 1;
+                self.note_inference_outcome(activation, root, false);
                 Ok(false)
             }
             Err(InputValidationError::Cancelled) => Err(StageError::Cancelled),
@@ -2060,6 +2123,7 @@ impl Host {
             }
             Err(_) => {
                 self.metrics.inference_misses += 1;
+                self.note_inference_outcome(activation, root, false);
                 Ok(false)
             }
         }
@@ -2316,6 +2380,11 @@ impl Host {
                                 Ok(()) => {
                                     state = trial;
                                     self.metrics.inference_hits += 1;
+                                    self.note_inference_outcome(
+                                        &activation.effective_id,
+                                        Some(&root.root),
+                                        true,
+                                    );
                                     hit = true;
                                     break;
                                 }
@@ -2332,6 +2401,11 @@ impl Host {
                                 }
                                 Err(_) => {
                                     self.metrics.inference_misses += 1;
+                                    self.note_inference_outcome(
+                                        &activation.effective_id,
+                                        Some(&root.root),
+                                        false,
+                                    );
                                 }
                             }
                         }

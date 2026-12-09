@@ -536,6 +536,12 @@ impl<TSys: ContextSys> Context<TSys> {
         )
     }
 
+    /// Whether a plugin discovery runtime is configured, independently of
+    /// whether the current load retained a pass.
+    pub fn has_plugin_discovery(&self) -> bool {
+        self.plugin_discovery.is_some()
+    }
+
     /// Test-only: the runtime the context was composed with.
     #[cfg(test)]
     pub(crate) fn plugin_discovery_for_test(
@@ -568,12 +574,61 @@ impl<TSys: ContextSys> Context<TSys> {
     pub async fn load_project_config_entries(
         &self,
     ) -> Result<Vec<ProjectConfigEntry>, ContextError> {
+        Ok(self.load_project_config_entries_with_discovery().await?.0)
+    }
+
+    /// Like [`Self::load_project_config_entries`], also returning the accepted
+    /// pass's retained discovery for inspection.
+    #[tracing::instrument(level = Level::DEBUG, skip_all)]
+    #[allow(clippy::result_large_err)]
+    pub async fn load_project_config_entries_with_discovery(
+        &self,
+    ) -> Result<
+        (
+            Vec<ProjectConfigEntry>,
+            Option<crate::plugin_discovery::RetainedDiscovery>,
+        ),
+        ContextError,
+    > {
+        self.load_project_config_entries_with_discovery_inner(false)
+            .await
+    }
+
+    /// Like [`Self::load_project_config_entries_with_discovery`], but gives the
+    /// accepted pass fresh command budgets so repeated bare-context inspection
+    /// requests do not inherit a spent ledger.
+    #[allow(clippy::result_large_err)]
+    pub async fn load_project_config_entries_with_discovery_fresh(
+        &self,
+    ) -> Result<
+        (
+            Vec<ProjectConfigEntry>,
+            Option<crate::plugin_discovery::RetainedDiscovery>,
+        ),
+        ContextError,
+    > {
+        self.load_project_config_entries_with_discovery_inner(true)
+            .await
+    }
+
+    #[allow(clippy::result_large_err)]
+    async fn load_project_config_entries_with_discovery_inner(
+        &self,
+        fresh_budgets: bool,
+    ) -> Result<
+        (
+            Vec<ProjectConfigEntry>,
+            Option<crate::plugin_discovery::RetainedDiscovery>,
+        ),
+        ContextError,
+    > {
         let start = std::time::Instant::now();
         let project_paths = self.discover_project_paths().await?;
         let loaded = self
             .load_discovered_project_configs(
                 project_paths,
                 self.default_marker_reselect(),
+                fresh_budgets,
             )
             .await?;
 
@@ -595,13 +650,15 @@ impl<TSys: ContextSys> Context<TSys> {
                 .expect("path should be resolved")
             })
             .collect();
-        if let Some(prepared) = loaded.prepared {
+        let retained = if let Some(prepared) = loaded.prepared {
             #[cfg(test)]
             if let Some(runtime) = &self.plugin_discovery {
                 runtime.run_commit_checkpoint_for_test();
             }
-            prepared.commit().await?;
-        }
+            Some(prepared.commit().await?.retained)
+        } else {
+            None
+        };
 
         tracing::debug!(
             "{}",
@@ -609,7 +666,7 @@ impl<TSys: ContextSys> Context<TSys> {
                 .bold()
         );
 
-        Ok(entries)
+        Ok((entries, retained))
     }
 
     #[tracing::instrument(level = Level::DEBUG, skip_all)]
@@ -627,6 +684,7 @@ impl<TSys: ContextSys> Context<TSys> {
                 LoadEnvironment::Normal,
                 PublicationMode::Publish,
                 reselect,
+                false,
             )
             .await;
 
@@ -657,6 +715,7 @@ impl<TSys: ContextSys> Context<TSys> {
                 LoadEnvironment::Normal,
                 PublicationMode::Publish,
                 reselect,
+                false,
             )
             .await;
 
@@ -676,6 +735,7 @@ impl<TSys: ContextSys> Context<TSys> {
         environment: LoadEnvironment,
         publication: PublicationMode,
         reselect: crate::plugin_discovery::MarkerReselect,
+        fresh_budgets: bool,
     ) -> Result<LoadedContext<TSys>, ContextError> {
         let LoadedProjectConfigs {
             configs: project_configs,
@@ -686,7 +746,11 @@ impl<TSys: ContextSys> Context<TSys> {
             prepared,
             ..
         } = self
-            .load_discovered_project_configs(project_paths, reselect)
+            .load_discovered_project_configs(
+                project_paths,
+                reselect,
+                fresh_budgets,
+            )
             .await?;
 
         let mut env_loader = self.create_env_loader();
@@ -889,6 +953,7 @@ impl<TSys: ContextSys> Context<TSys> {
             .load_discovered_project_configs(
                 paths,
                 self.default_marker_reselect(),
+                false,
             )
             .await?;
         if let Some(prepared) = loaded.prepared.take() {
@@ -970,6 +1035,7 @@ impl<TSys: ContextSys> Context<TSys> {
         &self,
         project_paths: DiscoveredProjectPaths,
         reselect: crate::plugin_discovery::MarkerReselect,
+        fresh_budgets: bool,
     ) -> Result<LoadedProjectConfigs, ContextError> {
         let discovered_paths = project_paths.explicit_files().to_vec();
         let marker_hits = project_paths.marker_hits().to_vec();
@@ -1107,6 +1173,12 @@ impl<TSys: ContextSys> Context<TSys> {
                     &external,
                 )?;
             workspace_inputs.reselect_markers = Some(reselect);
+            let input_budget = fresh_budgets.then(|| {
+                std::sync::Arc::new(omni_input_view::InputBudget::new(
+                    workspace_inputs.input_limits.clone(),
+                ))
+            });
+            let host_budget = fresh_budgets.then(|| runtime.new_budget());
             let mut discovered = runtime
                 .inferred_projects(
                     self.root_dir(),
@@ -1114,6 +1186,8 @@ impl<TSys: ContextSys> Context<TSys> {
                     bootstrap,
                     &explicit_layers,
                     &workspace_inputs,
+                    input_budget,
+                    host_budget,
                 )
                 .await?;
             let discovered_projects = discovered.take_projects();
@@ -1226,6 +1300,7 @@ impl<TSys: ContextSys> Context<TSys> {
             environment,
             PublicationMode::ReadOnly,
             reselect,
+            false,
         )
         .await
     }
@@ -1243,6 +1318,26 @@ impl<TSys: ContextSys> Context<TSys> {
             LoadEnvironment::DefinitionsOnly,
             PublicationMode::ReadOnly,
             reselect,
+            false,
+        )
+        .await
+    }
+
+    /// Load definitions without evaluating environment values or command
+    /// substitution, but keep the accepted plugin pass and publish its
+    /// inference records like a normal load.
+    #[allow(clippy::result_large_err)]
+    pub async fn into_loaded_definitions_only_publishing(
+        self,
+    ) -> Result<LoadedContext<TSys>, ContextError> {
+        let project_paths = self.discover_project_paths().await?;
+        let reselect = self.default_marker_reselect();
+        self.into_loaded_impl(
+            project_paths,
+            LoadEnvironment::DefinitionsOnly,
+            PublicationMode::Publish,
+            reselect,
+            true,
         )
         .await
     }
@@ -1847,6 +1942,22 @@ pub(crate) enum ContextErrorInner {
         #[diagnostic(detail)]
         causes: Vec<crate::plugin_discovery::DiscoveryCause>,
     },
+
+    /// Plugin activation ids, bindings, slots or ownership are inconsistent.
+    #[error("plugin binding failed: {message}")]
+    #[diagnostic(
+        code = "workspace.plugin_binding",
+        hint = "check the enabled plugin ids, `dependency_bindings`, declared slot producers and package-system ownership"
+    )]
+    PluginBinding { message: String },
+
+    /// A plugin manifest's module, protocol or feature requirements do not match.
+    #[error("plugin module is incompatible: {message}")]
+    #[diagnostic(
+        code = "workspace.plugin_incompatible_module",
+        hint = "check the manifest `protocol`, module `api`, `requires_features` and declared hooks against the build"
+    )]
+    PluginIncompatibleModule { message: String },
 
     /// A workspace-selected apply file failed to load or normalize.
     #[error("plugin apply failed for root `{root}`: {message}")]

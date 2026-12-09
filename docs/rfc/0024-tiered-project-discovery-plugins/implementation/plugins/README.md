@@ -27,8 +27,10 @@ P04.2 lowering and the adapters remain out of scope. P07 (inference cache) and P
 [P08-completion-build-plan.md](P08-completion-build-plan.md). P10 (JavaScript)
 and P11 (Rust) are implemented in
 [PR #242](https://github.com/omni-oss/omni/pull/242) (not merged), with slices and
-reviewed SHAs in [P10-P11-build-plan.md](P10-P11-build-plan.md). The P12 surfaces
-remain consumer work.
+reviewed SHAs in [P10-P11-build-plan.md](P10-P11-build-plan.md). P12 (plugin
+inspection, notices and CLI/MCP surfaces) is implemented in
+[PR #246](https://github.com/omni-oss/omni/pull/246) (not merged); see
+[P12-build-plan.md](P12-build-plan.md).
 P01's [contract](../../contract/README.md) closes the specification gaps
 with executable fixtures and adapter specs; P02 adds `omni_plugin_configurations`
 and the `plugins` workspace key; P03 adds the `omni_plugin` contract crate

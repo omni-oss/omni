@@ -1,0 +1,50 @@
+---
+title: "Plugin configuration"
+description: "Enable discovery plugins, choose their sources and set per-activation options"
+---
+
+Omni discovery plugins read ecosystem manifests and infer project configuration.
+They are opt-in: list an activation under `plugins` in the workspace configuration.
+
+```yaml
+plugins:
+    - source: builtin
+      name: "@omni/javascript"
+```
+
+`source: builtin` selects a plugin compiled into the running omni build. `enabled`
+defaults to true; set `enabled: false` to keep an entry without fetching, loading or
+executing it. `id` sets a consumer alias for the effective activation id. Per-module
+settings live under `modules.project_discovery`:
+
+```yaml
+plugins:
+    - source: builtin
+      name: "@omni/javascript"
+      id: frontend
+      modules:
+          project_discovery:
+              options:
+                  infer_project_edges: true
+              defaults:
+                  tasks:
+                      cache:
+                          enabled: true
+              apply:
+                  - ./configs/frontend.apply.omni.yaml
+```
+
+`defaults` and `apply` are workspace-owned baselines and patches for the activation's
+inferred configuration. `apply` files are normal authored layers loaded through the
+captured input view; a patch for a task the activation did not infer is skipped and
+reported in inspection.
+
+Local and git plugin sources are part of the shared source configuration model, but
+external activation is not wired yet: today an external entry is reported as
+`workspace.plugin_unmatched` and skipped. Builtin activation also needs a build that
+compiled in `plugin-native-builtins`; a build without it fails with
+`plugin_configuration.unsupported_feature` instead of degrading silently.
+
+Plugin options are opaque values owned by the plugin. Redaction follows the workspace
+`redact.inputs` policy; list option names under `only` or opt into `all` when an
+option carries a secret.

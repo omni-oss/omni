@@ -1,7 +1,7 @@
 # F09: Cache-eligibility and provenance inspection (CLI/MCP)
 
 **Type:** feature · **Size:** M · **Depends on:** B04, F05 (F07 for field provenance)
-**Status:** slices 1 (API operation), 2 (CLI) and 3 (MCP) done and merged ([#160](https://github.com/omni-oss/omni/pull/160)). Field provenance for `cache.enabled` is added by F07.5 ([#203](https://github.com/omni-oss/omni/pull/203)); other fields wait for P12.
+**Status:** slices 1 (API operation), 2 (CLI) and 3 (MCP) done and merged ([#160](https://github.com/omni-oss/omni/pull/160)). Field provenance for `cache.enabled` is added by F07.5 ([#203](https://github.com/omni-oss/omni/pull/203)); P12 adds the bounded `task_cache` view with path conversion and omission counters in [PR #246](https://github.com/omni-oss/omni/pull/246) (not merged), and exposes existing override records for other fields. Full per-field file locations are deferred to P12.1.
 
 ## Goal
 

@@ -16,6 +16,7 @@ mod maybe_loaded;
 #[cfg(test)]
 mod parity_tests;
 pub mod plugin_discovery;
+pub mod plugin_inspection;
 mod project_config_entry;
 mod project_config_loader;
 mod project_data_extractor;

@@ -1356,6 +1356,57 @@ async fn a_normal_file_target_does_not_borrow_a_dev_link_confirmation() {
 }
 
 #[tokio::test]
+async fn inspection_reports_the_builtin_activation_and_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path(), "  - packages/*");
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"workspaces":["packages/*"],"packageManager":"pnpm@9.1.0"}"#,
+    );
+    write(tmp.path(), "packages/app/package.json", r#"{"name":"app"}"#);
+
+    let loaded = load(tmp.path()).await;
+    let inspection = loaded.plugin_inspection().expect("inspection");
+    let activation = inspection
+        .activations
+        .iter()
+        .find(|activation| activation.effective_id == "@omni/javascript")
+        .expect("builtin activation");
+    assert_eq!(activation.canonical_name, "@omni/javascript");
+    assert_eq!(activation.runtime, "native");
+    assert_eq!(activation.version, "0.1.0");
+    assert!(activation.artifact.is_some());
+    assert_eq!(activation.declared.package_systems.publishes, vec!["npm"]);
+    assert_eq!(activation.effective.package_systems.consumes, vec!["npm"]);
+    assert!(activation.dependencies.is_empty());
+    assert!(
+        activation.inference_cache.eligible,
+        "the normal builtin pass is cache eligible; got {:?}",
+        activation.inference_cache.reason
+    );
+    assert!(
+        activation
+            .declared
+            .claims
+            .publishes
+            .contains(&"package-identity".to_owned())
+    );
+    assert!(!inspection.roots.is_empty());
+    assert!(
+        inspection
+            .roots
+            .iter()
+            .any(|root| root.project_name.as_deref() == Some("app"))
+    );
+    assert!(inspection.roots.iter().any(|root| {
+        root.dispositions
+            .iter()
+            .any(|disposition| disposition.activation == "@omni/javascript")
+    }));
+}
+
+#[tokio::test]
 async fn a_pnpm_workspace_without_packages_still_loads() {
     let tmp = tempfile::tempdir().unwrap();
     workspace(tmp.path(), "  - packages/*");

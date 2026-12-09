@@ -7045,6 +7045,7 @@ dependencies = [
  "omni_messages",
  "omni_meta",
  "omni_path_utils",
+ "omni_plugin_builtins",
  "omni_plugin_runtime_wasm",
  "omni_projection_configurations",
  "omni_projections",
