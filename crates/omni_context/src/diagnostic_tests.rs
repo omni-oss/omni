@@ -378,6 +378,7 @@ mod wrapper_chains {
     }
 }
 
+#[cfg(feature = "plugin-host")]
 #[test]
 fn plugin_discovery_cancellation_and_restart_exhaustion_have_codes() {
     let r = report(ContextErrorInner::PluginDiscoveryCancelled);
@@ -400,6 +401,7 @@ fn plugin_discovery_cancellation_and_restart_exhaustion_have_codes() {
     assert_eq!(d.code(), "workspace.inputs_changed");
 }
 
+#[cfg(feature = "plugin-host")]
 #[test]
 fn plugin_discovery_structured_errors_have_codes() {
     let cause = crate::plugin_discovery::DiscoveryCause {
@@ -449,6 +451,7 @@ fn plugin_discovery_structured_errors_have_codes() {
     }
 }
 
+#[cfg(feature = "plugin-host")]
 #[test]
 fn input_view_failures_keep_their_codes_through_the_context_error() {
     let path = omni_path_utils::WorkspacePath::parse("a/b").unwrap();
@@ -482,6 +485,7 @@ fn input_view_failures_keep_their_codes_through_the_context_error() {
     }
 }
 
+#[cfg(feature = "plugin-host")]
 #[test]
 fn plugin_binding_and_incompatible_module_have_stable_codes() {
     for (error, code) in [

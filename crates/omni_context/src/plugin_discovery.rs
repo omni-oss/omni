@@ -2681,7 +2681,16 @@ fn build_plugin_inspection(
                 );
                 exclude.truncate(pi::MAX_INSPECTION_SCOPE_PATTERNS);
             }
-            scopes.push(omni_plugin::InputScope { include, exclude });
+            scopes.push(pi::InspectedInputScope {
+                include: include
+                    .iter()
+                    .map(|pattern| pattern.as_str().to_owned())
+                    .collect(),
+                exclude: exclude
+                    .iter()
+                    .map(|pattern| pattern.as_str().to_owned())
+                    .collect(),
+            });
         }
         let mut dependencies = Vec::new();
         for binding in activation.bindings.values() {
@@ -10851,22 +10860,12 @@ mod inspection_tests {
                 .collect(),
         });
         for index in 0..130 {
-            let scope = omni_plugin::hook::InputScope {
+            let scope = crate::plugin_inspection::InspectedInputScope {
                 include: (0..40)
-                    .map(|i| {
-                        omni_plugin::PathPattern::parse(&format!(
-                            "@project/p{i}.json"
-                        ))
-                        .unwrap()
-                    })
+                    .map(|i| format!("@project/p{i}.json"))
                     .collect(),
                 exclude: (0..40)
-                    .map(|i| {
-                        omni_plugin::PathPattern::parse(&format!(
-                            "@project/e{i}.json"
-                        ))
-                        .unwrap()
-                    })
+                    .map(|i| format!("@project/e{i}.json"))
                     .collect(),
             };
             inspection.activations.push(PluginActivation {

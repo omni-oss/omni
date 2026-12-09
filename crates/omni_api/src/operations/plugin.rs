@@ -1,5 +1,6 @@
 //! P12 plugin inspection API operations.
 
+#[cfg(feature = "plugin-host")]
 use omni_configurations::RedactCategory;
 use omni_context::LoadedContext;
 use schemars::JsonSchema;
@@ -641,6 +642,7 @@ pub const MAX_INSPECTION_CONTRADICTIONS: usize = 64;
 pub const MAX_INSPECTION_UNEVALUATED: usize = 64;
 pub const MAX_INSPECTION_TASK_OVERRIDDEN: usize = 16;
 
+#[cfg(feature = "plugin-host")]
 fn bounded_cache_inspection(
     root: &std::path::Path,
     inspection: omni_task_executor::CacheInspection,
@@ -750,6 +752,7 @@ impl CacheInspectionView {
     }
 }
 
+#[cfg(feature = "plugin-host")]
 fn redact_notice(
     notice: &mut PluginNoticeView,
     redactor: &omni_redact::Redactor,
@@ -778,7 +781,43 @@ pub struct PluginInspectionResponse {
     pub notices_omitted: u64,
 }
 
+impl PluginInspectionResponse {
+    /// The response for a build without the plugin host: the surface exists and
+    /// reports that no runtime was compiled in.
+    pub fn no_runtime() -> Self {
+        Self {
+            availability: PluginAvailability::NoRuntime,
+            inspection: None,
+            task_cache: None,
+            metrics: PluginMetricsView::default(),
+            notices: Vec::new(),
+            notices_omitted: 0,
+        }
+    }
+}
+
+#[cfg(not(feature = "plugin-host"))]
+pub fn handle_plugin_inspect<TSys: omni_context::ContextSys>(
+    _ctx: &LoadedContext<TSys>,
+    _req: PluginInspectRequest,
+) -> eyre::Result<PluginInspectionResponse> {
+    Ok(PluginInspectionResponse::no_runtime())
+}
+
+#[cfg(not(feature = "plugin-host"))]
+pub fn handle_plugin_list<TSys: omni_context::ContextSys>(
+    _ctx: &LoadedContext<TSys>,
+    _req: PluginListRequest,
+) -> eyre::Result<PluginListResponse> {
+    Ok(PluginListResponse {
+        availability: PluginAvailability::NoRuntime,
+        plugins: Vec::new(),
+        omitted: 0,
+    })
+}
+
 /// Build the inspection report for a loaded context.
+#[cfg(feature = "plugin-host")]
 pub fn handle_plugin_inspect<TSys>(
     ctx: &LoadedContext<TSys>,
     req: PluginInspectRequest,
@@ -882,6 +921,7 @@ where
 
 /// Build an inspection response from entries + retained discovery, without
 /// a full `LoadedContext` (used by `project print-config --plugins`).
+#[cfg(feature = "plugin-host")]
 pub fn handle_plugin_inspect_retained<TSys: omni_context::ContextSys>(
     ctx: &omni_context::Context<TSys>,
     retained: Option<&omni_context::plugin_discovery::RetainedDiscovery>,
@@ -949,6 +989,7 @@ pub fn handle_plugin_inspect_retained<TSys: omni_context::ContextSys>(
 }
 
 /// Build the activation list.
+#[cfg(feature = "plugin-host")]
 pub fn handle_plugin_list<TSys: omni_context::ContextSys>(
     ctx: &LoadedContext<TSys>,
     _req: PluginListRequest,
@@ -971,6 +1012,7 @@ pub fn handle_plugin_list<TSys: omni_context::ContextSys>(
     })
 }
 
+#[cfg(feature = "plugin-host")]
 fn plugin_list_entries(view: &PluginInspectionView) -> Vec<PluginListEntry> {
     view.activations
         .iter()
@@ -995,6 +1037,7 @@ fn plugin_list_entries(view: &PluginInspectionView) -> Vec<PluginListEntry> {
         .collect()
 }
 
+#[cfg(feature = "plugin-host")]
 fn availability<TSys: omni_context::ContextSys>(
     ctx: &LoadedContext<TSys>,
 ) -> PluginAvailability {
@@ -1007,12 +1050,14 @@ fn availability<TSys: omni_context::ContextSys>(
     PluginAvailability::Available
 }
 
+#[cfg(feature = "plugin-host")]
 fn report_redactor<TSys: omni_context::ContextSys>(
     ctx: &LoadedContext<TSys>,
 ) -> eyre::Result<omni_redact::Redactor> {
     report_redactor_for(ctx.workspace_configuration())
 }
 
+#[cfg(feature = "plugin-host")]
 fn report_redactor_for(
     workspace: &omni_configurations::WorkspaceConfiguration,
 ) -> eyre::Result<omni_redact::Redactor> {
@@ -1084,7 +1129,7 @@ fn redact_bare_credentials(text: &str, policy_changed_url: bool) -> String {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "plugin-host"))]
 mod pure_tests {
     use super::*;
 
@@ -1960,7 +2005,7 @@ mod pure_tests {
     }
 }
 
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(all(test, feature = "plugin-native-builtins", not(target_os = "macos")))]
 mod tests {
     use omni_context::{Context, ContextSys};
     use omni_tracing_subscriber::TracingConfig;

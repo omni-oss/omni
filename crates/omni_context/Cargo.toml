@@ -7,8 +7,22 @@ repository.workspace = true
 
 [features]
 default = ["plugin-native-builtins"]
-plugin-native-builtins = ["omni_plugin_builtins/plugin-native-builtins"]
-plugin-wasm-rt = []
+# Internal: the plugin discovery runtime and its contract/host crates. Not a
+# public selector; enabled by either plugin feature.
+plugin-host = [
+    "dep:omni_plugin",
+    "dep:omni_plugin_host",
+    "dep:omni_input_view",
+    "dep:omni_capabilities",
+    "dep:omni_capability_sys",
+    "dep:omni_contained_read",
+]
+plugin-native-builtins = [
+    "plugin-host",
+    "dep:omni_plugin_builtins",
+    "omni_plugin_builtins/plugin-native-builtins",
+]
+plugin-wasm-rt = ["plugin-host"]
 vendored-openssl = [
     "omni_cache/vendored-openssl",
     "omni_execution_plan/vendored-openssl",
@@ -66,14 +80,14 @@ omni_remote_cache_client = { workspace = true }
 omni_execution_plan = { workspace = true }
 omni_setup = { workspace = true }
 omni_configuration_discovery = { workspace = true }
-omni_input_view = { workspace = true }
-omni_plugin = { workspace = true }
+omni_input_view = { workspace = true, optional = true }
+omni_plugin = { workspace = true, optional = true }
 omni_plugin_configurations = { workspace = true }
-omni_plugin_host = { workspace = true }
-omni_plugin_builtins = { workspace = true, default-features = false }
-omni_capabilities = { workspace = true }
-omni_capability_sys = { workspace = true }
-omni_contained_read = { workspace = true }
+omni_plugin_host = { workspace = true, optional = true }
+omni_plugin_builtins = { workspace = true, optional = true, default-features = false }
+omni_capabilities = { workspace = true, optional = true }
+omni_capability_sys = { workspace = true, optional = true }
+omni_contained_read = { workspace = true, optional = true }
 serde_json = { workspace = true }
 target-lexicon = { workspace = true }
 

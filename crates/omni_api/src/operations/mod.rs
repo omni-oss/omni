@@ -6,6 +6,7 @@ pub mod generator;
 pub mod hash;
 pub mod ignore;
 pub mod pack;
+#[cfg_attr(not(feature = "plugin-host"), allow(dead_code))]
 pub mod plugin;
 pub mod project;
 pub mod projection;

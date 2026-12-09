@@ -13,14 +13,14 @@ use futures::StreamExt;
 use futures::future::Either;
 use omni_plugin::{
     Cancellation, CandidateContext, CandidateDisposition, CandidateRoot, Claim,
-    ClaimQueryAuthorization, Envelope, InferProjectsRequest,
-    InferProjectsResult, InferenceContext, InferenceOutcome, InferenceRoot,
-    InputPath, InputScope, LimitId, Limits, ModuleId, ObservationContext,
-    ObserveRequest, OnWorkspaceRequest, OnWorkspaceResult, OutputError,
-    OwnedPluginServices, ProjectContribution, ProjectRootId, QueryStage,
-    ResolutionContext, ResolveDependenciesRequest, WorkspaceContext,
-    WorkspacePath, validate_claim_owner_set, validate_claim_package_system,
-    validate_root_coverage,
+    ClaimQueryAuthorization, Envelope, EnvelopeSupport, FeatureSet,
+    HostSupport, InferProjectsRequest, InferProjectsResult, InferenceContext,
+    InferenceOutcome, InferenceRoot, InputPath, InputScope, LimitId, Limits,
+    ModuleId, ObservationContext, ObserveRequest, OnWorkspaceRequest,
+    OnWorkspaceResult, OutputError, OwnedPluginServices, ProjectContribution,
+    ProjectRootId, QueryStage, ResolutionContext, ResolveDependenciesRequest,
+    WorkspaceContext, WorkspacePath, validate_claim_owner_set,
+    validate_claim_package_system, validate_root_coverage,
 };
 use omni_plugin_configurations::PluginHook;
 use semver::Version;
@@ -74,6 +74,69 @@ impl Default for HostConfig {
         }
     }
 }
+
+/// The provisional protocol-wide host configuration.
+///
+/// This is the neutral baseline shared by the native builtins and the external
+/// Wasm runtime. P15 recalibrates these values; they are finite and host-owned,
+/// and plugins cannot raise them.
+pub fn discovery_host_config() -> HostConfig {
+    let mut limits = Limits::new();
+    for (limit, value) in DISCOVERY_LIMITS {
+        limits.set(*limit, *value).expect("provisional limit");
+    }
+    HostConfig {
+        support: HostSupport {
+            envelopes: vec![EnvelopeSupport {
+                envelope: Version::new(0, 1, 0),
+                discovery_apis: vec![Version::new(0, 1, 0)],
+            }],
+            feature_sets: vec![FeatureSet(Vec::new())],
+            modules: BTreeMap::from([(
+                "project_discovery".into(),
+                vec![Version::new(0, 1, 0)],
+            )]),
+        },
+        limits,
+        budgets: BudgetConfig::default(),
+        batches: BatchConfig::default(),
+        identity: crate::identity::HostIdentityInputs::default(),
+    }
+}
+
+const DISCOVERY_LIMITS: &[(LimitId, u64)] = &[
+    (LimitId::MaxPathBytes, 4096),
+    (LimitId::MaxTaskNameBytes, 256),
+    (LimitId::MaxStateBytes, 1 << 20),
+    (LimitId::MaxNoticeBytes, 4096),
+    (LimitId::MaxNoticesPerResponse, 64),
+    (LimitId::MaxClaimsPerRoot, 1024),
+    (LimitId::MaxClaimBytes, 16384),
+    (LimitId::MaxClaimsTotal, 16384),
+    (LimitId::MaxPackageNameBytes, 256),
+    (LimitId::MaxPackageSystemBytes, 256),
+    (LimitId::MaxManifestBytes, 1 << 20),
+    (LimitId::MaxVersionBytes, 256),
+    (LimitId::MaxQueriesPerCall, 16),
+    (LimitId::MaxPageSize, 128),
+    (LimitId::MaxPageBytes, 1 << 20),
+    (LimitId::MaxPriorContributionsPerRoot, 16),
+    (LimitId::MaxPriorContributionBytes, 1 << 20),
+    (LimitId::MaxIndexEntries, 4096),
+    (LimitId::MaxIndexDepth, 16),
+    (LimitId::MaxObserveProjects, 1024),
+    (LimitId::MaxObserveTasks, 4096),
+    (LimitId::MaxInspectionEntries, 64),
+    (LimitId::MaxInspectionBytes, 4096),
+    (LimitId::MaxOutputBytes, 8 << 20),
+    (LimitId::MaxReadBytes, 16 << 20),
+    (LimitId::MaxRuntimeMemoryBytes, 64 << 20),
+    (LimitId::HookBatchDeadline, 5_000),
+    (LimitId::InferenceCommandDeadline, 30_000),
+    (LimitId::MaxHookAttempts, 8),
+    (LimitId::MaxSplitDepth, 8),
+    (LimitId::MaxRestartsPerCommand, 0),
+];
 
 /// A root assigned to one activation in one stage.
 #[derive(Debug, Clone, PartialEq, Eq)]

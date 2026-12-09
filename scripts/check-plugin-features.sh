@@ -90,6 +90,9 @@ run_tests() {
     case "$config" in
         default)
             cargo test -p omni_plugin_runtime_wasm --features plugin
+            cargo test -p omni_context --no-default-features \
+                --features "plugin-native-builtins plugin-wasm-rt"
+            cargo test -p omni_api --test plugin_features
             ;;
         no-wasm)
             cargo test -p omni_plugin_builtins --features plugin-native-builtins
@@ -101,6 +104,7 @@ run_tests() {
             ;;
         minimal)
             cargo test -p omni_context --no-default-features
+            cargo test -p omni_api --no-default-features --test plugin_features
             ;;
     esac
 }
@@ -141,13 +145,13 @@ check_config() {
         minimal)
             assert_crate "$config" "$normal" wasmtime absent
             assert_crate "$config" "$normal" omni_plugin_runtime_wasm absent
+            assert_crate "$config" "$normal" omni_plugin absent
+            assert_crate "$config" "$normal" omni_plugin_host absent
+            assert_crate "$config" "$normal" omni_plugin_builtins absent
+            assert_feature "$config" "$features" omni_context plugin-host absent
             assert_feature "$config" "$features" omni_context plugin-wasm-rt absent
             assert_feature "$config" "$features" omni_context plugin-native-builtins absent
             assert_feature "$config" "$features" omni_plugin_builtins plugin-native-builtins absent
-            # Residual: omni_plugin, omni_plugin_host and omni_plugin_builtins
-            # are still normal dependencies of omni_context. Only the runtime and
-            # native adapter modules are compiled out today. This is recorded in
-            # the PR description rather than asserted as a full compile-out.
             ;;
     esac
 

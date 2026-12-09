@@ -120,6 +120,7 @@ impl<'a, TSys: ContextSys> ContextTrait for ContextWrapper<'a, TSys> {
         }
     }
 
+    #[cfg(feature = "plugin-host")]
     fn impacted_projects(
         &self,
         changed_workspace_paths: &[std::path::PathBuf],

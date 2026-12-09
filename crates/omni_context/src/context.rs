@@ -1,8 +1,18 @@
+// Feature-shaped aliases resolve to `()` without the plugin host; the unit
+// expressions are intentional in that configuration.
+#![allow(
+    clippy::let_unit_value,
+    clippy::unit_arg,
+    clippy::unused_unit
+)]
+
 use crate::cache_resolution::{CacheDirectorySource, CacheResolutionState};
 use crate::sources_resolution::{
     SourcesDirectorySource, SourcesResolutionState, global_sources_dir,
 };
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(feature = "plugin-host")]
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 pub(crate) use crate::env_loader::EnvLoader;
@@ -44,11 +54,13 @@ use omni_configurations::{
 
 /// Per-context external marker cache. Cloning a context starts with an empty
 /// cache and equality ignores it, so the cache never changes context identity.
+#[cfg(feature = "plugin-host")]
 #[derive(Default)]
 struct ExternalMarkerCache(
     std::sync::Mutex<Vec<omni_plugin_configurations::MarkerDeclaration>>,
 );
 
+#[cfg(feature = "plugin-host")]
 impl ExternalMarkerCache {
     fn set(&self, markers: Vec<omni_plugin_configurations::MarkerDeclaration>) {
         *self.0.lock().unwrap_or_else(|error| error.into_inner()) = markers;
@@ -62,21 +74,40 @@ impl ExternalMarkerCache {
     }
 }
 
+#[cfg(feature = "plugin-host")]
 impl Clone for ExternalMarkerCache {
     fn clone(&self) -> Self {
         Self::default()
     }
 }
 
+#[cfg(feature = "plugin-host")]
 impl PartialEq for ExternalMarkerCache {
     fn eq(&self, _other: &Self) -> bool {
         true
     }
 }
 
+#[cfg(feature = "plugin-host")]
 impl std::fmt::Debug for ExternalMarkerCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("ExternalMarkerCache(..)")
+    }
+}
+
+/// Builtin marker declarations, or an empty list when the builtin adapter is
+/// compiled out. External markers arrive separately from resolved manifests.
+fn builtin_marker_declarations(
+    entries: &[omni_plugin_configurations::PluginSourceConfiguration],
+) -> Vec<omni_plugin_configurations::MarkerDeclaration> {
+    #[cfg(feature = "plugin-native-builtins")]
+    {
+        omni_plugin_builtins::marker_declarations(entries)
+    }
+    #[cfg(not(feature = "plugin-native-builtins"))]
+    {
+        let _ = entries;
+        Vec::new()
     }
 }
 
@@ -103,10 +134,12 @@ pub struct Context<TSys: ContextSys = RealSysSync> {
     sources:
         std::sync::OnceLock<Result<(PathBuf, SourcesDirectorySource), String>>,
     tracing_config: TracingConfig,
+    #[cfg(feature = "plugin-host")]
     plugin_discovery:
         Option<std::sync::Arc<crate::plugin_discovery::PluginDiscoveryRuntime>>,
     /// External marker declarations derived by this context's discovery.
     /// Kept per context so a reload sharing the runtime cannot overwrite them.
+    #[cfg(feature = "plugin-host")]
     external_markers: ExternalMarkerCache,
     sys: TSys,
 }
@@ -115,6 +148,19 @@ pub type UnloadedContext<TSys = RealSysSync> = Context<TSys>;
 
 type CapturedWorkspaceSource =
     std::sync::Arc<std::sync::Mutex<Option<(PathBuf, Vec<u8>)>>>;
+
+/// The retained-discovery return type, present only with the plugin host.
+#[cfg(feature = "plugin-host")]
+type RetainedDiscoveryResult =
+    Option<crate::plugin_discovery::RetainedDiscovery>;
+#[cfg(not(feature = "plugin-host"))]
+type RetainedDiscoveryResult = ();
+
+/// The marker-reselection closure, present only with the plugin host.
+#[cfg(feature = "plugin-host")]
+type MarkerReselectArg = crate::plugin_discovery::MarkerReselect;
+#[cfg(not(feature = "plugin-host"))]
+type MarkerReselectArg = ();
 
 #[derive(Clone, Copy, Debug)]
 enum LoadEnvironment {
@@ -302,7 +348,9 @@ impl<TSys: ContextSys> Context<TSys> {
             env_root_dir_marker: root_marker.to_string(),
             sys,
             tracing_config: tracing_config.clone(),
+            #[cfg(feature = "plugin-host")]
             plugin_discovery: None,
+            #[cfg(feature = "plugin-host")]
             external_markers: ExternalMarkerCache::default(),
         };
 
@@ -327,6 +375,7 @@ impl<TSys: ContextSys> Context<TSys> {
     /// re-reading the workspace and remote cache configurations.
     #[allow(clippy::result_large_err)]
     pub fn reload(&self) -> Result<Self, ContextError> {
+        #[allow(unused_mut)]
         let mut context = Self::new_with_cache_resolution(
             self.sys.clone(),
             self.env.clone(),
@@ -339,7 +388,10 @@ impl<TSys: ContextSys> Context<TSys> {
             self.sources_explicit.clone(),
             self.working_dir.clone(),
         )?;
-        context.plugin_discovery = self.plugin_discovery.clone();
+        #[cfg(feature = "plugin-host")]
+        {
+            context.plugin_discovery = self.plugin_discovery.clone();
+        }
         Ok(context)
     }
 
@@ -434,6 +486,7 @@ impl<TSys: ContextSys> Context<TSys> {
     /// ordinary loader path is unchanged. This is the low-level injection
     /// point used by [`Self::with_plugin_discovery`] and by callers that
     /// compose their own runtime.
+    #[cfg(feature = "plugin-host")]
     pub fn with_plugin_discovery_runtime(
         mut self,
         runtime: std::sync::Arc<
@@ -450,6 +503,7 @@ impl<TSys: ContextSys> Context<TSys> {
     /// configuration (enabled entries, `id` aliases, options, bindings, defaults,
     /// apply, identity limits) is rebuilt on every load, including `reload`.
     #[allow(clippy::result_large_err)]
+    #[cfg(feature = "plugin-host")]
     pub fn with_plugin_discovery(
         self,
         registrations: impl IntoIterator<
@@ -489,6 +543,7 @@ impl<TSys: ContextSys> Context<TSys> {
 
     /// Attach the external plugin loader to the plugin discovery runtime.
     #[allow(clippy::result_large_err)]
+    #[cfg(feature = "plugin-host")]
     pub fn with_external_plugin_registration_source(
         self,
         source: std::sync::Arc<
@@ -507,10 +562,10 @@ impl<TSys: ContextSys> Context<TSys> {
     }
 
     /// Attach the compiled-in builtin adapters. Production composition roots
-    /// call this once after `Context` construction. It validates the builtin
-    /// feature gate, then attaches the unfiltered builtin registry even when no
-    /// entry is enabled, so a later reload can enable one without losing the
-    /// command-scoped budgets.
+    /// call this once after `Context` construction. It validates every enabled
+    /// entry against the executing build's features, then attaches a registry
+    /// when the plugin host is compiled in. With the host compiled out it
+    /// attaches nothing; any enabled entry was already rejected above.
     #[allow(clippy::result_large_err)]
     pub fn with_builtin_plugin_discovery(self) -> Result<Self, ContextError> {
         omni_plugin_configurations::validate_enabled_support(
@@ -520,30 +575,45 @@ impl<TSys: ContextSys> Context<TSys> {
                 wasm: cfg!(feature = "plugin-wasm-rt"),
             },
         )?;
-        let registrations =
-            omni_plugin_builtins::registrations().map_err(|error| {
-                crate::context::ContextErrorInner::Internal(format!(
-                    "builtin plugin registration failed: {error}"
-                ))
-            })?;
-        self.with_plugin_discovery(
-            registrations,
-            omni_plugin_builtins::host_config(),
-            crate::plugin_discovery::DiscoveryOptions {
-                enable_inference_cache: true,
-                ..Default::default()
-            },
-        )
+        #[cfg(feature = "plugin-host")]
+        {
+            #[cfg(feature = "plugin-native-builtins")]
+            let registrations =
+                omni_plugin_builtins::registrations().map_err(|error| {
+                    crate::context::ContextErrorInner::Internal(format!(
+                        "builtin plugin registration failed: {error}"
+                    ))
+                })?;
+            #[cfg(not(feature = "plugin-native-builtins"))]
+            let registrations = std::iter::empty();
+            self.with_plugin_discovery(
+                registrations,
+                omni_plugin_host::discovery_host_config(),
+                crate::plugin_discovery::DiscoveryOptions {
+                    enable_inference_cache: true,
+                    ..Default::default()
+                },
+            )
+        }
+        #[cfg(not(feature = "plugin-host"))]
+        Ok(self)
     }
 
     /// Whether a plugin discovery runtime is configured, independently of
     /// whether the current load retained a pass.
     pub fn has_plugin_discovery(&self) -> bool {
-        self.plugin_discovery.is_some()
+        #[cfg(feature = "plugin-host")]
+        {
+            self.plugin_discovery.is_some()
+        }
+        #[cfg(not(feature = "plugin-host"))]
+        {
+            false
+        }
     }
 
     /// Test-only: the runtime the context was composed with.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "plugin-host"))]
     pub(crate) fn plugin_discovery_for_test(
         &self,
     ) -> Option<&std::sync::Arc<crate::plugin_discovery::PluginDiscoveryRuntime>>
@@ -574,13 +644,24 @@ impl<TSys: ContextSys> Context<TSys> {
     pub async fn load_project_config_entries(
         &self,
     ) -> Result<Vec<ProjectConfigEntry>, ContextError> {
-        Ok(self.load_project_config_entries_with_discovery().await?.0)
+        #[cfg(feature = "plugin-host")]
+        {
+            Ok(self.load_project_config_entries_with_discovery().await?.0)
+        }
+        #[cfg(not(feature = "plugin-host"))]
+        {
+            Ok(self
+                .load_project_config_entries_with_discovery_inner(false)
+                .await?
+                .0)
+        }
     }
 
     /// Like [`Self::load_project_config_entries`], also returning the accepted
     /// pass's retained discovery for inspection.
     #[tracing::instrument(level = Level::DEBUG, skip_all)]
     #[allow(clippy::result_large_err)]
+    #[cfg(feature = "plugin-host")]
     pub async fn load_project_config_entries_with_discovery(
         &self,
     ) -> Result<
@@ -598,6 +679,7 @@ impl<TSys: ContextSys> Context<TSys> {
     /// accepted pass fresh command budgets so repeated bare-context inspection
     /// requests do not inherit a spent ledger.
     #[allow(clippy::result_large_err)]
+    #[cfg(feature = "plugin-host")]
     pub async fn load_project_config_entries_with_discovery_fresh(
         &self,
     ) -> Result<
@@ -615,13 +697,8 @@ impl<TSys: ContextSys> Context<TSys> {
     async fn load_project_config_entries_with_discovery_inner(
         &self,
         fresh_budgets: bool,
-    ) -> Result<
-        (
-            Vec<ProjectConfigEntry>,
-            Option<crate::plugin_discovery::RetainedDiscovery>,
-        ),
-        ContextError,
-    > {
+    ) -> Result<(Vec<ProjectConfigEntry>, RetainedDiscoveryResult), ContextError>
+    {
         let start = std::time::Instant::now();
         let project_paths = self.discover_project_paths().await?;
         let loaded = self
@@ -650,6 +727,7 @@ impl<TSys: ContextSys> Context<TSys> {
                 .expect("path should be resolved")
             })
             .collect();
+        #[cfg(feature = "plugin-host")]
         let retained = if let Some(prepared) = loaded.prepared {
             #[cfg(test)]
             if let Some(runtime) = &self.plugin_discovery {
@@ -658,6 +736,11 @@ impl<TSys: ContextSys> Context<TSys> {
             Some(prepared.commit().await?.retained)
         } else {
             None
+        };
+        #[cfg(not(feature = "plugin-host"))]
+        let retained = {
+            let _ = loaded;
+            ()
         };
 
         tracing::debug!(
@@ -707,7 +790,10 @@ impl<TSys: ContextSys> Context<TSys> {
     {
         let start = std::time::Instant::now();
         let project_paths = self.discover_project_paths_with(walker).await?;
+        #[cfg(feature = "plugin-host")]
         let reselect = self.marker_reselect_inner(walker.clone());
+        #[cfg(not(feature = "plugin-host"))]
+        let reselect = ();
 
         let result = self
             .into_loaded_impl(
@@ -734,24 +820,26 @@ impl<TSys: ContextSys> Context<TSys> {
         project_paths: DiscoveredProjectPaths,
         environment: LoadEnvironment,
         publication: PublicationMode,
-        reselect: crate::plugin_discovery::MarkerReselect,
+        reselect: MarkerReselectArg,
         fresh_budgets: bool,
     ) -> Result<LoadedContext<TSys>, ContextError> {
-        let LoadedProjectConfigs {
-            configs: project_configs,
-            discovered_paths: project_paths,
-            virtual_roots,
-            root_index,
-            extension_graph: xt_graph,
-            prepared,
-            ..
-        } = self
+        let loaded = self
             .load_discovered_project_configs(
                 project_paths,
                 reselect,
                 fresh_budgets,
             )
             .await?;
+        let LoadedProjectConfigs {
+            configs: project_configs,
+            discovered_paths: project_paths,
+            virtual_roots,
+            root_index,
+            extension_graph: xt_graph,
+            ..
+        } = loaded;
+        #[cfg(feature = "plugin-host")]
+        let prepared = loaded.prepared;
 
         let mut env_loader = self.create_env_loader();
         if matches!(environment, LoadEnvironment::ReadOnly) {
@@ -792,24 +880,31 @@ impl<TSys: ContextSys> Context<TSys> {
         ExtractedDataValidator::new(false).validate(&extractions)?;
 
         #[cfg(test)]
+        #[cfg(feature = "plugin-host")]
         if let Some(runtime) = &self.plugin_discovery {
             runtime.run_commit_checkpoint_for_test();
         }
 
         // Publication waits for every validation above. A rejected or
         // read-only pass drops `prepared`, which discards its records.
+        #[cfg(feature = "plugin-host")]
         let retained = match (prepared, publication) {
             (Some(prepared), PublicationMode::Publish) => {
                 Some(prepared.commit().await?.retained)
             }
             _ => None,
         };
+        #[cfg(not(feature = "plugin-host"))]
+        {
+            let _ = publication;
+        }
 
         Ok(LoadedContext::new(
             env_loader,
             self,
             extractions,
             root_index,
+            #[cfg(feature = "plugin-host")]
             retained,
         ))
     }
@@ -822,6 +917,7 @@ impl<TSys: ContextSys> Context<TSys> {
         self.discover_project_paths_with(&walker).await
     }
 
+    #[cfg(feature = "plugin-host")]
     fn set_external_markers(
         &self,
         markers: Vec<omni_plugin_configurations::MarkerDeclaration>,
@@ -829,6 +925,7 @@ impl<TSys: ContextSys> Context<TSys> {
         self.external_markers.set(markers);
     }
 
+    #[cfg(feature = "plugin-host")]
     fn external_markers(
         &self,
     ) -> Vec<omni_plugin_configurations::MarkerDeclaration> {
@@ -836,14 +933,22 @@ impl<TSys: ContextSys> Context<TSys> {
     }
 
     /// The default walk's marker selection, for revalidation.
-    pub(crate) fn default_marker_reselect(
-        &self,
-    ) -> crate::plugin_discovery::MarkerReselect {
-        self.marker_reselect_inner(project_walker(self.canonical_cache_dir()))
+    pub(crate) fn default_marker_reselect(&self) -> MarkerReselectArg {
+        #[cfg(feature = "plugin-host")]
+        {
+            self.marker_reselect_inner(project_walker(
+                self.canonical_cache_dir(),
+            ))
+        }
+        #[cfg(not(feature = "plugin-host"))]
+        {
+            ()
+        }
     }
 
     /// Re-runs the classification walk's marker selection for revalidation,
     /// with the same walker the classification used, so both agree.
+    #[cfg(feature = "plugin-host")]
     pub(crate) fn marker_reselect_inner<W>(
         &self,
         walker: W,
@@ -853,8 +958,8 @@ impl<TSys: ContextSys> Context<TSys> {
     {
         let root_dir = self.root_dir().to_path_buf();
         let projects = self.workspace.projects.clone().normalize();
-        let mut markers =
-            omni_plugin_builtins::marker_declarations(&self.workspace.plugins);
+        #[allow(unused_mut)]
+        let mut markers = builtin_marker_declarations(&self.workspace.plugins);
         markers.extend(self.external_markers());
         let cache_dir = self.canonical_cache_dir();
         let sys = self.sys.clone();
@@ -887,8 +992,9 @@ impl<TSys: ContextSys> Context<TSys> {
         #[cfg(test)]
         walk_count::increment();
         let projects = self.workspace.projects.clone().normalize();
-        let mut markers =
-            omni_plugin_builtins::marker_declarations(&self.workspace.plugins);
+        #[allow(unused_mut)]
+        let mut markers = builtin_marker_declarations(&self.workspace.plugins);
+        #[cfg(feature = "plugin-host")]
         if let Some(runtime) = &self.plugin_discovery
             && runtime.has_external_source()
         {
@@ -921,8 +1027,8 @@ impl<TSys: ContextSys> Context<TSys> {
                     })
                     .collect(),
             );
+            markers.extend(self.external_markers());
         }
-        markers.extend(self.external_markers());
         let mut discovered = ProjectDiscovery::new(
             self.root_dir(),
             &projects.include,
@@ -943,7 +1049,7 @@ impl<TSys: ContextSys> Context<TSys> {
 
     /// Test-only access to the finalized projects so the parity test can pin
     /// the normalized config and task cache without a second walk.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "plugin-host"))]
     #[allow(clippy::result_large_err)]
     pub(crate) async fn finalized_projects_for_parity(
         &self,
@@ -969,6 +1075,7 @@ impl<TSys: ContextSys> Context<TSys> {
     }
 
     #[allow(clippy::result_large_err)]
+    #[cfg(feature = "plugin-host")]
     async fn external_plugin_registrations(
         &self,
         runtime: &crate::plugin_discovery::PluginDiscoveryRuntime,
@@ -1034,11 +1141,14 @@ impl<TSys: ContextSys> Context<TSys> {
     async fn load_discovered_project_configs(
         &self,
         project_paths: DiscoveredProjectPaths,
-        reselect: crate::plugin_discovery::MarkerReselect,
+        reselect: MarkerReselectArg,
         fresh_budgets: bool,
     ) -> Result<LoadedProjectConfigs, ContextError> {
+        #[cfg(not(feature = "plugin-host"))]
+        let _ = (reselect, fresh_budgets);
         let discovered_paths = project_paths.explicit_files().to_vec();
         let marker_hits = project_paths.marker_hits().to_vec();
+        #[cfg(feature = "plugin-host")]
         let bootstrap = self.plugin_discovery.as_ref().map(|runtime| {
             runtime.rebind_inference_cache_dir(&self.cache_dir);
             runtime.begin_load()
@@ -1051,12 +1161,15 @@ impl<TSys: ContextSys> Context<TSys> {
 
         let enabled_activations =
             enabled_activation_ids(&self.workspace.plugins);
+        #[cfg(feature = "plugin-host")]
         let declared_markers: Vec<String> =
-            omni_plugin_builtins::marker_declarations(&self.workspace.plugins)
+            builtin_marker_declarations(&self.workspace.plugins)
                 .into_iter()
                 .chain(self.external_markers())
                 .map(|declaration| declaration.marker)
                 .collect();
+        #[cfg(not(feature = "plugin-host"))]
+        let declared_markers: Vec<String> = Vec::new();
         let raw = build_root_index(
             DiscoveredProjectPaths {
                 explicit_files: discovered_paths.clone(),
@@ -1067,6 +1180,7 @@ impl<TSys: ContextSys> Context<TSys> {
             &self.sys,
         )?;
 
+        #[cfg(feature = "plugin-host")]
         if let (Some(runtime), Some(bootstrap)) =
             (&self.plugin_discovery, &bootstrap)
         {
@@ -1076,10 +1190,14 @@ impl<TSys: ContextSys> Context<TSys> {
                 &self.workspace_source.1,
             );
         }
+        #[cfg(feature = "plugin-host")]
         let capture_runtime = self.plugin_discovery.clone();
+        #[cfg(feature = "plugin-host")]
         let capture_bootstrap = bootstrap.clone();
+        #[allow(unused_mut)]
         let mut loader =
             ProjectConfigLoader::<TSys>::new(&self.sys, self.root_dir());
+        #[cfg(feature = "plugin-host")]
         if let (Some(runtime), Some(bootstrap)) =
             (capture_runtime, capture_bootstrap)
         {
@@ -1097,7 +1215,10 @@ impl<TSys: ContextSys> Context<TSys> {
             &enabled_activations,
         )?;
         let root_index = classify_roots(raw, &loaded.projects, &self.sys)?;
-        let mut explicit_layers = std::collections::BTreeMap::new();
+        let mut explicit_layers: std::collections::BTreeMap<
+            omni_path_utils::ProjectRootId,
+            Vec<omni_configurations::LoadedLayer>,
+        > = std::collections::BTreeMap::new();
         for candidate in &root_index.roots {
             if candidate.kind != crate::project_discovery::RootKind::Extend {
                 continue;
@@ -1118,12 +1239,17 @@ impl<TSys: ContextSys> Context<TSys> {
                 .collect();
             explicit_layers.insert(candidate.root.clone(), layers);
         }
+        #[allow(unused_mut)]
         let LoadedProjects {
             mut projects,
             extension_graph,
         } = loaded;
-        let plugin_active = self.plugin_discovery.is_some()
+        #[cfg(feature = "plugin-host")]
+        let plugin_active = self.has_plugin_discovery()
             && !enabled_activation_ids(&self.workspace.plugins).is_empty();
+        #[cfg(not(feature = "plugin-host"))]
+        let plugin_active = false;
+        #[cfg(feature = "plugin-host")]
         if plugin_active {
             reject_authored_root_prefix(
                 &projects,
@@ -1131,8 +1257,11 @@ impl<TSys: ContextSys> Context<TSys> {
                 self.root_dir(),
             )?;
         }
+        #[allow(unused_mut)]
         let mut virtual_roots = Vec::new();
+        #[cfg(feature = "plugin-host")]
         let mut prepared = None;
+        #[cfg(feature = "plugin-host")]
         if let (Some(runtime), Some(bootstrap)) =
             (&self.plugin_discovery, &bootstrap)
         {
@@ -1221,6 +1350,7 @@ impl<TSys: ContextSys> Context<TSys> {
             }
         }
 
+        #[cfg(feature = "plugin-host")]
         if plugin_active {
             let discovered_locations =
                 crate::project_config_entry::DiscoveredLocations::new(
@@ -1233,6 +1363,8 @@ impl<TSys: ContextSys> Context<TSys> {
                 &discovered_locations,
             )?;
         }
+        #[cfg(not(feature = "plugin-host"))]
+        let _ = plugin_active;
 
         Ok(LoadedProjectConfigs {
             configs: projects,
@@ -1240,6 +1372,7 @@ impl<TSys: ContextSys> Context<TSys> {
             virtual_roots,
             root_index,
             extension_graph,
+            #[cfg(feature = "plugin-host")]
             prepared,
         })
     }
@@ -1675,14 +1808,15 @@ struct LoadedProjectConfigs {
     virtual_roots: Vec<PathBuf>,
     root_index: RootIndex,
     extension_graph: ExtensionGraph<LoadedLayer>,
-    /// The accepted plugin pass, unpublished. `None` without a plugin
-    /// discovery runtime.
+    /// The accepted plugin pass, unpublished. Absent without the plugin host.
+    #[cfg(feature = "plugin-host")]
     prepared: Option<crate::plugin_discovery::PreparedDiscovery>,
 }
 
 /// Reject authored `@root/` project names and dependency entries on a
 /// plugin-enabled pass. Host-generated root references are added later, so any
 /// prefix here is authored configuration that would collide with them.
+#[cfg(feature = "plugin-host")]
 #[allow(clippy::result_large_err)]
 fn reject_authored_root_prefix(
     projects: &[FinalizedProject],
@@ -1755,6 +1889,7 @@ fn reject_authored_root_prefix(
 /// Replace host-generated `@root/<path>` project dependencies with final
 /// project names, after explicit and inferred projects have been merged. Base
 /// templates are not runnable and are not targets.
+#[cfg(feature = "plugin-host")]
 #[allow(clippy::result_large_err)]
 fn resolve_plugin_root_dependencies(
     projects: &mut [FinalizedProject],
@@ -1933,6 +2068,7 @@ pub(crate) enum ContextErrorInner {
 
     /// A plugin discovery pass failed. `causes` carries the input-view
     /// failures recorded during the pass (code, activation, hook, root, path).
+    #[cfg(feature = "plugin-host")]
     #[error("plugin discovery failed: {message}")]
     #[diagnostic(
         code = "workspace.plugin_discovery",
@@ -1945,6 +2081,7 @@ pub(crate) enum ContextErrorInner {
     },
 
     /// Plugin activation ids, bindings, slots or ownership are inconsistent.
+    #[cfg(feature = "plugin-host")]
     #[error("plugin binding failed: {message}")]
     #[diagnostic(
         code = "workspace.plugin_binding",
@@ -1953,6 +2090,7 @@ pub(crate) enum ContextErrorInner {
     PluginBinding { message: String },
 
     /// A plugin manifest's module, protocol or feature requirements do not match.
+    #[cfg(feature = "plugin-host")]
     #[error("plugin module is incompatible: {message}")]
     #[diagnostic(
         code = "workspace.plugin_incompatible_module",
@@ -1961,6 +2099,7 @@ pub(crate) enum ContextErrorInner {
     PluginIncompatibleModule { message: String },
 
     /// A workspace-selected apply file failed to load or normalize.
+    #[cfg(feature = "plugin-host")]
     #[error("plugin apply failed for root `{root}`: {message}")]
     #[diagnostic(
         code = "workspace.plugin_apply",
@@ -1969,6 +2108,7 @@ pub(crate) enum ContextErrorInner {
     PluginApply { root: String, message: String },
 
     /// A workspace-selected activation default is outside the supported surface.
+    #[cfg(feature = "plugin-host")]
     #[error("invalid defaults for plugin `{activation}`: {message}")]
     #[diagnostic(
         code = "workspace.invalid_plugin_defaults",
@@ -1978,6 +2118,7 @@ pub(crate) enum ContextErrorInner {
 
     /// Plugin composition inputs are inconsistent (for example an entry with
     /// `defaults` or `apply` and no effective `id`).
+    #[cfg(feature = "plugin-host")]
     #[error("plugin composition failed: {message}")]
     #[diagnostic(
         code = "workspace.plugin_composition",
@@ -1997,6 +2138,7 @@ pub(crate) enum ContextErrorInner {
     ),
 
     /// An enabled external plugin has no attached runtime loader.
+    #[cfg(feature = "plugin-host")]
     #[error("external plugin loading is unavailable: {message}")]
     #[diagnostic(
         code = "plugin_runtime.loader_unavailable",
@@ -2006,11 +2148,13 @@ pub(crate) enum ContextErrorInner {
 
     /// A host-owned input-view failure (view open, bootstrap replay or
     /// revalidation). The `input_view.*` code and its hint are kept.
+    #[cfg(feature = "plugin-host")]
     #[error(transparent)]
     #[diagnostic(delegate)]
     InputView(#[from] omni_input_view::InputError),
 
     /// Captured discovery inputs changed during a pass.
+    #[cfg(feature = "plugin-host")]
     #[error("inputs changed during the discovery pass after {attempts} attempt(s) ({} listed, {remainder} more)", changes.len())]
     #[diagnostic(
         code = "workspace.inputs_changed",
@@ -2024,6 +2168,7 @@ pub(crate) enum ContextErrorInner {
     },
 
     /// The plugin discovery pass was cancelled before it published.
+    #[cfg(feature = "plugin-host")]
     #[error("plugin discovery was cancelled")]
     #[diagnostic(
         code = "workspace.plugin_discovery_cancelled",
@@ -2219,6 +2364,7 @@ mod tests {
         assert_eq!(std::env::current_dir().unwrap(), cwd_before);
     }
 
+    #[cfg(feature = "plugin-host")]
     #[test]
     fn plugin_discovery_details_carry_the_structured_input_cause() {
         use omni_diagnostic::Diagnostic as _;
@@ -3147,7 +3293,7 @@ mod walk_count_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "plugin-host"))]
 mod marker_tests {
     use std::path::Path;
 
@@ -3792,6 +3938,7 @@ fn retain_outside_cache<TSys: ContextSys>(
 /// `ProjectRootNotRepresentable` error, and an evidence hit is dropped, as
 /// classification drops it. Backslashes are separators only on Windows.
 #[allow(clippy::result_large_err)]
+#[cfg(feature = "plugin-host")]
 pub(crate) fn selected_marker_paths(
     root_dir: &Path,
     hits: &[crate::project_discovery::MarkerHit],

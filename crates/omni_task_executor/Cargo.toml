@@ -10,9 +10,11 @@ repository.workspace = true
 # context provider) so the crate's own criterion benches can measure
 # individual stages in isolation. Not for production use.
 bench-support = []
+# The context plugin host is compiled in; enables the impact override.
+plugin-host = ["omni_context/plugin-host"]
 # Runs the RFC 0024 composition-root integration test, which needs the native
 # builtin plugin adapters.
-plugin-tests = ["omni_context/plugin-native-builtins"]
+plugin-tests = ["plugin-host", "omni_context/plugin-native-builtins"]
 vendored-openssl = [
     "omni_cache/vendored-openssl",
     "omni_context/vendored-openssl",
