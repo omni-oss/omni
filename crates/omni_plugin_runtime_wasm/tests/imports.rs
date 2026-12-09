@@ -58,18 +58,29 @@ fn production_guest_imports_only_authorized_names() {
 
 #[test]
 fn wasi_and_unknown_imports_are_rejected() {
-    for fixture in [
-        "imports/wasi-guest/wasi-guest.wasm",
-        "imports/unknown-guest/unknown-guest.wasm",
+    for (fixture, interface) in [
+        (
+            "imports/wasi-guest/wasi-guest.wasm",
+            "wasi:io/streams@0.2.0",
+        ),
+        (
+            "imports/unknown-guest/unknown-guest.wasm",
+            "omni:project-discovery/unknown@0.1.0",
+        ),
     ] {
         let error = compiled(&read_fixture(fixture)).expect_err(fixture);
         assert!(
             matches!(error, RuntimeError::InvalidImport(_)),
             "{fixture}: {error}"
         );
+        let message = error.to_string();
         assert!(
-            error.to_string().contains("unauthorized component import"),
-            "{fixture}: {error}"
+            message.contains("unauthorized component import"),
+            "{fixture}: {message}"
+        );
+        assert!(
+            message.contains(interface),
+            "{fixture} did not name {interface}: {message}"
         );
     }
 }
