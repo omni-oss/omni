@@ -450,26 +450,50 @@ where
     F: std::future::Future<Output = Result<T, ContextError>>,
 {
     if let Some(runtime) = runtime {
-        // Serialize bounded sections and use a fresh pass token so a timeout
-        // cancels only this section.
-        let _guard = runtime.pass_lock().lock().await;
-        let pass = runtime.begin_command();
-        if let Some(millis) = runtime
+        // The command deadline includes waiting for a concurrent section.
+        let deadline = runtime
             .config
             .limits
             .get(omni_plugin::LimitId::InferenceCommandDeadline)
-        {
-            let deadline = tokio::time::Instant::now()
-                + std::time::Duration::from_millis(millis);
-            return match tokio::time::timeout_at(deadline, future).await {
-                Ok(result) => result,
-                Err(_) => {
-                    pass.cancel();
-                    Err(ContextErrorInner::PluginDiscoveryCancelled.into())
+            .map(|millis| {
+                tokio::time::Instant::now()
+                    + std::time::Duration::from_millis(millis)
+            });
+        let guard = match deadline {
+            Some(deadline) => {
+                match tokio::time::timeout_at(
+                    deadline,
+                    runtime.pass_lock().lock(),
+                )
+                .await
+                {
+                    Ok(guard) => guard,
+                    Err(_) => {
+                        return Err(
+                            ContextErrorInner::PluginDiscoveryCancelled.into(),
+                        );
+                    }
                 }
-            };
-        }
-        return future.await;
+            }
+            None => runtime.pass_lock().lock().await,
+        };
+        // A fresh pass token so a timeout cancels only this section.
+        let pass = runtime.begin_command();
+        let result = match deadline {
+            Some(deadline) => {
+                match tokio::time::timeout_at(deadline, future).await {
+                    Ok(result) => result,
+                    Err(_) => {
+                        pass.cancel();
+                        Err(ContextErrorInner::PluginDiscoveryCancelled.into())
+                    }
+                }
+            }
+            None => future.await,
+        };
+        drop(guard);
+        runtime.stop_command_watcher();
+        return result;
     }
     future.await
 }

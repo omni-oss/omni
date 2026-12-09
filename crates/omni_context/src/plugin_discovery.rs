@@ -466,6 +466,9 @@ pub struct PluginDiscoveryRuntime {
     /// Serializes bounded sections so concurrent loads cannot overwrite each
     /// other's pass token.
     pass_lock: tokio::sync::Mutex<()>,
+    /// The external-cancellation watcher for the current section. Aborted when
+    /// the section ends so watchers do not accumulate.
+    pass_watcher: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Input-view limits pinned by the composition root. `None` resolves the
     /// live containment limits on every load.
     input_limits_pin: Option<InputLimits>,
@@ -540,6 +543,7 @@ impl PluginDiscoveryRuntime {
             cancellation: Mutex::new(DiscoveryCancellation::default()),
             external_cancellation: DiscoveryCancellation::default(),
             pass_lock: tokio::sync::Mutex::new(()),
+            pass_watcher: Mutex::new(None),
             input_limits_pin: None,
             #[cfg(test)]
             configured_for_test: Mutex::new(Vec::new()),
@@ -611,16 +615,25 @@ impl PluginDiscoveryRuntime {
         let pass = DiscoveryCancellation::child_of(std::sync::Arc::new(
             self.external_cancellation.clone(),
         ));
+        self.stop_command_watcher();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let local = pass.input_handle();
             let external = self.external_cancellation.clone();
-            handle.spawn(async move {
+            let watcher = handle.spawn(async move {
                 external.cancelled().await;
                 local.cancel();
             });
+            *lock_unpoisoned(&self.pass_watcher) = Some(watcher);
         }
         *lock_unpoisoned(&self.cancellation) = pass.clone();
         pass
+    }
+
+    /// Stop the current section's external-cancellation watcher.
+    pub fn stop_command_watcher(&self) {
+        if let Some(watcher) = lock_unpoisoned(&self.pass_watcher).take() {
+            watcher.abort();
+        }
     }
 
     pub fn cancellation(&self) -> DiscoveryCancellation {
