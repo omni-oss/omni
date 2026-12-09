@@ -116,6 +116,10 @@ pub async fn run(
             let context = create_ctx()?;
             commands::project::run(cmd, &context).await?;
         }
+        CliSubcommands::Plugin(cmd) => {
+            let context = create_ctx()?;
+            commands::plugin::run(cmd, &context).await?;
+        }
         CliSubcommands::Projection(cmd) => {
             let context = create_ctx()?;
             commands::projection::run(cmd, &context, output).await?;

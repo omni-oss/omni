@@ -37,6 +37,10 @@ pub use operations::{
         PackInfoRequest, PackListRequest, PackListResponse, PackNodeInfo,
         PackTreeRequest,
     },
+    plugin::{
+        PluginAvailability, PluginInspectRequest, PluginInspectionResponse,
+        PluginListRequest, PluginListResponse,
+    },
     project::{
         ProjectConfigResponse, ProjectListEntry, ProjectListRequest,
         ProjectSelector,

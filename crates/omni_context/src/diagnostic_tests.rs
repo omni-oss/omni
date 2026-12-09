@@ -481,3 +481,26 @@ fn input_view_failures_keep_their_codes_through_the_context_error() {
         assert_eq!(d.code(), code);
     }
 }
+
+#[test]
+fn plugin_binding_and_incompatible_module_have_stable_codes() {
+    for (error, code) in [
+        (
+            ContextErrorInner::PluginBinding {
+                message: "undeclared dependency slot".into(),
+            },
+            "workspace.plugin_binding",
+        ),
+        (
+            ContextErrorInner::PluginIncompatibleModule {
+                message: "no compatible envelope".into(),
+            },
+            "workspace.plugin_incompatible_module",
+        ),
+    ] {
+        let r = report(error);
+        let diagnostic = find(&r).expect("diagnostic");
+        assert_eq!(diagnostic.code(), code);
+        assert!(!diagnostic.hints().is_empty());
+    }
+}

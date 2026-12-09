@@ -725,7 +725,10 @@ fn display_pruned_entries(pruned: &[PrunedCacheEntry]) {
 /// provenance (`scope`, `declared by`, `file`, `overridden`). Names,
 /// workspace-relative paths and ids only; nothing is printed for a part that
 /// is unknown.
-fn task_line(task: &omni_task_executor::InspectedTask, status: &str) -> String {
+pub(crate) fn task_line(
+    task: &omni_task_executor::InspectedTask,
+    status: &str,
+) -> String {
     let mut line = format!(
         "{}: {status} (tier: {})",
         task.task, task.cache_enabled_source

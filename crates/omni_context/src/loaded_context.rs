@@ -111,13 +111,29 @@ impl<TSys: ContextSys> LoadedContext<TSys> {
     }
 
     /// What the plugin discovery pass retained, or `None` without a plugin
-    /// discovery runtime. A zero-plugin runtime retains empty data with zero metrics.
+    /// discovery runtime or on a read-only load. A publishing definitions-only
+    /// load (`into_loaded_definitions_only_publishing`) retains its accepted
+    /// pass. A zero-plugin runtime retains empty data with zero metrics.
     pub fn retained_discovery(&self) -> Option<&RetainedDiscovery> {
         self.retained.as_ref()
     }
 
     pub fn discovery_diagnostics(&self) -> Option<&DiscoveryDiagnostics> {
         self.retained.as_ref().map(|retained| &retained.diagnostics)
+    }
+
+    /// The accepted pass's plugin inspection data, when one was retained.
+    pub fn plugin_inspection(
+        &self,
+    ) -> Option<&crate::plugin_inspection::PluginInspection> {
+        self.retained
+            .as_ref()
+            .map(|retained| retained.inspection.as_ref())
+    }
+
+    /// Whether the context has a plugin discovery runtime at all.
+    pub fn has_plugin_discovery(&self) -> bool {
+        self.unloaded_context.has_plugin_discovery()
     }
 
     /// Project names selected by the P08.5 impact relation for the changed
