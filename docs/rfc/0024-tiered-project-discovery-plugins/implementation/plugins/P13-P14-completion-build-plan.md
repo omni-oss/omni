@@ -635,8 +635,8 @@ and update the docs in the same change.
 | 2 | Import-set conformance | implemented | e3940245, 00389778 |
 | 3 | Limits, enforcement, offload and command deadline | implemented | b71f7958, 00389778 |
 | 4 | Native/Wasm parity H-table | implemented (host-classification for H04/H06/H07/H09-H14/H18/H19-H22/H24/H25; literal guest parity deferred per A-C1a) | fe78e2e9, 0aef5302 |
-| 5 | Production-root no-native tests | implemented | 340d3496, 00389778 |
-| 6 | Baselines and docs | implemented | a20d03db, 00389778 |
+| 5 | Production-root no-native tests | implemented | 340d3496, 2a67987f |
+| 6 | Baselines and docs | implemented | a20d03db, 2a67987f |
 
 Residual deferrals: P15 calibration (including the pre-feature benchmark
 comparison), P16 stabilization, the A-C1a literal-guest-parity follow-up (owner:
