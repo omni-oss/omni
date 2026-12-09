@@ -29,6 +29,11 @@ vendored-openssl = [
 name = "omni_api"
 path = "src/lib.rs"
 
+[[test]]
+name = "wasm_feature"
+path = "tests/wasm_feature.rs"
+required-features = ["plugin-wasm-rt"]
+
 [dependencies]
 tracing = { workspace = true }
 eyre = { workspace = true }

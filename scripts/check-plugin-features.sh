@@ -101,6 +101,9 @@ run_tests() {
         no-native)
             cargo test -p omni_context --no-default-features --features plugin-wasm-rt
             cargo test -p omni_plugin_runtime_wasm --no-default-features --features wasm-rt
+            cargo test -p omni_api --no-default-features --features plugin-wasm-rt --test wasm_feature
+            cargo test -p omni_mcp_core --no-default-features --features plugin-wasm-rt --test wasm_feature
+            cargo test -p omni --no-default-features --features plugin-wasm-rt --test wasm_feature
             ;;
         minimal)
             cargo test -p omni_context --no-default-features
@@ -202,6 +205,18 @@ if actual > allowed:
         f"plugin feature check failed: {config} binary is {actual} bytes, "
         f"above the {allowed}-byte threshold"
     )
+pre = data.get("pre_feature_default_bytes")
+if config == "minimal" and pre is not None:
+    pre_max = data.get("pre_feature_default_max_bytes", pre)
+    print(
+        f"==> size minimal vs pre-feature default: {actual} bytes vs "
+        f"{pre} bytes (+{int(pre_max) - int(pre)} allowance)"
+    )
+    if actual > int(pre_max):
+        raise SystemExit(
+            f"plugin feature check failed: minimal is {actual} bytes, above "
+            f"the pre-feature comparison threshold {pre_max} bytes"
+        )
 PY
     done
 }

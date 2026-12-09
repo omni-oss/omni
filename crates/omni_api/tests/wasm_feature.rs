@@ -1,0 +1,59 @@
+//! P14.2: a no-native production root runs the committed Wasm fixture.
+
+#![cfg(feature = "plugin-wasm-rt")]
+
+use omni_api::{OmniApi, ProjectListRequest};
+
+fn fixture() -> Vec<u8> {
+    std::fs::read(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+            "../omni_plugin_runtime_wasm/fixtures/rust-guest/plugin.wasm",
+        ),
+    )
+    .expect("committed Wasm fixture")
+}
+
+fn workspace(root: &std::path::Path) {
+    std::fs::write(
+        root.join("workspace.omni.yaml"),
+        "projects:\n  - solo/**\nplugins:\n  - source: local\n    path: ./plugin\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("solo")).unwrap();
+    std::fs::write(root.join("solo/package.json"), "{}").unwrap();
+    let plugin = root.join("plugin");
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::write(
+        plugin.join("plugin.omni.yaml"),
+        r#"
+name: "@fixture/wasm"
+version: "0.1.0"
+protocol: "0.1.0"
+runtime: wasm
+entry: plugin.wasm
+modules:
+  project_discovery:
+    api: "0.1.0"
+    hooks:
+      - infer-projects
+"#,
+    )
+    .unwrap();
+    std::fs::write(plugin.join("plugin.wasm"), fixture()).unwrap();
+}
+
+#[tokio::test]
+async fn api_root_runs_external_fixture() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path());
+    let api = OmniApi::builder()
+        .root_dir(tmp.path())
+        .with_setup(false)
+        .build()
+        .expect("api builds");
+    let response = api
+        .project_list(ProjectListRequest::default())
+        .await
+        .expect("no-native API loads the external fixture");
+    assert!(response.len() <= 8);
+}

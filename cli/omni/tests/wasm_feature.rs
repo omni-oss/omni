@@ -1,0 +1,69 @@
+//! P14.2: the CLI composition root runs the committed Wasm fixture in a
+//! no-native build.
+
+#![cfg(feature = "plugin-wasm-rt")]
+
+use std::sync::Arc;
+
+use omni_cli_core::context::WorkspaceInitConfig;
+use omni_plugin_runtime_wasm::discovery::WasmExternalPluginLoader;
+use omni_tracing_subscriber::TracingConfig;
+use system_traits::impls::RealSys;
+
+fn fixture() -> Vec<u8> {
+    std::fs::read(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+        "../../crates/omni_plugin_runtime_wasm/fixtures/rust-guest/plugin.wasm",
+    ))
+    .expect("committed Wasm fixture")
+}
+
+fn workspace(root: &std::path::Path) {
+    std::fs::write(
+        root.join("workspace.omni.yaml"),
+        "projects:\n  - solo/**\nplugins:\n  - source: local\n    path: ./plugin\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("solo")).unwrap();
+    std::fs::write(root.join("solo/package.json"), "{}").unwrap();
+    let plugin = root.join("plugin");
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::write(
+        plugin.join("plugin.omni.yaml"),
+        r#"
+name: "@fixture/wasm"
+version: "0.1.0"
+protocol: "0.1.0"
+runtime: wasm
+entry: plugin.wasm
+modules:
+  project_discovery:
+    api: "0.1.0"
+    hooks:
+      - infer-projects
+"#,
+    )
+    .unwrap();
+    std::fs::write(plugin.join("plugin.wasm"), fixture()).unwrap();
+}
+
+#[tokio::test]
+async fn cli_root_runs_external_fixture() {
+    let tmp = tempfile::tempdir().unwrap();
+    workspace(tmp.path());
+    let sys = RealSys;
+    let ctx = omni_cli_core::context::from_config_root_dir_and_sys(
+        &WorkspaceInitConfig::default(),
+        tmp.path(),
+        sys.clone(),
+        &TracingConfig::disabled(),
+    )
+    .unwrap();
+    let loader = Arc::new(WasmExternalPluginLoader::new(sys));
+    let loaded = ctx
+        .with_external_plugin_registration_source(loader)
+        .unwrap()
+        .into_loaded()
+        .await
+        .expect("no-native CLI context loads the external fixture");
+    assert!(loaded.has_plugin_discovery());
+}
