@@ -5,6 +5,12 @@
 //! `ProjectConfigLoader`. Publication is gated on the final input revalidation;
 //! a change discards the provisional records and rejects the pass.
 
+// Test-only helpers are used by the native-gated test module.
+#![cfg_attr(
+    all(test, not(feature = "plugin-native-builtins")),
+    allow(dead_code)
+)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;

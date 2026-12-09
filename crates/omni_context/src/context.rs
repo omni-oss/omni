@@ -1,6 +1,11 @@
 // Feature-shaped aliases resolve to `()` without the plugin host; the unit
 // expressions are intentional in that configuration.
 #![allow(clippy::let_unit_value, clippy::unit_arg, clippy::unused_unit)]
+// Test-only accessors are used by the native-gated discovery tests.
+#![cfg_attr(
+    all(test, not(feature = "plugin-native-builtins")),
+    allow(dead_code)
+)]
 
 use crate::cache_resolution::{CacheDirectorySource, CacheResolutionState};
 use crate::sources_resolution::{
