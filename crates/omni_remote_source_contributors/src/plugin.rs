@@ -2486,4 +2486,28 @@ mod tests {
         assert!(error.contains("above the limit"), "{error}");
         assert!(!dir.path().join(".omni/sources/store").exists());
     }
+
+    #[test]
+    fn cancelled_capture_returns_before_reading() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cancellation = Cancellation::new();
+        cancellation.cancel();
+        let limits = PluginSourceLimits::default();
+        let budget =
+            Arc::new(InputBudget::new(limits.aggregate_limits().clone()));
+        let error = capture_artifact_blocking(
+            "plugins[0]",
+            "local",
+            tmp.path(),
+            None,
+            &limits,
+            budget,
+            Some(cancellation),
+        )
+        .unwrap_err();
+        assert!(
+            format!("{error}").to_lowercase().contains("cancel"),
+            "{error}"
+        );
+    }
 }
