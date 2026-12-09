@@ -1089,11 +1089,13 @@ parity.
 | P13.1 | WIT package | implemented | #245 |
 | P13.2 | Reusable engine core + enforcement proof | implemented | #245 |
 | P13.3 | Owned services, markers, registration + adapter | implemented | #245 |
-| P13.4 | Limits, command deadline + production attach | implemented, partial acceptance | #245 |
-| P13.5 | Import conformance + pinned toolchain | implemented, partial acceptance | #245 |
+| P13.4 | Limits, command deadline + production attach | implemented | #245, P13-P14-completion-build-plan.md |
+| P13.5 | Import conformance + pinned toolchain | implemented | #245, P13-P14-completion-build-plan.md |
 | P13.6 | Captured artifacts + compiled cache | implemented | #245 |
-| P13.7 | Native/Wasm parity + Rust guest fixture | implemented, partial acceptance | #245 |
-| P14.2 | Features, CI matrix, size/bench guards | implemented, partial acceptance | #245 |
+| P13.7 | Native/Wasm parity + Rust guest fixture | implemented | #245, P13-P14-completion-build-plan.md |
+| P14.2 | Features, CI matrix, size/bench guards | implemented | #245, P13-P14-completion-build-plan.md |
 
-Final whole-diff review: tracked on PR #245. Residual acceptance gaps are
-recorded in the PR description.
+Final whole-diff review: tracked on PR #245; the residual acceptance batch is
+P13-P14-completion-build-plan.md. Residual deferrals: P15 calibration (including
+the pre-feature benchmark comparison), P16 stabilization and literal guest
+parity for H04/H09-H14/H18/H21/H25.

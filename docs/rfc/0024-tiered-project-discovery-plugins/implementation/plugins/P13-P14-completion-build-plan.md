@@ -659,12 +659,12 @@ and update the docs in the same change.
 
 | Slice | Scope | Status | Reviewed SHA |
 | --- | --- | --- | --- |
-| 1 | Feature graph and minimal compile-out | planned | |
-| 2 | Import-set conformance | planned | |
-| 3 | Limits, enforcement, offload and command deadline | planned | |
-| 4 | Native/Wasm parity H-table | planned | |
-| 5 | Production-root no-native tests | planned | |
-| 6 | Baselines and docs | planned | |
+| 1 | Feature graph and minimal compile-out | implemented | 1161aa8a (review pending) |
+| 2 | Import-set conformance | implemented | e3940245 (review pending) |
+| 3 | Limits, enforcement, offload and command deadline | implemented | b71f7958 (review pending) |
+| 4 | Native/Wasm parity H-table | implemented | pending commit |
+| 5 | Production-root no-native tests | implemented | pending commit |
+| 6 | Baselines and docs | implemented | pending commit |
 
 Residual deferrals: P15 calibration (including the pre-feature benchmark
 comparison), P16 stabilization, the A-C1a literal-guest-parity follow-up (owner:

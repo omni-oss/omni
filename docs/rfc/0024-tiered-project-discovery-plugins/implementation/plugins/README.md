@@ -30,7 +30,8 @@ and P11 (Rust) are implemented in
 reviewed SHAs in [P10-P11-build-plan.md](P10-P11-build-plan.md). P12 (plugin
 inspection, notices and CLI/MCP surfaces) is implemented in
 [PR #246](https://github.com/omni-oss/omni/pull/246) (not merged); see
-[P12-build-plan.md](P12-build-plan.md).
+[P12-build-plan.md](P12-build-plan.md). P13/P14 residuals are tracked in
+[P13-P14-completion-build-plan.md](P13-P14-completion-build-plan.md).
 P01's [contract](../../contract/README.md) closes the specification gaps
 with executable fixtures and adapter specs; P02 adds `omni_plugin_configurations`
 and the `plugins` workspace key; P03 adds the `omni_plugin` contract crate
