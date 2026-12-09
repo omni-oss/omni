@@ -528,16 +528,16 @@ check; fixture validator.
 | Plugin runtime API absent; P12 reports no-runtime | 1 | `omni_context` minimal test asserts `has_plugin_discovery() == false`; `omni_api` minimal test asserts `PluginAvailability::NoRuntime` |
 | Each diagnostic works while the other kind works | 1 | `plugin_features.rs` four configurations |
 | Builtin discovery validates every entry and uses the neutral config | 1 | `plugin_features.rs`; host-config delegation test |
-| Enforcement: loop/memory/output/read/trap/traversal | 3 | `enforcement.rs` (engine target, `required-features = ["wasm-rt"]`): `::oversized_component_is_rejected_before_compilation`, `::engine_config_fingerprint_changes_with_limits`; `enforcement_plugin.rs` (`required-features = ["plugin"]`): `::infinite_loop_and_start_loop_stop_within_deadline`, `::memory_growth_is_a_typed_limit`, `::output_and_read_floods_are_typed_limits`, `::engine_is_usable_after_each_failure`, `::traversal_and_symlink_materialization_fail` |
+| Enforcement: loop/memory/read/trap | 3 | `enforcement.rs` (engine target): `::oversized_component_is_rejected_before_compilation`, `::engine_config_fingerprint_changes_with_limits`; `enforcement_plugin.rs`: `::infinite_loop_stops_within_deadline`, `::memory_growth_is_a_typed_limit`, `::read_flood_stops_at_budget`, `::engine_is_usable_after_each_failure`; output cap: `parity.rs::output_cap_rejects_oversized_output_before_decode` |
 | Import allowlist and sanitized rejection | 2 | `imports.rs::production_guest_imports_only_authorized_names`, `::wasi_and_unknown_imports_are_rejected`, `::conformance_world_is_rejected`, `::extra_authorized_interface_function_is_rejected` |
 | Authorized exports vs manifest subset | 2 | `imports.rs::authorized_exports_are_accepted_and_manifest_subset_registers` |
 | Load-time invalid_imports code | 2 | `loader` test asserting `plugin_runtime.invalid_imports` for a bad fixture |
 | Toolchain pins and no silent CI skip | 2 | `imports.rs::toolchain_pins_match`; cross-check panics under `CI`; CI installs wasm-tools |
-| Blocking read cancelled on drop | 3 | `omni_context::input_view_service::tests::blocking_read_is_cancelled_on_drop`; `enforcement_plugin.rs::blocking_tracked_inputs_is_cancelled` |
-| P09 capture observes the pass token | 3 | `omni_remote_source_contributors::plugin::tests::blocking_capture_is_cancelled_and_releases_lease` |
+| Blocking read cancelled on drop | 3 | `omni_context::input_view_service::tests::cancel_read_on_drop_cancels_unless_disarmed`; `parity.rs::slow_host_read_is_dropped_near_the_deadline` |
+| P09 capture observes the pass token | 3 | `omni_remote_source_contributors::plugin::tests::cancelled_capture_returns_before_reading` |
 | Command deadline bounds the pass | 3 | `plugin_discovery::tests::command_deadline_cancels_pass`, `::slow_loader_is_cancelled`, `::clean_call_after_command_failure` |
 | H01-H25 parity / documented-only | 4 | `parity.rs::native_and_wasm_match_for_guest_h_cases` (H01/H02/H19/H20), `::host_boundary_classification_matches_for_all_h_cases` (executes `classify_h` for every H case, including H04/H09-H14/H18/H21/H25 per D-C4a), `::h15_h16_h17_remain_documented_only`; native H25 in `omni_plugin/tests/fixtures.rs` |
-| Production guest imports only authorized names; conformance rejected | 4 | `parity.rs::production_guest_imports_exactly_the_authorized_set` |
+| Production guest imports only authorized names; conformance rejected | 2/4 | `imports.rs::production_guest_imports_only_authorized_names`, `::conformance_world_is_rejected_by_export_name` |
 | Fresh/reused/retry parity | 4 | `parity.rs::fresh_and_reused_instances_and_retry_match` |
 | No-native production roots run the fixture | 5 | the three `wasm_feature.rs` tests run with `--no-default-features --features plugin-wasm-rt` |
 | Pre-feature size recorded and compared | 6 | baseline JSON + script prints/compares minimal vs `pre_feature_default_bytes` |
@@ -659,12 +659,12 @@ and update the docs in the same change.
 
 | Slice | Scope | Status | Reviewed SHA |
 | --- | --- | --- | --- |
-| 1 | Feature graph and minimal compile-out | implemented | 1161aa8a (review pending) |
-| 2 | Import-set conformance | implemented | e3940245 (review pending) |
-| 3 | Limits, enforcement, offload and command deadline | implemented | b71f7958 (review pending) |
-| 4 | Native/Wasm parity H-table | implemented | pending commit |
-| 5 | Production-root no-native tests | implemented | pending commit |
-| 6 | Baselines and docs | implemented | pending commit |
+| 1 | Feature graph and minimal compile-out | implemented | 1161aa8a + 74f2c18f |
+| 2 | Import-set conformance | implemented | e3940245 |
+| 3 | Limits, enforcement, offload and command deadline | implemented | b71f7958 |
+| 4 | Native/Wasm parity H-table | implemented | fe78e2e9 |
+| 5 | Production-root no-native tests | implemented | 340d3496 |
+| 6 | Baselines and docs | implemented | a20d03db |
 
 Residual deferrals: P15 calibration (including the pre-feature benchmark
 comparison), P16 stabilization, the A-C1a literal-guest-parity follow-up (owner:

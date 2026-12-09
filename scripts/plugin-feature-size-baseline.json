@@ -2,18 +2,18 @@
   "target": "x86_64-unknown-linux-gnu",
   "profile": "release",
   "strip": "debuginfo",
-  "baseline_commit": "8a84ce30",
+  "baseline_commit": "a20d03db",
   "pre_feature_commit": "e595b68f",
   "measured_on": "2026-12-10",
-  "note": "Post-feature default/minimal bytes are the PR #245 measurements on this branch. The pre-feature default was rebuilt for this batch from a clean `git archive e595b68f` checkout with the CI bridge placeholder (services/bridge-service/dist/index.mjs with `export {};`) and `cargo build -p omni --release --locked` on nightly-2026-11-13. e595b68f is the P13/P14 baseline (it includes P12/#246). The 2 MiB allowance absorbs compiler and linker noise.",
+  "note": "Default/minimal bytes are measured on this completion branch with `cargo build -p omni --release --locked` on nightly-2026-11-13 (the CI bridge placeholder at services/bridge-service/dist/index.mjs is present). The pre-feature default was rebuilt the same way from a clean `git archive e595b68f` checkout; e595b68f is the P13/P14 baseline and includes P12/#246. The 2 MiB allowance absorbs compiler and linker noise.",
   "pre_feature_default_bytes": 73262352,
   "pre_feature_default_max_bytes": 75358848,
   "default": {
-    "bytes": 89604112,
-    "max_bytes": 91701264
+    "bytes": 90485336,
+    "max_bytes": 92582520
   },
   "minimal": {
-    "bytes": 72454648,
-    "max_bytes": 74551800
+    "bytes": 69093256,
+    "max_bytes": 71190408
   }
 }
