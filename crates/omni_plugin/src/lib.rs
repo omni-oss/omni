@@ -22,6 +22,8 @@ pub mod registry;
 pub mod services;
 pub mod state;
 pub mod strict;
+#[doc(hidden)]
+pub mod test_support;
 
 pub use claim::{
     Claim, ClaimError, ClaimKind, ClaimPackageSystemError, ClaimSortKey,

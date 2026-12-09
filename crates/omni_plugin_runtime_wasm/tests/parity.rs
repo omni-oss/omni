@@ -370,6 +370,76 @@ async fn slow_host_read_is_dropped_near_the_deadline() {
     assert_eq!(error.kind, ErrorKind::Timeout, "{error}");
 }
 
+fn h_fixture(id: &str) -> serde_json::Value {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h")
+        .join(format!("{id}.json"));
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    serde_json::from_str(&text).expect("fixture JSON")
+}
+
+#[test]
+fn host_boundary_classification_matches_for_all_h_cases() {
+    use omni_plugin::test_support::{HClassification, classify_h};
+
+    for number in 1..=25 {
+        let id = format!("H{number:02}");
+        let fixture = h_fixture(&id);
+        let classification =
+            classify_h(&id, &fixture).unwrap_or_else(|error| panic!("{error}"));
+        let executable = fixture["executable"].as_bool().unwrap_or(false);
+        if !executable {
+            assert_eq!(
+                classification,
+                HClassification::Documented,
+                "{id} must be documented-only"
+            );
+            continue;
+        }
+        assert_ne!(
+            classification,
+            HClassification::Documented,
+            "{id} is executable"
+        );
+        if !matches!(id.as_str(), "H01" | "H02" | "H03") {
+            continue;
+        }
+        if let Some(expected) = fixture["expected"]["cases"]
+            .as_array()
+            .and_then(|cases| cases.first())
+            .and_then(|case| case["classification"].as_str())
+        {
+            match expected {
+                "valid" => {
+                    assert_eq!(classification, HClassification::Valid, "{id}")
+                }
+                "invalid" => {
+                    assert_eq!(classification, HClassification::Invalid, "{id}")
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[test]
+fn h15_h16_h17_remain_documented_only() {
+    use omni_plugin::test_support::{HClassification, classify_h};
+    for id in ["H15", "H16", "H17"] {
+        let fixture = h_fixture(id);
+        assert_eq!(
+            fixture["executable"].as_bool(),
+            Some(false),
+            "{id} must stay documented-only"
+        );
+        assert_eq!(
+            classify_h(id, &fixture).expect("classify"),
+            HClassification::Documented
+        );
+    }
+}
+
 #[test]
 fn fixture_manifest_has_its_own_workspace_and_lockfile() {
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
