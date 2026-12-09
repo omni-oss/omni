@@ -97,10 +97,10 @@ pub use services::{
     FinalProjectQueries, FinalProjectQueryRequest, FinalProjectQueryResponse,
     FinalRetry, FinalTask, FinalTaskDependency, IndexEntry, IndexKind,
     IndexView, InferenceContext, ListObservation, ListRequest, NeverCancelled,
-    ObservationContext, ReadClassification, ReadKind, ReadObservation,
-    ReadRequest, ResolutionContext, Revalidation, RootStateMirror,
-    TrackedInputs, TrackedObservation, WorkspaceContext, classify_read,
-    revalidate,
+    ObservationContext, OwnedPluginServices, ReadClassification, ReadKind,
+    ReadObservation, ReadRequest, ResolutionContext, Revalidation,
+    RootStateMirror, TrackedInputs, TrackedObservation, WorkspaceContext,
+    classify_read, revalidate,
 };
 pub use state::{StateSnapshot, StateUpdate, StateValue};
 pub use strict::{DecodeError, DecodeReason, StrictObject, decode_strict};

@@ -1,0 +1,46 @@
+package omni:project-discovery@0.1.0;
+
+/// Host services available to an external project-discovery plugin.
+///
+/// Every payload is a JSON string whose shape is the `project_discovery` v0
+/// contract. Keeping the component ABI as typed functions with JSON payloads
+/// avoids a second generated type system while preserving the exact contract
+/// decoders already used by native handlers. There is no WASI, process,
+/// network, clock, random or raw-filesystem import.
+interface host {
+    record host-error {
+        kind: string,
+        message: string,
+    }
+
+    /// Tracked, bounded read through the host input view.
+    read: func(request: string) -> result<string, host-error>;
+    /// Tracked expected-absence check.
+    exists: func(request: string) -> result<string, host-error>;
+    /// Bounded index listing for the filter stage.
+    list-index: func(request: string) -> result<string, host-error>;
+    /// Authorized claim query for inference, resolution or observation.
+    claims: func(request: string) -> result<string, host-error>;
+    /// Authorized catalog query for resolution or observation.
+    catalog: func(request: string) -> result<string, host-error>;
+    /// Authorized final-project query for observation.
+    final-projects: func(request: string) -> result<string, host-error>;
+}
+
+interface hooks {
+    record guest-error {
+        kind: string,
+        message: string,
+    }
+
+    on-workspace: func(request: string) -> result<string, guest-error>;
+    filter-candidates: func(request: string) -> result<string, guest-error>;
+    infer-projects: func(request: string) -> result<string, guest-error>;
+    resolve-dependencies: func(request: string) -> result<string, guest-error>;
+    observe: func(request: string) -> result<string, guest-error>;
+}
+
+world project-discovery {
+    import host;
+    export hooks;
+}

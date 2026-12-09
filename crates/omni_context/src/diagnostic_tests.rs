@@ -403,7 +403,7 @@ fn plugin_discovery_cancellation_and_restart_exhaustion_have_codes() {
 #[test]
 fn plugin_discovery_structured_errors_have_codes() {
     let cause = crate::plugin_discovery::DiscoveryCause {
-        code: "input_view.denied",
+        code: "input_view.denied".into(),
         activation: Some("@omni/javascript".into()),
         hook: Some("infer-projects"),
         root: Some("solo".into()),

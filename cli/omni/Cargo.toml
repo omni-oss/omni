@@ -7,15 +7,17 @@ authors.workspace = true
 repository.workspace = true
 
 [features]
-default = ["plugin-native-builtins"]
+default = ["plugin-native-builtins", "plugin-wasm-rt"]
 plugin-native-builtins = ["omni_cli_core/plugin-native-builtins"]
+plugin-wasm-rt = ["omni_cli_core/plugin-wasm-rt", "dep:omni_plugin_runtime_wasm"]
 dhat-heap = ["dep:dhat"]
 vendored-openssl = ["omni_cli_core/vendored-openssl"]
 
 [dependencies]
 scopeguard = { workspace = true }
 dhat = { workspace = true, optional = true }
-omni_cli_core = { workspace = true }
+omni_cli_core = { workspace = true, default-features = false }
+omni_plugin_runtime_wasm = { workspace = true, optional = true, default-features = false, features = ["plugin"] }
 omni_setup = { workspace = true }
 tracing-log = { workspace = true }
 tracing-subscriber = { workspace = true }

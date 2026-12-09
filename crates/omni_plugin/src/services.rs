@@ -1,6 +1,7 @@
 //! Host-service trait views and invocation contexts.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use omni_config_types::TeraExprBoolean;
@@ -872,6 +873,9 @@ pub struct WorkspaceContext<'a> {
     pub limits: &'a Limits,
     pub cancellation: &'a dyn Cancellation,
     pub state: &'a StateSnapshot,
+    /// Owned handles for runtimes that need to keep an invocation across a
+    /// cached store/instance. Native handlers use the borrowed fields above.
+    pub owned: Option<OwnedPluginServices>,
 }
 
 pub struct CandidateContext<'a> {
@@ -880,6 +884,7 @@ pub struct CandidateContext<'a> {
     pub budget: &'a dyn Budget,
     pub limits: &'a Limits,
     pub cancellation: &'a dyn Cancellation,
+    pub owned: Option<OwnedPluginServices>,
 }
 
 pub struct InferenceContext<'a> {
@@ -889,6 +894,7 @@ pub struct InferenceContext<'a> {
     pub limits: &'a Limits,
     pub cancellation: &'a dyn Cancellation,
     pub budget: &'a dyn Budget,
+    pub owned: Option<OwnedPluginServices>,
 }
 
 pub struct ResolutionContext<'a> {
@@ -898,6 +904,7 @@ pub struct ResolutionContext<'a> {
     pub limits: &'a Limits,
     pub cancellation: &'a dyn Cancellation,
     pub budget: &'a dyn Budget,
+    pub owned: Option<OwnedPluginServices>,
 }
 
 pub struct ObservationContext<'a> {
@@ -908,6 +915,24 @@ pub struct ObservationContext<'a> {
     pub limits: &'a Limits,
     pub cancellation: &'a dyn Cancellation,
     pub budget: &'a dyn Budget,
+    pub owned: Option<OwnedPluginServices>,
+}
+
+/// Owned service handles for cached-instance runtimes.
+///
+/// Every entry is optional because each hook exposes a different subset. A
+/// runtime copies only the handles that its stage is authorized to use.
+#[derive(Clone, Default)]
+pub struct OwnedPluginServices {
+    pub inputs: Option<Arc<dyn TrackedInputs>>,
+    pub index: Option<Arc<dyn IndexView>>,
+    pub claims: Option<Arc<dyn ClaimQueries>>,
+    pub catalog: Option<Arc<dyn CatalogQueries>>,
+    pub final_projects: Option<Arc<dyn FinalProjectQueries>>,
+    pub budget: Option<Arc<dyn Budget>>,
+    pub cancellation: Option<Arc<dyn Cancellation>>,
+    pub state: Option<Arc<StateSnapshot>>,
+    pub limits: Option<Arc<Limits>>,
 }
 
 #[cfg(test)]

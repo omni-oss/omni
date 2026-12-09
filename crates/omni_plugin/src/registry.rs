@@ -160,12 +160,27 @@ impl ModuleRegistry {
         manifest: PluginManifest,
         handlers: ProjectDiscoveryHandlers,
     ) -> Result<(), RegistryError> {
+        self.register_project_discovery_with_runtime(
+            manifest,
+            handlers,
+            omni_plugin_configurations::PluginRuntime::Native,
+        )
+    }
+
+    /// Register a module for the expected runtime. Native builtins use
+    /// `Native`; the Wasm adapter uses `Wasm`. The manifest is otherwise
+    /// validated identically, including hook-set and participation rules.
+    pub fn register_project_discovery_with_runtime(
+        &mut self,
+        manifest: PluginManifest,
+        handlers: ProjectDiscoveryHandlers,
+        runtime: omni_plugin_configurations::PluginRuntime,
+    ) -> Result<(), RegistryError> {
         if self.project_discovery.is_some() {
             return Err(RegistryError::AlreadyRegistered);
         }
         manifest.validate().map_err(RegistryError::Manifest)?;
-        if manifest.runtime != omni_plugin_configurations::PluginRuntime::Native
-        {
+        if manifest.runtime != runtime {
             return Err(RegistryError::UnsupportedRuntime {
                 runtime: manifest.runtime,
             });

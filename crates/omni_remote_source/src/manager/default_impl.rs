@@ -52,6 +52,13 @@ fn used_marker(pin_dir: &Path) -> PathBuf {
     pin_dir.with_file_name(name)
 }
 
+/// The error for a source that is not installed in the shared store.
+fn not_installed(kind: &str, locator: &str) -> Error {
+    Error::custom(format!(
+        "the {kind} source `{locator}` is not installed; run `omni remote-sources install --plugins`"
+    ))
+}
+
 /// `<pin>.manifest`, the sibling file listing a published tree's files. It
 /// lives outside the tree so it can never collide with a tracked file.
 fn manifest_path(pin_dir: &Path) -> PathBuf {
@@ -295,6 +302,42 @@ impl<TSys: RemoteSourceSys> RemoteSourceManager<TSys> {
         let leased = self.materialize_leased(source).await?;
         leases.hold(leased.lease);
         Ok(leased.source)
+    }
+
+    /// Resolve `source` from the installed store without fetching or writing
+    /// the lockfile. The lockfile must already pin the source and its tree
+    /// must be complete; otherwise the error names the install command.
+    ///
+    /// The checkout is leased into `leases` before completeness is checked,
+    /// so a concurrent prune cannot delete it between the check and the read.
+    pub async fn installed_only_into(
+        &self,
+        source: &RemoteSource,
+        leases: &LeaseSet,
+    ) -> Result<MaterializedSource, Error> {
+        let spec = source.spec();
+        let kind = source.kind();
+        let driver = self.drivers.get(kind).ok_or_else(|| {
+            Error::custom(format!("no driver for source kind `{kind}`"))
+        })?;
+        let slug = safe_slug(&driver.slug(&spec));
+        let Some(pin) =
+            self.lockfile.pin(kind, &spec.locator, &spec.selector).await
+        else {
+            return Err(not_installed(kind, &spec.locator));
+        };
+        check_pin(kind, &spec, &pin)?;
+        self.check_layout_readonly().await?;
+        let tree = self.tree_dir(kind, &slug, &pin);
+        let lease =
+            SourceLease::acquire(&self.store_root_path, kind, &slug, &pin)
+                .await?;
+        if !self.tree_is_complete(&tree).await {
+            return Err(not_installed(kind, &spec.locator));
+        }
+        self.mark_used(&tree).await;
+        leases.hold(Arc::new(lease));
+        Ok(MaterializedSource { root: tree, pin })
     }
 
     /// [`materialize_leased`](Self::materialize_leased) for an explicit kind.

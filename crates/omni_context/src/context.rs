@@ -42,6 +42,44 @@ use omni_configurations::{
     RemoteCacheConfiguration, TaskExtensionError, WorkspaceConfiguration,
 };
 
+/// Per-context external marker cache. Cloning a context starts with an empty
+/// cache and equality ignores it, so the cache never changes context identity.
+#[derive(Default)]
+struct ExternalMarkerCache(
+    std::sync::Mutex<Vec<omni_plugin_configurations::MarkerDeclaration>>,
+);
+
+impl ExternalMarkerCache {
+    fn set(&self, markers: Vec<omni_plugin_configurations::MarkerDeclaration>) {
+        *self.0.lock().unwrap_or_else(|error| error.into_inner()) = markers;
+    }
+
+    fn get(&self) -> Vec<omni_plugin_configurations::MarkerDeclaration> {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+}
+
+impl Clone for ExternalMarkerCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for ExternalMarkerCache {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for ExternalMarkerCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ExternalMarkerCache(..)")
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Context<TSys: ContextSys = RealSysSync> {
     env_root_dir_marker: String,
@@ -67,6 +105,9 @@ pub struct Context<TSys: ContextSys = RealSysSync> {
     tracing_config: TracingConfig,
     plugin_discovery:
         Option<std::sync::Arc<crate::plugin_discovery::PluginDiscoveryRuntime>>,
+    /// External marker declarations derived by this context's discovery.
+    /// Kept per context so a reload sharing the runtime cannot overwrite them.
+    external_markers: ExternalMarkerCache,
     sys: TSys,
 }
 
@@ -262,6 +303,7 @@ impl<TSys: ContextSys> Context<TSys> {
             sys,
             tracing_config: tracing_config.clone(),
             plugin_discovery: None,
+            external_markers: ExternalMarkerCache::default(),
         };
 
         tracing::trace!(
@@ -445,6 +487,25 @@ impl<TSys: ContextSys> Context<TSys> {
         Ok(self.with_plugin_discovery_runtime(std::sync::Arc::new(runtime)))
     }
 
+    /// Attach the external plugin loader to the plugin discovery runtime.
+    #[allow(clippy::result_large_err)]
+    pub fn with_external_plugin_registration_source(
+        self,
+        source: std::sync::Arc<
+            dyn omni_plugin_host::ExternalPluginRegistrationSource,
+        >,
+    ) -> Result<Self, ContextError> {
+        let Some(runtime) = &self.plugin_discovery else {
+            return Err(ContextErrorInner::Internal(
+                "external plugin loader requires a plugin discovery runtime"
+                    .to_owned(),
+            )
+            .into());
+        };
+        runtime.set_external_source(source);
+        Ok(self)
+    }
+
     /// Attach the compiled-in builtin adapters. Production composition roots
     /// call this once after `Context` construction. It validates the builtin
     /// feature gate, then attaches the unfiltered builtin registry even when no
@@ -452,18 +513,11 @@ impl<TSys: ContextSys> Context<TSys> {
     /// command-scoped budgets.
     #[allow(clippy::result_large_err)]
     pub fn with_builtin_plugin_discovery(self) -> Result<Self, ContextError> {
-        let builtin_entries: Vec<_> = self
-            .workspace
-            .plugins
-            .iter()
-            .filter(|entry| entry.is_builtin())
-            .cloned()
-            .collect();
         omni_plugin_configurations::validate_enabled_support(
-            &builtin_entries,
+            &self.workspace.plugins,
             omni_plugin_configurations::PluginFeatureSupport {
                 native_builtins: cfg!(feature = "plugin-native-builtins"),
-                wasm: false,
+                wasm: cfg!(feature = "plugin-wasm-rt"),
             },
         )?;
         let registrations =
@@ -768,6 +822,19 @@ impl<TSys: ContextSys> Context<TSys> {
         self.discover_project_paths_with(&walker).await
     }
 
+    fn set_external_markers(
+        &self,
+        markers: Vec<omni_plugin_configurations::MarkerDeclaration>,
+    ) {
+        self.external_markers.set(markers);
+    }
+
+    fn external_markers(
+        &self,
+    ) -> Vec<omni_plugin_configurations::MarkerDeclaration> {
+        self.external_markers.get()
+    }
+
     /// The default walk's marker selection, for revalidation.
     pub(crate) fn default_marker_reselect(
         &self,
@@ -786,8 +853,9 @@ impl<TSys: ContextSys> Context<TSys> {
     {
         let root_dir = self.root_dir().to_path_buf();
         let projects = self.workspace.projects.clone().normalize();
-        let markers =
+        let mut markers =
             omni_plugin_builtins::marker_declarations(&self.workspace.plugins);
+        markers.extend(self.external_markers());
         let cache_dir = self.canonical_cache_dir();
         let sys = self.sys.clone();
         std::sync::Arc::new(move || {
@@ -819,8 +887,42 @@ impl<TSys: ContextSys> Context<TSys> {
         #[cfg(test)]
         walk_count::increment();
         let projects = self.workspace.projects.clone().normalize();
-        let markers =
+        let mut markers =
             omni_plugin_builtins::marker_declarations(&self.workspace.plugins);
+        if let Some(runtime) = &self.plugin_discovery
+            && runtime.has_external_source()
+        {
+            let external = self.external_plugin_registrations(runtime).await?;
+            self.set_external_markers(
+                external
+                    .iter()
+                    .flat_map(|item| {
+                        item.registration
+                            .manifest()
+                            .modules
+                            .project_discovery
+                            .as_ref()
+                            .into_iter()
+                            .flat_map(|module| {
+                                module
+                                    .discovery
+                                    .as_ref()
+                                    .into_iter()
+                                    .flat_map(|discovery| {
+                                        discovery.markers.iter().map(|marker| {
+                                            omni_plugin_configurations::MarkerDeclaration::new(
+                                                item.registration.effective_id(),
+                                                marker,
+                                                omni_plugin_configurations::MarkerKind::Project,
+                                            )
+                                        })
+                                    })
+                            })
+                    })
+                    .collect(),
+            );
+        }
+        markers.extend(self.external_markers());
         let mut discovered = ProjectDiscovery::new(
             self.root_dir(),
             &projects.include,
@@ -867,6 +969,68 @@ impl<TSys: ContextSys> Context<TSys> {
     }
 
     #[allow(clippy::result_large_err)]
+    async fn external_plugin_registrations(
+        &self,
+        runtime: &crate::plugin_discovery::PluginDiscoveryRuntime,
+    ) -> Result<Vec<omni_plugin_host::ExternalPluginRegistration>, ContextError>
+    {
+        if !self
+            .workspace
+            .plugins
+            .iter()
+            .any(|entry| entry.is_enabled() && !entry.is_builtin())
+        {
+            return Ok(Vec::new());
+        }
+        let Some(source) = runtime.external_source() else {
+            return Err(
+                crate::context::ContextErrorInner::PluginRuntimeUnavailable {
+                    message:
+                        "an enabled external plugin has no attached loader"
+                            .to_owned(),
+                }
+                .into(),
+            );
+        };
+        let sources_dir = self.sources_dir()?;
+        let lockfile = self.omni_dir().join("sources").join("lock.json");
+        let deadline = std::time::Instant::now()
+            + std::time::Duration::from_millis(
+                runtime
+                    .config
+                    .limits
+                    .get(omni_plugin::LimitId::InferenceCommandDeadline)
+                    .unwrap_or(30_000),
+            );
+        source
+            .registrations(
+                &self.workspace,
+                self.root_dir(),
+                sources_dir,
+                &lockfile,
+                runtime.cancellation(),
+                deadline,
+            )
+            .await
+            .map_err(|error| {
+                ContextError::from(ContextErrorInner::PluginDiscovery {
+                    message: format!(
+                        "external plugin load failed: {}",
+                        error.message
+                    ),
+                    causes: vec![crate::plugin_discovery::DiscoveryCause {
+                        code: error.code,
+                        activation: None,
+                        hook: None,
+                        root: None,
+                        path: None,
+                        message: error.message,
+                    }],
+                })
+            })
+    }
+
+    #[allow(clippy::result_large_err)]
     async fn load_discovered_project_configs(
         &self,
         project_paths: DiscoveredProjectPaths,
@@ -890,6 +1054,7 @@ impl<TSys: ContextSys> Context<TSys> {
         let declared_markers: Vec<String> =
             omni_plugin_builtins::marker_declarations(&self.workspace.plugins)
                 .into_iter()
+                .chain(self.external_markers())
                 .map(|declaration| declaration.marker)
                 .collect();
         let raw = build_root_index(
@@ -971,12 +1136,42 @@ impl<TSys: ContextSys> Context<TSys> {
         if let (Some(runtime), Some(bootstrap)) =
             (&self.plugin_discovery, &bootstrap)
         {
+            let external = self.external_plugin_registrations(runtime).await?;
+            self.set_external_markers(
+                external
+                    .iter()
+                    .flat_map(|item| {
+                        item.registration
+                            .manifest()
+                            .modules
+                            .project_discovery
+                            .as_ref()
+                            .into_iter()
+                            .flat_map(|module| {
+                                module
+                                    .discovery
+                                    .as_ref()
+                                    .into_iter()
+                                    .flat_map(|discovery| {
+                                        discovery.markers.iter().map(|marker| {
+                                            omni_plugin_configurations::MarkerDeclaration::new(
+                                                item.registration.effective_id(),
+                                                marker,
+                                                omni_plugin_configurations::MarkerKind::Project,
+                                            )
+                                        })
+                                    })
+                            })
+                    })
+                    .collect(),
+            );
             let mut workspace_inputs =
-                crate::plugin_discovery::workspace_load_inputs(
+                crate::plugin_discovery::workspace_load_inputs_with_external(
                     runtime,
                     Some(&self.workspace),
                     self.root_dir(),
                     &self.workspace_source.0,
+                    &external,
                 )?;
             workspace_inputs.reselect_markers = Some(reselect);
             let input_budget = fresh_budgets.then(|| {
@@ -1653,7 +1848,7 @@ fn enabled_activation_ids(
         .collect()
 }
 
-omni_codes::prefixes!("workspace");
+omni_codes::prefixes!("workspace", "plugin_runtime");
 
 #[derive(Debug, thiserror::Error, omni_diagnostic::Diagnostic)]
 #[error(transparent)]
@@ -1800,6 +1995,14 @@ pub(crate) enum ContextErrorInner {
     UnsupportedPluginFeature(
         #[from] omni_plugin_configurations::UnsupportedPluginFeature,
     ),
+
+    /// An enabled external plugin has no attached runtime loader.
+    #[error("external plugin loading is unavailable: {message}")]
+    #[diagnostic(
+        code = "plugin_runtime.loader_unavailable",
+        hint = "use a production entrypoint that attaches the Wasm loader, or disable the external plugin"
+    )]
+    PluginRuntimeUnavailable { message: String },
 
     /// A host-owned input-view failure (view open, bootstrap replay or
     /// revalidation). The `input_view.*` code and its hint are kept.
@@ -2022,7 +2225,7 @@ mod tests {
         let error = ContextErrorInner::PluginDiscovery {
             message: "read denied".into(),
             causes: vec![crate::plugin_discovery::DiscoveryCause {
-                code: "input_view.denied",
+                code: "input_view.denied".into(),
                 activation: Some("@omni/javascript".into()),
                 hook: Some("infer-projects"),
                 root: Some("solo".into()),

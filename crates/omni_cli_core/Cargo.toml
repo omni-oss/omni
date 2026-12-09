@@ -7,8 +7,9 @@ repository.workspace = true
 version = "0.21.0"
 
 [features]
-default = ["plugin-native-builtins"]
-plugin-native-builtins = ["omni_context/plugin-native-builtins"]
+default = ["plugin-native-builtins", "plugin-wasm-rt"]
+plugin-native-builtins = ["omni_context/plugin-native-builtins", "omni_api/plugin-native-builtins", "omni_mcp_core/plugin-native-builtins"]
+plugin-wasm-rt = ["omni_context/plugin-wasm-rt", "omni_api/plugin-wasm-rt", "omni_mcp_core/plugin-wasm-rt"]
 vendored-openssl = [
     "omni_cache/vendored-openssl",
     "omni_execution_plan/vendored-openssl",
@@ -77,7 +78,7 @@ omni_configurations = { workspace = true }
 omni_constants = { workspace = true }
 omni_generator_configurations = { workspace = true }
 omni_generator = { workspace = true }
-omni_context = { workspace = true }
+omni_context = { workspace = true, default-features = false }
 omni_term_ui = { workspace = true }
 omni_messages = { workspace = true }
 omni_command_config = { workspace = true }
@@ -108,8 +109,8 @@ omni_git_utils = { workspace = true }
 tempfile = { workspace = true }
 omni_remote_source = { workspace = true }
 omni_remote_source_contributors = { workspace = true }
-omni_api = { workspace = true }
-omni_mcp_core = { workspace = true }
+omni_api = { workspace = true, default-features = false }
+omni_mcp_core = { workspace = true, default-features = false }
 parking_lot = { workspace = true }
 indicatif = { workspace = true }
 omni_file_data_serde = { workspace = true }

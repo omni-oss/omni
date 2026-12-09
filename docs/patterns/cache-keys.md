@@ -115,6 +115,17 @@ reads is the safe direction.
   (the inferred-task fallback is false) until opted in, and a manifest edit
   invalidates reuse even with `cache.key.defaults: false`.
 
+### Audit: Wasm plugin runtime (P13/P14)
+
+- `CACHE_KEY_VERSION` stays `1`, and no task-cache key construction, encoding or
+  remote-cache protocol changes. `omni_plugin_runtime_wasm` caches compiled
+  components in memory only, keyed by the captured component digest, the engine
+  fingerprint and the WIT package version. That cache is not a task cache, is not
+  persisted, and is not part of any task key. Process exit discards it.
+- External plugin output reaches the task model only through the existing host
+  commit path, so inferred task identities are built exactly as for native
+  plugins.
+
 ## Rehearsing mixed versions
 
 Rollback is by binary, so rehearse both directions against one disposable store:

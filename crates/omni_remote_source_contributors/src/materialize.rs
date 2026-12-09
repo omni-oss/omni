@@ -64,6 +64,26 @@ where
     })
 }
 
+/// Resolves `source` from the installed store only, without fetching or
+/// writing the lockfile, and leases the checkout into `leases`.
+pub(crate) async fn installed_only_source<TSys>(
+    manager: &RemoteSourceManager<TSys>,
+    source: &RemoteSource,
+    leases: &LeaseSet,
+) -> Result<MaterializedSource, omni_remote_source::error::Error>
+where
+    TSys: RemoteSourceSys,
+{
+    let installed = manager.installed_only_into(source, leases).await?;
+    Ok(MaterializedSource {
+        reference: RemoteSourceRef {
+            source: source.clone(),
+            pin: installed.pin,
+        },
+        root: installed.root,
+    })
+}
+
 /// Materializes every remote source in a flat source list. Shared by the
 /// generator and tool contributors, whose source lists carry no extra fields.
 /// Each checkout is leased into `leases`.

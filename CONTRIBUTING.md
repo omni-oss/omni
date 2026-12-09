@@ -21,6 +21,8 @@ Tasks run through omni and are defined in `omni/presets/*.omni.yaml`. CI runs th
 
 - Vite projects (for example `@omni-oss/channels`) have no `test:unit` or `build` package scripts; their presets run `vitest` and `bun x vite build` directly. Prefer the scoped omni task (`omni run <task> -p <project>`) for TS projects.
 - Plugin contract fixtures (P01, docs-only): `python3 docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/validate.py`. It validates the H01-H25 and adapter fixtures, the `p01-*` markers in §18.3 and the contract's relative links; it needs only Python 3 and no network.
+- Wasm plugin runtime fixtures: `scripts/build-plugin-fixtures.sh` rebuilds the committed guest with `wasm-tools 1.263.0` and prints the pinned `wasmtime`, `wit-bindgen` and `wasm-tools` versions.
+- Plugin feature matrix: `scripts/check-plugin-features.sh` builds, tests and asserts the default, no-wasm (`plugin-native-builtins`), no-native (`plugin-wasm-rt`) and minimal configurations with a distinct `CARGO_TARGET_DIR` each. It also compares the release binary sizes with `scripts/plugin-feature-size-baseline.json`. Set `PLUGIN_FEATURE_BENCH=1` to run the minimal benchmark guard; `SKIP_SIZE=1` and `SKIP_TESTS=1` are for local iteration only.
 - `cli/omni` lint needs `@omni-oss/bridge-service#build` first.
 - Slow: whole-workspace runs and cross-target builds (`build:<target>`). Leave these to CI.
 - Only CI runs: cross-target builds, publishing, release and perf-dashboard workflows (`.github/workflows`).

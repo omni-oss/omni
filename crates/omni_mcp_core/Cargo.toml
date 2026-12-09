@@ -11,8 +11,9 @@ name = "omni_mcp_core"
 path = "src/lib.rs"
 
 [features]
-default = ["plugin-native-builtins"]
-plugin-native-builtins = ["omni_context/plugin-native-builtins"]
+default = ["plugin-native-builtins", "plugin-wasm-rt"]
+plugin-native-builtins = ["omni_api/plugin-native-builtins"]
+plugin-wasm-rt = ["omni_api/plugin-wasm-rt", "dep:omni_plugin_runtime_wasm"]
 
 [dependencies]
 eyre = { workspace = true }
@@ -24,8 +25,9 @@ serde_json = { workspace = true }
 tokio = { workspace = true }
 rmcp = { workspace = true }
 schemars = { workspace = true }
-omni_api = { workspace = true }
-omni_context = { workspace = true }
+omni_api = { workspace = true, default-features = false }
+omni_plugin_runtime_wasm = { workspace = true, optional = true, default-features = false, features = ["plugin"] }
+omni_context = { workspace = true, default-features = false }
 omni_tracing_subscriber = { workspace = true }
 omni_messages = { workspace = true }
 omni_diagnostic = { workspace = true }

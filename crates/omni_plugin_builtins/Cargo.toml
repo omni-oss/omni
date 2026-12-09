@@ -6,7 +6,7 @@ repository.workspace = true
 version = "0.1.0"
 
 [features]
-default = ["plugin-native-builtins"]
+default = []
 plugin-native-builtins = []
 
 [dependencies]

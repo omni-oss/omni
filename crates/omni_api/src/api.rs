@@ -151,7 +151,7 @@ impl<S: OmniEventSubscriber> OmniApiBuilder<S> {
         };
 
         let ctx = Context::new_with_cache_dir(
-            sys,
+            sys.clone(),
             &self.workspace_config.env,
             &root_dir,
             self.workspace_config.inherit_env_vars,
@@ -168,6 +168,15 @@ impl<S: OmniEventSubscriber> OmniApiBuilder<S> {
                 .or_else(|| self.workspace_config.sources_dir.clone()),
         )?
         .with_builtin_plugin_discovery()?;
+        #[cfg(feature = "plugin-wasm-rt")]
+        let ctx = {
+            let loader = std::sync::Arc::new(
+                omni_plugin_runtime_wasm::discovery::WasmExternalPluginLoader::new(
+                    sys.clone(),
+                ),
+            );
+            ctx.with_external_plugin_registration_source(loader)?
+        };
 
         let setup_guard = if self.with_setup {
             omni_setup::initialize(omni_setup::InitConfig::builder().build())

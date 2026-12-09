@@ -98,7 +98,7 @@ pub struct WorkspaceLoadInputs {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct DiscoveryCause {
     /// Stable `input_view.*` code of the failed read.
-    pub code: &'static str,
+    pub code: String,
     pub activation: Option<String>,
     pub hook: Option<&'static str>,
     pub root: Option<String>,
@@ -109,7 +109,7 @@ pub struct DiscoveryCause {
 impl From<InputFailure> for DiscoveryCause {
     fn from(failure: InputFailure) -> Self {
         Self {
-            code: failure.code,
+            code: failure.code.to_owned(),
             activation: failure.activation,
             hook: failure.hook.map(|hook| hook.as_str()),
             root: failure.root.map(|root| root.path().as_str().to_owned()),
@@ -406,6 +406,14 @@ pub struct PluginDiscoveryRuntime {
     pub registry: HostRegistry,
     /// Base host config. Its identity is recomputed per load.
     pub config: HostConfig,
+    /// Optional external-plugin loader. The runtime is context-neutral.
+    external_source: Mutex<
+        Option<
+            std::sync::Arc<
+                dyn omni_plugin_host::ExternalPluginRegistrationSource,
+            >,
+        >,
+    >,
     pub inference: Mutex<Option<InferenceRuntime>>,
     /// Whether `inference` is the disk store, which follows a
     /// cache-dir change on reload. Injected stores are never replaced.
@@ -482,6 +490,7 @@ impl PluginDiscoveryRuntime {
         Self {
             registry,
             config,
+            external_source: Mutex::new(None),
             inference: Mutex::new(None),
             inference_is_disk_store: false,
             input_root: None,
@@ -512,6 +521,28 @@ impl PluginDiscoveryRuntime {
             #[cfg(test)]
             chunk_hook: None,
         }
+    }
+
+    /// Attach the external-plugin loader.
+    pub fn set_external_source(
+        &self,
+        source: std::sync::Arc<
+            dyn omni_plugin_host::ExternalPluginRegistrationSource,
+        >,
+    ) {
+        *lock_unpoisoned(&self.external_source) = Some(source);
+    }
+
+    pub fn has_external_source(&self) -> bool {
+        lock_unpoisoned(&self.external_source).is_some()
+    }
+
+    pub(crate) fn external_source(
+        &self,
+    ) -> Option<
+        std::sync::Arc<dyn omni_plugin_host::ExternalPluginRegistrationSource>,
+    > {
+        lock_unpoisoned(&self.external_source).clone()
     }
 
     /// Pin the input-view limits instead of resolving them from containment.
@@ -1993,11 +2024,29 @@ fn plugin_composition_error(root: &str, message: String) -> ContextError {
 /// that matches no registration is listed in `unmatched` and reported as a
 /// `workspace.plugin_unmatched` warning; it never fails the load.
 #[allow(clippy::result_large_err)]
+#[allow(dead_code)]
 pub(crate) fn workspace_load_inputs(
     base: &PluginDiscoveryRuntime,
     workspace: Option<&omni_configurations::WorkspaceConfiguration>,
     workspace_root: &Path,
     declaring_file: &Path,
+) -> Result<WorkspaceLoadInputs, ContextError> {
+    workspace_load_inputs_with_external(
+        base,
+        workspace,
+        workspace_root,
+        declaring_file,
+        &[],
+    )
+}
+
+#[allow(clippy::result_large_err)]
+pub(crate) fn workspace_load_inputs_with_external(
+    base: &PluginDiscoveryRuntime,
+    workspace: Option<&omni_configurations::WorkspaceConfiguration>,
+    workspace_root: &Path,
+    declaring_file: &Path,
+    external: &[omni_plugin_host::ExternalPluginRegistration],
 ) -> Result<WorkspaceLoadInputs, ContextError> {
     let entries = workspace.map_or(&[][..], |workspace| &workspace.plugins);
     let mut registry = HostRegistry::new();
@@ -2006,9 +2055,40 @@ pub(crate) fn workspace_load_inputs(
     let mut selections = Vec::new();
     let mut unmatched = Vec::new();
     let mut configured = Vec::new();
-    for entry in entries {
+    for (entry_index, entry) in entries.iter().enumerate() {
+        if let Some(external) = external
+            .iter()
+            .find(|candidate| candidate.activation_index == entry_index)
+        {
+            if !entry.is_enabled() {
+                continue;
+            }
+            configured.push(entry);
+            let effective = entry
+                .effective_id()
+                .unwrap_or_else(|| external.registration.effective_id());
+            let mut registration =
+                external.registration.clone().with_effective_id(effective);
+            if let Some(module) =
+                entry.base().modules.project_discovery.as_ref()
+            {
+                registration = registration
+                    .with_options(module.options.clone().into_iter().collect())
+                    .with_dependency_bindings(
+                        module
+                            .dependency_bindings
+                            .clone()
+                            .into_iter()
+                            .collect(),
+                    );
+            }
+            registry.register(registration);
+            continue;
+        }
         let Some(canonical) = entry.canonical_name() else {
-            unmatched.push("an external source".to_owned());
+            if entry.is_enabled() {
+                unmatched.push("an external source".to_owned());
+            }
             continue;
         };
         let Some(index) = base
@@ -3158,7 +3238,7 @@ fn build_plugin_inspection(
     inspection
 }
 
-fn plugin_error_text(message: String) -> ContextError {
+pub(crate) fn plugin_error_text(message: String) -> ContextError {
     crate::context::ContextErrorInner::PluginDiscovery {
         message,
         causes: Vec::new(),
@@ -3171,6 +3251,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use async_trait::async_trait;
+    use omni_diagnostic::Diagnostic as _;
     use omni_plugin::{
         EnvelopeSupport, FeatureSet, HostSupport, InferProjectsHandler,
         InferProjectsRequest, InferProjectsResponse, InferProjectsResult,
@@ -8199,8 +8280,9 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "plugin-wasm-rt")]
     #[tokio::test]
-    async fn an_enabled_external_entry_loads_with_unmatched_warning() {
+    async fn an_enabled_external_entry_without_a_loader_is_an_error() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("workspace.omni.yaml"),
@@ -8209,7 +8291,7 @@ mod tests {
         .unwrap();
         std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
         std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
-        let loaded = crate::Context::new(
+        let error = crate::Context::new(
             RealSys,
             "dev",
             tmp.path(),
@@ -8223,15 +8305,34 @@ mod tests {
         .unwrap()
         .into_loaded()
         .await
+        .unwrap_err();
+        assert_eq!(error.code(), "plugin_runtime.loader_unavailable");
+    }
+
+    #[cfg(not(feature = "plugin-wasm-rt"))]
+    #[tokio::test]
+    async fn an_enabled_external_entry_without_the_feature_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("workspace.omni.yaml"),
+            "projects:\n  - solo/**\nplugins:\n  - source: local\n    path: ./ext\n",
+        )
         .unwrap();
-        let diagnostics = loaded.discovery_diagnostics().expect("runtime");
-        assert!(
-            diagnostics
-                .items
-                .iter()
-                .any(|item| item.code == "workspace.plugin_unmatched"),
-            "{diagnostics:?}"
-        );
+        std::fs::create_dir_all(tmp.path().join("solo")).unwrap();
+        std::fs::write(tmp.path().join("solo/package.json"), "{}").unwrap();
+        let error = crate::Context::new(
+            RealSys,
+            "dev",
+            tmp.path(),
+            false,
+            ".omni",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_builtin_plugin_discovery()
+        .unwrap_err();
+        assert_eq!(error.code(), "plugin_configuration.unsupported_feature");
     }
 
     #[cfg(feature = "plugin-native-builtins")]
@@ -9793,7 +9894,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         solo_workspace(tmp.path());
         let mut plugins = String::from(
-            "plugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n  - source: local\n    path: ./plugin\n  - source: local\n    path: ./plugin\n",
+            "plugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
         );
         for index in 0..70 {
             plugins.push_str(&format!(
@@ -9822,12 +9923,13 @@ mod tests {
             diagnostics.items.len()
         );
         assert!(diagnostics.omitted > 0, "the dropped warnings are counted");
-        let repeated = diagnostics
-            .items
-            .iter()
-            .find(|item| item.message.contains("external source"))
-            .expect("the repeated external entry is retained once");
-        assert_eq!(repeated.count, 2, "two identical entries are one warning");
+        assert!(
+            diagnostics
+                .items
+                .iter()
+                .any(|item| item.code == "workspace.plugin_unmatched"),
+            "{diagnostics:?}"
+        );
     }
 
     #[tokio::test]

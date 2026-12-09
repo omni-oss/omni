@@ -27,6 +27,7 @@ pub mod composition;
 pub mod defaults;
 pub mod dispositions;
 pub mod error;
+pub mod external;
 pub mod host;
 pub mod identity;
 pub mod impact;
@@ -62,6 +63,10 @@ pub use defaults::{
 };
 pub use dispositions::Dispositions;
 pub use error::{HostError, StageError};
+pub use external::{
+    ExternalPluginLoadError, ExternalPluginRegistration,
+    ExternalPluginRegistrationSource,
+};
 pub use host::{
     AssignedRoot, Assignments, FilterStageOutcome, Host, HostConfig,
     HostMetrics, InferenceOutcomeCounts, InferenceStageOutcome,

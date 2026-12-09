@@ -17,9 +17,9 @@ use omni_plugin::{
     InferProjectsResult, InferenceContext, InferenceOutcome, InferenceRoot,
     InputPath, InputScope, LimitId, Limits, ModuleId, ObservationContext,
     ObserveRequest, OnWorkspaceRequest, OnWorkspaceResult, OutputError,
-    ProjectContribution, ProjectRootId, QueryStage, ResolutionContext,
-    ResolveDependenciesRequest, WorkspaceContext, WorkspacePath,
-    validate_claim_owner_set, validate_claim_package_system,
+    OwnedPluginServices, ProjectContribution, ProjectRootId, QueryStage,
+    ResolutionContext, ResolveDependenciesRequest, WorkspaceContext,
+    WorkspacePath, validate_claim_owner_set, validate_claim_package_system,
     validate_root_coverage,
 };
 use omni_plugin_configurations::PluginHook;
@@ -927,6 +927,12 @@ impl Host {
                 limits: &limits,
                 cancellation: cancellation.as_ref(),
                 state: &state_snapshot,
+                owned: Some(OwnedPluginServices {
+                    cancellation: Some(Arc::clone(&cancellation)),
+                    state: Some(Arc::new(state_snapshot.clone())),
+                    limits: Some(Arc::new(limits.clone())),
+                    ..Default::default()
+                }),
             };
             cancellable(
                 cancellation.as_ref(),
@@ -1786,23 +1792,34 @@ impl Host {
                 };
                 let limits = self.config.limits.clone();
                 let cancellation = self.cancellation.clone();
-                let budget = StageBudget::from_shared(
+                let budget = Arc::new(StageBudget::from_shared(
                     self.budget.clone(),
                     &activation.effective_id,
                     self.limit_map(),
-                );
-                let invocation_claims = claims_stage.fresh_invocation();
+                ));
+                let invocation_claims =
+                    Arc::new(claims_stage.fresh_invocation());
                 let response = {
-                    let unavailable = UnavailableInputs;
-                    let inputs: &dyn omni_plugin::TrackedInputs =
-                        self.tracked_inputs.as_deref().unwrap_or(&unavailable);
+                    let inputs: Arc<dyn omni_plugin::TrackedInputs> = self
+                        .tracked_inputs
+                        .clone()
+                        .unwrap_or_else(|| Arc::new(UnavailableInputs));
                     let context = InferenceContext {
-                        inputs,
-                        claims: &invocation_claims,
+                        inputs: inputs.as_ref(),
+                        claims: invocation_claims.as_ref(),
                         state: &state_snapshot,
                         limits: &limits,
                         cancellation: cancellation.as_ref(),
-                        budget: &budget,
+                        budget: budget.as_ref(),
+                        owned: Some(OwnedPluginServices {
+                            inputs: Some(Arc::clone(&inputs)),
+                            claims: Some(invocation_claims.clone()),
+                            budget: Some(budget.clone()),
+                            cancellation: Some(Arc::clone(&cancellation)),
+                            state: Some(Arc::new(state_snapshot.clone())),
+                            limits: Some(Arc::new(limits.clone())),
+                            ..Default::default()
+                        }),
                     };
                     cancellable(
                         cancellation.as_ref(),
@@ -2429,6 +2446,9 @@ impl Host {
             });
             let mut live_records = Vec::new();
             let mut staged_bytes = 0u64;
+            let catalog = Arc::new(StaticCatalog {
+                roots: self.catalog.roots.clone(),
+            });
             for batch in batches {
                 self.charge_attempt(
                     &activation.effective_id,
@@ -2465,20 +2485,31 @@ impl Host {
                 };
                 let limits = self.config.limits.clone();
                 let cancellation = self.cancellation.clone();
-                let budget = StageBudget::from_shared(
+                let budget = Arc::new(StageBudget::from_shared(
                     self.budget.clone(),
                     &activation.effective_id,
                     self.limit_map(),
-                );
-                let invocation_claims = claims_stage.fresh_invocation();
+                ));
+                let invocation_claims =
+                    Arc::new(claims_stage.fresh_invocation());
+                let catalog = Arc::clone(&catalog);
                 let response = {
                     let context = ResolutionContext {
-                        claims: &invocation_claims,
-                        catalog: &self.catalog,
+                        claims: invocation_claims.as_ref(),
+                        catalog: catalog.as_ref(),
                         state: &state_snapshot,
                         limits: &limits,
                         cancellation: cancellation.as_ref(),
-                        budget: &budget,
+                        budget: budget.as_ref(),
+                        owned: Some(OwnedPluginServices {
+                            claims: Some(invocation_claims.clone()),
+                            catalog: Some(catalog.clone()),
+                            budget: Some(budget.clone()),
+                            cancellation: Some(Arc::clone(&cancellation)),
+                            state: Some(Arc::new(state_snapshot.clone())),
+                            limits: Some(Arc::new(limits.clone())),
+                            ..Default::default()
+                        }),
                     };
                     cancellable(
                         cancellation.as_ref(),
@@ -2627,6 +2658,8 @@ impl Host {
             .into_iter()
             .cloned()
             .collect();
+        let catalog_snapshot = Arc::new(self.catalog.clone());
+        let final_projects_snapshot = Arc::new(self.final_projects.clone());
         for activation in &participants {
             if !self.check_scheduled(activation) {
                 continue;
@@ -2690,30 +2723,40 @@ impl Host {
             };
             let limits = self.config.limits.clone();
             let cancellation = self.cancellation.clone();
-            let budget = StageBudget::from_shared(
+            let budget = Arc::new(StageBudget::from_shared(
                 self.budget.clone(),
                 &activation.effective_id,
                 self.limit_map(),
-            );
+            ));
             self.charge_attempt(&activation.effective_id, 1)?;
-            let catalog = NarrowedCatalog {
-                inner: &self.catalog,
+            let catalog = Arc::new(NarrowedCatalog {
+                inner: Arc::clone(&catalog_snapshot),
                 allowed: activation_subjects.clone(),
-            };
-            let final_projects = NarrowedFinalProjects {
-                inner: &self.final_projects,
+            });
+            let final_projects = Arc::new(NarrowedFinalProjects {
+                inner: Arc::clone(&final_projects_snapshot),
                 allowed: activation_subjects.clone(),
-            };
-            let invocation_claims = claims_stage.fresh_invocation();
+            });
+            let invocation_claims = Arc::new(claims_stage.fresh_invocation());
             let response = {
                 let context = ObservationContext {
-                    claims: &invocation_claims,
-                    catalog: &catalog,
-                    final_projects: &final_projects,
+                    claims: invocation_claims.as_ref(),
+                    catalog: catalog.as_ref(),
+                    final_projects: final_projects.as_ref(),
                     state: &state_snapshot,
                     limits: &limits,
                     cancellation: cancellation.as_ref(),
-                    budget: &budget,
+                    budget: budget.as_ref(),
+                    owned: Some(OwnedPluginServices {
+                        claims: Some(invocation_claims.clone()),
+                        catalog: Some(catalog.clone()),
+                        final_projects: Some(final_projects.clone()),
+                        budget: Some(budget.clone()),
+                        cancellation: Some(Arc::clone(&cancellation)),
+                        state: Some(Arc::new(state_snapshot.clone())),
+                        limits: Some(Arc::new(limits.clone())),
+                        ..Default::default()
+                    }),
                 };
                 cancellable(
                     cancellation.as_ref(),
@@ -3265,15 +3308,26 @@ where
             if let Err(error) = charge {
                 return (batch, Err(error));
             }
-            let budget =
-                StageBudget::from_shared(ledger, activation.clone(), limit_map);
-            let index = EmptyIndex;
+            let budget = Arc::new(StageBudget::from_shared(
+                ledger,
+                activation.clone(),
+                limit_map,
+            ));
+            let index = Arc::new(EmptyIndex);
             let context = CandidateContext {
-                index: &index,
+                index: index.as_ref(),
                 state: &state,
-                budget: &budget,
+                budget: budget.as_ref(),
                 limits: &limits,
                 cancellation: cancellation.as_ref(),
+                owned: Some(OwnedPluginServices {
+                    index: Some(index.clone()),
+                    budget: Some(budget.clone()),
+                    cancellation: Some(Arc::clone(&cancellation)),
+                    state: Some(Arc::new(state.clone())),
+                    limits: Some(Arc::new(limits.clone())),
+                    ..Default::default()
+                }),
             };
             let result = match cancellable(
                 cancellation.as_ref(),

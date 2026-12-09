@@ -20,7 +20,10 @@ use omni_plugin_configurations::{
 };
 use omni_remote_source::{
     InstallOptions, RemoteSource, RemoteSourceContributor, RemoteSourceRef,
-    lease::LeaseSet, manager::RemoteSourceManager, sys::RemoteSourceSys,
+    lease::LeaseSet,
+    manager::RemoteSourceManager,
+    refs::{RefSetData, RefSetDataV1_0_0},
+    sys::RemoteSourceSys,
 };
 
 use crate::error::{PluginSourceError, PluginSourceErrorInner};
@@ -328,6 +331,48 @@ impl PluginSourceResolver {
     where
         TSys: RemoteSourceSys + Send + Sync,
     {
+        self.resolve_with(manager, options, leases, None).await
+    }
+
+    /// Resolve only sources already installed in the shared store. Never
+    /// fetches or writes the lockfile; an absent pin, tree or
+    /// `refs/plugin.json` membership returns an error naming
+    /// `omni remote-sources install --plugins`.
+    pub async fn resolve_installed<TSys>(
+        &self,
+        manager: &RemoteSourceManager<TSys>,
+        refs_path: &Path,
+        leases: &LeaseSet,
+    ) -> Result<PluginSources, PluginSourceError>
+    where
+        TSys: RemoteSourceSys + Send + Sync,
+    {
+        let needs_refs = self.entries.iter().any(|entry| {
+            entry.is_enabled()
+                && matches!(
+                    entry,
+                    PluginSourceConfiguration::External(SourceConfig::Git(_))
+                )
+        });
+        let refs = if needs_refs {
+            Some(read_installed_refs(refs_path)?)
+        } else {
+            None
+        };
+        self.resolve_with(manager, &InstallOptions::default(), leases, refs)
+            .await
+    }
+
+    async fn resolve_with<TSys>(
+        &self,
+        manager: &RemoteSourceManager<TSys>,
+        options: &InstallOptions,
+        leases: &LeaseSet,
+        installed_refs: Option<RefSetDataV1_0_0>,
+    ) -> Result<PluginSources, PluginSourceError>
+    where
+        TSys: RemoteSourceSys + Send + Sync,
+    {
         validate_static_entries(&self.entries)?;
         validate_plugin_entries(&self.entries).map_err(|message| {
             PluginSourceError::new(
@@ -409,7 +454,14 @@ impl PluginSourceResolver {
                             {
                                 Some((_, materialized)) => materialized.clone(),
                                 None => {
-                                    let materialized =
+                                    let materialized = if installed_refs
+                                        .is_some()
+                                    {
+                                        crate::installed_only_source(
+                                            manager, &remote, leases,
+                                        )
+                                        .await
+                                    } else {
                                         crate::materialize_source(
                                             manager,
                                             &remote,
@@ -417,12 +469,12 @@ impl PluginSourceResolver {
                                             leases,
                                         )
                                         .await
-                                        .map_err(|source| {
-                                            materialize_error(
-                                                index, &locator, &remote,
-                                                source,
-                                            )
-                                        })?;
+                                    }
+                                    .map_err(|source| {
+                                        materialize_error(
+                                            index, &locator, &remote, source,
+                                        )
+                                    })?;
                                     #[cfg(test)]
                                     if let Some(hook) = &self.after_materialize
                                     {
@@ -433,6 +485,32 @@ impl PluginSourceResolver {
                                     materialized
                                 }
                             };
+                            if let Some(refs) = &installed_refs {
+                                let spec = remote.spec();
+                                let member = refs
+                                    .sources
+                                    .get(remote.kind())
+                                    .and_then(|locators| {
+                                        locators.get(&spec.locator)
+                                    })
+                                    .and_then(|selectors| {
+                                        selectors.get(&spec.selector)
+                                    })
+                                    .is_some_and(|pin| {
+                                        pin.pin.as_str()
+                                            == materialized
+                                                .reference
+                                                .pin
+                                                .as_str()
+                                    });
+                                if !member {
+                                    return Err(not_installed(format!(
+                                        "the {} source `{}` is not installed for this workspace; run `omni remote-sources install --plugins`",
+                                        remote.kind(),
+                                        spec.locator
+                                    )));
+                                }
+                            }
                             (
                                 PluginArtifactSource::Git {
                                     reference: materialized.reference,
@@ -582,6 +660,36 @@ fn descriptor_locator(
     entries: &[PluginSourceConfiguration],
 ) -> String {
     entries[descriptor.activation_index].locator()
+}
+
+fn not_installed(message: impl Into<String>) -> PluginSourceError {
+    PluginSourceError::new(PluginSourceErrorInner::NotInstalled {
+        message: message.into(),
+    })
+}
+
+fn read_installed_refs(
+    path: &Path,
+) -> Result<RefSetDataV1_0_0, PluginSourceError> {
+    let bytes = std::fs::read(path).map_err(|error| {
+        not_installed(format!(
+            "plugin sources are not installed: cannot read references at {}: {error}; run `omni remote-sources install --plugins`",
+            path.display()
+        ))
+    })?;
+    let data: RefSetData =
+        from_slice(&bytes, Format::Json).map_err(|error| {
+            PluginSourceError::new(
+                PluginSourceErrorInner::InvalidConfiguration {
+                    message: format!(
+                        "cannot parse plugin source references at {}: {error}",
+                        path.display()
+                    ),
+                },
+            )
+        })?;
+    let RefSetData::V1_0_0(data) = data;
+    Ok(data)
 }
 
 fn materialize_error(
@@ -2247,6 +2355,57 @@ mod tests {
             .unwrap();
         assert_eq!(sources.descriptors.len(), 1);
         assert_eq!(sources.descriptors[0].effective_id, "@omni/javascript");
+    }
+
+    #[tokio::test]
+    async fn installed_only_resolution_does_not_fetch_an_uninstalled_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = temp_manager(dir.path()).await;
+        let resolver = PluginSourceResolver::new(
+            entries(serde_json::json!([{
+                "source": "git",
+                "uri": "https://127.0.0.1:1/nope.git",
+                "rev": "main"
+            }])),
+            dir.path(),
+            PluginSourceLimits::default(),
+        );
+
+        let refs_path = dir.path().join(".omni/sources/refs/plugin.json");
+        let error = resolver
+            .resolve_installed(&manager, &refs_path, &LeaseSet::new())
+            .await
+            .unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("not installed"), "{message}");
+        assert!(
+            message.contains("remote-sources install --plugins"),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn installed_only_local_sources_do_not_require_refs() {
+        if !containment_supported() {
+            eprintln!("skipping: containment is unsupported");
+            return;
+        }
+        let workspace = tempfile::tempdir().unwrap();
+        let plugin = workspace.path().join("plugin");
+        write_local_plugin(&plugin, "@acme/company", "", "dist/plugin.wasm");
+        let manager = temp_manager(workspace.path()).await;
+        let resolver = PluginSourceResolver::new(
+            local_entries("./plugin"),
+            workspace.path(),
+            PluginSourceLimits::default(),
+        );
+
+        let refs_path = workspace.path().join(".omni/sources/refs/plugin.json");
+        let sources = resolver
+            .resolve_installed(&manager, &refs_path, &LeaseSet::new())
+            .await
+            .unwrap();
+        assert_eq!(sources.descriptors.len(), 1);
     }
 
     #[tokio::test]

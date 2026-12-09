@@ -428,6 +428,39 @@ jobs:
               });
             }
 
+  # RFC 0024 P14.2: every plugin feature configuration builds and its feature
+  # assertions hold. This is a static job (not part of the omni job plan) so the
+  # gatekeeper can depend on one stable check name.
+  plugin-feature-matrix:
+    name: Plugin Feature Matrix
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-tools
+        with:
+          install-rust: true
+
+      - name: Install pinned wasm-tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-tools@1.263.0
+
+      # The Rust binary embeds the bridge-service dist at compile time. This
+      # matrix only checks/builds Rust; a placeholder is enough and avoids a
+      # full TypeScript workspace build.
+      - name: Provide embedded bridge-service placeholder
+        run: |
+          mkdir -p services/bridge-service/dist
+          printf 'export {};\n' > services/bridge-service/dist/index.mjs
+
+      - name: Run the plugin feature matrix
+        env:
+          PLUGIN_FEATURE_BENCH: "1"
+        run: scripts/check-plugin-features.sh
+
   # Static gatekeeper: this is the ONLY status check to require in the
   # branch protection rule / ruleset for `main`. GitHub cannot match the
   # dynamic / matrix check names produced by the reusable workflows above
@@ -449,6 +482,7 @@ jobs:
       - publish-npm
       - publish-rust-github
       - publish-json-schemas
+      - plugin-feature-matrix
     # Always run so the check reports even when upstream jobs fail or are
     # skipped; otherwise the required check would never post a status.
     if: ${{ always() }}
@@ -476,7 +510,8 @@ jobs:
               "publish-generic": "${{ needs.publish-generic.result }}",
               "publish-npm": "${{ needs.publish-npm.result }}",
               "publish-rust-github": "${{ needs.publish-rust-github.result }}",
-              "publish-json-schemas": "${{ needs.publish-json-schemas.result }}"
+              "publish-json-schemas": "${{ needs.publish-json-schemas.result }}",
+              "plugin-feature-matrix": "${{ needs.plugin-feature-matrix.result }}"
             }
         with:
           script: |
