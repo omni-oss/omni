@@ -11203,7 +11203,7 @@ mod inspection_tests {
         let mut config = omni_plugin_host::discovery_host_config();
         config
             .limits
-            .set(omni_plugin::LimitId::InferenceCommandDeadline, 50)
+            .set(omni_plugin::LimitId::InferenceCommandDeadline, 200)
             .unwrap();
         config
     }

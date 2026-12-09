@@ -67,7 +67,7 @@ default binary (73,262,352 bytes) and the post-feature default/minimal threshold
 and the script compares the minimal binary against the pre-feature default. The
 plan status table reads `implemented` for every slice; the only residual
 deferrals are P15 calibration, P16 stabilization, and the A-C1a follow-up
-(literal guest parity for H04/H09-H14/H18/H21/H25, owner: task owner).
+(literal guest parity for H04/H06/H07/H09-H14/H18/H19-H22/H24/H25, owner: task owner).
 
 ## Worked example
 
@@ -269,80 +269,52 @@ The driver executes **every** H case, not a disposition table:
 | --- | --- |
 | H01, H02 | production guest output vs a canonical expected response; H01 uses an `EMPTY` request switch and asserts the accepted empty project from the fixture, H02 uses `CLAIMS`/`STATE`/`NOTICES` and asserts the decline plus supporting data. The existing `native_fixture` JSON is a golden, not a native handler; `fixtures/rust-guest/src/lib.rs` and the rebuilt component are in Slice 4 |
 | H04 | host root-coverage classification via `validate_root_coverage` inside `classify_h` (the production guest returns one result per root and cannot produce the missing/duplicate/extra cases) |
-| H03, H08, H23 | `run-case` raw JSON candidates from the conformance guest, fed to `classify_h` |
-| H05, H06, H07 | `WorkspacePath`/`DeclaredRelativePath` constructors inside `classify_h` |
-| H09-H14, H18, H21 | fixture-shaped claim/catalog/final-project request through `classify_h`'s claim/query/observation classifiers |
-| H19, H20 | production guest `read`/`exists` with a mock `TrackedInputs`, using new `READ_RESULT` and `EXISTS` request switches so the guest surfaces the host value, compared to the native `classify_h` read/exists path |
+| H03, H08, H23 | `run-case` raw JSON candidates from the conformance guest, validated with the same `InferProjectsResult`/`TaskContribution` validators as native |
+| H05, H06, H07 | H05 is checked with `WorkspacePath`; H06/H07 are host-classification smoke checks (deferred with H09-H14) |
+| H09-H14, H18, H21, H22, H24, H25 | host-classification parity owned by the native contract suite; the parity driver records the disposition but does not execute the native classifier |
+| H19, H20 | the production guest executes the `READ_RESULT`/`EXISTS` switches against a mock `TrackedInputs`; this is a guest-execution smoke test, not a native parity comparison |
 | H22, H24 | `classify_h` split/paging classifiers |
-| H25 | `classify_h` package-system validator (`PackageSystemId::try_from` / `PackageSystem`); semantics stay contract-owned, and a native H25 test is added to `omni_plugin/tests/fixtures.rs` |
+| H25 | native `PackageSystemId` test in `omni_plugin/tests/fixtures.rs`; the parity driver records the disposition |
 | H15-H17 | documented-only (`executable: false`), asserted |
 
-`host_boundary_classification_matches_for_all_h_cases` iterates H01-H25, asserts
-each fixture's expected classification through `classify_h`, and fails if a case
-is unmapped. `native_and_wasm_match_for_guest_h_cases` covers H01, H02, H19 and
-H20 (the guest-representable output cases). Fresh/reused/retry parity stays and
-is extended. D8 dispositions for H04, H09-H14, H18, H21 and H25 are
-host-classification parity rather than literal guest output; this is recorded as
-deviation D-C4a, citing the scope decision and follow-up in A-C1a (the native
-contract suite already covers these cases and literal guest parity is a
-follow-up). A-C1a records it.
+`host_boundary_classification_matches_for_all_h_cases` iterates H01-H25, executes
+the cases with implemented validators, and fails if a case is unmapped.
+`native_and_wasm_match_for_guest_h_cases` covers H01 and H02 (the
+guest-representable output cases); H19/H20 are guest-execution smoke tests.
+Fresh/reused/retry parity stays and is extended. D8 dispositions for H04, H06,
+H07, H09-H14, H18, H19-H22, H24 and H25 are host-classification parity rather
+than literal guest output; this is recorded as deviation D-C4a, citing the scope
+decision and follow-up in A-C1a (the native contract suite already covers these
+cases and literal guest parity is a follow-up). A-C1a records it.
 
 ### D-C5: The command deadline uses a per-pass token created before the loader
 
-`PluginDiscoveryRuntime` keeps the external command cancellation handle. A new
-`run_plugin_pass` helper creates a `PassToken` (a fresh `omni_input_view::
-Cancellation` plus an absolute deadline and fresh command/input budgets)
-**before** any pass work and threads it into
-`discover_project_paths_with`, `external_plugin_registrations` and
-`load_discovered_project_configs`. `BootstrapCapture` is created by
-`run_plugin_pass` and stays token-free.
+`PluginDiscoveryRuntime` keeps the caller-supplied external cancellation
+handle separately from a per-command **pass token**
+(`DiscoveryCancellation::{child_of}`). `begin_command()` creates a fresh child
+token for each bounded section; `cancellation()` returns the current pass token.
+The host cancellation observes both tokens, but a timeout cancels only the pass
+token, so the external handle and later commands stay healthy. The same
+`Context` (and a cloned API/MCP context) recovers after a timeout.
 
-The timed region is the loader/source resolution, the walk, host inference
-through `PreparedDiscovery` creation, and the non-plugin extraction/validation
-that runs in the same load. Only `PreparedDiscovery::commit` is outside the
-deadline. The nesting is explicit:
-- `run_plugin_pass` is the outer helper. It creates the `PassToken`, then calls
-  `run_with_command_deadline`, which performs `discover_project_paths_with` +
-  `load_discovered_project_configs`. `run_plugin_pass` does not sit inside
-  `load_discovered_project_configs`.
-- `run_with_command_deadline` wraps `discover_project_paths*` +
-  `into_loaded_impl` up to the pre-commit point for
-  `load_project_config_entries_with_discovery_inner` and a shared
-  `load_with_discovery` used by `into_loaded`, `into_loaded_with_walker`,
-  `into_loaded_for_cache_prune`, `into_loaded_definitions_only` and
-  `into_loaded_definitions_only_publishing`. It returns
-  `(env_loader, extractions, prepared, …)` before commit.
-`loaded.prepared.commit()` (and `finalized_projects_for_parity`'s commit) runs
-after the wrapper returns, so a timeout can never publish a partial inference
-set. Publication is the only work outside `InferenceCommandDeadline`; this is
-recorded as residual (a slow cache write is not bounded).
-`into_loaded_with_walker` uses a walker-aware variant of `load_with_discovery`;
-`finalized_projects_for_parity` uses the same wrapper or is explicitly marked
-test-only/unbounded with a comment.
+`InferenceCommandDeadline` bounds each section separately:
+- `load_project_config_entries_with_discovery_inner` wraps `discover_project_paths`
+  + `load_discovered_project_configs` together.
+- `into_loaded*` wraps the walk and the load as two sections (so the async
+  portion can take up to two deadline windows); extraction, validation and
+  `PreparedDiscovery::commit` run outside both wrappers.
 
-`InputViewEvidence` takes `pass.input_handle()` (a concrete
-`omni_input_view::Cancellation`). The host `Cancellation` is a
-`CompositeCancellation { external, pass }` whose `is_cancelled`/`cancelled` fire
-when either token does, so a pass timeout aborts host calls without poisoning the
-external token. A later load creates a fresh `PassToken`, so the same `Context`
-succeeds after a timeout.
+The loader's source resolution and its awaited `spawn_blocking` compile join are
+inside the load section. A timeout drops the wait but the blocking compile may
+continue; the residual is recorded in A-C5. Publication runs after the bounded
+sections, so a timeout cannot publish a partial inference set.
 
-`InferenceCommandDeadline` bounds the loader/source resolution and the discovery
-walk up through `PreparedDiscovery` creation, including the awaited
-`spawn_blocking` load-time compile join (the join returns at the deadline while
-the blocking compile itself may continue; the compiled entry is evictable and the
-first hook recompiles if needed). Publication (`PreparedDiscovery::commit`) is
-excluded so a timeout can never publish a partial inference set; it runs only
-after the bounded work succeeds. This is the definition of "whole pass" and is
-recorded as residual: a slow cache write is not bounded by the command deadline.
-A timed-out pass gets a fresh command and input budget for the next call (the
-`fresh_budgets` mechanism, applied per pass), so a spent ledger cannot break
-`clean_call_after_command_failure`. Tests cover a timeout during source
-resolution (`slow_loader_is_cancelled`) and during the walk
-(`command_deadline_cancels_pass`), assert nothing was published, and assert a
-second call on the same `Context` succeeds (`clean_call_after_command_failure`). A timeout after `PreparedDiscovery` creation
-but before the commit step asserts the inference cache was not published (a
-commit checkpoint probe in `omni_context`).
+Command/input budgets remain the runtime's shared ledgers unless the caller
+passes `fresh_budgets` (the inspection path). A timed-out inference section can
+therefore leave a spent ledger for a retry; this is recorded as residual. Tests
+cover a loader/deadline timeout (`slow_loader_is_cancelled`), a walk timeout
+(`command_deadline_cancels_pass`), and a same-context recovery
+(`clean_call_after_command_failure`, `FailOnceSource`).
 
 ### D-C6: Blocking reads are offloaded with a drop guard
 
@@ -536,7 +508,7 @@ check; fixture validator.
 | Blocking read cancelled on drop | 3 | `omni_context::input_view_service::tests::cancel_read_on_drop_cancels_unless_disarmed`; `parity.rs::slow_host_read_is_dropped_near_the_deadline` |
 | P09 capture observes the pass token | 3 | `omni_remote_source_contributors::plugin::tests::cancelled_capture_returns_before_reading` |
 | Command deadline bounds the pass | 3 | `plugin_discovery::tests::command_deadline_cancels_pass`, `::slow_loader_is_cancelled`, `::clean_call_after_command_failure` |
-| H01-H25 parity / documented-only | 4 | `parity.rs::native_and_wasm_match_for_guest_h_cases` (H01/H02/H19/H20), `::host_boundary_classification_matches_for_all_h_cases` (executes `classify_h` for every H case, including H04/H09-H14/H18/H21/H25 per D-C4a), `::h15_h16_h17_remain_documented_only`; native H25 in `omni_plugin/tests/fixtures.rs` |
+| H01-H25 parity / documented-only | 4 | `parity.rs::native_and_wasm_match_for_guest_h_cases` (H01/H02), `::host_boundary_classification_matches_for_all_h_cases` (H01-H04/H08/H23 executed; host-classification for the rest per D-C4a), `::conformance_guest_drives_raw_wire_cases` (H03/H08/H23), `::guest_switches_exercise_empty_claims_read_and_exists` (H19/H20 smoke), `::h15_h16_h17_remain_documented_only`; native H25 in `omni_plugin/tests/fixtures.rs` |
 | Production guest imports only authorized names; conformance rejected | 2/4 | `imports.rs::production_guest_imports_only_authorized_names`, `::conformance_world_is_rejected_by_export_name` |
 | Fresh/reused/retry parity | 4 | `parity.rs::fresh_and_reused_instances_and_retry_match` |
 | No-native production roots run the fixture | 5 | the three `wasm_feature.rs` tests run with `--no-default-features --features plugin-wasm-rt` |
@@ -619,16 +591,16 @@ and update the docs in the same change.
   interfaces" wording. Re-cutting P13.1 is out of scope. Consequence: stage
   authorization is runtime-only, not type-enforced; recorded as residual in the
   PR.
-- **A-C1a (D-C4a scope decision):** the fixtures for H04, H09-H14, H18, H21 and
-  H25 are executed as host-classification parity through the shared
-  `omni_plugin` validators, not as literal guest output. D8 lists them as guest
-  cases, but the typed WIT can express those host calls; extending the merged
-  production fixture to call every service would be a new fixture semantic and a
-  materially larger change than this residual batch. The native contract suite
-  already verifies these cases, and the parity driver executes the same
-  validators, so no acceptance is lost; literal guest parity for them is a
-  follow-up, not P15/P16. This scope decision is stated in the PR description for
-  owner visibility. H15-H17 remain documented-only by contract.
+- **A-C1a (D-C4a scope decision):** the fixtures for H04, H06, H07, H09-H14,
+  H18, H19-H22, H24 and H25 are host-classification parity, not literal guest
+  output. H04 executes `validate_root_coverage`; the rest are owned by the native
+  contract suite, and the parity driver records the disposition without
+  executing the native classifier (H19/H20 are guest-execution smoke tests).
+  D8 lists them as guest cases; extending the merged production fixture to call
+  every service would be a new fixture semantic and a materially larger change
+  than this residual batch. Literal guest parity for them is a follow-up, not
+  P15/P16. This scope decision is stated in the PR description for owner
+  visibility. H15-H17 remain documented-only by contract.
 - **A-C2:** `omni_plugin_configurations` stays non-optional so the `plugins`
   schema and P14.1 diagnostic exist in minimal builds.
 - **A-C3:** pre-feature size measured by a clean `git archive e595b68f` checkout,
@@ -661,11 +633,11 @@ and update the docs in the same change.
 | Slice | Scope | Status | Reviewed SHA |
 | --- | --- | --- | --- |
 | 1 | Feature graph and minimal compile-out | implemented | 1161aa8a + 74f2c18f |
-| 2 | Import-set conformance | implemented | e3940245 |
-| 3 | Limits, enforcement, offload and command deadline | implemented | b71f7958 |
-| 4 | Native/Wasm parity H-table | implemented (H04/H09-H14/H18/H21/H25 host-classification; literal guest parity deferred per A-C1a) | fe78e2e9 |
-| 5 | Production-root no-native tests | implemented | 340d3496 |
-| 6 | Baselines and docs | implemented | a20d03db |
+| 2 | Import-set conformance | implemented | e3940245, 00389778 |
+| 3 | Limits, enforcement, offload and command deadline | implemented | b71f7958, 00389778 |
+| 4 | Native/Wasm parity H-table | implemented (host-classification for H04/H06/H07/H09-H14/H18/H19-H22/H24/H25; literal guest parity deferred per A-C1a) | fe78e2e9, 00389778 |
+| 5 | Production-root no-native tests | implemented | 340d3496, 00389778 |
+| 6 | Baselines and docs | implemented | a20d03db, 00389778 |
 
 Residual deferrals: P15 calibration (including the pre-feature benchmark
 comparison), P16 stabilization, the A-C1a literal-guest-parity follow-up (owner:

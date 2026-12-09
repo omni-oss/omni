@@ -512,11 +512,12 @@ async fn conformance_guest_drives_raw_wire_cases() {
         .await
         .expect("instantiate conformance guest");
     let bindings = Conformance::new(&mut store, &instance).expect("bindings");
-    for (case, needle) in [
-        ("H03-declined-project", "declined"),
-        ("H03-sibling-project", "project"),
-        ("H03-double-tag", "accepted"),
-        ("H23-base-command", "command"),
+    for (case, id, kind) in [
+        ("H03-declined-project", "H03", "infer"),
+        ("H03-sibling-project", "H03", "infer"),
+        ("H03-double-tag", "H03", "infer"),
+        ("H08-command-alias", "H08", "task"),
+        ("H23-base-command", "H23", "task"),
     ] {
         let raw = bindings
             .omni_conformance_case_runner()
@@ -524,7 +525,21 @@ async fn conformance_guest_drives_raw_wire_cases() {
             .expect("run-case");
         let value: serde_json::Value =
             serde_json::from_str(&raw).expect("raw JSON candidate");
-        assert!(value.to_string().contains(needle), "{case}: {value}");
+        match kind {
+            "infer" => assert!(
+                serde_json::from_value::<omni_plugin::InferProjectsResult>(
+                    value
+                )
+                .is_err(),
+                "{id}/{case}: expected a rejected inference result"
+            ),
+            "task" => assert!(
+                serde_json::from_value::<omni_plugin::TaskContribution>(value)
+                    .is_err(),
+                "{id}/{case}: expected a rejected task contribution"
+            ),
+            _ => unreachable!(),
+        }
     }
 }
 

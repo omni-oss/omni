@@ -426,12 +426,11 @@ pub struct ConfigFingerprint(Vec<(PathBuf, Option<FileStamp>)>);
 /// File size and, where the platform supports it, last modification time.
 type FileStamp = (u64, Option<std::time::SystemTime>);
 
-/// Bounds one command's loader + walk with `InferenceCommandDeadline`.
+/// Bounds one section (walk or load) with `InferenceCommandDeadline`.
 ///
-/// On timeout the command cancellation token is set, so in-flight blocking
-/// reads observe it, and the pass publishes nothing. A later command uses a
-/// fresh `Context` (the CLI/API/MCP composition roots create one per command),
-/// which owns a fresh token.
+/// On timeout the section's pass token is set, so in-flight blocking reads
+/// observe it and the pass publishes nothing. A later load on the same
+/// `Context` starts a fresh pass token and succeeds.
 #[cfg(feature = "plugin-host")]
 #[allow(clippy::result_large_err)]
 async fn run_with_command_deadline<T, F>(
@@ -444,8 +443,8 @@ where
     F: std::future::Future<Output = Result<T, ContextError>>,
 {
     if let Some(runtime) = runtime {
-        // A fresh pass token: a timeout cancels only this command.
-        runtime.begin_command();
+        // A fresh pass token: a timeout cancels only this command's section.
+        let pass = runtime.begin_command();
         if let Some(millis) = runtime
             .config
             .limits
@@ -456,7 +455,7 @@ where
             return match tokio::time::timeout_at(deadline, future).await {
                 Ok(result) => result,
                 Err(_) => {
-                    runtime.cancellation().cancel();
+                    pass.cancel();
                     Err(ContextErrorInner::PluginDiscoveryCancelled.into())
                 }
             };

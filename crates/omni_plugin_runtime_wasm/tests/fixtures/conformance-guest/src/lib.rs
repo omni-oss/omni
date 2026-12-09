@@ -23,6 +23,9 @@ impl exports::omni::conformance::case_runner::Guest for Fixture {
             "H23-base-command" => {
                 r#"{"base":true,"command":{"kind":"argv","argv":[{"literal":"x"}]}}"#.into()
             }
+            "H08-command-alias" => {
+                r#"{"command":{"kind":"argv","argv":[{"literal":"x"}]}}"#.into()
+            }
             other => format!(r#"{{"case":"{other}"}}"#),
         }
     }
