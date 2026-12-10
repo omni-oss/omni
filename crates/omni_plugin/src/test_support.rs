@@ -534,12 +534,35 @@ pub fn output_candidate(id: &str, case: &Value) -> Value {
                 let field = key["field"].as_str().unwrap_or_default();
                 let name = key["key"].as_str().unwrap_or_default();
                 let value = key["value"].clone();
-                let wrapped = if field == "env" {
-                    serde_json::json!({"vars": {name: value}})
+                if field == "env" {
+                    let env = object
+                        .entry(field.to_owned())
+                        .or_insert_with(|| serde_json::json!({"vars": {}}));
+                    if !env.is_object() {
+                        *env = serde_json::json!({"vars": {}});
+                    }
+                    let vars = env
+                        .as_object_mut()
+                        .expect("env object")
+                        .entry("vars".to_owned())
+                        .or_insert_with(|| Value::Object(Default::default()));
+                    if !vars.is_object() {
+                        *vars = Value::Object(Default::default());
+                    }
+                    vars.as_object_mut()
+                        .expect("vars object")
+                        .insert(name.to_owned(), value);
                 } else {
-                    serde_json::json!({name: value})
-                };
-                object.insert(field.to_owned(), wrapped);
+                    let map = object
+                        .entry(field.to_owned())
+                        .or_insert_with(|| Value::Object(Default::default()));
+                    if !map.is_object() {
+                        *map = Value::Object(Default::default());
+                    }
+                    map.as_object_mut()
+                        .expect("dynamic map")
+                        .insert(name.to_owned(), value);
+                }
             }
             Value::Object(object)
         }
@@ -673,17 +696,37 @@ fn expected_case(id: &str, fixture: &Value, index: usize) -> Value {
         "H13" => expected["slot_scoped"].clone(),
         "H22" => serde_json::json!({
             "split_permitted": expected["split_permitted"][index],
+            "publishes_partial": expected["publishes_partial"][index],
         }),
         "H24" => {
             let case = &expected["cases"][index];
             serde_json::json!({
                 "count": case["count"],
                 "next": case["next"],
-                "error_present": case["error"].is_string(),
+                "error": case["error"],
             })
         }
-        "H19" => expected["cases"][index].clone(),
+        "H19" => serde_json::json!({
+            "classification": expected["cases"][index]["classification"],
+            "reuse_valid_after": expected["reuse_valid_after"][index],
+        }),
         _ => expected["cases"][index].clone(),
+    }
+}
+
+fn expected_outcome_count(id: &str, fixture: &Value) -> Result<usize, String> {
+    let expected = &fixture["expected"];
+    match id {
+        "H13" => Ok(2),
+        "H14" => Ok(1),
+        "H22" => expected["split_permitted"]
+            .as_array()
+            .map(Vec::len)
+            .ok_or_else(|| format!("{id}: missing expected.split_permitted")),
+        _ => expected["cases"]
+            .as_array()
+            .map(Vec::len)
+            .ok_or_else(|| format!("{id}: missing expected.cases")),
     }
 }
 
@@ -724,6 +767,13 @@ fn check_expected(
             Ok(())
         }
         CaseKind::RequestSide | CaseKind::HostOnly => {
+            let expected_count = expected_outcome_count(id, fixture)?;
+            if outcomes.len() != expected_count {
+                return Err(format!(
+                    "{id}: expected {expected_count} outcomes, got {}",
+                    outcomes.len()
+                ));
+            }
             for (index, got) in outcomes.iter().enumerate() {
                 let want = expected_case(id, fixture, index);
                 let Some(want) = want.as_object() else {
@@ -746,16 +796,20 @@ fn check_expected(
     }
 }
 
+fn query_error_kind_label(kind: QueryErrorKind) -> &'static str {
+    match kind {
+        QueryErrorKind::InvalidQuery => "invalid_query",
+        QueryErrorKind::InvalidCursor => "invalid_cursor",
+        QueryErrorKind::ClaimAccessDenied => "claim_access_denied",
+        QueryErrorKind::LimitExceeded => "limit_exceeded",
+        QueryErrorKind::MissingLimit => "missing_limit",
+    }
+}
+
 fn label(result: Result<(), crate::QueryError>) -> Value {
     let label = match result {
         Ok(()) => "ok",
-        Err(error) => match error.kind {
-            QueryErrorKind::InvalidQuery => "invalid_query",
-            QueryErrorKind::InvalidCursor => "invalid_cursor",
-            QueryErrorKind::ClaimAccessDenied => "claim_access_denied",
-            QueryErrorKind::LimitExceeded => "limit_exceeded",
-            QueryErrorKind::MissingLimit => "missing_limit",
-        },
+        Err(error) => query_error_kind_label(error.kind),
     };
     serde_json::json!({"classification": label})
 }
@@ -1065,21 +1119,36 @@ fn host_logicals(id: &str, fixture: &Value) -> Result<Vec<Value>, String> {
             .iter()
             .map(|case| {
                 let exists = case["exists"].as_bool().unwrap_or(false);
-                let classification = match case["phase"].as_str() {
-                    Some("initial") if exists => "found",
-                    Some("initial") => "missing",
-                    _ => {
-                        let previous = TrackedObservation::Missing;
-                        match revalidate(&previous, exists.then_some("digest"))
-                        {
-                            Revalidation::Unchanged => "unchanged",
-                            Revalidation::Created => "created",
-                            Revalidation::Deleted => "deleted",
-                            Revalidation::Changed => "changed",
+                let (classification, reuse_valid_after) =
+                    match case["phase"].as_str() {
+                        Some("initial") if exists => ("found", false),
+                        Some("initial") => ("missing", false),
+                        _ => {
+                            let previous = match case["previous"].as_str() {
+                                Some("missing") | None => {
+                                    TrackedObservation::Missing
+                                }
+                                Some(_) => TrackedObservation::Found {
+                                    digest: "digest".into(),
+                                },
+                            };
+                            let revalidation = revalidate(
+                                &previous,
+                                exists.then_some("digest"),
+                            );
+                            let label = match revalidation {
+                                Revalidation::Unchanged => "unchanged",
+                                Revalidation::Created => "created",
+                                Revalidation::Deleted => "deleted",
+                                Revalidation::Changed => "changed",
+                            };
+                            (label, revalidation.reuse_valid())
                         }
-                    }
-                };
-                Ok(serde_json::json!({"classification": classification}))
+                    };
+                Ok(serde_json::json!({
+                    "classification": classification,
+                    "reuse_valid_after": reuse_valid_after,
+                }))
             })
             .collect(),
         "H20" => each(id)?
@@ -1134,36 +1203,67 @@ fn host_logicals(id: &str, fixture: &Value) -> Result<Vec<Value>, String> {
                 Ok(label(classify_claim_request(&request, &ctx)))
             })
             .collect(),
-        "H22" => {
-            let detail = crate::LimitExceededDetail {
-                limit: LimitId::MaxOutputBytes,
-                scope: crate::LimitScope::Transport,
-                unit: crate::LimitUnit::Bytes,
-                configured: 10,
-                observed: 11,
-                attempt: None,
-            };
-            let reports = [
-                TransportFailure::HostAggregateOverflow { detail },
-                TransportFailure::GuestReported {
-                    kind: crate::ErrorKind::LimitExceeded,
-                    message: "x".into(),
-                },
-                TransportFailure::GuestReported {
-                    kind: crate::ErrorKind::Internal,
-                    message: "x".into(),
-                },
-                TransportFailure::HostLimitExceeded(detail),
-            ];
-            Ok(reports
-                .iter()
-                .map(|report| {
-                    serde_json::json!({
-                        "split_permitted": report.permits_split(),
-                    })
-                })
-                .collect())
-        }
+        "H22" => each(id)?
+            .iter()
+            .map(|case| {
+                let report = &case["report"];
+                let source = report["source"]
+                    .as_str()
+                    .ok_or("H22: missing report.source")?;
+                let kind = report["kind"]
+                    .as_str()
+                    .ok_or("H22: missing report.kind")?;
+                let detail = crate::LimitExceededDetail {
+                    limit: match report["limit"].as_str() {
+                        Some("max_output_bytes") | None => {
+                            LimitId::MaxOutputBytes
+                        }
+                        Some(other) => {
+                            return Err(format!("H22: unknown limit {other}"));
+                        }
+                    },
+                    scope: crate::LimitScope::Transport,
+                    unit: crate::LimitUnit::Bytes,
+                    configured: 10,
+                    observed: 11,
+                    attempt: None,
+                };
+                let failure = match (source, kind) {
+                    ("host", "aggregate_transport_overflow") => {
+                        TransportFailure::HostAggregateOverflow { detail }
+                    }
+                    ("host", "limit_exceeded") => {
+                        TransportFailure::HostLimitExceeded(detail)
+                    }
+                    ("guest", guest_kind) => {
+                        let error_kind = match guest_kind {
+                            "limit_exceeded" => crate::ErrorKind::LimitExceeded,
+                            "internal" => crate::ErrorKind::Internal,
+                            other => {
+                                return Err(format!(
+                                    "H22: unknown guest kind {other}"
+                                ));
+                            }
+                        };
+                        let message = report["message"]
+                            .as_str()
+                            .ok_or("H22: missing guest report.message")?
+                            .to_owned();
+                        TransportFailure::GuestReported {
+                            kind: error_kind,
+                            message,
+                        }
+                    }
+                    other => {
+                        return Err(format!("H22: unknown report {other:?}"));
+                    }
+                };
+                Ok(serde_json::json!({
+                    "split_permitted": failure.permits_split(),
+                    "publishes_partial": failure.publishes_partial(),
+                }))
+            })
+            .collect(),
         "H24" => each(id)?
             .iter()
             .map(|case| {
@@ -1179,10 +1279,18 @@ fn host_logicals(id: &str, fixture: &Value) -> Result<Vec<Value>, String> {
                     case["page_byte_cap"].as_u64().unwrap_or(0),
                     0,
                 );
+                let error = packed
+                    .error
+                    .map(|err| {
+                        Value::String(
+                            query_error_kind_label(err.kind).to_owned(),
+                        )
+                    })
+                    .unwrap_or(Value::Null);
                 Ok(serde_json::json!({
                     "count": packed.count,
                     "next": packed.next,
-                    "error_present": packed.error.is_some(),
+                    "error": error,
                 }))
             })
             .collect(),
@@ -1281,8 +1389,16 @@ fn h11_case(case: &Value) -> Result<Value, String> {
             r#"{{"type":"package-identity","scope":"self","page":{{"limit":{limit}}}}}"#
         )
     } else if case.get("unknown_selector_kind").is_some() {
+        let valid_control = format!(
+            r#"{{"type":"package-dependency","where":{{"resolution":{{"kind":"external"}}}},"page":{{"limit":{limit}}}}}"#
+        );
+        serde_json::from_str::<ClaimQuery>(&valid_control).map_err(|error| {
+            format!(
+                "H11: valid package-dependency control failed to parse: {error}"
+            )
+        })?;
         format!(
-            r#"{{"type":"package-identity","where":{{"resolution":{{"kind":"bogus"}}}},"page":{{"limit":{limit}}}}}"#
+            r#"{{"type":"package-dependency","where":{{"resolution":{{"kind":"bogus"}}}},"page":{{"limit":{limit}}}}}"#
         )
     } else if case.get("type_supported") == Some(&Value::Bool(false)) {
         format!(r#"{{"type":"unknown-claim","page":{{"limit":{limit}}}}}"#)

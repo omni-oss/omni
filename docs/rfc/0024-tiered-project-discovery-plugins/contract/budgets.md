@@ -168,7 +168,7 @@ Only a **trusted host** aggregate transport-size overflow may split.
 - With `max_hook_attempts = 3` including the initial dispatch (a fixture-local example
   taken from P01.5's worked check, **not** a default or a recommendation),
   `[A, B] → [A] + [B]` is the last dispatch; with a cap of 2 there is no third
-  dispatch and the incomplete stage is rejected. The default `max_hook_attempts` is 8 (see [Calibrated values](#calibrated-values-p15)).
+  dispatch and the incomplete stage is rejected. The default `max_hook_attempts` is 32 (see [Calibrated values](#calibrated-values-p15)).
 
 ## Restart accounting
 

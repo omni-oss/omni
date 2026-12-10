@@ -1137,7 +1137,7 @@ calibrated the defaults: the selected values, the evidence and every deviation f
 are fixed here. A host must not read an unset limit as unlimited or as zero, and every
 limit has a calibrated finite value. Some limits keep their pre-calibration value
 because the headroom rule would raise them; these are recorded as owner decisions
-in [Budgets](budgets.md#owner-decisions-needed). Restarts stay off unless
+in [Budgets](budgets.md#owner-decisions-recorded). Restarts stay off unless
 enabled: `max_restarts_per_command` defaults to `0` (§8.1, P01.5).
 
 | Limit                           | Unit        | Scope                          | Source                       |
@@ -1219,7 +1219,7 @@ checklist item, not a validator rule.
 | Item                                        | Owner | Why it is not closed here                                             |
 | ------------------------------------------- | ----- | --------------------------------------------------------------------- |
 | WIT package spelling of these shapes        | P13.1 | The external binding is an implementation artifact ([§10](../010.00-implementation-and-rollout.md#10-implementation-and-rollout), [§14.3](../014.00-versioning-compatibility-and-migrations.md#143-external-protocol-versus-rust-sdk)) |
-| Owner decisions on limits P15 left unchanged | Owner | Listed in [Budgets](budgets.md#owner-decisions-needed); calibrated defaults are published there |
+| Owner decisions on limits P15 left unchanged | Owner | Listed in [Budgets](budgets.md#owner-decisions-recorded); calibrated defaults are published there |
 | `expr` operand binding prototype and golden tests | §6.3 | The wire spelling is fixed here (`{kind: argv\|shell}`, `{literal}\|{expr}`); the binding implementation is not |
 
 Everything else §6.4 listed as remaining — field tables, limits, error taxonomy,

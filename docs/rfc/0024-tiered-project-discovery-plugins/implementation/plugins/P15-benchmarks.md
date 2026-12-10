@@ -73,8 +73,11 @@ Notes on how each row is built:
   B3 Wasm runs with batch size 1.
 - B7 matched rerun (§10.1): same compiled component, linker and `InstancePre`, 1
   root, and a host operation that returns at once in both rows (no inputs service is
-  attached, so the guest's read fails immediately). The difference between the rows
-  is 10.2 µs, the cost of one host import crossing. The per-invocation figure
+  attached, so the guest's read fails immediately). The 10.2 µs difference between
+  the rows is the combined invocation cost (different guest work—`on_workspace`
+  returns `"{}"` while `infer_projects` parses the request and builds a project
+  response—plus one host import crossing), not host-import overhead alone. The
+  per-invocation figure
   (store + instantiate + call) is 47-57 µs, with the pooling allocator, against the
   §10.1 prototype's 10-30 µs. Not measured: the same component with the default
   (non-pooling) allocator. `WasmEngine::new` always pools, and the plan keeps
@@ -202,8 +205,11 @@ script assertion belongs to slice 5.
 
 Rerun after the calibrated defaults (`HookBatchDeadline` 1 s, `MaxOutputBytes`
 128 KiB, Wasm `attempt_deadline` 1 s), filtered to B3, B6, B7, B8, same settings
-(criterion mean estimates, 2026-12-10). The bench's `host_config` overrides only
-attempts and budgets, so the tightened limits applied and nothing was rejected.
+(criterion mean estimates, 2026-12-10). For B3, B6, and B7, `host_config`
+overrides only attempts and budgets, so the tightened limits applied and nothing
+was rejected. B8 explicitly configures `MaxOutputBytes` to 1 MiB and 700 bytes
+for its two split scenarios, so the B8 rerun validates those configured split
+scenarios rather than acceptance under the 128 KiB default.
 
 | Row | Rerun | Largest ×2 vs 1 s |
 | --- | --- | --- |

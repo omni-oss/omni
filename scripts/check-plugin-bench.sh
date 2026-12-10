@@ -81,7 +81,7 @@ if record:
             "benchmark": benchmark,
             "benchmark_id": benchmark_id,
             "median_nanos": round(min(values)),
-            "stddev_nanos": round(statistics.pstdev(values)),
+            "stddev_nanos": round(statistics.stdev(values)),
             "tolerance_percent": 50,
             "runner": runner,
             "recorded": datetime.date.today().isoformat(),

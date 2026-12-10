@@ -18,7 +18,9 @@ use omni_plugin::{
 };
 use omni_plugin_configurations::PluginHook;
 use omni_plugin_runtime_wasm::discovery::{CacheKey, CompiledCache};
-use omni_plugin_runtime_wasm::engine::{WasmEngine, WasmEngineConfig};
+use omni_plugin_runtime_wasm::engine::{
+    RuntimeError, WasmEngine, WasmEngineConfig,
+};
 use serde_json::Value;
 
 wasmtime::component::bindgen!({
@@ -107,8 +109,11 @@ impl WasmTier {
 
         let engine =
             WasmEngine::new(WasmEngineConfig::default()).expect("engine");
+        let conformance_bytes =
+            read("tests/fixtures/conformance-guest/conformance.wasm");
+        let conformance_key = CacheKey::for_bytes(&engine, &conformance_bytes);
         let component = engine
-            .compile(&read("tests/fixtures/conformance-guest/conformance.wasm"))
+            .compile(&conformance_bytes)
             .expect("conformance component");
         let linker = wasmtime::component::Linker::<()>::new(engine.engine());
         let mut store = wasmtime::Store::new(engine.engine(), ());
@@ -125,9 +130,12 @@ impl WasmTier {
             store,
             bindings,
             identity: RuntimeIdentity {
-                component_digest: Some(key.digest),
+                component_digest: Some(key.digest.clone()),
                 engine_fingerprint: Some(key.engine_fingerprint),
-                build_identity: None,
+                build_identity: Some(format!(
+                    "production-policy-guest(rust-guest/plugin.wasm)={};payload-transport-guest(conformance.wasm)={}",
+                    key.digest, conformance_key.digest
+                )),
             },
         }
     }
@@ -223,6 +231,16 @@ fn wasm_tier_matches_native_for_every_h_case() {
     assert!(native.identity.component_digest.is_none());
     assert!(wasm.identity.component_digest.is_some());
     assert!(wasm.identity.engine_fingerprint.is_some());
+    let build_identity = wasm
+        .identity
+        .build_identity
+        .as_deref()
+        .expect("labeled artifact digests");
+    assert!(
+        build_identity.contains("rust-guest/plugin.wasm")
+            && build_identity.contains("conformance.wasm"),
+        "expected both guest artifacts in build_identity: {build_identity}"
+    );
     assert_ne!(native.identity, wasm.identity);
 }
 
@@ -280,6 +298,14 @@ fn production_loader_rejects_the_conformance_world_by_export_name() {
             "tests/fixtures/conformance-guest/conformance.wasm",
         ))
         .expect_err("the production loader must reject the conformance world");
-    let message = error.to_string();
-    assert!(message.contains("conformance"), "{message}");
+    match error {
+        RuntimeError::InvalidImport(message) => {
+            assert!(
+                message.contains("unauthorized component export")
+                    && message.contains("omni:conformance/case-runner@0.1.0"),
+                "unexpected unauthorized-export diagnostic: {message}"
+            );
+        }
+        other => panic!("expected RuntimeError::InvalidImport, got {other:?}"),
+    }
 }

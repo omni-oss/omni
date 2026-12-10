@@ -11,8 +11,8 @@ use std::path::Path;
 
 use omni_command_config::{CommandConfig, CommandOperand};
 use omni_context::Context;
-use omni_plugin::Claim;
 use omni_plugin::test_support::load_fixture;
+use omni_plugin::{Claim, DependencyResolution};
 use omni_tracing_subscriber::TracingConfig;
 use serde_json::Value;
 use system_traits::impls::RealSys;
@@ -108,6 +108,83 @@ fn has_claim(
                     if dependency_name == name
             )
         })
+}
+
+fn fixture_strings(value: &Value) -> Vec<String> {
+    let mut items: Vec<String> = value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry.as_str().unwrap().to_owned())
+        .collect();
+    items.sort();
+    items
+}
+
+fn dependency_roots(
+    loaded: &omni_context::LoadedContext<RealSys>,
+    dependencies: &[String],
+) -> Vec<String> {
+    let root = loaded.root_dir();
+    let mut roots: Vec<String> = dependencies
+        .iter()
+        .map(|dep_name| {
+            let target = loaded
+                .projects()
+                .iter()
+                .find(|candidate| candidate.name == *dep_name)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "dependency `{dep_name}` not found in loaded projects"
+                    )
+                });
+            let rel = target.dir.strip_prefix(root).unwrap_or(&target.dir);
+            let text = rel.to_string_lossy().replace('\\', "/");
+            if text.is_empty() {
+                ".".to_owned()
+            } else {
+                text
+            }
+        })
+        .collect();
+    roots.sort();
+    roots
+}
+
+fn retained_workspace_claims(
+    loaded: &omni_context::LoadedContext<RealSys>,
+    publisher_root: &str,
+    edge_roots: &[String],
+) -> Vec<String> {
+    let mut roots: Vec<String> =
+        loaded
+            .retained_discovery()
+            .expect("runtime")
+            .claims
+            .iter()
+            .filter_map(|stored| {
+                if stored.root.as_str() != publisher_root {
+                    return None;
+                }
+                match &stored.claim {
+                    Claim::PackageDependency {
+                        source_root,
+                        resolution:
+                            DependencyResolution::Workspace { project_root },
+                        ..
+                    } if source_root.as_str() == publisher_root
+                        && !edge_roots
+                            .iter()
+                            .any(|edge| edge == project_root.as_str()) =>
+                    {
+                        Some(project_root.as_str().to_owned())
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+    roots.sort();
+    roots
 }
 
 fn lockfile(manager: &str) -> (&'static str, &'static str) {
@@ -365,10 +442,16 @@ async fn js04_partial_workspace_keeps_evidence_without_an_edge() {
             .unwrap_or_else(|e| panic!("JS04 case {index}: {e}"));
         let app = loaded.projects().iter().find(|p| p.name == "app").unwrap();
         let want = &f["expected"]["cases"][index];
+        let edge_roots = dependency_roots(&loaded, &app.dependencies);
         assert_eq!(
-            !app.dependencies.is_empty(),
-            !want["edges"].as_array().unwrap().is_empty(),
-            "JS04 case {index} edge"
+            edge_roots,
+            fixture_strings(&want["edges"]),
+            "JS04 case {index} edges"
+        );
+        assert_eq!(
+            retained_workspace_claims(&loaded, "packages/app", &edge_roots),
+            fixture_strings(&want["retained_claims"]),
+            "JS04 case {index} retained_claims"
         );
         assert_eq!(
             has_notice(&loaded),
@@ -480,10 +563,16 @@ async fn cg03_partial_workspace_keeps_evidence_without_an_edge() {
             .unwrap_or_else(|e| panic!("CG03 case {index}: {e}"));
         let app = loaded.projects().iter().find(|p| p.name == "app").unwrap();
         let want = &f["expected"]["cases"][index];
+        let edge_roots = dependency_roots(&loaded, &app.dependencies);
         assert_eq!(
-            !app.dependencies.is_empty(),
-            !want["edges"].as_array().unwrap().is_empty(),
-            "CG03 case {index} edge"
+            edge_roots,
+            fixture_strings(&want["edges"]),
+            "CG03 case {index} edges"
+        );
+        assert_eq!(
+            retained_workspace_claims(&loaded, "crates/app", &edge_roots),
+            fixture_strings(&want["retained_claims"]),
+            "CG03 case {index} retained_claims"
         );
         assert_eq!(has_notice(&loaded), want["notice"].as_bool().unwrap());
     }
