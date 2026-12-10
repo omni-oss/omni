@@ -1,7 +1,7 @@
 # P15 build plan: conformance, behavioral suites, budgets and benchmarks
 
-**Status:** rev 2, under independent review. Not approved for build.
-**Owner approval:** pending (High risk; the build starts only after explicit approval is recorded here).
+**Status:** approved; slices S1 to S4 built and reviewed, S5 built, review pending.
+**Owner approval:** approved (High risk; the owner approved this plan before the build started).
 **Baseline:** `origin/main` at `c0a0bace` (PR #247 merge).
 **Branch:** `feat/plugin-p15-conformance`.
 **Package brief:** [P15-conformance-and-benchmarks.md](P15-conformance-and-benchmarks.md).
@@ -435,8 +435,9 @@ authority for numbers; this plan states that and does not restate them.
 
 ## Owner approval and open questions
 
-- **Owner approval:** pending. Required before slice 1 starts, because this
+- **Owner approval:** approved. It was required before slice 1 because this
   package is High risk and the plan sets limit values and a CI gate.
+- **Still open:** the owner decisions listed in `contract/budgets.md` remain open.
 - **Decided:** `validate.py` remains a local check. Its checks that make sense as
   end-to-end tests are converted into Rust tests in slice 1.
 
@@ -444,11 +445,14 @@ authority for numbers; this plan states that and does not restate them.
 
 | Slice | Scope | Status |
 | --- | --- | --- |
-| S1 | Shared driver, case table, fixture ownership | proposed |
-| S2 | Behavioral matrix | proposed |
-| S3 | Benchmarks and published table | proposed |
-| S4 | Budget calibration | proposed |
-| S5 | CI gate (advisory), docs, status | proposed |
+| S1 | Shared driver, case table, fixture ownership | reviewed PASS: `7c3e232b` + `82fabaf1` |
+| S2 | Behavioral matrix | reviewed PASS: `19ef49f8` + `3a66361d` |
+| S3 | Benchmarks and published table | reviewed PASS: `0a22d279` |
+| S4 | Budget calibration | reviewed PASS: `b407e17f` |
+| S5 | CI gate (advisory), docs, status | built, review pending (SHA: to be filled) |
+
+This plan is the record of the build. `P15-benchmarks.md` is authoritative for
+all numbers. The owner decisions listed in `contract/budgets.md` remain open.
 
 P16 is not part of this plan. It starts after P15 merges, because it depends on
 P15 and must not be stacked on an unmerged branch.

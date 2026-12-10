@@ -461,6 +461,30 @@ jobs:
           PLUGIN_FEATURE_BENCH: "1"
         run: scripts/check-plugin-features.sh
 
+  # RFC 0024 P15: advisory plugin benchmark tripwire. continue-on-error keeps a
+  # noisy shared runner from blocking merges; a follow-up change makes it
+  # required once a CI baseline is measured over at least ten green runs.
+  plugin-bench:
+    name: Plugin Bench (advisory)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-tools
+        with:
+          install-rust: true
+
+      - name: Provide embedded bridge-service placeholder
+        run: |
+          mkdir -p services/bridge-service/dist
+          printf 'export {};\n' > services/bridge-service/dist/index.mjs
+
+      - name: Run the plugin benchmark tripwire
+        run: scripts/check-plugin-bench.sh
+
   # Static gatekeeper: this is the ONLY status check to require in the
   # branch protection rule / ruleset for `main`. GitHub cannot match the
   # dynamic / matrix check names produced by the reusable workflows above
@@ -483,6 +507,7 @@ jobs:
       - publish-rust-github
       - publish-json-schemas
       - plugin-feature-matrix
+      - plugin-bench
     # Always run so the check reports even when upstream jobs fail or are
     # skipped; otherwise the required check would never post a status.
     if: ${{ always() }}
@@ -511,7 +536,8 @@ jobs:
               "publish-npm": "${{ needs.publish-npm.result }}",
               "publish-rust-github": "${{ needs.publish-rust-github.result }}",
               "publish-json-schemas": "${{ needs.publish-json-schemas.result }}",
-              "plugin-feature-matrix": "${{ needs.plugin-feature-matrix.result }}"
+              "plugin-feature-matrix": "${{ needs.plugin-feature-matrix.result }}",
+              "plugin-bench": "${{ needs.plugin-bench.result }}"
             }
         with:
           script: |
