@@ -86,6 +86,11 @@ path = "tests/artifacts.rs"
 required-features = ["plugin"]
 
 [[test]]
+name = "conformance"
+path = "tests/conformance.rs"
+required-features = ["plugin"]
+
+[[test]]
 name = "parity"
 path = "tests/parity.rs"
 required-features = ["plugin"]

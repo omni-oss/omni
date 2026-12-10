@@ -6,13 +6,7 @@ use omni_plugin::*;
 use serde_json::Value;
 
 fn fixture(family: &str, id: &str) -> Value {
-    let path = format!(
-        "{}/../../docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/{family}/{id}.json",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("{path}: {e}"));
-    serde_json::from_str(&text).unwrap()
+    omni_plugin::test_support::load_fixture(family, id)
 }
 
 fn h(id: &str) -> Value {
@@ -902,15 +896,33 @@ fn shared_classifier_matches_the_native_fixtures() {
     }
 }
 
+/// Who owns each of the 47 contract fixtures. Every id has exactly one
+/// owner; H ids are owned by the conformance driver (with a case kind from
+/// `test_support::CASE_KINDS`), JS05/CG04 by the native literal-argv
+/// validator, and the remaining JS/CG ids by the adapter conformance test in
+/// `omni_context/tests/conformance_adapters.rs`.
+fn fixture_owner(id: &str) -> Option<&'static str> {
+    if id.starts_with('H') {
+        return omni_plugin::test_support::case_kind(id)
+            .map(|_| "conformance-driver");
+    }
+    match id {
+        "JS05" | "CG04" => Some("native-literal-argv"),
+        "JS01" | "JS02" | "JS03" | "JS04" | "JS06" | "JS07" | "JS08"
+        | "JS09" | "JS10" | "JS11" | "JS12" | "CG01" | "CG02" | "CG03"
+        | "CG05" | "CG06" | "CG07" | "CG08" | "CG09" | "CG10" => {
+            Some("adapter-conformance")
+        }
+        _ => None,
+    }
+}
+
 #[test]
 fn fixture_ownership_guard() {
-    let root = format!(
-        "{}/../../docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures",
-        env!("CARGO_MANIFEST_DIR")
-    );
+    let root = omni_plugin::test_support::fixture_root();
     let mut ids = Vec::new();
     for family in ["h", "javascript", "cargo"] {
-        let dir = format!("{root}/{family}");
+        let dir = root.join(family);
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().and_then(|e| e.to_str()) == Some("json") {
@@ -926,47 +938,64 @@ fn fixture_ownership_guard() {
     let unique: std::collections::HashSet<&str> =
         ids.iter().map(String::as_str).collect();
     assert_eq!(unique.len(), ids.len(), "duplicate fixture ids: {ids:?}");
-    let consumed: std::collections::HashSet<&str> = [
-        "H01", "H02", "H03", "H04", "H05", "H06", "H07", "H08", "H09", "H10",
-        "H11", "H12", "H13", "H14", "H18", "H19", "H20", "H21", "H22", "H23",
-        "H24", "JS05", "CG04",
-    ]
-    .into_iter()
-    .collect();
-    let owners: std::collections::HashMap<&str, &str> = [
-        ("H15", "plugin-host"),
-        ("H25", "plugin-contract"),
-        ("H16", "plugin-host"),
-        ("H17", "plugin-host"),
-        ("JS01", "javascript-adapter"),
-        ("JS02", "javascript-adapter"),
-        ("JS03", "javascript-adapter"),
-        ("JS04", "javascript-adapter"),
-        ("JS06", "javascript-adapter"),
-        ("JS07", "javascript-adapter"),
-        ("JS08", "javascript-adapter"),
-        ("JS09", "javascript-adapter"),
-        ("JS10", "javascript-adapter"),
-        ("JS11", "javascript-adapter"),
-        ("JS12", "javascript-adapter"),
-        ("CG01", "cargo-adapter"),
-        ("CG02", "cargo-adapter"),
-        ("CG03", "cargo-adapter"),
-        ("CG05", "cargo-adapter"),
-        ("CG06", "cargo-adapter"),
-        ("CG07", "cargo-adapter"),
-        ("CG08", "cargo-adapter"),
-        ("CG09", "cargo-adapter"),
-        ("CG10", "cargo-adapter"),
-    ]
-    .into_iter()
-    .collect();
     for id in &ids {
-        assert!(
-            consumed.contains(id.as_str()) || owners.contains_key(id.as_str()),
-            "unowned fixture {id}"
-        );
+        assert!(fixture_owner(id).is_some(), "unowned fixture {id}");
     }
+    let by_owner = |owner: &str| {
+        ids.iter()
+            .filter(|id| fixture_owner(id) == Some(owner))
+            .count()
+    };
+    assert_eq!(by_owner("conformance-driver"), 25);
+    assert_eq!(by_owner("native-literal-argv"), 2);
+    assert_eq!(by_owner("adapter-conformance"), 20);
+}
+
+struct NativeTier;
+
+impl omni_plugin::test_support::ConformanceTier for NativeTier {
+    fn name(&self) -> &str {
+        "native"
+    }
+
+    fn identity(&self) -> omni_plugin::test_support::RuntimeIdentity {
+        omni_plugin::test_support::RuntimeIdentity {
+            build_identity: Some(format!(
+                "omni_plugin {}",
+                env!("CARGO_PKG_VERSION")
+            )),
+            ..Default::default()
+        }
+    }
+
+    fn transport(
+        &mut self,
+        _id: &str,
+        _case_index: usize,
+        candidate: &str,
+    ) -> Result<String, String> {
+        Ok(candidate.to_owned())
+    }
+
+    fn guest_policy(
+        &mut self,
+        root: &str,
+        declined: bool,
+    ) -> Result<Value, String> {
+        Ok(omni_plugin::test_support::expected_guest_policy(
+            root, declined,
+        ))
+    }
+}
+
+#[test]
+fn native_tier_runs_every_h_case() {
+    use omni_plugin::test_support::{CASE_KINDS, run_tier};
+    let report = run_tier(&mut NativeTier).expect("native tier conformance");
+    for (id, _) in CASE_KINDS {
+        assert!(report.cases.contains_key(*id), "{id} was not run");
+    }
+    assert_eq!(report.cases.len(), CASE_KINDS.len() + 2);
 }
 
 #[test]
