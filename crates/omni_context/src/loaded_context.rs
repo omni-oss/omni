@@ -1,11 +1,16 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
+#[cfg(feature = "plugin-host")]
+use std::collections::BTreeMap;
+
+#[cfg(feature = "plugin-host")]
+use std::collections::BTreeSet;
+
+#[cfg(feature = "plugin-host")]
 use crate::plugin_discovery::{DiscoveryDiagnostics, RetainedDiscovery};
-use derive_new::new;
 use env::{ExpansionError, expand_into_with_command_config};
 use env_loader::EnvLoaderError;
 use omni_configurations::{
@@ -16,6 +21,7 @@ use omni_core::{Project, ProjectGraph, ProjectGraphError, TaskExecutionNode};
 use omni_execution_plan::{DefaultExecutionPlanProvider, TaskSelector};
 use omni_glob::GlobPatterns;
 use omni_hasher::impls::DefaultHash;
+#[cfg(feature = "plugin-host")]
 use omni_plugin::{DependencyResolution, ProjectRootId, WorkspacePath};
 use omni_task_context::CacheInfo;
 use omni_task_output_logs::OutputLogsConfiguration;
@@ -33,13 +39,48 @@ use crate::{
     workspace_hasher::{WorkspaceHasher, WorkspaceHasherError},
 };
 
-#[derive(Clone, Debug, new)]
+#[derive(Clone, Debug)]
 pub struct LoadedContext<TSys: ContextSys = RealSys> {
     env_loader: EnvLoader<TSys>,
     unloaded_context: Context<TSys>,
     extracted: ProjectDataExtractions,
     project_roots: crate::RootIndex,
+    #[cfg(feature = "plugin-host")]
     retained: Option<RetainedDiscovery>,
+}
+
+impl<TSys: ContextSys> LoadedContext<TSys> {
+    #[cfg(feature = "plugin-host")]
+    pub(crate) fn new(
+        env_loader: EnvLoader<TSys>,
+        unloaded_context: Context<TSys>,
+        extracted: ProjectDataExtractions,
+        project_roots: crate::RootIndex,
+        retained: Option<RetainedDiscovery>,
+    ) -> Self {
+        Self {
+            env_loader,
+            unloaded_context,
+            extracted,
+            project_roots,
+            retained,
+        }
+    }
+
+    #[cfg(not(feature = "plugin-host"))]
+    pub(crate) fn new(
+        env_loader: EnvLoader<TSys>,
+        unloaded_context: Context<TSys>,
+        extracted: ProjectDataExtractions,
+        project_roots: crate::RootIndex,
+    ) -> Self {
+        Self {
+            env_loader,
+            unloaded_context,
+            extracted,
+            project_roots,
+        }
+    }
 }
 
 impl<TSys: ContextSys> LoadedContext<TSys> {
@@ -114,15 +155,18 @@ impl<TSys: ContextSys> LoadedContext<TSys> {
     /// discovery runtime or on a read-only load. A publishing definitions-only
     /// load (`into_loaded_definitions_only_publishing`) retains its accepted
     /// pass. A zero-plugin runtime retains empty data with zero metrics.
+    #[cfg(feature = "plugin-host")]
     pub fn retained_discovery(&self) -> Option<&RetainedDiscovery> {
         self.retained.as_ref()
     }
 
+    #[cfg(feature = "plugin-host")]
     pub fn discovery_diagnostics(&self) -> Option<&DiscoveryDiagnostics> {
         self.retained.as_ref().map(|retained| &retained.diagnostics)
     }
 
     /// The accepted pass's plugin inspection data, when one was retained.
+    #[cfg(feature = "plugin-host")]
     pub fn plugin_inspection(
         &self,
     ) -> Option<&crate::plugin_inspection::PluginInspection> {
@@ -138,6 +182,7 @@ impl<TSys: ContextSys> LoadedContext<TSys> {
 
     /// Project names selected by the P08.5 impact relation for the changed
     /// workspace-relative paths. `None` means no plugin evidence.
+    #[cfg(feature = "plugin-host")]
     pub fn impacted_projects(
         &self,
         changed_workspace_paths: &[PathBuf],
@@ -580,6 +625,7 @@ pub(crate) enum LoadedContextErrorInner {
     #[diagnostic(skip)]
     Expansion(#[from] ExpansionError),
 
+    #[cfg(feature = "plugin-host")]
     #[error("project impact selection failed: {message}")]
     #[diagnostic(code = "workspace.plugin_impact")]
     Impact { message: String },
@@ -631,6 +677,7 @@ impl<'a, TSys: ContextSys> omni_execution_plan::Context
         }
     }
 
+    #[cfg(feature = "plugin-host")]
     fn impacted_projects(
         &self,
         changed_workspace_paths: &[PathBuf],
@@ -639,6 +686,7 @@ impl<'a, TSys: ContextSys> omni_execution_plan::Context
     }
 }
 
+#[cfg(feature = "plugin-host")]
 fn path_is_at_or_under(path: &str, root: &str) -> bool {
     if root == "." {
         return true;

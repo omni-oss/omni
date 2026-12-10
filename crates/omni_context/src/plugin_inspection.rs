@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 
-use omni_plugin::InputScope;
 use serde::{Deserialize, Serialize};
 
 /// The most activations an accepted pass retains for inspection.
@@ -68,6 +67,16 @@ pub struct SkippedModuleInfo {
     pub reason: String,
 }
 
+/// A declared input scope in inspection data.
+///
+/// The live `omni_plugin::InputScope` is a contract type; inspection data is a
+/// stable wire view and stays available in builds without the plugin contract.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InspectedInputScope {
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+}
+
 /// One enabled activation.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PluginActivation {
@@ -80,7 +89,7 @@ pub struct PluginActivation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub negotiated_api: Option<String>,
     pub required: bool,
-    pub declared_scopes: Vec<InputScope>,
+    pub declared_scopes: Vec<InspectedInputScope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declared_scopes_error: Option<String>,
     pub declared: ModuleDeclaration,

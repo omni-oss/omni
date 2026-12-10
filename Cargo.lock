@@ -8284,6 +8284,7 @@ dependencies = [
  "omni_configurations",
  "omni_contained_read",
  "omni_diagnostic",
+ "omni_input_view",
  "omni_path_utils",
  "omni_plugin",
  "omni_plugin_configurations",

@@ -17,6 +17,11 @@ use omni_plugin_runtime_wasm::discovery::{
 };
 use omni_plugin_runtime_wasm::engine::{WasmEngine, WasmEngineConfig};
 
+wasmtime::component::bindgen!({
+    path: "tests/fixtures/conformance-wit",
+    world: "conformance",
+});
+
 fn fixture() -> Vec<u8> {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("fixtures/rust-guest/plugin.wasm");
@@ -368,6 +373,174 @@ async fn slow_host_read_is_dropped_near_the_deadline() {
     let elapsed = started.elapsed();
     assert!(elapsed < Duration::from_secs(2), "elapsed {elapsed:?}");
     assert_eq!(error.kind, ErrorKind::Timeout, "{error}");
+}
+
+fn h_fixture(id: &str) -> serde_json::Value {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h")
+        .join(format!("{id}.json"));
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    serde_json::from_str(&text).expect("fixture JSON")
+}
+
+#[test]
+fn host_boundary_classification_matches_for_all_h_cases() {
+    use omni_plugin::test_support::{HClassification, classify_h};
+
+    for number in 1..=25 {
+        let id = format!("H{number:02}");
+        let fixture = h_fixture(&id);
+        let classification =
+            classify_h(&id, &fixture).unwrap_or_else(|error| panic!("{error}"));
+        let executable = fixture["executable"].as_bool().unwrap_or(false);
+        if !executable {
+            assert_eq!(
+                classification,
+                HClassification::Documented,
+                "{id} must be documented-only"
+            );
+            continue;
+        }
+        assert_ne!(
+            classification,
+            HClassification::Documented,
+            "{id} is executable"
+        );
+        if !matches!(id.as_str(), "H01" | "H02" | "H03") {
+            continue;
+        }
+        if let Some(expected) = fixture["expected"]["cases"]
+            .as_array()
+            .and_then(|cases| cases.first())
+            .and_then(|case| case["classification"].as_str())
+        {
+            match expected {
+                "valid" => {
+                    assert_eq!(classification, HClassification::Valid, "{id}")
+                }
+                "invalid" => {
+                    assert_eq!(classification, HClassification::Invalid, "{id}")
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[test]
+fn h15_h16_h17_remain_documented_only() {
+    use omni_plugin::test_support::{HClassification, classify_h};
+    for id in ["H15", "H16", "H17"] {
+        let fixture = h_fixture(id);
+        assert_eq!(
+            fixture["executable"].as_bool(),
+            Some(false),
+            "{id} must stay documented-only"
+        );
+        assert_eq!(
+            classify_h(id, &fixture).expect("classify"),
+            HClassification::Documented
+        );
+    }
+}
+
+#[tokio::test]
+async fn guest_switches_exercise_empty_claims_read_and_exists() {
+    let cache = cache();
+    let plugin = cache.get_or_compile(&fixture()).expect("compile");
+    let services = services(Arc::new(Inputs), &limits(500, 1 << 20));
+
+    let empty = plugin
+        .invoke(
+            PluginHook::InferProjects,
+            r#"{"root":".","EMPTY":true}"#.into(),
+            services.clone(),
+            Duration::from_millis(500),
+        )
+        .await
+        .expect("empty accepted project");
+    let empty: InferProjectsResponse =
+        serde_json::from_str(&empty).expect("empty response");
+    assert!(matches!(
+        empty.results[0].outcome,
+        omni_plugin::InferenceOutcome::Accepted { .. }
+    ));
+
+    let claims = plugin
+        .invoke(
+            PluginHook::InferProjects,
+            r#"{"root":".","CLAIMS":true}"#.into(),
+            services.clone(),
+            Duration::from_millis(500),
+        )
+        .await
+        .expect("decline with supporting data");
+    let claims: InferProjectsResponse =
+        serde_json::from_str(&claims).expect("claims response");
+    assert!(!claims.results[0].claims.is_empty());
+    assert!(!claims.results[0].notices.is_empty());
+
+    for switch in ["EXISTS", "READ_RESULT"] {
+        let request = format!(r#"{{"root":".","{switch}":true}}"#);
+        plugin
+            .invoke(
+                PluginHook::InferProjects,
+                request,
+                services.clone(),
+                Duration::from_millis(500),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{switch}: {error}"));
+    }
+}
+
+#[tokio::test]
+async fn conformance_guest_drives_raw_wire_cases() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/conformance-guest/conformance.wasm");
+    let bytes = std::fs::read(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let engine = WasmEngine::new(WasmEngineConfig::default()).expect("engine");
+    let component = engine.compile(&bytes).expect("conformance component");
+    let linker = wasmtime::component::Linker::<()>::new(engine.engine());
+    let mut store = wasmtime::Store::new(engine.engine(), ());
+    store.set_fuel(10_000_000).expect("fuel");
+    store.set_epoch_deadline(1_000_000);
+    let instance = linker
+        .instantiate_async(&mut store, &component)
+        .await
+        .expect("instantiate conformance guest");
+    let bindings = Conformance::new(&mut store, &instance).expect("bindings");
+    for (case, id, kind) in [
+        ("H03-declined-project", "H03", "infer"),
+        ("H03-sibling-project", "H03", "infer"),
+        ("H03-double-tag", "H03", "infer"),
+        ("H08-command-alias", "H08", "task"),
+        ("H23-base-command", "H23", "task"),
+    ] {
+        let raw = bindings
+            .omni_conformance_case_runner()
+            .call_run_case(&mut store, case)
+            .expect("run-case");
+        let value: serde_json::Value =
+            serde_json::from_str(&raw).expect("raw JSON candidate");
+        match kind {
+            "infer" => assert!(
+                serde_json::from_value::<omni_plugin::InferProjectsResult>(
+                    value
+                )
+                .is_err(),
+                "{id}/{case}: expected a rejected inference result"
+            ),
+            "task" => assert!(
+                serde_json::from_value::<omni_plugin::TaskContribution>(value)
+                    .is_err(),
+                "{id}/{case}: expected a rejected task contribution"
+            ),
+            _ => unreachable!(),
+        }
+    }
 }
 
 #[test]

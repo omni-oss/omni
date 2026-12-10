@@ -166,6 +166,15 @@ mod tests {
     }
 
     #[test]
+    fn host_config_is_the_neutral_discovery_baseline() {
+        let ours = host_config();
+        let neutral = omni_plugin_host::discovery_host_config();
+        assert_eq!(ours.limits, neutral.limits);
+        assert_eq!(ours.support.envelopes, neutral.support.envelopes);
+        assert_eq!(ours.support.modules, neutral.support.modules);
+    }
+
+    #[test]
     fn enabled_builtins_contribute_their_markers() {
         let declarations = marker_declarations(&entries(json!([
             {"source": "builtin", "name": "@omni/javascript"}

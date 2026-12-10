@@ -1,0 +1,11 @@
+package omni:conformance@0.1.0;
+
+interface case-runner {
+    /// Return a raw JSON candidate for a contract conformance case. This world
+    /// is test-only; the production runtime rejects it by export name.
+    run-case: func(case: string) -> string;
+}
+
+world conformance {
+    export case-runner;
+}

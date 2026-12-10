@@ -71,6 +71,7 @@ fn attach_wasm_loader(
 }
 
 #[cfg(not(feature = "plugin-wasm-rt"))]
+#[allow(clippy::result_large_err)]
 fn attach_wasm_loader(
     ctx: Context<RealSys>,
     _sys: RealSys,

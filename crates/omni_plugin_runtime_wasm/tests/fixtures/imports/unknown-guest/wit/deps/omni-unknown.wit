@@ -1,0 +1,4 @@
+package omni:project-discovery@0.1.0;
+interface unknown {
+    poke: func() -> string;
+}

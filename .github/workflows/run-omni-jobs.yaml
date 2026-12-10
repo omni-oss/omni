@@ -323,6 +323,14 @@ jobs:
           cache-key-prefix: ${{ inputs.cache-key-prefix }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      # The Rust test lane runs the Wasm fixture import cross-check, which
+      # fails rather than silently skipping when wasm-tools is absent.
+      - name: Install pinned wasm-tools
+        if: ${{ steps.determine.outputs.INSTALL_RUST_TOOLS == 'true' && runner.os != 'Windows' }}
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-tools@1.263.0
+
       - name: Run Tasks
         run: omni -i run -f=failed ${{ steps.process.outputs.TASK_ARGS }} ${{ steps.process.outputs.PROJECT_FLAGS }}
 
@@ -426,6 +434,12 @@ jobs:
           install-node-modules: ${{ steps.determine.outputs.INSTALL_JS_TOOLS }}
           cache-key-prefix: ${{ matrix.target }}-${{ inputs.cache-key-prefix }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install pinned wasm-tools
+        if: ${{ steps.determine.outputs.INSTALL_RUST_TOOLS == 'true' && runner.os != 'Windows' }}
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-tools@1.263.0
 
       # A reflink-capable filesystem for the tests that need one (RFC 0027,
       # section 10). The default runner disk is ext4, which cannot reflink.

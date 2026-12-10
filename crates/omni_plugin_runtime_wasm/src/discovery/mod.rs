@@ -8,6 +8,7 @@ use omni_plugin::{
     ReadObservation, ReadRequest,
 };
 use serde::Deserialize;
+use wasmtime::component::types::ComponentItem;
 
 mod cache;
 mod loader;
@@ -28,6 +29,37 @@ wasmtime::component::bindgen!({
 
 /// The only import namespace a production component may use.
 pub const HOST_INTERFACE: &str = "omni:project-discovery/host@0.1.0";
+/// The only export interface a production component may provide.
+pub const HOOKS_INTERFACE: &str = "omni:project-discovery/hooks@0.1.0";
+/// The authorized host functions (the five capability groups).
+pub const HOST_FUNCTIONS: &[&str] = &[
+    "read",
+    "exists",
+    "list-index",
+    "claims",
+    "catalog",
+    "final-projects",
+];
+/// The five production hook functions.
+pub const HOOK_FUNCTIONS: &[&str] = &[
+    "on-workspace",
+    "filter-candidates",
+    "infer-projects",
+    "resolve-dependencies",
+    "observe",
+];
+
+fn sanitize_name(name: &str) -> String {
+    let mut out: String = name
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(128)
+        .collect();
+    if name.chars().count() > 128 {
+        out.push('…');
+    }
+    out
+}
 
 /// A store limiter that caps the aggregate linear memory across every memory
 /// in the store, not just each memory separately.
@@ -333,6 +365,15 @@ pub struct CompiledPlugin {
     retained_bytes: usize,
 }
 
+impl std::fmt::Debug for CompiledPlugin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompiledPlugin")
+            .field("digest", &self.digest)
+            .field("retained_bytes", &self.retained_bytes)
+            .finish_non_exhaustive()
+    }
+}
+
 impl CompiledPlugin {
     pub fn new(
         engine: &crate::engine::WasmEngine,
@@ -341,12 +382,10 @@ impl CompiledPlugin {
         let component = engine.compile(bytes)?;
         validate_imports(&component, engine.engine())
             .map_err(crate::engine::RuntimeError::InvalidImport)?;
-        if !is_production_world(&component, engine.engine()) {
-            return Err(crate::engine::RuntimeError::InvalidImport(
-                "component does not export the project-discovery hooks world"
-                    .into(),
-            ));
-        }
+        validate_exports(&component, engine.engine())
+            .map_err(crate::engine::RuntimeError::InvalidImport)?;
+        validate_host_present(&component, engine.engine())
+            .map_err(crate::engine::RuntimeError::InvalidImport)?;
         let digest = blake3::hash(bytes).to_hex().to_string();
         let mut linker =
             wasmtime::component::Linker::<HostState>::new(engine.engine());
@@ -486,24 +525,100 @@ pub fn validate_imports(
     component: &wasmtime::component::Component,
     engine: &wasmtime::Engine,
 ) -> Result<(), String> {
-    for (name, _) in component.component_type().imports(engine) {
+    for (name, item) in component.component_type().imports(engine) {
         let name = name.to_string();
-        if !name.starts_with("omni:project-discovery/") {
-            return Err(format!("unknown component import `{name}`"));
+        if name != HOST_INTERFACE {
+            return Err(format!(
+                "unauthorized component import `{}`",
+                sanitize_name(&name)
+            ));
+        }
+        let ComponentItem::ComponentInstance(instance) = item.ty else {
+            return Err(format!(
+                "host import `{}` is not an interface instance",
+                sanitize_name(&name)
+            ));
+        };
+        for (function, item) in instance.exports(engine) {
+            if !matches!(item.ty, ComponentItem::ComponentFunc(_)) {
+                continue;
+            }
+            if !HOST_FUNCTIONS.contains(&function) {
+                return Err(format!(
+                    "unauthorized host function `{}` imported from `{}`",
+                    sanitize_name(function),
+                    sanitize_name(&name)
+                ));
+            }
         }
     }
     Ok(())
 }
 
-/// True when the component exports the production hook world.
-pub fn is_production_world(
+/// Reject a component that does not import the production host interface.
+pub fn validate_host_present(
     component: &wasmtime::component::Component,
     engine: &wasmtime::Engine,
-) -> bool {
-    component
+) -> Result<(), String> {
+    if component
         .component_type()
-        .exports(engine)
-        .any(|(name, _)| name.to_string().contains("hooks"))
+        .imports(engine)
+        .any(|(name, _)| name == HOST_INTERFACE)
+    {
+        return Ok(());
+    }
+    Err(format!("component does not import `{HOST_INTERFACE}`"))
+}
+
+/// Reject components whose export set is not the production hooks world.
+pub fn validate_exports(
+    component: &wasmtime::component::Component,
+    engine: &wasmtime::Engine,
+) -> Result<(), String> {
+    let mut found_hooks = false;
+    for (name, item) in component.component_type().exports(engine) {
+        let name = name.to_string();
+        if name != HOOKS_INTERFACE {
+            return Err(format!(
+                "unauthorized component export `{}`",
+                sanitize_name(&name)
+            ));
+        }
+        found_hooks = true;
+        let ComponentItem::ComponentInstance(instance) = item.ty else {
+            return Err(format!(
+                "hooks export `{}` is not an interface instance",
+                sanitize_name(&name)
+            ));
+        };
+        let functions: Vec<String> = instance
+            .exports(engine)
+            .filter(|(_, item)| {
+                matches!(item.ty, ComponentItem::ComponentFunc(_))
+            })
+            .map(|(function, _)| function.to_string())
+            .collect();
+        for required in HOOK_FUNCTIONS {
+            if !functions.iter().any(|function| function == required) {
+                return Err(format!(
+                    "hooks export `{}` is missing `{required}`",
+                    sanitize_name(&name)
+                ));
+            }
+        }
+        for function in &functions {
+            if !HOOK_FUNCTIONS.contains(&function.as_str()) {
+                return Err(format!(
+                    "unauthorized hook export `{}`",
+                    sanitize_name(function)
+                ));
+            }
+        }
+    }
+    if !found_hooks {
+        return Err(format!("component does not export `{HOOKS_INTERFACE}`"));
+    }
+    Ok(())
 }
 
 pub fn _arc<T>(value: T) -> Arc<T> {

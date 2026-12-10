@@ -51,6 +51,16 @@ fn cancelled_error() -> ExternalPluginLoadError {
     )
 }
 
+/// Cancels the blocking P09 capture when the loader future is dropped or
+/// returns through the deadline/cancellation branch.
+struct CancelCaptureOnDrop(omni_input_view::Cancellation);
+
+impl Drop for CancelCaptureOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 fn deadline_error() -> ExternalPluginLoadError {
     ExternalPluginLoadError::new(
         "plugin_runtime.cancelled",
@@ -145,7 +155,14 @@ where
             .unwrap_or_else(|| Path::new("."))
             .join("refs")
             .join("plugin.json");
-        let resolve = resolver.resolve_installed(&manager, &refs_path, &leases);
+        let capture_cancel = omni_input_view::Cancellation::new();
+        let _capture_guard = CancelCaptureOnDrop(capture_cancel.clone());
+        let resolve = resolver.resolve_installed_with_cancellation(
+            &manager,
+            &refs_path,
+            &leases,
+            &capture_cancel,
+        );
         tokio::pin!(resolve);
         let sources = tokio::select! {
             result = &mut resolve => result.map_err(|error| {
@@ -181,6 +198,33 @@ where
             let cache = global_cache().map_err(|error| {
                 ExternalPluginLoadError::new("plugin_runtime.load", error)
             })?;
+            // Compile and check the import/export boundary before the
+            // registration becomes usable, so an invalid component is a
+            // load-time `plugin_runtime.invalid_imports` failure rather than a
+            // first-hook surprise. The compile runs on the blocking pool so the
+            // deadline can stop waiting for it.
+            let compile_cache = Arc::clone(cache);
+            let compile_entry = Arc::clone(&entry);
+            let compile = tokio::task::spawn_blocking(move || {
+                compile_cache.get_or_compile(&compile_entry)
+            });
+            tokio::pin!(compile);
+            let compiled = tokio::select! {
+                result = &mut compile => result.map_err(|error| {
+                    ExternalPluginLoadError::new(
+                        "plugin_runtime.load",
+                        error.to_string(),
+                    )
+                })?,
+                () = &mut deadline_future => return Err(deadline_error()),
+                () = cancellation.cancelled() => return Err(cancelled_error()),
+            };
+            compiled.map_err(|error| {
+                ExternalPluginLoadError::new(
+                    load_error_code(&error),
+                    error.to_string(),
+                )
+            })?;
             let registration = registration(
                 manifest,
                 Arc::clone(cache),
@@ -203,6 +247,15 @@ where
     }
 }
 
+fn load_error_code(error: &crate::engine::RuntimeError) -> &'static str {
+    match error {
+        crate::engine::RuntimeError::InvalidImport(_) => {
+            "plugin_runtime.invalid_imports"
+        }
+        _ => "plugin_runtime.load",
+    }
+}
+
 fn diagnostic_code(
     error: &(dyn std::error::Error + 'static),
     fallback: &str,
@@ -210,4 +263,23 @@ fn diagnostic_code(
     omni_diagnostic::find_in_error(error)
         .map(|diagnostic| diagnostic.code().to_owned())
         .unwrap_or_else(|| fallback.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_imports_maps_to_the_import_code() {
+        assert_eq!(
+            load_error_code(&crate::engine::RuntimeError::InvalidImport(
+                "x".into()
+            )),
+            "plugin_runtime.invalid_imports"
+        );
+        assert_eq!(
+            load_error_code(&crate::engine::RuntimeError::Trap("x".into())),
+            "plugin_runtime.load"
+        );
+    }
 }

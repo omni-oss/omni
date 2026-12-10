@@ -59,5 +59,10 @@ test-log = { workspace = true }
 rstest = { workspace = true }
 rstest_reuse = { workspace = true }
 
+[[test]]
+name = "wasm_feature"
+path = "tests/wasm_feature.rs"
+required-features = ["plugin-wasm-rt"]
+
 [lints]
 workspace = true

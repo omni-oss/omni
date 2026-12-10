@@ -25,6 +25,7 @@ plugin = [
     "dep:omni_configurations",
     "dep:omni_contained_read",
     "dep:omni_diagnostic",
+    "dep:omni_input_view",
     "dep:omni_plugin",
     "dep:omni_plugin_configurations",
     "dep:omni_plugin_host",
@@ -41,6 +42,7 @@ blake3 = { workspace = true, optional = true }
 omni_configurations = { workspace = true, optional = true }
 omni_contained_read = { workspace = true, optional = true }
 omni_diagnostic = { workspace = true, optional = true }
+omni_input_view = { workspace = true, optional = true }
 omni_plugin = { workspace = true, optional = true }
 omni_plugin_configurations = { workspace = true, optional = true }
 omni_plugin_host = { workspace = true, optional = true }
@@ -67,6 +69,11 @@ path = "tests/wit.rs"
 name = "enforcement"
 path = "tests/enforcement.rs"
 required-features = ["wasm-rt"]
+
+[[test]]
+name = "enforcement_plugin"
+path = "tests/enforcement_plugin.rs"
+required-features = ["plugin"]
 
 [[test]]
 name = "imports"

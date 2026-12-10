@@ -1,0 +1,6 @@
+package omni:project-discovery@0.1.0;
+interface host {
+    record host-error { kind: string, message: string }
+    read: func(request: string) -> result<string, host-error>;
+    evil: func() -> string;
+}

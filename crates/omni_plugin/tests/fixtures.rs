@@ -866,6 +866,43 @@ fn h19_h20_fixture_cases() {
 }
 
 #[test]
+fn h25_package_system_grammar() {
+    use omni_plugin_configurations::PackageSystemId;
+
+    let f = h("H25");
+    let cases = f["input"]["cases"].as_array().unwrap();
+    let expected = f["expected"]["cases"].as_array().unwrap();
+    for (case, expected) in cases.iter().zip(expected) {
+        let value = case["value"].as_str().unwrap();
+        let valid = PackageSystemId::try_from(value.to_owned()).is_ok();
+        assert_eq!(
+            valid,
+            expected["classification"] == "valid",
+            "H25 {value:?}"
+        );
+    }
+}
+
+#[test]
+fn shared_classifier_matches_the_native_fixtures() {
+    use omni_plugin::test_support::{HClassification, classify_h};
+    for id in ["H01", "H02", "H03", "H04", "H08", "H23", "H25"] {
+        let fixture = h(id);
+        let classification =
+            classify_h(id, &fixture).unwrap_or_else(|error| panic!("{error}"));
+        assert!(
+            matches!(
+                classification,
+                HClassification::Valid
+                    | HClassification::Invalid
+                    | HClassification::HostService
+            ),
+            "{id}: {classification:?}"
+        );
+    }
+}
+
+#[test]
 fn fixture_ownership_guard() {
     let root = format!(
         "{}/../../docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures",

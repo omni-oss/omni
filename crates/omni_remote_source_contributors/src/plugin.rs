@@ -331,7 +331,8 @@ impl PluginSourceResolver {
     where
         TSys: RemoteSourceSys + Send + Sync,
     {
-        self.resolve_with(manager, options, leases, None).await
+        self.resolve_with(manager, options, leases, None, None)
+            .await
     }
 
     /// Resolve only sources already installed in the shared store. Never
@@ -359,8 +360,48 @@ impl PluginSourceResolver {
         } else {
             None
         };
-        self.resolve_with(manager, &InstallOptions::default(), leases, refs)
-            .await
+        self.resolve_with(
+            manager,
+            &InstallOptions::default(),
+            leases,
+            refs,
+            None,
+        )
+        .await
+    }
+
+    /// Like [`Self::resolve_installed`], also observing a cancellation token
+    /// for the blocking artifact capture.
+    pub async fn resolve_installed_with_cancellation<TSys>(
+        &self,
+        manager: &RemoteSourceManager<TSys>,
+        refs_path: &Path,
+        leases: &LeaseSet,
+        cancellation: &Cancellation,
+    ) -> Result<PluginSources, PluginSourceError>
+    where
+        TSys: RemoteSourceSys + Send + Sync,
+    {
+        let needs_refs = self.entries.iter().any(|entry| {
+            entry.is_enabled()
+                && matches!(
+                    entry,
+                    PluginSourceConfiguration::External(SourceConfig::Git(_))
+                )
+        });
+        let refs = if needs_refs {
+            Some(read_installed_refs(refs_path)?)
+        } else {
+            None
+        };
+        self.resolve_with(
+            manager,
+            &InstallOptions::default(),
+            leases,
+            refs,
+            Some(cancellation),
+        )
+        .await
     }
 
     async fn resolve_with<TSys>(
@@ -369,6 +410,7 @@ impl PluginSourceResolver {
         options: &InstallOptions,
         leases: &LeaseSet,
         installed_refs: Option<RefSetDataV1_0_0>,
+        cancellation: Option<&Cancellation>,
     ) -> Result<PluginSources, PluginSourceError>
     where
         TSys: RemoteSourceSys + Send + Sync,
@@ -535,6 +577,7 @@ impl PluginSourceResolver {
                         &self.limits,
                         Arc::clone(&budget),
                         leases,
+                        cancellation.cloned(),
                     )
                     .await?;
                     let effective_id = entry
@@ -762,6 +805,7 @@ impl InputAuthorizer for InstallReadAuthorizer {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn capture_artifact(
     index: usize,
     locator: &str,
@@ -770,6 +814,7 @@ async fn capture_artifact(
     limits: &PluginSourceLimits,
     budget: Arc<InputBudget>,
     leases: &LeaseSet,
+    cancellation: Option<Cancellation>,
 ) -> Result<(PluginManifest, CapturedArtifact), PluginSourceError> {
     let root = root.to_path_buf();
     let prefix = prefix.map(ToOwned::to_owned);
@@ -786,6 +831,7 @@ async fn capture_artifact(
             prefix.as_deref(),
             &limits,
             budget,
+            cancellation,
         )
     })
     .await
@@ -796,6 +842,7 @@ async fn capture_artifact(
     })?
 }
 
+#[allow(clippy::too_many_arguments)]
 fn capture_artifact_blocking(
     activation: &str,
     locator: &str,
@@ -803,7 +850,17 @@ fn capture_artifact_blocking(
     prefix: Option<&str>,
     limits: &PluginSourceLimits,
     budget: Arc<InputBudget>,
+    cancellation: Option<Cancellation>,
 ) -> Result<(PluginManifest, CapturedArtifact), PluginSourceError> {
+    let cancellation = cancellation.unwrap_or_default();
+    if cancellation.is_cancelled() {
+        return Err(capture_error(
+            activation,
+            locator,
+            root,
+            InputError::Cancelled,
+        ));
+    }
     let manifest_view = InputView::open(
         root,
         view_options(limits.manifest.clone(), Arc::clone(&budget)),
@@ -819,7 +876,6 @@ fn capture_artifact_blocking(
         })?,
         None => WorkspacePath::root(),
     };
-    let cancellation = Cancellation::default();
     let listing = manifest_view
         .list(&prefix_path, &cancellation)
         .map_err(|source| capture_error(activation, locator, root, source))?;
@@ -2429,5 +2485,29 @@ mod tests {
             .to_string();
         assert!(error.contains("above the limit"), "{error}");
         assert!(!dir.path().join(".omni/sources/store").exists());
+    }
+
+    #[test]
+    fn cancelled_capture_returns_before_reading() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cancellation = Cancellation::new();
+        cancellation.cancel();
+        let limits = PluginSourceLimits::default();
+        let budget =
+            Arc::new(InputBudget::new(limits.aggregate_limits().clone()));
+        let error = capture_artifact_blocking(
+            "plugins[0]",
+            "local",
+            tmp.path(),
+            None,
+            &limits,
+            budget,
+            Some(cancellation),
+        )
+        .unwrap_err();
+        assert!(
+            format!("{error}").to_lowercase().contains("cancel"),
+            "{error}"
+        );
     }
 }

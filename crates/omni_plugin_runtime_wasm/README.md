@@ -18,8 +18,27 @@ The fixture rebuild script prints these versions and refuses a different
 
 Every host import and hook is a typed component function whose payload is a
 JSON string decoded by the existing `omni_plugin` contract types. The world has
-no WASI, process, network, clock or random imports. The production loader
-enforces the exact import set and rejects the conformance world.
+no WASI, process, network, clock or random imports.
+
+The production loader validates the component type before `InstancePre`:
+
+- imports: exactly `omni:project-discovery/host@0.1.0`, and every imported
+  function is one of `read`, `exists`, `list-index`, `claims`, `catalog`,
+  `final-projects` (a subset, because componentization prunes unused imports).
+- exports: exactly `omni:project-discovery/hooks@0.1.0` with all five hook
+  functions.
+
+Anything else, including the conformance world, fails with
+`plugin_runtime.invalid_imports` and a sanitized list at load time.
+
+## Test fixtures
+
+- `fixtures/rust-guest/` — the production guest.
+- `tests/fixtures/conformance-guest/` — test-only `run-case` world.
+- `tests/fixtures/imports/{wasi,unknown,extra-host}-guest/` — negative import
+  fixtures.
+
+All are committed components rebuilt by `scripts/build-plugin-fixtures.sh`.
 
 ## Features
 

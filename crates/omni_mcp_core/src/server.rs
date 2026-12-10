@@ -287,7 +287,7 @@ where
                 })?;
             let ctx = (|| -> eyre::Result<_> {
                 let root = get_root_dir_from(sys, &dir)?;
-                Ok(Context::new_with_working_dir(
+                let ctx = Context::new_with_working_dir(
                     sys.clone(),
                     &config.env,
                     &root,
@@ -299,23 +299,18 @@ where
                     Some(dir.clone()),
                 )?
                 .with_sources_dir(config.sources_dir.clone())?
-                .with_builtin_plugin_discovery()?)
-            })()
-            .and_then(|ctx| {
+                .with_builtin_plugin_discovery()?;
                 #[cfg(feature = "plugin-wasm-rt")]
-                {
+                let ctx = {
                     let loader = std::sync::Arc::new(
                         omni_plugin_runtime_wasm::discovery::WasmExternalPluginLoader::new(
                             sys.clone(),
                         ),
                     );
-                    Ok(ctx.with_external_plugin_registration_source(loader)?)
-                }
-                #[cfg(not(feature = "plugin-wasm-rt"))]
-                {
-                    Ok(ctx)
-                }
-            })
+                    ctx.with_external_plugin_registration_source(loader)?
+                };
+                Ok(ctx)
+            })()
             .map_err(|e| {
                 rmcp::model::ErrorData::internal_error(
                     format!("working_dir {}: {e:#}", dir.display()),

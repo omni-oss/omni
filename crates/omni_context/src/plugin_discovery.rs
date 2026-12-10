@@ -5,6 +5,12 @@
 //! `ProjectConfigLoader`. Publication is gated on the final input revalidation;
 //! a change discards the provisional records and rejects the pass.
 
+// Test-only helpers are used by the native-gated test module.
+#![cfg_attr(
+    all(test, not(feature = "plugin-native-builtins")),
+    allow(dead_code)
+)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
@@ -17,6 +23,7 @@ use omni_configurations::{
     Workspace, attach_cache_enabled_overrides,
 };
 use omni_input_view::{InputBudget, InputError, InputLimits};
+use omni_plugin::Cancellation as _;
 use omni_plugin::{
     CatalogRoot, ExplicitProjectKind, InferenceMode, WorkspacePath,
 };
@@ -316,32 +323,64 @@ pub struct BootstrapCapture(
 );
 
 /// The command's cancellation handle, as seen by the plugin host.
+///
+/// A pass token is a child of the external command token. Cancelling the pass
+/// token (a timeout or a dropped read) never poisons the external token, so the
+/// next command on the same runtime gets a fresh pass token.
 #[derive(Clone, Default)]
-pub struct DiscoveryCancellation(omni_input_view::Cancellation);
+pub struct DiscoveryCancellation {
+    local: omni_input_view::Cancellation,
+    external: Option<std::sync::Arc<DiscoveryCancellation>>,
+}
 
 impl DiscoveryCancellation {
+    /// A fresh local token.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A fresh pass token that also observes `external`.
+    pub fn child_of(external: std::sync::Arc<DiscoveryCancellation>) -> Self {
+        Self {
+            local: omni_input_view::Cancellation::new(),
+            external: Some(external),
+        }
+    }
+
     pub fn cancel(&self) {
-        self.0.cancel();
+        self.local.cancel();
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.is_cancelled()
+        self.local.is_cancelled()
+            || self
+                .external
+                .as_ref()
+                .is_some_and(|external| external.is_cancelled())
     }
 
     /// The shared handle observed by input-view reads and validation.
     pub fn input_handle(&self) -> omni_input_view::Cancellation {
-        self.0.clone()
+        self.local.clone()
     }
 }
 
 #[async_trait]
 impl omni_plugin::Cancellation for DiscoveryCancellation {
     fn is_cancelled(&self) -> bool {
-        self.0.is_cancelled()
+        DiscoveryCancellation::is_cancelled(self)
     }
 
     async fn cancelled(&self) {
-        self.0.cancelled().await;
+        match &self.external {
+            Some(external) => {
+                tokio::select! {
+                    () = self.local.cancelled() => {}
+                    () = external.cancelled() => {}
+                }
+            }
+            None => self.local.cancelled().await,
+        }
     }
 }
 
@@ -425,7 +464,17 @@ pub struct PluginDiscoveryRuntime {
     /// Command-scoped input budget shared by every view this runtime opens.
     /// Sized from the resolved input limits on the first load.
     input_budget: std::sync::OnceLock<Arc<InputBudget>>,
-    cancellation: DiscoveryCancellation,
+    /// The current pass token. A new one is created per command so a timeout
+    /// cannot poison later loads.
+    cancellation: std::sync::Mutex<DiscoveryCancellation>,
+    /// The caller-supplied external command token.
+    external_cancellation: DiscoveryCancellation,
+    /// Serializes bounded sections so concurrent loads cannot overwrite each
+    /// other's pass token.
+    pass_lock: tokio::sync::Mutex<()>,
+    /// The external-cancellation watcher for the current section. Aborted when
+    /// the section ends so watchers do not accumulate.
+    pass_watcher: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Input-view limits pinned by the composition root. `None` resolves the
     /// live containment limits on every load.
     input_limits_pin: Option<InputLimits>,
@@ -497,7 +546,10 @@ impl PluginDiscoveryRuntime {
             inputs: None,
             budget,
             input_budget: std::sync::OnceLock::new(),
-            cancellation: DiscoveryCancellation::default(),
+            cancellation: Mutex::new(DiscoveryCancellation::default()),
+            external_cancellation: DiscoveryCancellation::default(),
+            pass_lock: tokio::sync::Mutex::new(()),
+            pass_watcher: Mutex::new(None),
             input_limits_pin: None,
             #[cfg(test)]
             configured_for_test: Mutex::new(Vec::new()),
@@ -556,12 +608,46 @@ impl PluginDiscoveryRuntime {
         mut self,
         cancellation: DiscoveryCancellation,
     ) -> Self {
-        self.cancellation = cancellation;
+        self.external_cancellation = cancellation;
+        let pass = DiscoveryCancellation::child_of(std::sync::Arc::new(
+            self.external_cancellation.clone(),
+        ));
+        *lock_unpoisoned(&self.cancellation) = pass;
         self
     }
 
-    pub fn cancellation(&self) -> &DiscoveryCancellation {
-        &self.cancellation
+    /// Start one command and return its fresh pass token.
+    pub fn begin_command(&self) -> DiscoveryCancellation {
+        let pass = DiscoveryCancellation::child_of(std::sync::Arc::new(
+            self.external_cancellation.clone(),
+        ));
+        self.stop_command_watcher();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let local = pass.input_handle();
+            let external = self.external_cancellation.clone();
+            let watcher = handle.spawn(async move {
+                external.cancelled().await;
+                local.cancel();
+            });
+            *lock_unpoisoned(&self.pass_watcher) = Some(watcher);
+        }
+        *lock_unpoisoned(&self.cancellation) = pass.clone();
+        pass
+    }
+
+    /// Stop the current section's external-cancellation watcher.
+    pub fn stop_command_watcher(&self) {
+        if let Some(watcher) = lock_unpoisoned(&self.pass_watcher).take() {
+            watcher.abort();
+        }
+    }
+
+    pub fn cancellation(&self) -> DiscoveryCancellation {
+        lock_unpoisoned(&self.cancellation).clone()
+    }
+
+    pub(crate) fn pass_lock(&self) -> &tokio::sync::Mutex<()> {
+        &self.pass_lock
     }
 
     /// The host budget ledger shared by every pass of this runtime.
@@ -939,7 +1025,7 @@ impl PluginDiscoveryRuntime {
             // No enabled plugin: no view, pass or revalidation runs at all.
             return Ok(PreparedDiscovery::unpublished(
                 Vec::new(),
-                self.cancellation.clone(),
+                self.cancellation(),
             ));
         }
         let mut attempt = 1;
@@ -1006,7 +1092,7 @@ impl PluginDiscoveryRuntime {
                         root,
                         workspace.input_limits.clone(),
                         Some(budget),
-                        self.cancellation.input_handle(),
+                        self.cancellation().input_handle(),
                         workspace.capabilities.clone(),
                     ) {
                         #[cfg(test)]
@@ -1121,7 +1207,7 @@ impl PluginDiscoveryRuntime {
                                 .map_err(|error| {
                                     plugin_error_text(error.to_string())
                                 })?;
-                        match view.read_workspace_file(&path) {
+                        match view.read_workspace_file_async(&path).await {
                             Ok(omni_input_view::Read::Found(_)) => {}
                             Ok(omni_input_view::Read::Missing) => {
                                 // The marker is gone, so the classified roots
@@ -1339,7 +1425,7 @@ impl PluginDiscoveryRuntime {
         let mut host = Host::start_with_budget(
             &workspace.registry,
             workspace.config.clone(),
-            Arc::new(self.cancellation.clone()),
+            Arc::new(self.cancellation()),
             host_budget.unwrap_or_else(|| Arc::clone(&self.budget)),
         )
         .map_err(host_start_error)?;
@@ -1391,7 +1477,7 @@ impl PluginDiscoveryRuntime {
             host_units: self.budget.lock().expect("budget").host_used(),
             committed: host.committed().clone(),
         });
-        if self.cancellation.is_cancelled() {
+        if self.cancellation().is_cancelled() {
             host.discard_inference_cache();
             return Err(cancelled_error());
         }
@@ -1419,7 +1505,7 @@ impl PluginDiscoveryRuntime {
                 Ok(applied) => applied,
                 Err(error) => {
                     host.discard_inference_cache();
-                    return Err(if self.cancellation.is_cancelled() {
+                    return Err(if self.cancellation().is_cancelled() {
                         cancelled_error()
                     } else {
                         error
@@ -1536,7 +1622,10 @@ impl PluginDiscoveryRuntime {
             return Err(error);
         }
         if let Some(inputs) = inputs {
-            match inputs.view().revalidate(&self.cancellation.input_handle()) {
+            match inputs
+                .view()
+                .revalidate(&self.cancellation().input_handle())
+            {
                 Ok(omni_input_view::Revalidation::Unchanged) => {}
                 Ok(omni_input_view::Revalidation::Changed {
                     changes,
@@ -1582,7 +1671,7 @@ impl PluginDiscoveryRuntime {
                 }
             }
         }
-        if self.cancellation.is_cancelled() {
+        if self.cancellation().is_cancelled() {
             host.discard_inference_cache();
             return Err(cancelled_error());
         }
@@ -1620,7 +1709,7 @@ impl PluginDiscoveryRuntime {
             projects,
             retained,
             publication: Some(DiscoveryPublication { host, token }),
-            cancellation: self.cancellation.clone(),
+            cancellation: self.cancellation(),
         })
     }
 }
@@ -2681,7 +2770,16 @@ fn build_plugin_inspection(
                 );
                 exclude.truncate(pi::MAX_INSPECTION_SCOPE_PATTERNS);
             }
-            scopes.push(omni_plugin::InputScope { include, exclude });
+            scopes.push(pi::InspectedInputScope {
+                include: include
+                    .iter()
+                    .map(|pattern| pattern.as_str().to_owned())
+                    .collect(),
+                exclude: exclude
+                    .iter()
+                    .map(|pattern| pattern.as_str().to_owned())
+                    .collect(),
+            });
         }
         let mut dependencies = Vec::new();
         for binding in activation.bindings.values() {
@@ -3246,7 +3344,7 @@ pub(crate) fn plugin_error_text(message: String) -> ContextError {
     .into()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "plugin-native-builtins"))]
 mod tests {
     use std::collections::BTreeMap;
 
@@ -6856,14 +6954,16 @@ mod tests {
         else {
             return;
         };
+        let cancellation = DiscoveryCancellation::new();
+        cancellation.cancel();
         let runtime = Arc::new(
             PluginDiscoveryRuntime::new(
                 javascript_registry(Arc::new(Infer::default())),
                 config(),
             )
-            .with_input_view(Arc::new(inputs)),
+            .with_input_view(Arc::new(inputs))
+            .with_cancellation(cancellation),
         );
-        runtime.cancellation().cancel();
         let context = solo_context(tmp.path(), runtime);
         let error = context.load_project_configurations().await.unwrap_err();
         assert_eq!(
@@ -10851,22 +10951,12 @@ mod inspection_tests {
                 .collect(),
         });
         for index in 0..130 {
-            let scope = omni_plugin::hook::InputScope {
+            let scope = crate::plugin_inspection::InspectedInputScope {
                 include: (0..40)
-                    .map(|i| {
-                        omni_plugin::PathPattern::parse(&format!(
-                            "@project/p{i}.json"
-                        ))
-                        .unwrap()
-                    })
+                    .map(|i| format!("@project/p{i}.json"))
                     .collect(),
                 exclude: (0..40)
-                    .map(|i| {
-                        omni_plugin::PathPattern::parse(&format!(
-                            "@project/e{i}.json"
-                        ))
-                        .unwrap()
-                    })
+                    .map(|i| format!("@project/e{i}.json"))
                     .collect(),
             };
             inspection.activations.push(PluginActivation {
@@ -11050,5 +11140,175 @@ mod inspection_tests {
             ),
             "package-dependency"
         );
+    }
+
+    use crate::plugin_discovery::DiscoveryOptions;
+    use omni_diagnostic::Diagnostic as _;
+    use omni_plugin_host::HostConfig;
+    use omni_tracing_subscriber::TracingConfig;
+    use system_traits::impls::RealSys;
+
+    struct SlowSource {
+        dropped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[async_trait::async_trait]
+    impl omni_plugin_host::ExternalPluginRegistrationSource for SlowSource {
+        async fn registrations(
+            &self,
+            _workspace: &omni_configurations::WorkspaceConfiguration,
+            _workspace_root: &std::path::Path,
+            _sources_dir: &std::path::Path,
+            _lockfile_path: &std::path::Path,
+            _cancellation: &dyn omni_plugin::Cancellation,
+            _deadline: std::time::Instant,
+        ) -> Result<
+            Vec<omni_plugin_host::ExternalPluginRegistration>,
+            omni_plugin_host::ExternalPluginLoadError,
+        > {
+            struct Guard(std::sync::Arc<std::sync::atomic::AtomicBool>);
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            let _guard = Guard(self.dropped.clone());
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            Ok(Vec::new())
+        }
+    }
+
+    struct FailOnceSource {
+        first: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl omni_plugin_host::ExternalPluginRegistrationSource for FailOnceSource {
+        async fn registrations(
+            &self,
+            _workspace: &omni_configurations::WorkspaceConfiguration,
+            _workspace_root: &std::path::Path,
+            _sources_dir: &std::path::Path,
+            _lockfile_path: &std::path::Path,
+            _cancellation: &dyn omni_plugin::Cancellation,
+            _deadline: std::time::Instant,
+        ) -> Result<
+            Vec<omni_plugin_host::ExternalPluginRegistration>,
+            omni_plugin_host::ExternalPluginLoadError,
+        > {
+            if self.first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            }
+            Ok(Vec::new())
+        }
+    }
+
+    fn command_context(
+        root: &std::path::Path,
+        config: HostConfig,
+    ) -> crate::Context<RealSys> {
+        std::fs::write(
+            root.join("workspace.omni.yaml"),
+            "projects:\n  - solo/**\nplugins:\n  - source: local\n    path: ./ext\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("solo")).unwrap();
+        std::fs::write(root.join("solo/package.json"), "{}").unwrap();
+        crate::Context::new(
+            RealSys,
+            "dev",
+            root,
+            false,
+            ".omni",
+            None,
+            &TracingConfig::disabled(),
+        )
+        .unwrap()
+        .with_plugin_discovery(
+            std::iter::empty(),
+            config,
+            DiscoveryOptions {
+                enable_inference_cache: false,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    }
+
+    fn short_command_deadline() -> HostConfig {
+        let mut config = omni_plugin_host::discovery_host_config();
+        config
+            .limits
+            .set(omni_plugin::LimitId::InferenceCommandDeadline, 200)
+            .unwrap();
+        config
+    }
+
+    #[tokio::test]
+    async fn command_deadline_cancels_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dropped =
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let context = command_context(tmp.path(), short_command_deadline())
+            .with_external_plugin_registration_source(std::sync::Arc::new(
+                SlowSource {
+                    dropped: dropped.clone(),
+                },
+            ))
+            .unwrap();
+        let started = std::time::Instant::now();
+        let error = context.into_loaded().await.unwrap_err();
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        assert_eq!(
+            error.code(),
+            "workspace.plugin_discovery_cancelled",
+            "{error}"
+        );
+        assert!(
+            dropped.load(std::sync::atomic::Ordering::SeqCst),
+            "the slow loader future was not dropped"
+        );
+    }
+
+    #[tokio::test]
+    async fn slow_loader_is_cancelled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dropped =
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let context = command_context(tmp.path(), short_command_deadline())
+            .with_external_plugin_registration_source(std::sync::Arc::new(
+                SlowSource {
+                    dropped: dropped.clone(),
+                },
+            ))
+            .unwrap();
+        let error = context.into_loaded().await.unwrap_err();
+        assert_eq!(
+            error.code(),
+            "workspace.plugin_discovery_cancelled",
+            "{error}"
+        );
+        assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn clean_call_after_command_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let failed = command_context(tmp.path(), short_command_deadline())
+            .with_external_plugin_registration_source(std::sync::Arc::new(
+                FailOnceSource {
+                    first: std::sync::atomic::AtomicBool::new(true),
+                },
+            ))
+            .unwrap();
+        let retry = failed.clone();
+        let _ = failed.into_loaded().await.unwrap_err();
+
+        // The same context/runtime gets a fresh pass token after the timeout.
+        let loaded = retry
+            .into_loaded()
+            .await
+            .expect("same context recovers after a command timeout");
+        let _ = loaded;
     }
 }

@@ -90,6 +90,9 @@ run_tests() {
     case "$config" in
         default)
             cargo test -p omni_plugin_runtime_wasm --features plugin
+            cargo test -p omni_context --no-default-features \
+                --features "plugin-native-builtins plugin-wasm-rt"
+            cargo test -p omni_api --test plugin_features
             ;;
         no-wasm)
             cargo test -p omni_plugin_builtins --features plugin-native-builtins
@@ -98,9 +101,13 @@ run_tests() {
         no-native)
             cargo test -p omni_context --no-default-features --features plugin-wasm-rt
             cargo test -p omni_plugin_runtime_wasm --no-default-features --features wasm-rt
+            cargo test -p omni_api --no-default-features --features plugin-wasm-rt --test wasm_feature
+            cargo test -p omni_mcp_core --no-default-features --features plugin-wasm-rt --test wasm_feature
+            cargo test -p omni --no-default-features --features plugin-wasm-rt --test wasm_feature
             ;;
         minimal)
             cargo test -p omni_context --no-default-features
+            cargo test -p omni_api --no-default-features --test plugin_features
             ;;
     esac
 }
@@ -141,13 +148,13 @@ check_config() {
         minimal)
             assert_crate "$config" "$normal" wasmtime absent
             assert_crate "$config" "$normal" omni_plugin_runtime_wasm absent
+            assert_crate "$config" "$normal" omni_plugin absent
+            assert_crate "$config" "$normal" omni_plugin_host absent
+            assert_crate "$config" "$normal" omni_plugin_builtins absent
+            assert_feature "$config" "$features" omni_context plugin-host absent
             assert_feature "$config" "$features" omni_context plugin-wasm-rt absent
             assert_feature "$config" "$features" omni_context plugin-native-builtins absent
             assert_feature "$config" "$features" omni_plugin_builtins plugin-native-builtins absent
-            # Residual: omni_plugin, omni_plugin_host and omni_plugin_builtins
-            # are still normal dependencies of omni_context. Only the runtime and
-            # native adapter modules are compiled out today. This is recorded in
-            # the PR description rather than asserted as a full compile-out.
             ;;
     esac
 
@@ -198,6 +205,18 @@ if actual > allowed:
         f"plugin feature check failed: {config} binary is {actual} bytes, "
         f"above the {allowed}-byte threshold"
     )
+pre = data.get("pre_feature_default_bytes")
+if config == "minimal" and pre is not None:
+    pre_max = data.get("pre_feature_default_max_bytes", pre)
+    print(
+        f"==> size minimal vs pre-feature default: {actual} bytes vs "
+        f"{pre} bytes (+{int(pre_max) - int(pre)} allowance)"
+    )
+    if actual > int(pre_max):
+        raise SystemExit(
+            f"plugin feature check failed: minimal is {actual} bytes, above "
+            f"the pre-feature comparison threshold {pre_max} bytes"
+        )
 PY
     done
 }

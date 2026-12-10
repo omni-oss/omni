@@ -1,14 +1,7 @@
 //! Static manifests, host configuration and activation registration for the
 //! builtin adapters.
 
-use std::collections::BTreeMap;
-
-use omni_plugin::{EnvelopeSupport, FeatureSet, HostSupport, LimitId, Limits};
-use omni_plugin_host::{
-    ActivationRegistration, BatchConfig, BudgetConfig, HostConfig,
-    HostIdentityInputs,
-};
-use semver::Version;
+use omni_plugin_host::{ActivationRegistration, HostConfig};
 
 #[cfg(feature = "plugin-native-builtins")]
 use omni_plugin::ModuleRegistry;
@@ -170,65 +163,11 @@ fn input_scopes(name: &str) -> (Vec<String>, Vec<String>) {
     (include, Vec::new())
 }
 
-/// The provisional host configuration for the builtin adapters. P15
-/// recalibrates these values; they are finite and workspace-owned.
+/// The provisional host configuration for the builtin adapters. Delegates to
+/// the neutral protocol-wide baseline so a Wasm-only build shares it.
 pub fn host_config() -> HostConfig {
-    let mut limits = Limits::new();
-    for (limit, value) in LIMITS {
-        limits.set(*limit, *value).expect("provisional limit");
-    }
-    HostConfig {
-        support: HostSupport {
-            envelopes: vec![EnvelopeSupport {
-                envelope: Version::new(0, 1, 0),
-                discovery_apis: vec![Version::new(0, 1, 0)],
-            }],
-            feature_sets: vec![FeatureSet(Vec::new())],
-            modules: BTreeMap::from([(
-                "project_discovery".into(),
-                vec![Version::new(0, 1, 0)],
-            )]),
-        },
-        limits,
-        budgets: BudgetConfig::default(),
-        batches: BatchConfig::default(),
-        identity: HostIdentityInputs::default(),
-    }
+    omni_plugin_host::discovery_host_config()
 }
-
-const LIMITS: &[(LimitId, u64)] = &[
-    (LimitId::MaxPathBytes, 4096),
-    (LimitId::MaxTaskNameBytes, 256),
-    (LimitId::MaxStateBytes, 1 << 20),
-    (LimitId::MaxNoticeBytes, 4096),
-    (LimitId::MaxNoticesPerResponse, 64),
-    (LimitId::MaxClaimsPerRoot, 1024),
-    (LimitId::MaxClaimBytes, 16384),
-    (LimitId::MaxClaimsTotal, 16384),
-    (LimitId::MaxPackageNameBytes, 256),
-    (LimitId::MaxPackageSystemBytes, 256),
-    (LimitId::MaxManifestBytes, 1 << 20),
-    (LimitId::MaxVersionBytes, 256),
-    (LimitId::MaxQueriesPerCall, 16),
-    (LimitId::MaxPageSize, 128),
-    (LimitId::MaxPageBytes, 1 << 20),
-    (LimitId::MaxPriorContributionsPerRoot, 16),
-    (LimitId::MaxPriorContributionBytes, 1 << 20),
-    (LimitId::MaxIndexEntries, 4096),
-    (LimitId::MaxIndexDepth, 16),
-    (LimitId::MaxObserveProjects, 1024),
-    (LimitId::MaxObserveTasks, 4096),
-    (LimitId::MaxInspectionEntries, 64),
-    (LimitId::MaxInspectionBytes, 4096),
-    (LimitId::MaxOutputBytes, 8 << 20),
-    (LimitId::MaxReadBytes, 16 << 20),
-    (LimitId::MaxRuntimeMemoryBytes, 64 << 20),
-    (LimitId::HookBatchDeadline, 5_000),
-    (LimitId::InferenceCommandDeadline, 30_000),
-    (LimitId::MaxHookAttempts, 8),
-    (LimitId::MaxSplitDepth, 8),
-    (LimitId::MaxRestartsPerCommand, 0),
-];
 
 #[cfg(feature = "plugin-native-builtins")]
 use crate::{javascript, rust};
@@ -269,8 +208,7 @@ mod tests {
     #[test]
     fn every_limit_the_host_needs_is_present() {
         let config = host_config();
-        for (limit, _) in LIMITS {
-            assert!(config.limits.get(*limit).is_some(), "{limit:?}");
-        }
+        let neutral = omni_plugin_host::discovery_host_config();
+        assert_eq!(config.limits, neutral.limits);
     }
 }

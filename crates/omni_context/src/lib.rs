@@ -9,12 +9,14 @@ mod context;
 mod diagnostic_tests;
 mod env_loader;
 mod extracted_data_validator;
+#[cfg(feature = "plugin-host")]
 pub mod input_view_service;
 mod loaded_context;
 mod logical_project;
 mod maybe_loaded;
-#[cfg(test)]
+#[cfg(all(test, feature = "plugin-host"))]
 mod parity_tests;
+#[cfg(feature = "plugin-host")]
 pub mod plugin_discovery;
 pub mod plugin_inspection;
 mod project_config_entry;

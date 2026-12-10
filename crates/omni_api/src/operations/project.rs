@@ -154,23 +154,34 @@ pub async fn handle_project_config_with_plugins<TSys: ContextSys>(
     if !include_plugins {
         return handle_project_config(ctx, selector).await;
     }
-    let (entries, retained) = ctx
-        .load_project_config_entries_with_discovery_fresh()
-        .await?;
-    let mut response = match selector {
-        ProjectSelector::Name(name) => {
-            select_by_name(ctx.root_dir(), entries, &name)?
-        }
-        ProjectSelector::Path(path) => {
-            select_by_path(ctx.sys(), entries, &path)?
-        }
-    };
-    response.plugins =
-        Some(crate::operations::plugin::handle_plugin_inspect_retained(
-            ctx,
-            retained.as_ref(),
-        )?);
-    Ok(response)
+    #[cfg(feature = "plugin-host")]
+    {
+        let (entries, retained) = ctx
+            .load_project_config_entries_with_discovery_fresh()
+            .await?;
+        let mut response = match selector {
+            ProjectSelector::Name(name) => {
+                select_by_name(ctx.root_dir(), entries, &name)?
+            }
+            ProjectSelector::Path(path) => {
+                select_by_path(ctx.sys(), entries, &path)?
+            }
+        };
+        response.plugins =
+            Some(crate::operations::plugin::handle_plugin_inspect_retained(
+                ctx,
+                retained.as_ref(),
+            )?);
+        Ok(response)
+    }
+    #[cfg(not(feature = "plugin-host"))]
+    {
+        let mut response = handle_project_config(ctx, selector).await?;
+        response.plugins = Some(
+            crate::operations::plugin::PluginInspectionResponse::no_runtime(),
+        );
+        Ok(response)
+    }
 }
 
 fn select_by_name(

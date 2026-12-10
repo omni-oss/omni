@@ -1,0 +1,5 @@
+package fixture:unknown-guest@0.1.0;
+world unknown-guest {
+    import omni:project-discovery/unknown@0.1.0;
+    export probe: func();
+}
