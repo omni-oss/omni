@@ -295,3 +295,32 @@ async fn zero_plugin_classification_and_config_snapshot() {
     .unwrap();
     assert_eq!(normalized, expected);
 }
+
+#[tokio::test]
+async fn an_empty_plugins_list_matches_an_absent_one() {
+    let mut loaded = Vec::new();
+    for workspace in
+        ["projects: [\"**\"]\n", "projects: [\"**\"]\nplugins: []\n"]
+    {
+        let dir = tmp();
+        let root = dir.path();
+        fixture(root);
+        write(root, "workspace.omni.yaml", workspace);
+        let finalized =
+            context(root).finalized_projects_for_parity().await.unwrap();
+        let mut normalized = finalized
+            .iter()
+            .map(|project| {
+                let mut config = serde_json::to_value(&project.config).unwrap();
+                normalize_paths(&mut config, root);
+                let mut cache =
+                    serde_json::to_value(&project.task_cache).unwrap();
+                normalize_paths(&mut cache, root);
+                (project.config.name.clone(), config, cache)
+            })
+            .collect::<Vec<_>>();
+        normalized.sort_by(|a, b| a.0.cmp(&b.0));
+        loaded.push(serde_json::to_value(&normalized).unwrap());
+    }
+    assert_eq!(loaded[0], loaded[1]);
+}

@@ -89,16 +89,22 @@ run_tests() {
     local config="$1"
     case "$config" in
         default)
+            cargo test -p omni_plugin
+            cargo test -p omni_plugin_host
             cargo test -p omni_plugin_runtime_wasm --features plugin
             cargo test -p omni_context --no-default-features \
                 --features "plugin-native-builtins plugin-wasm-rt"
             cargo test -p omni_api --test plugin_features
             ;;
         no-wasm)
+            cargo test -p omni_plugin
+            cargo test -p omni_plugin_host
             cargo test -p omni_plugin_builtins --features plugin-native-builtins
             cargo test -p omni_context --no-default-features --features plugin-native-builtins
             ;;
         no-native)
+            cargo test -p omni_plugin
+            cargo test -p omni_plugin_host
             cargo test -p omni_context --no-default-features --features plugin-wasm-rt
             cargo test -p omni_plugin_runtime_wasm --no-default-features --features wasm-rt
             cargo test -p omni_api --no-default-features --features plugin-wasm-rt --test wasm_feature
@@ -132,6 +138,8 @@ check_config() {
             assert_feature "$config" "$features" omni_plugin_builtins plugin-native-builtins present
             ;;
         no-wasm)
+            cargo test -p omni_plugin
+            cargo test -p omni_plugin_host
             assert_crate "$config" "$normal" wasmtime absent
             assert_crate "$config" "$normal" omni_plugin_runtime_wasm absent
             assert_feature "$config" "$features" omni_plugin_builtins plugin-native-builtins present
