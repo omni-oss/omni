@@ -4,6 +4,21 @@
 
 use omni_api::{OmniApi, ProjectListRequest};
 
+fn containment_unsupported(error: &eyre::Report) -> bool {
+    use omni_diagnostic::Diagnostic as _;
+    error
+        .downcast_ref::<omni_context::ContextError>()
+        .and_then(|error| error.details())
+        .and_then(|details| details.get("causes").cloned())
+        .and_then(|causes| causes.as_array().cloned())
+        .is_some_and(|causes| {
+            causes.iter().any(|cause| {
+                cause.get("code").and_then(|code| code.as_str())
+                    == Some("input_view.containment_unsupported")
+            })
+        })
+}
+
 fn fixture() -> Vec<u8> {
     std::fs::read(
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
@@ -56,12 +71,7 @@ async fn api_root_runs_external_fixture() {
         .expect("api builds");
     let response = match api.project_list(ProjectListRequest::default()).await {
         Ok(response) => response,
-        Err(error)
-            if format!("{error:#}")
-                .contains("input_view.containment_unsupported") =>
-        {
-            return;
-        }
+        Err(error) if containment_unsupported(&error) => return,
         Err(error) => {
             panic!("no-native API loads the external fixture: {error:#}")
         }

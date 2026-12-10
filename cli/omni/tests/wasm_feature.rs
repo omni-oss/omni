@@ -10,6 +10,22 @@ use omni_plugin_runtime_wasm::discovery::WasmExternalPluginLoader;
 use omni_tracing_subscriber::TracingConfig;
 use system_traits::impls::RealSys;
 
+fn containment_unsupported(
+    error: &omni_cli_core::context::ContextError,
+) -> bool {
+    use omni_diagnostic::Diagnostic as _;
+    error
+        .details()
+        .and_then(|details| details.get("causes").cloned())
+        .and_then(|causes| causes.as_array().cloned())
+        .is_some_and(|causes| {
+            causes.iter().any(|cause| {
+                cause.get("code").and_then(|code| code.as_str())
+                    == Some("input_view.containment_unsupported")
+            })
+        })
+}
+
 fn fixture() -> Vec<u8> {
     std::fs::read(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
         "../../crates/omni_plugin_runtime_wasm/fixtures/rust-guest/plugin.wasm",
@@ -69,11 +85,7 @@ async fn cli_root_runs_external_fixture() {
         .await
     {
         Ok(loaded) => loaded,
-        Err(error)
-            if format!("{error}").contains("containment_unsupported") =>
-        {
-            return;
-        }
+        Err(error) if containment_unsupported(&error) => return,
         Err(error) => {
             panic!("no-native CLI context loads the external fixture: {error}")
         }
