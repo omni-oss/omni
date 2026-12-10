@@ -863,15 +863,14 @@ impl<TSys: ContextSys> Context<TSys> {
         })
         .await?;
         let reselect = self.default_marker_reselect();
-        let result = self
-            .into_loaded_impl(
-                project_paths,
-                LoadEnvironment::Normal,
-                PublicationMode::Publish,
-                reselect,
-                false,
-            )
-            .await;
+        let result = Box::pin(self.into_loaded_impl(
+            project_paths,
+            LoadEnvironment::Normal,
+            PublicationMode::Publish,
+            reselect,
+            false,
+        ))
+        .await;
 
         tracing::debug!(
             "{}",
@@ -900,15 +899,14 @@ impl<TSys: ContextSys> Context<TSys> {
         let reselect = self.marker_reselect_inner(walker.clone());
         #[cfg(not(feature = "plugin-host"))]
         let reselect = ();
-        let result = self
-            .into_loaded_impl(
-                project_paths,
-                LoadEnvironment::Normal,
-                PublicationMode::Publish,
-                reselect,
-                false,
-            )
-            .await;
+        let result = Box::pin(self.into_loaded_impl(
+            project_paths,
+            LoadEnvironment::Normal,
+            PublicationMode::Publish,
+            reselect,
+            false,
+        ))
+        .await;
 
         tracing::debug!(
             "{}",
@@ -1542,13 +1540,13 @@ impl<TSys: ContextSys> Context<TSys> {
         })
         .await?;
         let reselect = self.default_marker_reselect();
-        self.into_loaded_impl(
+        Box::pin(self.into_loaded_impl(
             project_paths,
             environment,
             PublicationMode::ReadOnly,
             reselect,
             false,
-        )
+        ))
         .await
     }
 
@@ -1564,13 +1562,13 @@ impl<TSys: ContextSys> Context<TSys> {
         })
         .await?;
         let reselect = self.default_marker_reselect();
-        self.into_loaded_impl(
+        Box::pin(self.into_loaded_impl(
             project_paths,
             LoadEnvironment::DefinitionsOnly,
             PublicationMode::ReadOnly,
             reselect,
             false,
-        )
+        ))
         .await
     }
 
@@ -1587,13 +1585,13 @@ impl<TSys: ContextSys> Context<TSys> {
         })
         .await?;
         let reselect = self.default_marker_reselect();
-        self.into_loaded_impl(
+        Box::pin(self.into_loaded_impl(
             project_paths,
             LoadEnvironment::DefinitionsOnly,
             PublicationMode::Publish,
             reselect,
             true,
-        )
+        ))
         .await
     }
 
