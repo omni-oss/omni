@@ -1,6 +1,6 @@
 # P15 build plan: conformance, behavioral suites, budgets and benchmarks
 
-**Status:** approved; slices S1 to S4 built and reviewed, S5 built, review pending.
+**Status:** approved; all slices built and reviewed (PASS); two final whole-diff reviews PASS.
 **Owner approval:** approved (High risk; the owner approved this plan before the build started).
 **Baseline:** `origin/main` at `c0a0bace` (PR #247 merge).
 **Branch:** `feat/plugin-p15-conformance`.
@@ -446,10 +446,10 @@ authority for numbers; this plan states that and does not restate them.
 | Slice | Scope | Status |
 | --- | --- | --- |
 | S1 | Shared driver, case table, fixture ownership | reviewed PASS: `7c3e232b` + `82fabaf1` |
-| S2 | Behavioral matrix | reviewed PASS: `19ef49f8` + `3a66361d` |
-| S3 | Benchmarks and published table | reviewed PASS: `0a22d279` |
-| S4 | Budget calibration | reviewed PASS: `b407e17f` |
-| S5 | CI gate (advisory), docs, status | built, review pending (SHA: to be filled) |
+| S2 | Behavioral matrix | reviewed PASS: `19ef49f8` + `d180e32a` |
+| S3 | Benchmarks and published table | reviewed PASS: `bdefe37a` |
+| S4 | Budget calibration | reviewed PASS: `98b9817e` |
+| S5 | CI gate (advisory), docs, status | built `42297479`, reviewed PASS (`42297479`) |
 
 This plan is the record of the build. `P15-benchmarks.md` is authoritative for
 all numbers. The owner decisions listed in `contract/budgets.md` remain open.
