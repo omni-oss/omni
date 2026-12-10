@@ -999,14 +999,17 @@ fn forced_include_entry(
     let rel_lossy = rel_literal.to_string_lossy();
     let escaped_rel = escape_glob_literal(rel_lossy.as_ref());
     // `ignore::overrides::OverrideBuilder::add` treats a leading `!` as a
-    // negation (exclude) rule and a leading `#` as a comment. Escaping a
-    // leading `!` or `#` with `\` keeps it a non-negated include on Unix, and
-    // becomes a root-anchored `/!...` / `/#...` override on Windows after
-    // `to_slash_lossy`.
+    // negation (exclude) rule and a leading `#` as a comment. Wrapping a
+    // leading `!` or `#` in a single-branch brace alternation (`{!}` / `{#}`)
+    // keeps it a non-negated literal match on both Unix and Windows without
+    // introducing a leading `\` (which `Path::join` treats as a root prefix on
+    // Windows).
     let mut out = if escaped_rel.is_empty() {
         ws_root_dir.to_path_buf()
-    } else if escaped_rel.starts_with('!') || escaped_rel.starts_with('#') {
-        ws_root_dir.join(format!("\\{escaped_rel}"))
+    } else if let Some(rest) = escaped_rel.strip_prefix('!') {
+        ws_root_dir.join(format!("{{!}}{rest}"))
+    } else if let Some(rest) = escaped_rel.strip_prefix('#') {
+        ws_root_dir.join(format!("{{#}}{rest}"))
     } else {
         ws_root_dir.join(escaped_rel.as_ref())
     };
@@ -3268,6 +3271,7 @@ mod tests {
         let root = temp.path();
 
         write_file(&root.join("!file[1].txt"), "bang");
+        write_file(&root.join("#file[1].txt"), "hash");
         write_file(&root.join("file[1].txt"), "plain");
         write_file(&root.join("other.txt"), "other");
 
@@ -3275,6 +3279,7 @@ mod tests {
         project.project_dir = root.to_path_buf();
         project.input_files = vec![
             OmniPath::new_rooted("!file[1].txt", Root::Workspace),
+            OmniPath::new_rooted("#file[1].txt", Root::Workspace),
             OmniPath::new_rooted("file[1].txt", Root::Workspace),
             OmniPath::new_rooted("other.txt", Root::Workspace),
         ];
@@ -3292,7 +3297,12 @@ mod tests {
 
         assert_eq!(
             as_set(&result.input_files),
-            rel_paths(&["!file[1].txt", "file[1].txt", "other.txt"])
+            rel_paths(&[
+                "!file[1].txt",
+                "#file[1].txt",
+                "file[1].txt",
+                "other.txt"
+            ])
         );
     }
 }
