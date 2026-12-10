@@ -998,8 +998,15 @@ fn forced_include_entry(
 
     let rel_lossy = rel_literal.to_string_lossy();
     let escaped_rel = escape_glob_literal(rel_lossy.as_ref());
+    // `ignore::overrides::OverrideBuilder::add` treats a leading `!` as a
+    // negation (exclude) rule and a leading `#` as a comment. Escaping a
+    // leading `!` or `#` with `\` keeps it a non-negated include on Unix, and
+    // becomes a root-anchored `/!...` / `/#...` override on Windows after
+    // `to_slash_lossy`.
     let mut out = if escaped_rel.is_empty() {
         ws_root_dir.to_path_buf()
+    } else if escaped_rel.starts_with('!') || escaped_rel.starts_with('#') {
+        ws_root_dir.join(format!("\\{escaped_rel}"))
     } else {
         ws_root_dir.join(escaped_rel.as_ref())
     };
@@ -3252,5 +3259,40 @@ mod tests {
             rel_paths(&["worktree.omni.yaml", "src/a.rs", "src/a1b/x.rs"])
         );
         assert_eq!(as_set(&result.output_files), rel_paths(&["dist/out.js"]));
+    }
+
+    #[tokio::test]
+    async fn bang_prefixed_literal_input_is_collected_without_excluding_siblings()
+     {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+
+        write_file(&root.join("!file[1].txt"), "bang");
+        write_file(&root.join("file[1].txt"), "plain");
+        write_file(&root.join("other.txt"), "other");
+
+        let mut project = Project::new(root, "app");
+        project.project_dir = root.to_path_buf();
+        project.input_files = vec![
+            OmniPath::new_rooted("!file[1].txt", Root::Workspace),
+            OmniPath::new_rooted("file[1].txt", Root::Workspace),
+            OmniPath::new_rooted("other.txt", Root::Workspace),
+        ];
+
+        let result = collect_one(
+            root,
+            &fresh_cache_dir(root),
+            &project,
+            &CollectConfig {
+                input_files: true,
+                ..Default::default()
+            },
+        )
+        .await;
+
+        assert_eq!(
+            as_set(&result.input_files),
+            rel_paths(&["!file[1].txt", "file[1].txt", "other.txt"])
+        );
     }
 }
