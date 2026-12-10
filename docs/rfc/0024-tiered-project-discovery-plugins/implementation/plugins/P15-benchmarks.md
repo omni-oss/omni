@@ -215,3 +215,16 @@ attempts and budgets, so the tightened limits applied and nothing was rejected.
 The per-batch deadline fits on both tiers. The per-command 5 s deadline is not
 shown to fit (`@omni/rust` on this repository: 17.4 s) and stays at 30 s; see
 `contract/budgets.md`.
+
+### Quiet-machine B1 vs B2 rerun
+
+Rerun on an idle machine (`load average: 0.45–1.36`, 2026-12-10) to separate
+unmatched-marker scan cost from shared-machine noise:
+
+| Row | Mean (95% CI) | Delta vs B1 |
+| --- | --- | --- |
+| B1 (`b1_no_plugins`) | 255.12 ms (253.58–256.98 ms) | baseline |
+| B2 (`b2_unmatched_markers`) | 282.97 ms (280.41–286.25 ms) | +10.9% (+27.85 ms) |
+
+The ~10.9% (~28 ms) unmatched-marker scan overhead is real and tracked in
+[omni-oss/omni#251](https://github.com/omni-oss/omni/issues/251).

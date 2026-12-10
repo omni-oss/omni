@@ -452,7 +452,8 @@ authority for numbers; this plan states that and does not restate them.
 | S5 | CI gate (advisory), docs, status | built `42297479`, reviewed PASS (`42297479`) |
 
 This plan is the record of the build. `P15-benchmarks.md` is authoritative for
-all numbers. The owner decisions listed in `contract/budgets.md` remain open.
+all numbers. Owner decisions are resolved and recorded in `contract/budgets.md`
+(accepted §8.4 deviations tracked in #250 and #251).
 
 P16 is not part of this plan. It starts after P15 merges, because it depends on
 P15 and must not be stacked on an unmerged branch.

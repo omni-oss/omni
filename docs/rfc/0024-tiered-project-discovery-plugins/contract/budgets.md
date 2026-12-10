@@ -69,7 +69,7 @@ is never charged twice in one dimension.
 Rules (P15 plan D4): a count or byte limit is at least four times the largest
 measured consumption, rounded up to a power of two; a limit value only tightens or
 stays (a value the rule would raise stays and is listed under
-[owner decisions](#owner-decisions-needed)); a deadline moves toward the §8.4
+[owner decisions](#owner-decisions-recorded)); a deadline moves toward the §8.4
 candidate only when `p95 * 2 < deadline` for the published workloads on both tiers.
 Evidence: [P15-benchmarks.md](../implementation/plugins/P15-benchmarks.md) (Intel
 i5-8500T, shared machine, indicative).
@@ -78,8 +78,8 @@ i5-8500T, shared machine, indicative).
 
 | §8.4 candidate | Selected | Evidence and deviation |
 | --- | --- | --- |
-| No-enabled-plugin regression ≤ 2% | **not met as stated; unchanged target, not enforced** | B2 vs B1 measured +10.1% median (280.4 vs 254.7 ms). The two B1 runs differ by 1%, but the machine was shared with builds, so the +10% is not trusted either way. A quiet-machine rerun decides; the CI gate (slice 5) is a 50% tripwire, not a 2% check |
-| Warm unchanged inference ≤ 10% over explicit projects | **deviation: 174% native, 305% Wasm of B4** | B3 563.8 ms (native) and 990.5 ms (Wasm) against B4 324.7 ms. A warm pass does 1,000 disk lookups and revalidations (1,000 hits, 0 dispatches). The disk-cache lookup (B9, ~335 µs) dominates. The 10% figure is not achievable with the per-root disk cache; it is recorded as a deviation, not as a limit. The run-to-run range is wide (a rerun gave 671 ms) |
+| No-enabled-plugin regression ≤ 2% | **deviation: +10.9% unmatched-marker scan (accepted, tracked in #251)** | Quiet-machine rerun confirmed B2 vs B1 is +10.9% (282.97 ms vs 255.12 ms, +27.85 ms; earlier noisy run was +10.1%). B1 has no plugins enabled; B2 enables `@omni/rust` with zero matching `Cargo.toml` files, so the ~28 ms is unmatched-marker scanning overhead. Accepted for P15 and tracked in [omni-oss/omni#251](https://github.com/omni-oss/omni/issues/251). The CI gate (slice 5) is a 50% tripwire, not a 2% check |
+| Warm unchanged inference ≤ 10% over explicit projects | **deviation: 174% native, 305% Wasm of B4 (accepted, tracked in #250)** | B3 563.8 ms (native) and 990.5 ms (Wasm) against B4 324.7 ms. A warm pass does 1,000 disk lookups and revalidations (1,000 hits, 0 dispatches). The disk-cache lookup (B9, ~335 µs) dominates, and Wasm allocates 3.46 GB on warm hits. Recorded as an accepted §8.4 deviation for P15 and tracked in [omni-oss/omni#250](https://github.com/omni-oss/omni/issues/250) |
 | Runtime-managed memory 64 MiB | **64 MiB (unchanged)** | `MaxRuntimeMemoryBytes`. The guest's linear-memory peak is not exposed, so there is no evidence to tighten |
 | Read bytes per batch 16 MiB | **16 MiB (unchanged)** | `MaxReadBytes`. Not measured: `Context` does not expose input-view budget use |
 | Output bytes per batch 8 MiB | **128 KiB** (tightened) | `MaxOutputBytes`. Largest observed response ~18 KB for 64 roots (B8) → ×4 → 128 KiB. Deviation from §8.4 in the tightening direction |
@@ -108,7 +108,10 @@ value; every value is positive except `max_restarts_per_command`, which is `0`
 | `max_runtime_memory_bytes`, `max_read_bytes` | 64 MiB, 16 MiB | unchanged | not measured |
 | `inference_command_deadline` | 30000 ms | 30000 ms | see above |
 | `max_state_bytes`, `max_notice_bytes`, `max_notices_per_response`, `max_package_system_bytes`, `max_queries_per_call`, `max_page_size`, `max_page_bytes`, `max_prior_contributions_per_root`, `max_prior_contribution_bytes`, `max_index_entries`, `max_index_depth`, `max_inspection_entries`, `max_inspection_bytes` | unchanged | unchanged | no per-call counters exist; no measurement. `max_notices_per_response` 64 diagnostics were an aggregate across a pass, not per response |
-| `max_observe_projects`, `max_observe_tasks`, `max_hook_attempts`, `max_split_depth` | 1024, 4096, 8, 8 | unchanged | headroom rule would raise them; see owner decisions |
+| `max_observe_projects` | 1024 | **4096** | 1,000 projects (`JS_LARGE`) ×4 → 4096 (owner-approved raise) |
+| `max_observe_tasks` | 4096 | **8192** | 1,632 tasks ×4 → 8192 (owner-approved raise) |
+| `max_hook_attempts` | 8 | **32** | 16 attempts native for 1,000 roots at batch 64 (owner-approved raise; Wasm 1-root guest is separate) |
+| `max_split_depth` | 8 | 8 | observed 5; kept at 8 by owner decision |
 | `max_restarts_per_command` | 0 | 0 | not measured (the restart loop cannot be enabled from the bench) |
 
 Host-owned, not plugin-visible (may move either way, but the batch-size sweep was
@@ -120,24 +123,17 @@ argues for a change. Wasm engine defaults other than the deadline (fuel 10M, mem
 64 MiB, component 8 MiB, retained 64 MiB, tick 10 ms) are unchanged: B6/B7 do not
 exercise fuel or memory pressure.
 
-### Owner decisions needed
+### Owner decisions (recorded)
 
-Not changed by P15 because the headroom rule would raise the value:
+Resolved by owner decision on PR #249:
 
-- **`max_hook_attempts` (8).** A 1,000-root pass needs 16 attempts native (batch 64)
-  and 1,000 on Wasm (batch 1, because the guest answers one root per call); this
-  repository needs 5. Default 8 rejects both 1,000-root cases. The `BudgetConfig`
-  `max_attempts` (256) is also below 1,000. The bench overrides both.
-- **`max_observe_projects` (1024) and `max_observe_tasks` (4096).** 1,000 projects
-  (`JS_LARGE`) ×4 → 4096, and 1,632 tasks ×4 → 8192. Current values hold the 1,000
-  project fixture with only 2.4% headroom on projects.
-- **`max_split_depth` (8).** Observed 5; ×4 → 32. Kept at 8.
-- **`inference_command_deadline` (30 s).** `@omni/rust` on this repository takes
-  17.4 s; neither 5 s nor 30 s passes the fits rule.
-- **JavaScript builtin input budget.** `@omni/javascript` fails with
-  `input_view.budget_exceeded` at 500 and 1,000 projects (an input-view command
-  budget, not a `LimitId`); out of scope for limits, but it blocks the 1,000-project
-  workload.
+- **`max_hook_attempts`: raised 8 → 32.** Covers 1,000-root native passes (16 attempts at batch 64). The Wasm 1,000-attempt case is due to the single-root test guest and stays separate.
+- **`max_observe_projects` (1024 → 4096) and `max_observe_tasks` (4096 → 8192).** Raised per the 4× headroom rule (`JS_LARGE` 1,000 projects; 1,632 tasks).
+- **`max_split_depth`: kept at 8.** Observed depth 5 does not require raising to 32.
+- **`inference_command_deadline`: kept at 30 s.** `@omni/rust` first pass on this repo takes 17.4 s; kept at 30 s rather than raising.
+- **Input-view defaults (`FsReadLimits::DEFAULT` / `InputLimits::default()`): raised `max_tracked_inputs` 4096 → 16,384 and `max_operations` 10,000 → 32,768** (within existing host ceilings 32,768 and 100,000). `@omni/javascript` probes 7 paths per root (`package.json`, `pnpm-workspace.yaml`, and 5 lockfiles), which previously hit `max_tracked_inputs = 4096` at 500 and 1,000 projects.
+- **Tightenings confirmed:** `max_path_bytes` (1024), `max_manifest_bytes` (128 KiB), `max_claim_bytes` (2048), `max_version_bytes` (128), `max_output_bytes` (128 KiB), and `hook_batch_deadline` / Wasm `attempt_deadline` (1 s).
+- **§8.4 deviations accepted for P15 and tracked:** warm unchanged inference overhead ([omni-oss/omni#250](https://github.com/omni-oss/omni/issues/250)) and unmatched-marker scan overhead ([omni-oss/omni#251](https://github.com/omni-oss/omni/issues/251)).
 
 ## Cache-hit charging
 
