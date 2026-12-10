@@ -104,19 +104,19 @@ pub fn discovery_host_config() -> HostConfig {
     }
 }
 
-const DISCOVERY_LIMITS: &[(LimitId, u64)] = &[
-    (LimitId::MaxPathBytes, 4096),
+pub(crate) const DISCOVERY_LIMITS: &[(LimitId, u64)] = &[
+    (LimitId::MaxPathBytes, 1024),
     (LimitId::MaxTaskNameBytes, 256),
     (LimitId::MaxStateBytes, 1 << 20),
     (LimitId::MaxNoticeBytes, 4096),
     (LimitId::MaxNoticesPerResponse, 64),
     (LimitId::MaxClaimsPerRoot, 1024),
-    (LimitId::MaxClaimBytes, 16384),
+    (LimitId::MaxClaimBytes, 2048),
     (LimitId::MaxClaimsTotal, 16384),
     (LimitId::MaxPackageNameBytes, 256),
     (LimitId::MaxPackageSystemBytes, 256),
-    (LimitId::MaxManifestBytes, 1 << 20),
-    (LimitId::MaxVersionBytes, 256),
+    (LimitId::MaxManifestBytes, 128 << 10),
+    (LimitId::MaxVersionBytes, 128),
     (LimitId::MaxQueriesPerCall, 16),
     (LimitId::MaxPageSize, 128),
     (LimitId::MaxPageBytes, 1 << 20),
@@ -128,10 +128,10 @@ const DISCOVERY_LIMITS: &[(LimitId, u64)] = &[
     (LimitId::MaxObserveTasks, 4096),
     (LimitId::MaxInspectionEntries, 64),
     (LimitId::MaxInspectionBytes, 4096),
-    (LimitId::MaxOutputBytes, 8 << 20),
+    (LimitId::MaxOutputBytes, 128 << 10),
     (LimitId::MaxReadBytes, 16 << 20),
     (LimitId::MaxRuntimeMemoryBytes, 64 << 20),
-    (LimitId::HookBatchDeadline, 5_000),
+    (LimitId::HookBatchDeadline, 1_000),
     (LimitId::InferenceCommandDeadline, 30_000),
     (LimitId::MaxHookAttempts, 8),
     (LimitId::MaxSplitDepth, 8),
@@ -3925,6 +3925,12 @@ mod identity_gate_tests {
             .await
             .expect("publication gate");
         assert_eq!(cache.publishes.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn discovery_limits_has_one_entry_per_limit_id() {
+        use strum::EnumCount;
+        assert_eq!(super::DISCOVERY_LIMITS.len(), LimitId::COUNT);
     }
 
     #[test]

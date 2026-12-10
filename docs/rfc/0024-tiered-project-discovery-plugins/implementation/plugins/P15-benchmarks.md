@@ -197,3 +197,21 @@ script assertion belongs to slice 5.
   (12.1 µs min per hit, bound 1 ms).
 - `cargo clippy -p omni_bench --features plugin --benches -- -D warnings`: clean
   (also without `--benches`).
+
+## Calibration fit (slice 4 rerun)
+
+Rerun after the calibrated defaults (`HookBatchDeadline` 1 s, `MaxOutputBytes`
+128 KiB, Wasm `attempt_deadline` 1 s), filtered to B3, B6, B7, B8, same settings
+(criterion mean estimates, 2026-12-10). The bench's `host_config` overrides only
+attempts and budgets, so the tightened limits applied and nothing was rejected.
+
+| Row | Rerun | Largest ×2 vs 1 s |
+| --- | --- | --- |
+| B3 warm native / Wasm | 565.8 ms / 928.9 ms | n/a (a whole pass, 1,000 hits, no dispatch) |
+| B6 native / Wasm cold start | 38.1 µs / 24.4 ms | fits |
+| B7 native, 256 roots / Wasm, 256 roots | 3.16 ms / 90.7 µs | fits (≈6 ms vs 1,000 ms) |
+| B8 whole batch / split to pairs | 778 µs / 1.27 ms | fits |
+
+The per-batch deadline fits on both tiers. The per-command 5 s deadline is not
+shown to fit (`@omni/rust` on this repository: 17.4 s) and stays at 30 s; see
+`contract/budgets.md`.

@@ -30,7 +30,7 @@ impl Default for WasmEngineConfig {
             max_memory_bytes: 64 * 1024 * 1024,
             max_component_bytes: 8 * 1024 * 1024,
             max_retained_component_bytes: 64 * 1024 * 1024,
-            attempt_deadline: Duration::from_secs(5),
+            attempt_deadline: Duration::from_secs(1),
             epoch_tick: Duration::from_millis(10),
             pool_size: 64,
         }
