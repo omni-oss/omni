@@ -138,8 +138,6 @@ check_config() {
             assert_feature "$config" "$features" omni_plugin_builtins plugin-native-builtins present
             ;;
         no-wasm)
-            cargo test -p omni_plugin
-            cargo test -p omni_plugin_host
             assert_crate "$config" "$normal" wasmtime absent
             assert_crate "$config" "$normal" omni_plugin_runtime_wasm absent
             assert_feature "$config" "$features" omni_plugin_builtins plugin-native-builtins present

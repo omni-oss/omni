@@ -10,7 +10,15 @@
 //! - denied input read, with the real input service: `omni_context`
 //!   `plugin_discovery::tests::a_denied_plugin_read_is_a_structured_cause`;
 //! - the build identity as a fingerprint input:
-//!   `identity::tests::build_identity_and_format_versions_are_pinned_inputs`.
+//!   `identity::tests::build_identity_and_format_versions_are_pinned_inputs`;
+//! - negotiation (required and optional): `omni_plugin/tests/negotiation.rs`
+//!   (`missing_required_feature_fails`, `optional_module_is_skipped`,
+//!   `disjoint_required_ranges_fail`);
+//! - observation immutability: `budget_observe.rs`
+//!   (`observe_is_read_only_over_frozen_views`).
+//!
+//! The `ReadDenied` row only proves a handler error fails the stage; real
+//! denial is tested in `omni_context`.
 
 #![allow(clippy::result_large_err)]
 
@@ -407,11 +415,17 @@ async fn the_cache_invalidation_matrix() {
         },
         Variation {
             evidence_changes: Some(vec!["created: tsconfig.json"]),
-            ..variation("created input", 1)
+            ..variation(
+                "host reaction to a scripted Changed (created input)",
+                1,
+            )
         },
         Variation {
             evidence_changes: Some(vec!["deleted: package.json"]),
-            ..variation("deleted input", 1)
+            ..variation(
+                "host reaction to a scripted Changed (deleted input)",
+                1,
+            )
         },
         Variation {
             warm_markers: vec!["package.json", "Cargo.toml"],
@@ -427,7 +441,7 @@ async fn the_cache_invalidation_matrix() {
         },
         Variation {
             foreign_build: true,
-            ..variation("host version or build change", 1)
+            ..variation("foreign build identity misses", 1)
         },
     ];
     for case in variations {
