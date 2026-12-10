@@ -514,7 +514,7 @@ fn outcome(
         limit_id: None,
         provenance: Provenance {
             tier: tier.to_owned(),
-            activation_id: "conformance".to_owned(),
+            activation_id: format!("conformance:{tier}:{id}"),
             root: root.to_owned(),
             case_id: format!("{id}#{index}"),
         },
@@ -544,6 +544,35 @@ pub fn output_candidate(id: &str, case: &Value) -> Value {
             Value::Object(object)
         }
     }
+}
+
+/// Reduce a decode or validation message to a stable error class and, where
+/// the message names one, the limit id. The wording is the shared decoder's,
+/// so both tiers classify identically.
+fn rejection_class(message: &str) -> (String, Option<String>) {
+    let limit = message
+        .split("limit `")
+        .nth(1)
+        .and_then(|rest| rest.split('`').next())
+        .map(str::to_owned);
+    let token = !message.is_empty()
+        && message.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+    let kind = if token {
+        message
+    } else if message.contains("unknown field") {
+        "unknown_field"
+    } else if limit.is_some() || message.contains("limit") {
+        "limit_exceeded"
+    } else if message.contains("expected a strict object") {
+        "untagged_outcome"
+    } else if message.contains("missing field") {
+        "missing_field"
+    } else if message.contains("duplicate") {
+        "duplicate"
+    } else {
+        "invalid_output"
+    };
+    (kind.to_owned(), limit)
 }
 
 fn run_output_side(
@@ -585,15 +614,20 @@ fn run_output_side(
                 Classification::Valid,
                 None,
             ),
-            Err(_) => outcome(
-                tier.name(),
-                id,
-                index,
-                root,
-                Value::Null,
-                Classification::Invalid,
-                Some("invalid_output".into()),
-            ),
+            Err(message) => {
+                let (kind, limit) = rejection_class(&message);
+                let mut result = outcome(
+                    tier.name(),
+                    id,
+                    index,
+                    root,
+                    Value::Null,
+                    Classification::Invalid,
+                    Some(kind),
+                );
+                result.limit_id = limit;
+                result
+            }
         });
     }
     Ok(outcomes)
@@ -676,6 +710,14 @@ fn check_expected(
                     return Err(format!(
                         "{id}#{index}: fixture expects {}, got {:?}",
                         want["classification"], got.classification
+                    ));
+                }
+                if let Some(reason) = want["reason"].as_str()
+                    && got.error_kind.as_deref() != Some(reason)
+                {
+                    return Err(format!(
+                        "{id}#{index}: fixture expects reason {reason}, got {:?}",
+                        got.error_kind
                     ));
                 }
             }
@@ -1329,5 +1371,47 @@ mod tests {
                 HClassification::Documented
             );
         }
+    }
+
+    #[test]
+    fn differing_rejection_reasons_fail_the_comparison() {
+        let build = |tier: &str, kind: &str, limit: Option<&str>| {
+            let mut result = outcome(
+                tier,
+                "H03",
+                0,
+                "p",
+                Value::Null,
+                Classification::Invalid,
+                Some(kind.to_owned()),
+            );
+            result.limit_id = limit.map(str::to_owned);
+            let mut cases = std::collections::BTreeMap::new();
+            cases.insert("H03".to_owned(), vec![result]);
+            TierReport {
+                tier: tier.to_owned(),
+                identity: RuntimeIdentity::default(),
+                cases,
+            }
+        };
+        let same = compare_reports(
+            &build("native", "unknown_field", None),
+            &build("wasm", "unknown_field", None),
+        );
+        assert!(same.is_ok(), "{same:?}");
+        assert!(
+            compare_reports(
+                &build("native", "unknown_field", None),
+                &build("wasm", "declined_payload", None),
+            )
+            .is_err()
+        );
+        assert!(
+            compare_reports(
+                &build("native", "limit_exceeded", Some("a")),
+                &build("wasm", "limit_exceeded", Some("b")),
+            )
+            .is_err()
+        );
     }
 }
