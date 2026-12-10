@@ -8,22 +8,19 @@ pub fn relpath<'a>(path: &'a Path, base: &Path) -> &'a Path {
 }
 
 pub fn has_globs(path: &str) -> bool {
-    if path.contains("*")
-        || path.contains("[")
-        || path.contains("{")
-        || (!cfg!(windows) && path.contains("?"))
-    {
+    if path.contains('*') || path.contains('[') || path.contains('{') {
         return true;
     }
 
-    if cfg!(windows)
-        && (path.starts_with("//?/") || path.starts_with("\\\\?\\"))
-        && path.chars().filter(|c| *c == '?').count() > 1
-    {
-        return true;
+    if cfg!(windows) {
+        let rest = path
+            .strip_prefix("\\\\?\\")
+            .or_else(|| path.strip_prefix("//?/"))
+            .unwrap_or(path);
+        return rest.contains('?');
     }
 
-    false
+    path.contains('?')
 }
 
 /// Fast equivalent of [`Path::starts_with`] for **absolute, normalized**
@@ -182,6 +179,27 @@ pub fn topmost_dirs<'a>(
     paths: &'a [PathBuf],
     ws_root_dir: &'a Path,
 ) -> Vec<&'a Path> {
+    topmost_dirs_inner(sys, paths, ws_root_dir, remove_globs)
+}
+
+/// Like [`topmost_dirs`], but treats every input path as an already-literal
+/// prefix (never calling [`remove_globs`]). Use this when the caller has
+/// already separated literal prefixes from glob suffixes, so literal directory
+/// names containing glob metacharacters (such as `ws[`) are not truncated.
+pub fn topmost_literal_dirs<'a>(
+    sys: impl FsMetadata,
+    paths: &'a [PathBuf],
+    ws_root_dir: &'a Path,
+) -> Vec<&'a Path> {
+    topmost_dirs_inner(sys, paths, ws_root_dir, |p| p)
+}
+
+fn topmost_dirs_inner<'a>(
+    sys: impl FsMetadata,
+    paths: &'a [PathBuf],
+    ws_root_dir: &'a Path,
+    to_literal: impl Fn(&'a Path) -> &'a Path,
+) -> Vec<&'a Path> {
     if paths.is_empty() {
         return vec![ws_root_dir];
     }
@@ -192,10 +210,9 @@ pub fn topmost_dirs<'a>(
         }
     }
 
-    // Normalize all paths by removing globs and adjusting to directories
     let dirs: Vec<&Path> = paths
         .iter()
-        .map(|p| get_dir(&sys, remove_globs(p.as_path())))
+        .map(|p| get_dir(&sys, to_literal(p.as_path())))
         .collect();
 
     let mut topmost_dirs: Vec<&Path> = Vec::new();
@@ -276,6 +293,24 @@ mod tests {
 
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn test_has_globs_handles_question_mark_and_metacharacters() {
+        assert!(has_globs("src/?.rs"));
+        assert!(has_globs("a?b"));
+        assert!(has_globs("src/*.rs"));
+        assert!(has_globs("ws[/Cargo.toml"));
+        assert!(has_globs("dir/{a,b}.rs"));
+        assert!(!has_globs("src/lib.rs"));
+
+        #[cfg(windows)]
+        {
+            assert!(!has_globs("\\\\?\\C:\\ws\\src\\lib.rs"));
+            assert!(!has_globs("//?/C:/ws/src/lib.rs"));
+            assert!(has_globs("\\\\?\\C:\\ws\\src\\?.rs"));
+            assert!(has_globs("//?/C:/ws/src/?.rs"));
+        }
+    }
 
     #[test]
     fn test_remove_globs() {
@@ -407,6 +442,19 @@ mod tests {
         let result = topmost_dirs(sys, &paths[..], ws_root_dir);
 
         assert_eq!(result, &[Path::new("/root/nested/project-1")]);
+    }
+
+    #[test]
+    fn test_topmost_literal_dirs_preserves_metacharacter_roots() {
+        let sys = InMemorySys::default();
+        sys.fs_create_dir_all("/root[/ws[/crates/app").unwrap();
+
+        let paths = [PathBuf::from("/root[/ws[/crates/app/Cargo.toml")];
+        let ws_root_dir = Path::new("/root[");
+
+        let result = topmost_literal_dirs(sys, &paths[..], ws_root_dir);
+
+        assert_eq!(result, &[Path::new("/root[/ws[/crates/app")]);
     }
 
     #[test]

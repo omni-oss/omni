@@ -1188,10 +1188,7 @@ async fn an_ownerless_glob_target_keeps_ancestor_workspace_cache_inputs() {
 
 #[tokio::test]
 async fn literal_workspace_names_invalidate_member_tasks() {
-    // `ws[` is unit-tested at the pattern layer: the collector compiles every
-    // literal input path as a glob, so a project under a `[`-suffixed
-    // directory fails before the adapter inputs are reached.
-    for owner in ["ws", "ws[dev]"] {
+    for owner in ["ws", "ws[dev]", "ws["] {
         let tmp = tempfile::tempdir().unwrap();
         write(
             tmp.path(),
@@ -1254,6 +1251,19 @@ async fn literal_workspace_names_invalidate_member_tasks() {
             .await
             .unwrap();
         assert_ne!(before, after_lock, "lock edit, owner {owner}");
+
+        write(tmp.path(), &format!("{owner}/Cargo.lock"), "version = 3\n");
+        write(
+            tmp.path(),
+            &format!("{owner}/crates/app/Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n# changed\n",
+        );
+        let reloaded = load(tmp.path()).await;
+        let after_member = reloaded
+            .get_project_hash_string("app", &selector)
+            .await
+            .unwrap();
+        assert_ne!(before, after_member, "member manifest edit, owner {owner}");
     }
 }
 

@@ -18,8 +18,12 @@ use omni_hasher::{
     project_dir_hasher::{ProjectDirHasher, impls::RealDirHasher},
 };
 use omni_types::{OmniPath, Root, RootMap};
-use omni_utils::path::{
-    has_globs, path_safe, relpath, remove_globs, starts_with_path, topmost_dirs,
+use omni_utils::{
+    glob::escape_glob_literal,
+    path::{
+        has_globs, path_safe, relpath, starts_with_path, strip_prefix_path,
+        topmost_literal_dirs,
+    },
 };
 use system_traits::{
     FsCanonicalize, FsMetadata, FsMetadataAsync, auto_impl, impls::RealSys,
@@ -109,20 +113,54 @@ struct HashInput<'a> {
     pub effective_digest: DefaultHash,
 }
 
+#[derive(Default)]
+struct PathMatcher {
+    literals: HashSet<PathBuf>,
+    globset: Option<Arc<GlobSet>>,
+}
+
+impl PathMatcher {
+    fn from_resolved(patterns: &[ResolvedPattern]) -> Result<Self, Error> {
+        let mut literals = HashSet::new();
+        let mut globs = Vec::new();
+        for pattern in patterns {
+            if pattern.glob_suffix.is_none() {
+                literals.insert(pattern.literal_prefix.clone());
+            } else {
+                globs.push(pattern.to_glob_pattern());
+            }
+        }
+        let globset = if globs.is_empty() {
+            None
+        } else {
+            Some(include_set(&globs, GlobOptions::default())?)
+        };
+        Ok(Self { literals, globset })
+    }
+
+    fn is_match(&self, path: &Path, candidate: &Candidate) -> bool {
+        (!self.literals.is_empty() && self.literals.contains(path))
+            || self
+                .globset
+                .as_ref()
+                .is_some_and(|g| g.is_match_candidate(candidate))
+    }
+}
+
 struct Holder<'a> {
-    output_files_globset: Option<Arc<GlobSet>>,
-    output_files_exclude_globset: Option<Arc<GlobSet>>,
+    output_files_matcher: Option<PathMatcher>,
+    output_files_exclude_matcher: Option<PathMatcher>,
     output_files_glob: Vec<OmniPath>,
     output_files_exclude_glob: Vec<OmniPath>,
     resolved_output_files: Option<Vec<OmniPath>>,
-    input_files_globset: Option<Arc<GlobSet>>,
-    worktree_inputs_globset: Option<Arc<GlobSet>>,
-    input_files_exclude_globset: Option<Arc<GlobSet>>,
+    input_files_matcher: Option<PathMatcher>,
+    worktree_inputs_matcher: Option<PathMatcher>,
+    input_files_exclude_matcher: Option<PathMatcher>,
     resolved_input_files: Option<Vec<OmniPath>>,
     /// Literal (glob-free) prefixes of this project's include paths. A walked
-    /// file can only match one of the globsets if it lives under one of these
-    /// directories, so it acts as a cheap rejection filter before the more
-    /// expensive glob match.
+    /// file can only match one of the matchers if it lives under one of these
+    /// paths, so it acts as a cheap rejection filter before the more expensive
+    /// match check.
     match_bases: Vec<PathBuf>,
     task: ProjectTaskInfo<'a>,
     roots: RootMap<'a>,
@@ -428,8 +466,8 @@ impl<'a, TSys: CollectorSys> Collector<'a, TSys> {
 
             let mut match_bases = Vec::new();
 
-            let mut output_files_globset = None;
-            let mut output_files_exclude_globset = None;
+            let mut output_files_matcher = None;
+            let mut output_files_exclude_matcher = None;
             if should_collect_output_files {
                 let mut output_patterns = Vec::new();
 
@@ -441,12 +479,11 @@ impl<'a, TSys: CollectorSys> Collector<'a, TSys> {
                     &roots,
                     &mut output_patterns,
                     &mut alignment,
+                    &self.sys,
                 )?;
 
-                output_files_globset = Some(include_set(
-                    &output_patterns,
-                    GlobOptions::default(),
-                )?);
+                output_files_matcher =
+                    Some(PathMatcher::from_resolved(&output_patterns)?);
 
                 let mut output_exclude_patterns = Vec::new();
                 resolve_exclude_patterns(
@@ -455,16 +492,15 @@ impl<'a, TSys: CollectorSys> Collector<'a, TSys> {
                     &roots,
                     &mut output_exclude_patterns,
                     &mut alignment,
+                    &self.sys,
                 )?;
-                output_files_exclude_globset = Some(include_set(
-                    &output_exclude_patterns,
-                    GlobOptions::default(),
-                )?);
+                output_files_exclude_matcher =
+                    Some(PathMatcher::from_resolved(&output_exclude_patterns)?);
             }
 
-            let mut input_files_globset = None;
-            let mut worktree_inputs_globset = None;
-            let mut input_files_exclude_globset = None;
+            let mut input_files_matcher = None;
+            let mut worktree_inputs_matcher = None;
+            let mut input_files_exclude_matcher = None;
 
             // the output dirs are based on the hashes so need to be collected here
             if should_collect_input_files {
@@ -477,34 +513,23 @@ impl<'a, TSys: CollectorSys> Collector<'a, TSys> {
                     &roots,
                     &mut input_patterns,
                     &mut alignment,
+                    &self.sys,
                 )?;
 
-                input_files_globset =
-                    Some(include_set(&input_patterns, GlobOptions::default())?);
+                input_files_matcher =
+                    Some(PathMatcher::from_resolved(&input_patterns)?);
 
                 // Broad source globs do not pull machine-local policy into task
                 // keys. A pattern naming that policy deliberately (literal or
                 // extension glob) retains the ordinary explicit-input behavior.
                 let worktree_patterns = input_patterns
                     .iter()
-                    .filter(|pattern| {
-                        Path::new(pattern)
-                            .file_name()
-                            .and_then(|name| name.to_str())
-                            .is_some_and(|name| {
-                                name.starts_with(
-                                    omni_constants::WORKTREE_OMNI
-                                        .trim_end_matches("{ext}"),
-                                )
-                            })
-                    })
+                    .filter(|pattern| pattern.targets_worktree_policy())
                     .cloned()
                     .collect::<Vec<_>>();
                 if !worktree_patterns.is_empty() {
-                    worktree_inputs_globset = Some(include_set(
-                        &worktree_patterns,
-                        GlobOptions::default(),
-                    )?);
+                    worktree_inputs_matcher =
+                        Some(PathMatcher::from_resolved(&worktree_patterns)?);
                 }
 
                 let mut input_exclude_patterns = Vec::new();
@@ -514,19 +539,18 @@ impl<'a, TSys: CollectorSys> Collector<'a, TSys> {
                     &roots,
                     &mut input_exclude_patterns,
                     &mut alignment,
+                    &self.sys,
                 )?;
-                input_files_exclude_globset = Some(include_set(
-                    &input_exclude_patterns,
-                    GlobOptions::default(),
-                )?);
+                input_files_exclude_matcher =
+                    Some(PathMatcher::from_resolved(&input_exclude_patterns)?);
             }
 
             to_process.push(Holder {
-                input_files_globset,
-                worktree_inputs_globset,
-                input_files_exclude_globset,
-                output_files_globset,
-                output_files_exclude_globset,
+                input_files_matcher,
+                worktree_inputs_matcher,
+                input_files_exclude_matcher,
+                output_files_matcher,
+                output_files_exclude_matcher,
                 output_files_glob: project.output_files.to_vec(),
                 output_files_exclude_glob: project
                     .output_files_exclude
@@ -561,25 +585,31 @@ impl<'a, TSys: CollectorSys> Collector<'a, TSys> {
             let mut forced_includes = HashSet::with_capacity(includes.len());
 
             for include in &includes {
-                forced_includes.insert(include.to_path_buf());
+                forced_includes.insert(forced_include_entry(
+                    self.ws_root_dir,
+                    &include.literal_prefix,
+                    include.glob_suffix.as_deref(),
+                ));
 
-                let clean = if has_globs(include.to_string_lossy().as_ref()) {
-                    let clean = remove_globs(include);
+                if include.glob_suffix.is_some() {
+                    forced_includes.insert(forced_include_entry(
+                        self.ws_root_dir,
+                        &include.literal_prefix,
+                        None,
+                    ));
+                }
 
-                    forced_includes.insert(clean.to_path_buf());
-
-                    clean
-                } else {
-                    include
-                };
-
-                for parent in clean.ancestors() {
+                for parent in include.literal_prefix.ancestors() {
                     // if we are in the workspace root, stop here
                     if starts_with_path(self.ws_root_dir, parent) {
                         break;
                     }
 
-                    forced_includes.insert(parent.to_path_buf());
+                    forced_includes.insert(forced_include_entry(
+                        self.ws_root_dir,
+                        parent,
+                        None,
+                    ));
                 }
             }
             let forced_includes =
@@ -591,8 +621,16 @@ impl<'a, TSys: CollectorSys> Collector<'a, TSys> {
                 .fs_canonicalize(self.cache_dir)
                 .unwrap_or_else(|_| self.cache_dir.to_path_buf());
 
-            let topmost =
-                topmost_dirs(self.sys.clone(), &includes, self.ws_root_dir)
+            let include_literal_prefixes = includes
+                .iter()
+                .map(|p| p.literal_prefix.clone())
+                .collect::<Vec<_>>();
+
+            let topmost = topmost_literal_dirs(
+                self.sys.clone(),
+                &include_literal_prefixes,
+                self.ws_root_dir,
+            )
                     .into_iter()
                     .map(|p| p.to_path_buf())
                     // Walk roots bypass the walker's per-entry containment
@@ -726,19 +764,23 @@ impl<'a, TSys: CollectorSys> Collector<'a, TSys> {
                             OmniPath::new(original_file_abs_path)
                         };
 
-                        if let Some(input_files_globset) =
-                            project.input_files_globset.as_ref()
+                        if let Some(input_files_matcher) =
+                            project.input_files_matcher.as_ref()
                             && (!local_cache_policy
                                 || project
-                                    .worktree_inputs_globset
+                                    .worktree_inputs_matcher
                                     .as_ref()
-                                    .is_some_and(|patterns| {
-                                        patterns.is_match_candidate(&candidate)
+                                    .is_some_and(|matcher| {
+                                        matcher.is_match(
+                                            original_file_abs_path,
+                                            &candidate,
+                                        )
                                     }))
-                            && input_files_globset
-                                .is_match_candidate(&candidate)
+                            && input_files_matcher
+                                .is_match(original_file_abs_path, &candidate)
                             && !exclude_matches(
-                                project.input_files_exclude_globset.as_ref(),
+                                project.input_files_exclude_matcher.as_ref(),
+                                original_file_abs_path,
                                 &candidate,
                             )
                             && let Some(resolved_input_files) =
@@ -751,12 +793,13 @@ impl<'a, TSys: CollectorSys> Collector<'a, TSys> {
                             resolved_input_files.push(rooted_path.clone());
                         }
 
-                        if let Some(output_files_globset) =
-                            project.output_files_globset.as_ref()
-                            && output_files_globset
-                                .is_match_candidate(&candidate)
+                        if let Some(output_files_matcher) =
+                            project.output_files_matcher.as_ref()
+                            && output_files_matcher
+                                .is_match(original_file_abs_path, &candidate)
                             && !exclude_matches(
-                                project.output_files_exclude_globset.as_ref(),
+                                project.output_files_exclude_matcher.as_ref(),
+                                original_file_abs_path,
                                 &candidate,
                             )
                             && let Some(resolved_output_files) =
@@ -829,6 +872,153 @@ impl<'a, TSys: CollectorSys> Collector<'a, TSys> {
     }
 }
 
+#[derive(Debug, Clone)]
+struct ResolvedPattern {
+    /// Unescaped absolute filesystem path of the longest known literal prefix
+    /// (always at least the resolved base root for rooted/relative paths, and
+    /// the full path when the input is literal).
+    literal_prefix: PathBuf,
+    /// Remaining glob suffix after `literal_prefix`, if any (`None` when the
+    /// entire path is literal).
+    glob_suffix: Option<PathBuf>,
+}
+
+impl ResolvedPattern {
+    fn to_glob_pattern(&self) -> String {
+        let escaped_prefix =
+            escape_glob_literal(self.literal_prefix.to_string_lossy().as_ref())
+                .into_owned();
+        match &self.glob_suffix {
+            Some(suffix) => {
+                let suffix = suffix.to_string_lossy();
+                if escaped_prefix.is_empty() {
+                    suffix.into_owned()
+                } else if escaped_prefix.ends_with('/')
+                    || (cfg!(windows) && escaped_prefix.ends_with('\\'))
+                {
+                    format!("{escaped_prefix}{suffix}")
+                } else {
+                    format!("{escaped_prefix}/{suffix}")
+                }
+            }
+            None => escaped_prefix,
+        }
+    }
+
+    fn targets_worktree_policy(&self) -> bool {
+        let leaf = self.glob_suffix.as_deref().unwrap_or(&self.literal_prefix);
+        leaf.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name.starts_with(
+                    omni_constants::WORKTREE_OMNI.trim_end_matches("{ext}"),
+                )
+            })
+    }
+}
+
+fn resolve_pattern(
+    p: &OmniPath,
+    project_dir: &Path,
+    roots: &RootMap,
+    sys: &impl FsMetadata,
+) -> Result<ResolvedPattern, Error> {
+    let (base, rel) = if let Some(root) = p.root() {
+        (Some(roots[root]), p.unresolved_path())
+    } else if p.unresolved_path().is_relative() {
+        (Some(project_dir), p.unresolved_path())
+    } else {
+        (None, p.unresolved_path())
+    };
+
+    let rel_str = rel.to_string_lossy();
+    if !has_globs(rel_str.as_ref()) {
+        let literal_prefix = match base {
+            Some(base) => std::path::absolute(base.join(rel))?,
+            None => std::path::absolute(rel)?,
+        };
+        return Ok(ResolvedPattern {
+            literal_prefix,
+            glob_suffix: None,
+        });
+    }
+
+    let mut literal_prefix = match base {
+        Some(base) => std::path::absolute(base)?,
+        None => PathBuf::new(),
+    };
+    let mut components = rel.components().peekable();
+    while let Some(component) = components.peek().copied() {
+        match component {
+            std::path::Component::Normal(name) => {
+                let candidate = literal_prefix.join(name);
+                if has_globs(name.to_string_lossy().as_ref())
+                    && sys.fs_metadata(&candidate).is_err()
+                {
+                    break;
+                }
+                literal_prefix = candidate;
+            }
+            std::path::Component::CurDir => {}
+            other => {
+                literal_prefix.push(other.as_os_str());
+            }
+        }
+        components.next();
+    }
+
+    let remaining: PathBuf = components.collect();
+    let glob_suffix = if remaining.as_os_str().is_empty() {
+        None
+    } else {
+        Some(remaining)
+    };
+
+    Ok(ResolvedPattern {
+        literal_prefix,
+        glob_suffix,
+    })
+}
+
+fn forced_include_entry(
+    ws_root_dir: &Path,
+    literal_prefix: &Path,
+    glob_suffix: Option<&Path>,
+) -> PathBuf {
+    let Some(rel_literal) = strip_prefix_path(literal_prefix, ws_root_dir)
+    else {
+        let prefix_lossy = literal_prefix.to_string_lossy();
+        let escaped = escape_glob_literal(prefix_lossy.as_ref());
+        let base = PathBuf::from(escaped.as_ref());
+        return match glob_suffix {
+            Some(suffix) => base.join(suffix),
+            None => base,
+        };
+    };
+
+    let rel_lossy = rel_literal.to_string_lossy();
+    let escaped_rel = escape_glob_literal(rel_lossy.as_ref());
+    // `ignore::overrides::OverrideBuilder::add` treats a leading `!` as a
+    // negation (exclude) rule and a leading `#` as a comment. Wrapping a
+    // leading `!` or `#` in a single-branch brace alternation (`{!}` / `{#}`)
+    // keeps it a non-negated literal match on both Unix and Windows without
+    // introducing a leading `\` (which `Path::join` treats as a root prefix on
+    // Windows).
+    let mut out = if escaped_rel.is_empty() {
+        ws_root_dir.to_path_buf()
+    } else if let Some(rest) = escaped_rel.strip_prefix('!') {
+        ws_root_dir.join(format!("{{!}}{rest}"))
+    } else if let Some(rest) = escaped_rel.strip_prefix('#') {
+        ws_root_dir.join(format!("{{#}}{rest}"))
+    } else {
+        ws_root_dir.join(escaped_rel.as_ref())
+    };
+    if let Some(suffix) = glob_suffix {
+        out.push(suffix);
+    }
+    out
+}
+
 // Context canonicalizes workspace roots. Absolute patterns may instead use an
 // alias such as /var on macOS or a non-verbatim Windows path. Align these with
 // the walker's namespace for both the match-base prefilter and compiled glob.
@@ -855,10 +1045,10 @@ impl<'a, TSys: FsCanonicalize> PatternAlignment<'a, TSys> {
         }
     }
 
-    fn align(&mut self, path: PathBuf) -> PathBuf {
+    fn align_literal_prefix(&mut self, base: &Path) -> Option<PathBuf> {
         // Common case: no filesystem access, cache lookup or allocation.
-        if starts_with_path(&path, self.workspace_root) {
-            return path;
+        if starts_with_path(base, self.workspace_root) {
+            return None;
         }
 
         let root_is_canonical =
@@ -868,20 +1058,37 @@ impl<'a, TSys: FsCanonicalize> PatternAlignment<'a, TSys> {
                     .is_ok_and(|canonical| canonical == self.workspace_root)
             });
         if !root_is_canonical {
-            return path;
+            return None;
         }
 
-        let base = remove_globs(&path);
         if !self.canonical_bases.contains_key(base) {
             self.canonical_bases.insert(
                 base.to_path_buf(),
                 self.sys.fs_canonicalize(base).ok(),
             );
         }
-        if let Some(canonical) = self.canonical_bases[base].as_ref() {
+        self.canonical_bases[base].clone()
+    }
+
+    fn align_resolved(
+        &mut self,
+        mut pattern: ResolvedPattern,
+    ) -> ResolvedPattern {
+        if let Some(canonical) =
+            self.align_literal_prefix(&pattern.literal_prefix)
+        {
+            pattern.literal_prefix = canonical;
+        }
+        pattern
+    }
+
+    #[cfg(test)]
+    fn align(&mut self, path: PathBuf) -> PathBuf {
+        let base = omni_utils::path::remove_globs(&path);
+        if let Some(canonical) = self.align_literal_prefix(base) {
             let suffix = path.strip_prefix(base).expect("literal glob prefix");
             return if suffix.as_os_str().is_empty() {
-                canonical.clone()
+                canonical
             } else {
                 canonical.join(suffix)
             };
@@ -890,14 +1097,16 @@ impl<'a, TSys: FsCanonicalize> PatternAlignment<'a, TSys> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn populate_includes_and_patterns(
     files: &[OmniPath],
     project_dir: &Path,
-    includes: &mut Vec<PathBuf>,
+    includes: &mut Vec<ResolvedPattern>,
     match_bases: &mut Vec<PathBuf>,
     roots: &RootMap,
-    patterns: &mut Vec<String>,
+    patterns: &mut Vec<ResolvedPattern>,
     alignment: &mut PatternAlignment<'_, impl FsCanonicalize>,
+    sys: &impl FsMetadata,
 ) -> Result<(), Error> {
     tracing::trace!(
         files = ?files,
@@ -906,56 +1115,44 @@ fn populate_includes_and_patterns(
         "populate_includes_and_patterns"
     );
     for p in files {
-        let p = p.resolve(roots);
-
-        let path = if p.is_relative() {
-            std::path::absolute(project_dir.join(p))?
-        } else {
-            p.to_path_buf()
-        };
-
-        let path = alignment.align(path);
-        patterns.push(path.to_string_lossy().into_owned());
-        // The literal prefix bounds where this glob can match: any matching
+        let resolved = resolve_pattern(p, project_dir, roots, sys)?;
+        let resolved = alignment.align_resolved(resolved);
+        // The literal prefix bounds where this pattern can match: any matching
         // path must live under it.
-        match_bases.push(remove_globs(&path).to_path_buf());
-        includes.push(path);
+        match_bases.push(resolved.literal_prefix.clone());
+        patterns.push(resolved.clone());
+        includes.push(resolved);
     }
     Ok(())
 }
 
-// Exclude patterns compile into their own globset but never seed the walk:
+// Exclude patterns compile into their own matcher but never seed the walk:
 // they only remove already-walked files, so they do not touch `includes`,
 // `match_bases`, or the walk roots. The path resolution matches
-// `populate_includes_and_patterns` so a pattern compiles against the same
+// `populate_includes_and_patterns` so a pattern matches against the same
 // walked paths.
 fn resolve_exclude_patterns(
     files: &[OmniPath],
     project_dir: &Path,
     roots: &RootMap,
-    patterns: &mut Vec<String>,
+    patterns: &mut Vec<ResolvedPattern>,
     alignment: &mut PatternAlignment<'_, impl FsCanonicalize>,
+    sys: &impl FsMetadata,
 ) -> Result<(), Error> {
     for p in files {
-        let p = p.resolve(roots);
-
-        let path = if p.is_relative() {
-            std::path::absolute(project_dir.join(p))?
-        } else {
-            p.to_path_buf()
-        };
-
-        let path = alignment.align(path);
-        patterns.push(path.to_string_lossy().into_owned());
+        let resolved = resolve_pattern(p, project_dir, roots, sys)?;
+        let resolved = alignment.align_resolved(resolved);
+        patterns.push(resolved);
     }
     Ok(())
 }
 
 fn exclude_matches(
-    globset: Option<&Arc<GlobSet>>,
+    matcher: Option<&PathMatcher>,
+    path: &Path,
     candidate: &Candidate,
 ) -> bool {
-    globset.is_some_and(|g| g.is_match_candidate(candidate))
+    matcher.is_some_and(|m| m.is_match(path, candidate))
 }
 
 fn is_local_cache_policy(path: &Path) -> bool {
@@ -2834,6 +3031,278 @@ mod tests {
             as_set(&result.input_files),
             rel_paths(&["keep.txt"]),
             "a dangling symlink must be skipped without aborting the collect",
+        );
+    }
+
+    #[tokio::test]
+    async fn project_under_bracket_suffixed_directory_collects_literals_and_globs()
+     {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+
+        write_file(&root.join("ws[/Cargo.toml"), "[workspace]\n");
+        write_file(&root.join("ws[/Cargo.lock"), "version = 3\n");
+        write_file(
+            &root.join("ws[/crates/app/Cargo.toml"),
+            "[package]\nname = \"app\"\n",
+        );
+        write_file(&root.join("ws[/crates/app/src/lib.rs"), "pub fn a() {}");
+        write_file(&root.join("ws[/crates/app/src/skip.txt"), "skip");
+        // Unrelated sibling that must not match.
+        write_file(&root.join("ws-other/Cargo.toml"), "unrelated");
+
+        let mut project = Project::new(root, "app");
+        project.project_dir = root.join("ws[/crates/app");
+        project.input_files = vec![
+            OmniPath::new_rooted("Cargo.toml", Root::Project),
+            OmniPath::new_rooted("src/**/*.rs", Root::Project),
+            // Already-escaped workspace glob (as emitted by `@omni/rust`).
+            OmniPath::new_rooted("ws[[]/Cargo.toml", Root::Workspace),
+            // Unescaped literal workspace path containing `[`.
+            OmniPath::new_rooted("ws[/Cargo.lock", Root::Workspace),
+        ];
+
+        let config = CollectConfig {
+            input_files: true,
+            digests: true,
+            ..Default::default()
+        };
+
+        let before =
+            collect_one(root, &fresh_cache_dir(root), &project, &config).await;
+        assert_eq!(
+            as_set(&before.input_files),
+            rel_paths(&[
+                "Cargo.toml",
+                "src/lib.rs",
+                "ws[/Cargo.toml",
+                "ws[/Cargo.lock",
+            ])
+        );
+
+        // Editing the member manifest changes the cache key digest.
+        write_file(
+            &root.join("ws[/crates/app/Cargo.toml"),
+            "[package]\nname = \"app\"\n# edited\n",
+        );
+        let after_member =
+            collect_one(root, &fresh_cache_dir(root), &project, &config).await;
+        assert_ne!(before.digest, after_member.digest);
+
+        // Editing the workspace lockfile also changes the cache key digest.
+        write_file(&root.join("ws[/Cargo.lock"), "version = 3\n# edited\n");
+        let after_lock =
+            collect_one(root, &fresh_cache_dir(root), &project, &config).await;
+        assert_ne!(after_member.digest, after_lock.digest);
+    }
+
+    #[tokio::test]
+    async fn workspace_root_ending_in_bracket_collects_intended_files() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("ws[");
+        write_file(&root.join("crates/app/Cargo.toml"), "manifest");
+        write_file(&root.join("crates/app/src/main.rs"), "fn main() {}");
+
+        let mut project = Project::new(&root, "crates/app");
+        project.input_files = vec![
+            OmniPath::new_rooted("Cargo.toml", Root::Project),
+            OmniPath::new_rooted("src/**/*.rs", Root::Project),
+        ];
+
+        let result = collect_one(
+            &root,
+            &fresh_cache_dir(&root),
+            &project,
+            &CollectConfig {
+                input_files: true,
+                ..Default::default()
+            },
+        )
+        .await;
+
+        assert_eq!(
+            as_set(&result.input_files),
+            rel_paths(&["Cargo.toml", "src/main.rs"])
+        );
+    }
+
+    #[tokio::test]
+    async fn literal_metacharacters_do_not_match_unrelated_paths_while_globs_work()
+     {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+
+        // Literal character-class-looking directory and file names.
+        write_file(&root.join("ws[dev]/crates/app/Cargo.toml"), "literal dir");
+        write_file(&root.join("ws[dev]/crates/app/file[1].txt"), "literal");
+        // Unrelated paths that a glob `[dev]` or `[1]` would wrongly match.
+        write_file(&root.join("wsd/crates/app/Cargo.toml"), "wrong dir");
+        write_file(&root.join("ws[dev]/crates/app/file1.txt"), "wrong file");
+        // Targets for an explicit glob.
+        write_file(&root.join("ws[dev]/crates/app/src/a.rs"), "a");
+        write_file(&root.join("ws[dev]/crates/app/src/b.rs"), "b");
+        write_file(&root.join("ws[dev]/crates/app/src/9.rs"), "9");
+
+        let mut project = Project::new(root, "app");
+        project.project_dir = root.join("ws[dev]/crates/app");
+        project.input_files = vec![
+            OmniPath::new_rooted("Cargo.toml", Root::Project),
+            OmniPath::new_rooted("file[1].txt", Root::Project),
+            OmniPath::new_rooted("src/[a-z].rs", Root::Project),
+        ];
+        project.input_files_exclude =
+            vec![OmniPath::new_rooted("src/b.rs", Root::Project)];
+
+        let result = collect_one(
+            root,
+            &fresh_cache_dir(root),
+            &project,
+            &CollectConfig {
+                input_files: true,
+                ..Default::default()
+            },
+        )
+        .await;
+
+        assert_eq!(
+            as_set(&result.input_files),
+            rel_paths(&["Cargo.toml", "file[1].txt", "src/a.rs"])
+        );
+    }
+
+    #[tokio::test]
+    async fn ignored_bracket_directory_still_allows_explicitly_included_literal_file()
+     {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+
+        write_file(&root.join(".omniignore"), "ws[\n");
+        write_file(&root.join("ws[/crates/app/Cargo.toml"), "manifest");
+
+        let mut project = Project::new(root, "app");
+        project.project_dir = root.join("ws[/crates/app");
+        project.input_files =
+            vec![OmniPath::new_rooted("Cargo.toml", Root::Project)];
+
+        let result = collect_one(
+            root,
+            &fresh_cache_dir(root),
+            &project,
+            &CollectConfig {
+                input_files: true,
+                ..Default::default()
+            },
+        )
+        .await;
+
+        assert_eq!(as_set(&result.input_files), rel_paths(&["Cargo.toml"]));
+    }
+
+    #[test]
+    fn pattern_alignment_align_resolved_handles_alias_with_bracket_dir() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("workspace");
+        let alias_dir = temp.path().join("alias/ws[/app");
+        let canonical_dir = root.join("ws[/app");
+        let sys = CountingCanonicalizer {
+            resolutions: HashMap::from([
+                (root.clone(), root.clone()),
+                (alias_dir.clone(), canonical_dir.clone()),
+            ]),
+            ..Default::default()
+        };
+        let mut alignment = PatternAlignment::new(&root, &sys);
+        let aligned = alignment.align_resolved(ResolvedPattern {
+            literal_prefix: alias_dir,
+            glob_suffix: Some(PathBuf::from("src/**/*.rs")),
+        });
+        assert_eq!(aligned.literal_prefix, canonical_dir);
+        assert_eq!(aligned.glob_suffix, Some(PathBuf::from("src/**/*.rs")));
+    }
+
+    #[tokio::test]
+    async fn bracket_directory_supports_outputs_excludes_worktree_policy_and_question_globs()
+     {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+
+        write_file(&root.join("ws[/app/worktree.omni.yaml"), "cache: {}");
+        write_file(&root.join("ws[/app/src/a.rs"), "a");
+        write_file(&root.join("ws[/app/src/ab.rs"), "ab");
+        write_file(&root.join("ws[/app/src/a1b/x.rs"), "x");
+        write_file(&root.join("ws[/app/dist/out.js"), "out");
+        write_file(&root.join("ws[/app/dist/skip.js"), "skip");
+
+        let mut project = Project::new(root, "app");
+        project.project_dir = root.join("ws[/app");
+        project.input_files = vec![
+            OmniPath::new_rooted("worktree.omni.yaml", Root::Project),
+            OmniPath::new_rooted("src/?.rs", Root::Project),
+            OmniPath::new_rooted("src/a?b/*.rs", Root::Project),
+        ];
+        project.output_files =
+            vec![OmniPath::new_rooted("dist/*.js", Root::Project)];
+        project.output_files_exclude =
+            vec![OmniPath::new_rooted("dist/skip.js", Root::Project)];
+
+        let result = collect_one(
+            root,
+            &fresh_cache_dir(root),
+            &project,
+            &CollectConfig {
+                input_files: true,
+                output_files: true,
+                ..Default::default()
+            },
+        )
+        .await;
+
+        assert_eq!(
+            as_set(&result.input_files),
+            rel_paths(&["worktree.omni.yaml", "src/a.rs", "src/a1b/x.rs"])
+        );
+        assert_eq!(as_set(&result.output_files), rel_paths(&["dist/out.js"]));
+    }
+
+    #[tokio::test]
+    async fn bang_prefixed_literal_input_is_collected_without_excluding_siblings()
+     {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+
+        write_file(&root.join("!file[1].txt"), "bang");
+        write_file(&root.join("#file[1].txt"), "hash");
+        write_file(&root.join("file[1].txt"), "plain");
+        write_file(&root.join("other.txt"), "other");
+
+        let mut project = Project::new(root, "app");
+        project.project_dir = root.to_path_buf();
+        project.input_files = vec![
+            OmniPath::new_rooted("!file[1].txt", Root::Workspace),
+            OmniPath::new_rooted("#file[1].txt", Root::Workspace),
+            OmniPath::new_rooted("file[1].txt", Root::Workspace),
+            OmniPath::new_rooted("other.txt", Root::Workspace),
+        ];
+
+        let result = collect_one(
+            root,
+            &fresh_cache_dir(root),
+            &project,
+            &CollectConfig {
+                input_files: true,
+                ..Default::default()
+            },
+        )
+        .await;
+
+        assert_eq!(
+            as_set(&result.input_files),
+            rel_paths(&[
+                "!file[1].txt",
+                "#file[1].txt",
+                "file[1].txt",
+                "other.txt"
+            ])
         );
     }
 }

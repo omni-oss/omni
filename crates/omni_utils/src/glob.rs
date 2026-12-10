@@ -13,6 +13,7 @@
 //! [`GlobSet`] keyed by the exact ordered patterns.
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
     sync::{Arc, LazyLock, RwLock},
 };
@@ -101,6 +102,42 @@ fn compile_glob(
     } else {
         Glob::new(pattern)
     }
+}
+
+/// Escape glob metacharacters in `literal` so `globset` matches it literally.
+///
+/// Uses `[x]` character-class escaping for `*`, `?`, `[`, `]`, `{`, `}`, which
+/// works on all platforms (including Windows where `\` is a path separator).
+/// On Unix, `\` is also escaped as `\\` because `globset::Glob::new` enables
+/// `backslash_escape` by default on non-Windows targets.
+///
+/// Note: this covers glob syntax only, not gitignore/`OverrideBuilder`-specific
+/// leading `!` (negation) or `#` (comment) rules.
+pub fn escape_glob_literal(literal: &str) -> Cow<'_, str> {
+    let needs_escape = |c: char| {
+        matches!(c, '*' | '?' | '[' | ']' | '{' | '}')
+            || (!cfg!(windows) && c == '\\')
+    };
+    if !literal.chars().any(needs_escape) {
+        return Cow::Borrowed(literal);
+    }
+
+    let mut out = String::with_capacity(literal.len() + 8);
+    for c in literal.chars() {
+        match c {
+            '*' | '?' | '[' | ']' | '{' | '}' => {
+                out.push('[');
+                out.push(c);
+                out.push(']');
+            }
+            '\\' if !cfg!(windows) => {
+                out.push('\\');
+                out.push('\\');
+            }
+            _ => out.push(c),
+        }
+    }
+    Cow::Owned(out)
 }
 
 fn read_cache() -> std::sync::RwLockReadGuard<'static, GlobSetCache> {
@@ -236,5 +273,47 @@ mod tests {
             build_glob_set_with(&["a/*.rs"], GlobOptions::default()).unwrap();
 
         assert!(Arc::ptr_eq(&implicit, &explicit));
+    }
+
+    #[test]
+    fn escape_glob_literal_borrows_plain_strings() {
+        let escaped = escape_glob_literal("crates/app/Cargo.toml");
+        assert!(matches!(escaped, Cow::Borrowed("crates/app/Cargo.toml")));
+    }
+
+    #[test]
+    fn escape_glob_literal_matches_only_literal_metacharacters() {
+        let cases = [
+            ("ws[/Cargo.toml", "ws-other/Cargo.toml"),
+            ("ws[dev]/Cargo.toml", "wsd/Cargo.toml"),
+            ("dir{a,b}/file.txt", "dira/file.txt"),
+            ("a*b/c?d.txt", "axxb/cxd.txt"),
+            ("plain]dir/file.txt", "plaindir/file.txt"),
+        ];
+
+        for (literal, unrelated) in cases {
+            let pattern = escape_glob_literal(literal);
+            let set = build_glob_set(&[pattern.as_ref()])
+                .expect("escaped literal must compile");
+            assert!(
+                set.is_match(literal),
+                "escaped {pattern:?} must match literal {literal:?}"
+            );
+            assert!(
+                !set.is_match(unrelated),
+                "escaped {pattern:?} must not match unrelated {unrelated:?}"
+            );
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn escape_glob_literal_escapes_backslash_on_unix() {
+        let literal = r"dir\a/file\[1].txt";
+        let pattern = escape_glob_literal(literal);
+        let set = build_glob_set(&[pattern.as_ref()])
+            .expect("escaped literal must compile");
+        assert!(set.is_match(literal));
+        assert!(!set.is_match("dira/file1.txt"));
     }
 }
