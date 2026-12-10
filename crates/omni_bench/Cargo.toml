@@ -27,12 +27,18 @@ path = "benches/plugin_inference.rs"
 harness = false
 required-features = ["plugin"]
 
+[[bench]]
+name = "plugin_discovery"
+path = "benches/plugin_discovery.rs"
+harness = false
+required-features = ["plugin"]
+
 [features]
 # Expand the scenario matrix with larger scales/shapes. Off by default so the
 # suite stays runnable in a few minutes / in CI.
 full-matrix = []
 # Enables the RFC 0024 plugin inference benchmark and its context wiring.
-plugin = ["omni_context/plugin-wasm-rt", "omni_context/plugin-native-builtins", "omni_task_executor/plugin-host"]
+plugin = ["omni_context/plugin-wasm-rt", "omni_context/plugin-native-builtins", "omni_task_executor/plugin-host", "dep:omni_plugin_runtime_wasm", "dep:wasmtime"]
 
 [dependencies]
 eyre = { workspace = true }
@@ -44,6 +50,8 @@ omni_test_utils = { workspace = true }
 omni_messages = { workspace = true }
 omni_tracing_subscriber = { workspace = true }
 system_traits = { workspace = true }
+omni_plugin_runtime_wasm = { workspace = true, optional = true, features = ["plugin"] }
+wasmtime = { workspace = true, optional = true }
 
 [dev-dependencies]
 omni_cache = { workspace = true }
@@ -52,6 +60,10 @@ omni_input_view = { workspace = true }
 omni_path_utils = { workspace = true }
 omni_plugin = { workspace = true }
 omni_plugin_host = { workspace = true }
+omni_plugin_configurations = { workspace = true }
+serde_json = { workspace = true }
+semver = { workspace = true }
+async-trait = { workspace = true }
 criterion = { workspace = true }
 tokio = { workspace = true }
 mimalloc = { workspace = true }
