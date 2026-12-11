@@ -34,11 +34,14 @@ inspection, notices and CLI/MCP surfaces) is merged in
 ([#245](https://github.com/omni-oss/omni/pull/245),
 [#247](https://github.com/omni-oss/omni/pull/247)); residuals are tracked in
 [P13-P14-completion-build-plan.md](P13-P14-completion-build-plan.md).
-P15 (conformance, behavioral suites, budgets and benchmarks) is built on branch
-`feat/plugin-p15-conformance`, with slices S1 to S4 reviewed and S5 (CI gate,
-docs) pending review; it is not merged. See
-[P15-build-plan.md](P15-build-plan.md) for the slices and
-[P15-benchmarks.md](P15-benchmarks.md) for the published numbers.
+P15 (conformance, behavioral suites, budgets and benchmarks) is merged in
+[PR #249](https://github.com/omni-oss/omni/pull/249) (`c652ae33`); see
+[P15-build-plan.md](P15-build-plan.md) and
+[P15-benchmarks.md](P15-benchmarks.md) for the published numbers. P16
+(stabilization, compatibility and migrations) machinery is implemented on
+`0.1.0` with the 1.0 contract freeze deferred to
+[#252](https://github.com/omni-oss/omni/issues/252); see
+[P16-build-plan.md](P16-build-plan.md).
 P01's [contract](../../contract/README.md) closes the specification gaps
 with executable fixtures and adapter specs; P02 adds `omni_plugin_configurations`
 and the `plugins` workspace key; P03 adds the `omni_plugin` contract crate

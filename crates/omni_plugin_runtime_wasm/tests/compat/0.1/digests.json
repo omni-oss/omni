@@ -1,0 +1,12 @@
+{
+  "contract_dir": "0.1",
+  "artifacts": [
+    {
+      "file": "plugin.wasm",
+      "sha256": "5bdcc0141394c476dffd838dc260e282c44553deeb8032962d51145ba3452f66",
+      "envelope": "0.1.0",
+      "module_api": "0.1.0",
+      "wit_package": "omni:project-discovery@0.1.0"
+    }
+  ]
+}

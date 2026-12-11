@@ -1,0 +1,74 @@
+---
+title: "Migrating workspace configuration"
+description: "Plan, preview, apply and recover workspace configuration migrations with omni migrate"
+---
+
+Omni provides a built-in **plan / preview / apply** workflow for workspace
+configuration migrations (RFC 0024 §14.5), built on the shared `omni_migration`
+contract (RFC 0032).
+
+## Scope and legacy baseline
+
+- **Scoped files:** `omni migrate` operates only on the workspace configuration
+  file (`workspace.omni.{yaml,yml,json,toml}`) and the files listed under
+  `plugins[*].modules.project_discovery.apply`. It does not perform a
+  workspace-wide directory walk.
+- **Legacy baseline:** an unversioned `workspace.omni.*` file is explicitly
+  defined as schema `Version(1)` (not guessed from fields).
+- **Current transitions:** the production `workspace-config` catalog currently
+  defines zero transitions, so `omni migrate plan` reports `up_to_date` on
+  unversioned workspaces until a schema transition is introduced.
+
+## Planning (read-only)
+
+```bash
+omni migrate plan
+omni migrate plan --json
+```
+
+Planning is strictly read-only and never modifies files or creates `.omni/`
+state. It reports source and target schema versions, per-file digests and diff
+previews, compatibility choices, unsupported transformations, manual steps and
+a deterministic `plan_digest`.
+
+The read-only MCP tool `migrate_plan` returns the same structured plan.
+
+## Applying a plan (CLI only)
+
+```bash
+omni migrate apply --plan <plan_digest>
+omni migrate apply --plan <plan_digest> --json
+```
+
+- **Stale-plan detection:** `apply` re-observes the workspace and refuses with
+  zero writes if any scoped file changed after `plan` was computed.
+- **Backups and per-file atomic writes:** before replacing each file, omni
+  backs up the original under `.omni/scratch/migrations/<plan_digest>/backups/`
+  and writes each replacement via an exclusive same-directory temp file,
+  `fsync`, atomic rename and parent-directory `fsync`.
+- **Idempotence:** re-applying an already-applied plan digest on an unchanged
+  workspace returns `up_to_date` with zero writes.
+- **No arbitrary plugin code:** `omni migrate` runs only host-owned declarative
+  transforms; it never executes plugin code or rewrites pinned third-party
+  plugin artifacts (`source: git` / `rev` / `tag` / lock identities).
+
+## Interrupted multi-file recovery
+
+Separate file renames do not form a filesystem-wide atomic transaction. Before
+the first replacement, omni writes a recovery journal to
+`.omni/scratch/migrations/journal.json`.
+
+If a multi-file apply is interrupted:
+
+- `omni migrate plan` reports `recovery_required` with the pending plan digest.
+- Ordinary `omni migrate apply --plan <digest>` refuses to start.
+- Resume and complete the remaining files with:
+
+    ```bash
+    omni migrate apply --resume <plan_digest>
+    ```
+
+`--resume` validates every journal path, backup digest and staged target digest
+under an exclusive lock and fails closed (`RecoveryBlocked`) if any evidence is
+inconsistent. You can also restore original files directly from
+`.omni/scratch/migrations/<plan_digest>/backups/`.

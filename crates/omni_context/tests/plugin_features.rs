@@ -117,3 +117,56 @@ fn minimal_empty_plugins_attach_no_runtime() {
     .expect("empty plugin list accepted");
     assert!(!context.has_plugin_discovery());
 }
+
+#[tokio::test]
+#[cfg(feature = "plugin-native-builtins")]
+async fn explicit_activation_does_not_auto_enable_builtins_when_plugins_empty()
+{
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("workspace.omni.yaml"),
+        "projects:\n  - packages/*\nplugins: []\n",
+    )
+    .expect("workspace");
+    let pkg_dir = tmp.path().join("packages/app");
+    std::fs::create_dir_all(&pkg_dir).expect("pkg dir");
+    std::fs::write(
+        pkg_dir.join("package.json"),
+        r#"{"name":"app","scripts":{"build":"echo ok"}}"#,
+    )
+    .expect("package.json");
+    std::fs::write(
+        pkg_dir.join("Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("Cargo.toml");
+
+    let context = Context::new(
+        RealSys,
+        "dev",
+        tmp.path(),
+        false,
+        ".omni",
+        None,
+        &TracingConfig::disabled(),
+    )
+    .and_then(|context| context.with_builtin_plugin_discovery())
+    .expect("context");
+    let loaded = context.into_loaded().await.expect("loaded");
+    assert!(
+        loaded.projects().is_empty(),
+        "empty plugins list must not auto-activate builtins; got {:?}",
+        loaded
+            .projects()
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>()
+    );
+    let inspection = loaded.plugin_inspection();
+    assert!(
+        inspection
+            .map(|insp| insp.activations.is_empty())
+            .unwrap_or(true),
+        "no activations may run when plugins is empty: {inspection:?}"
+    );
+}

@@ -1,0 +1,31 @@
+{
+  "envelope": "0.1.0",
+  "module_api": "0.1.0",
+  "cases": [
+    {
+      "name": "infer_accepted_project",
+      "root": "packages/app",
+      "expected_project_name": "fixture",
+      "expected_task_name": "build",
+      "expected_outcome": "accepted"
+    },
+    {
+      "name": "infer_claims_state_and_notice",
+      "root": "CLAIMS",
+      "expected_outcome": "declined",
+      "expected_claim_count": 1,
+      "expected_state_version": 1,
+      "expected_notice_code": "test.notice"
+    },
+    {
+      "name": "infer_decline",
+      "root": "DECLINE",
+      "expected_outcome": "declined"
+    },
+    {
+      "name": "infer_trap_error",
+      "root": "TRAP",
+      "expected_error": "plugin_crash"
+    }
+  ]
+}

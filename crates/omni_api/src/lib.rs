@@ -33,6 +33,11 @@ pub use operations::{
         IgnoreCleanRequest, IgnoreCleanResponse, IgnoreFileChange,
         IgnoreSyncRequest, IgnoreSyncResponse, IgnoreSys,
     },
+    migrate::{
+        MigrateApplyRequest, MigrateApplyResponse, MigrateApplyStatus,
+        MigrateFileApplyOutcome, MigrateFilePlanEntry, MigrateManualStep,
+        MigratePlanResponse, MigratePlanStatus, MigrateUnsupportedTransform,
+    },
     pack::{
         PackInfoRequest, PackListRequest, PackListResponse, PackNodeInfo,
         PackTreeRequest,

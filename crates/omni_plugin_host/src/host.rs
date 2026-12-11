@@ -23,7 +23,6 @@ use omni_plugin::{
     validate_claim_package_system, validate_root_coverage,
 };
 use omni_plugin_configurations::PluginHook;
-use semver::Version;
 use serde::Serialize;
 
 use crate::activation::{Activation, ActivationGraph};
@@ -88,13 +87,15 @@ pub fn discovery_host_config() -> HostConfig {
     HostConfig {
         support: HostSupport {
             envelopes: vec![EnvelopeSupport {
-                envelope: Version::new(0, 1, 0),
-                discovery_apis: vec![Version::new(0, 1, 0)],
+                envelope: omni_plugin::contract::envelope_version(),
+                discovery_apis: vec![
+                    omni_plugin::contract::module_api_version(),
+                ],
             }],
             feature_sets: vec![FeatureSet(Vec::new())],
             modules: BTreeMap::from([(
-                "project_discovery".into(),
-                vec![Version::new(0, 1, 0)],
+                omni_plugin::contract::PROJECT_DISCOVERY_MODULE.into(),
+                vec![omni_plugin::contract::module_api_version()],
             )]),
         },
         limits,
@@ -709,7 +710,11 @@ impl Host {
                 )
             })
             .unwrap_or_else(|| {
-                (Version::new(0, 1, 0), Version::new(0, 1, 0), Vec::new())
+                (
+                    omni_plugin::contract::envelope_version(),
+                    omni_plugin::contract::module_api_version(),
+                    Vec::new(),
+                )
             });
         self.metrics.dispatches += 1;
         Envelope {
@@ -872,12 +877,14 @@ impl Host {
                         .negotiated
                         .as_ref()
                         .map(|session| &session.envelope)
-                        .unwrap_or(&Version::new(0, 1, 0)),
-                    api: self
-                        .negotiated
-                        .as_ref()
-                        .map(|session| &session.api)
-                        .unwrap_or(&Version::new(0, 1, 0)),
+                        .unwrap_or(&omni_plugin::contract::envelope_version()),
+                    api:
+                        self.negotiated
+                            .as_ref()
+                            .map(|session| &session.api)
+                            .unwrap_or(
+                                &omni_plugin::contract::module_api_version(),
+                            ),
                     features: self
                         .negotiated
                         .as_ref()
@@ -1155,12 +1162,12 @@ impl Host {
                                     .negotiated
                                     .as_ref()
                                     .map(|session| &session.envelope)
-                                    .unwrap_or(&Version::new(0, 1, 0)),
+                                    .unwrap_or(&omni_plugin::contract::envelope_version()),
                                 api: self
                                     .negotiated
                                     .as_ref()
                                     .map(|session| &session.api)
-                                    .unwrap_or(&Version::new(0, 1, 0)),
+                                    .unwrap_or(&omni_plugin::contract::module_api_version()),
                                 features: self
                                     .negotiated
                                     .as_ref()
@@ -1589,7 +1596,7 @@ impl Host {
                 self.negotiated
                     .as_ref()
                     .map(|session| session.api.clone())
-                    .unwrap_or_else(|| Version::new(0, 1, 0)),
+                    .unwrap_or_else(omni_plugin::contract::module_api_version),
                 ClaimStage::snapshot_fingerprint(&raw_rows),
                 grants_id,
                 bindings,
@@ -1642,12 +1649,12 @@ impl Host {
                                 .negotiated
                                 .as_ref()
                                 .map(|session| &session.envelope)
-                                .unwrap_or(&Version::new(0, 1, 0)),
+                                .unwrap_or(&omni_plugin::contract::envelope_version()),
                             api: self
                                 .negotiated
                                 .as_ref()
                                 .map(|session| &session.api)
-                                .unwrap_or(&Version::new(0, 1, 0)),
+                                .unwrap_or(&omni_plugin::contract::module_api_version()),
                             features: self
                                 .negotiated
                                 .as_ref()
@@ -2322,7 +2329,7 @@ impl Host {
                 self.negotiated
                     .as_ref()
                     .map(|session| session.api.clone())
-                    .unwrap_or_else(|| Version::new(0, 1, 0)),
+                    .unwrap_or_else(omni_plugin::contract::module_api_version),
                 ClaimStage::snapshot_fingerprint(&raw_rows),
                 serde_json::to_string(&grant_identity(&self.graph, activation))
                     .expect("grant identity serializes"),
@@ -2355,12 +2362,12 @@ impl Host {
                                         .negotiated
                                         .as_ref()
                                         .map(|session| &session.envelope)
-                                        .unwrap_or(&Version::new(0, 1, 0)),
+                                        .unwrap_or(&omni_plugin::contract::envelope_version()),
                                     api: self
                                         .negotiated
                                         .as_ref()
                                         .map(|session| &session.api)
-                                        .unwrap_or(&Version::new(0, 1, 0)),
+                                        .unwrap_or(&omni_plugin::contract::module_api_version()),
                                     features: self
                                         .negotiated
                                         .as_ref()
@@ -2767,7 +2774,7 @@ impl Host {
                 self.negotiated
                     .as_ref()
                     .map(|session| session.api.clone())
-                    .unwrap_or_else(|| Version::new(0, 1, 0)),
+                    .unwrap_or_else(omni_plugin::contract::module_api_version),
                 ClaimStage::snapshot_fingerprint(&raw_rows),
                 serde_json::to_string(&grant_identity(&self.graph, activation))
                     .expect("grant identity serializes"),

@@ -1,0 +1,86 @@
+---
+title: "Authoring discovery plugins"
+description: "Write external Wasm project-discovery plugins against the omni:project-discovery WIT package"
+---
+
+External omni discovery plugins are WebAssembly components targeting the
+`omni:project-discovery@0.1.0` WIT package (`crates/omni_plugin_runtime_wasm/wit/project-discovery/project-discovery.wit`).
+There is no published Rust authoring SDK crate today; author directly against
+the WIT package using `wit-bindgen`.
+
+## Minimal guest setup
+
+Target `wasm32-unknown-unknown` and wrap the stripped module into a component
+with `wasm-tools component new` (never `wasm32-wasip2`, because WASI imports
+are rejected at load time). See `crates/omni_plugin_runtime_wasm/fixtures/rust-guest/`
+for the committed reference guest:
+
+```toml
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "=0.63.0", default-features = false, features = ["macros", "realloc"] }
+```
+
+Generate bindings and export the `hooks` interface:
+
+```rust
+wit_bindgen::generate!({
+    path: "../../wit/project-discovery",
+    world: "project-discovery",
+});
+
+use exports::omni::project_discovery::hooks::{Guest, GuestError};
+
+struct MyPlugin;
+
+impl Guest for MyPlugin {
+    fn on_workspace(_request: String) -> Result<String, GuestError> {
+        Ok("{}".into())
+    }
+    fn filter_candidates(_request: String) -> Result<String, GuestError> {
+        Ok(r#"{"results":[]}"#.into())
+    }
+    fn infer_projects(_request: String) -> Result<String, GuestError> {
+        Ok(r#"{"results":[]}"#.into())
+    }
+    fn resolve_dependencies(_request: String) -> Result<String, GuestError> {
+        Ok(r#"{"results":[]}"#.into())
+    }
+    fn observe(_request: String) -> Result<String, GuestError> {
+        Ok(r#"{"notices":[],"inspection":[]}"#.into())
+    }
+}
+
+export!(MyPlugin);
+```
+
+## Statelessness responsibilities
+
+Omni creates an isolated Wasmtime store per hook invocation and may split
+batches, retry failed attempts, or serve cached results without invoking the
+guest:
+
+- **Do not rely on in-memory guest state across calls.** Static variables or
+  caches inside Wasm linear memory are not preserved across invocations.
+- **Use the host-owned state partition.** Return a state update JSON payload
+  `{"replace":{"version":1,"bytes":"<base64>"}}` (`StateUpdate::Replace`,
+  `<= max_state_bytes`; see
+  `docs/rfc/0024-tiered-project-discovery-plugins/contract/budgets.md`) when a
+  hook needs to pass derived state to later stages of the same session.
+- **Do not assume batch size or root ordering.** `infer-projects` and
+  `resolve-dependencies` must produce identical normalized outputs regardless
+  of how the host partitions or orders roots.
+- **Read only through host imports.** The component may import only
+  `omni:project-discovery/host@0.1.0` (`read`, `exists`, `list-index`,
+  `claims`, `catalog`, `final-projects`). Ambient WASI, filesystem, network,
+  clock, random or process imports are rejected at load time.
+
+## Manifest requirements
+
+Every external plugin ships a static manifest declaring `name`, `version`,
+`protocol`, `runtime: "wasm"`, `entry`, and `modules.project_discovery` (with
+`api`, `hooks`, `claims`, `package_systems` and `discovery.markers`). The host
+negotiates versions jointly before executing any hook and rejects manifests
+that overclaim hooks or modules.
