@@ -89,16 +89,22 @@ run_tests() {
     local config="$1"
     case "$config" in
         default)
+            cargo test -p omni_plugin
+            cargo test -p omni_plugin_host
             cargo test -p omni_plugin_runtime_wasm --features plugin
             cargo test -p omni_context --no-default-features \
                 --features "plugin-native-builtins plugin-wasm-rt"
             cargo test -p omni_api --test plugin_features
             ;;
         no-wasm)
+            cargo test -p omni_plugin
+            cargo test -p omni_plugin_host
             cargo test -p omni_plugin_builtins --features plugin-native-builtins
             cargo test -p omni_context --no-default-features --features plugin-native-builtins
             ;;
         no-native)
+            cargo test -p omni_plugin
+            cargo test -p omni_plugin_host
             cargo test -p omni_context --no-default-features --features plugin-wasm-rt
             cargo test -p omni_plugin_runtime_wasm --no-default-features --features wasm-rt
             cargo test -p omni_api --no-default-features --features plugin-wasm-rt --test wasm_feature
@@ -114,7 +120,7 @@ run_tests() {
 
 check_config() {
     local config="$1"
-    local normal features
+    local normal features bench_tree
     export CARGO_TARGET_DIR="$TARGET_ROOT/$config"
 
     echo "==> plugin feature configuration: $config"
@@ -155,6 +161,11 @@ check_config() {
             assert_feature "$config" "$features" omni_context plugin-wasm-rt absent
             assert_feature "$config" "$features" omni_context plugin-native-builtins absent
             assert_feature "$config" "$features" omni_plugin_builtins plugin-native-builtins absent
+            # `cargo tree -p omni` does not cover bench targets: the minimal
+            # bench build must not pull in Wasmtime (RFC 0024 P15 D3).
+            bench_tree="$(cargo tree -p omni_bench --no-default-features -e normal --prefix none)"
+            assert_crate "$config (omni_bench)" "$bench_tree" wasmtime absent
+            assert_crate "$config (omni_bench)" "$bench_tree" omni_plugin_runtime_wasm absent
             ;;
     esac
 

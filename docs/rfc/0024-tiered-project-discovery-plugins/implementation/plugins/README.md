@@ -17,21 +17,28 @@ cache-eligibility fixes (B01, B04, F05) come before everything here.
 P01, P02, P03 and P05 are done, together with the P04.1 `inference` controls P05
 needs ([#223](https://github.com/omni-oss/omni/pull/223)), and [R11](../refactoring/R11-plugin-modules-and-contribution-canonicalization.md)'s
 P02.1/P03.2 rework is merged ([#233](https://github.com/omni-oss/omni/pull/233)).
-P06 (`omni_plugin_host`) is implemented in this PR: the activation graph,
+P06 (`omni_plugin_host`) is merged: the activation graph,
 negotiation/hook-set checks, frozen stage snapshots, dispositions,
 dependency-ordered inference, claims/queries, budgets/splitting, a bounded
-filter-batch worker pool, and the P04.2 lowering seam. It is not merged yet, and
-P04.2 lowering and the adapters remain out of scope. P07 (inference cache) and P08
-(pass integration and semantic identity) are implemented in the P08 completion PR
-(not merged): P08.1 through P08.5 are done, with the slices and accepted skips in
+filter-batch worker pool, and the P04.2 lowering seam. P07 (inference cache) and
+P08 (pass integration and semantic identity) are merged with the P08 completion
+([#239](https://github.com/omni-oss/omni/pull/239)): P08.1 through P08.5 are done,
+with the slices and accepted skips in
 [P08-completion-build-plan.md](P08-completion-build-plan.md). P10 (JavaScript)
-and P11 (Rust) are implemented in
-[PR #242](https://github.com/omni-oss/omni/pull/242) (not merged), with slices and
+and P11 (Rust) are merged in
+[PR #242](https://github.com/omni-oss/omni/pull/242), with slices and
 reviewed SHAs in [P10-P11-build-plan.md](P10-P11-build-plan.md). P12 (plugin
-inspection, notices and CLI/MCP surfaces) is implemented in
-[PR #246](https://github.com/omni-oss/omni/pull/246) (not merged); see
-[P12-build-plan.md](P12-build-plan.md). P13/P14 residuals are tracked in
+inspection, notices and CLI/MCP surfaces) is merged in
+[PR #246](https://github.com/omni-oss/omni/pull/246); see
+[P12-build-plan.md](P12-build-plan.md). P13/P14 are merged
+([#245](https://github.com/omni-oss/omni/pull/245),
+[#247](https://github.com/omni-oss/omni/pull/247)); residuals are tracked in
 [P13-P14-completion-build-plan.md](P13-P14-completion-build-plan.md).
+P15 (conformance, behavioral suites, budgets and benchmarks) is built on branch
+`feat/plugin-p15-conformance`, with slices S1 to S4 reviewed and S5 (CI gate,
+docs) pending review; it is not merged. See
+[P15-build-plan.md](P15-build-plan.md) for the slices and
+[P15-benchmarks.md](P15-benchmarks.md) for the published numbers.
 P01's [contract](../../contract/README.md) closes the specification gaps
 with executable fixtures and adapter specs; P02 adds `omni_plugin_configurations`
 and the `plugins` workspace key; P03 adds the `omni_plugin` contract crate

@@ -7085,6 +7085,7 @@ dependencies = [
 name = "omni_bench"
 version = "0.0.0"
 dependencies = [
+ "async-trait",
  "blake3",
  "criterion",
  "eyre",
@@ -7096,13 +7097,18 @@ dependencies = [
  "omni_messages",
  "omni_path_utils",
  "omni_plugin",
+ "omni_plugin_configurations",
  "omni_plugin_host",
+ "omni_plugin_runtime_wasm",
  "omni_task_executor",
  "omni_test_utils",
  "omni_tracing_subscriber",
+ "semver 1.0.28",
+ "serde_json",
  "system_traits",
  "tempfile",
  "tokio 1.54.1",
+ "wasmtime",
 ]
 
 [[package]]

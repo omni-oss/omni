@@ -1131,13 +1131,13 @@ errors; new features are negotiated, not smuggled through permissive parsing.
 
 ## Limits
 
-Every limit below is host-owned, finite and not raisable by a plugin. **No value in
-this table is a default.** The RFC fixes the names, units and scopes; the numbers are
-deliberately absent here and are set only by P15's calibration
-([Budgets](budgets.md#candidate-values-from-84),
-[P15](../implementation/plugins/P15-conformance-and-benchmarks.md)). A host must not
-read an unset limit as unlimited or as zero, and must not ship a discovery phase
-until every applicable limit has a calibrated finite value. Restarts stay off unless
+Every limit below is host-owned, finite and not raisable by a plugin. P15
+calibrated the defaults: the selected values, the evidence and every deviation from
+§8.4 are in [Budgets](budgets.md#calibrated-values-p15). The names, units and scopes
+are fixed here. A host must not read an unset limit as unlimited or as zero, and every
+limit has a calibrated finite value. Some limits keep their pre-calibration value
+because the headroom rule would raise them; these are recorded as owner decisions
+in [Budgets](budgets.md#owner-decisions-recorded). Restarts stay off unless
 enabled: `max_restarts_per_command` defaults to `0` (§8.1, P01.5).
 
 | Limit                           | Unit        | Scope                          | Source                       |
@@ -1219,7 +1219,7 @@ checklist item, not a validator rule.
 | Item                                        | Owner | Why it is not closed here                                             |
 | ------------------------------------------- | ----- | --------------------------------------------------------------------- |
 | WIT package spelling of these shapes        | P13.1 | The external binding is an implementation artifact ([§10](../010.00-implementation-and-rollout.md#10-implementation-and-rollout), [§14.3](../014.00-versioning-compatibility-and-migrations.md#143-external-protocol-versus-rust-sdk)) |
-| Numeric values of the named limits          | P15   | Calibration is measured, not chosen in a document (see [Budgets](budgets.md)) |
+| Owner decisions on limits P15 left unchanged | Owner | Listed in [Budgets](budgets.md#owner-decisions-recorded); calibrated defaults are published there |
 | `expr` operand binding prototype and golden tests | §6.3 | The wire spelling is fixed here (`{kind: argv\|shell}`, `{literal}\|{expr}`); the binding implementation is not |
 
 Everything else §6.4 listed as remaining — field tables, limits, error taxonomy,

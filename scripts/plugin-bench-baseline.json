@@ -1,0 +1,29 @@
+[
+  {
+    "benchmark": "b1_no_plugins",
+    "benchmark_id": "p15_discovery/b1_no_plugins",
+    "median_nanos": 254673423,
+    "stddev_nanos": 1785707,
+    "tolerance_percent": 50,
+    "runner": "local-linux-x86_64-6cpu",
+    "recorded": "2026-12-10"
+  },
+  {
+    "benchmark": "b3_warm_native",
+    "benchmark_id": "p15_warm_inference_1000/b3_warm_native",
+    "median_nanos": 563763876,
+    "stddev_nanos": 75946629,
+    "tolerance_percent": 50,
+    "runner": "local-linux-x86_64-6cpu",
+    "recorded": "2026-12-10"
+  },
+  {
+    "benchmark": "b6_wasm_engine_compile_first_invocation",
+    "benchmark_id": "p15_cold_start/b6_wasm_engine_compile_first_invocation",
+    "median_nanos": 21731324,
+    "stddev_nanos": 165878,
+    "tolerance_percent": 50,
+    "runner": "local-linux-x86_64-6cpu",
+    "recorded": "2026-12-10"
+  }
+]

@@ -10,6 +10,11 @@ struct Fixture;
 
 impl exports::omni::conformance::case_runner::Guest for Fixture {
     fn run_case(case: String) -> String {
+        // The host sends a fixture candidate as `echo:<json>`; the guest returns
+        // the bytes unchanged so the host's decode and validators judge them.
+        if let Some(candidate) = case.strip_prefix("echo:") {
+            return candidate.to_owned();
+        }
         match case.as_str() {
             "H03-declined-project" => {
                 r#"{"root":"p","outcome":{"declined":{"project":{}}}}"#.into()

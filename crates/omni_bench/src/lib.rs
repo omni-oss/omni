@@ -11,5 +11,6 @@
 //! run (seeded graph + ordered maps), so the benchmarks measure code changes,
 //! not workload drift.
 
+pub mod alloc_counter;
 pub mod harness;
 pub mod matrix;
