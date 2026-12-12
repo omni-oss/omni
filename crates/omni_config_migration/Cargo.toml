@@ -1,0 +1,25 @@
+[package]
+name = "omni_config_migration"
+rust-version.workspace = true
+edition.workspace = true
+version = "0.1.0"
+authors.workspace = true
+repository.workspace = true
+publish = false
+description = "Workspace configuration migration adapter built on omni_migration (RFC 0024 §14.5)."
+
+[dependencies]
+blake3 = { workspace = true }
+omni_file_data_serde = { workspace = true }
+omni_migration = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+system_traits = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+system_traits = { workspace = true, features = ["real-sync"] }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

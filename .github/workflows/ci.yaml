@@ -461,6 +461,11 @@ jobs:
           PLUGIN_FEATURE_BENCH: "1"
         run: scripts/check-plugin-features.sh
 
+      - name: Run the plugin release gate (§14.6)
+        env:
+          CARGO_TARGET_DIR: target/plugin-feature-matrix/default
+        run: scripts/check-plugin-release-gate.sh
+
   # RFC 0024 P15: advisory plugin benchmark tripwire. continue-on-error keeps a
   # noisy shared runner from blocking merges; a follow-up change makes it
   # required once a CI baseline is measured over at least ten green runs.

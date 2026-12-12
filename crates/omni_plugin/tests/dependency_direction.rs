@@ -9,7 +9,7 @@ const FORBIDDEN_PREFIXES: [&str; 8] = [
     "wasmtime", "wasmer", "rquickjs", "quickjs", "boa", "deno", "rusty_v8",
     "v8",
 ];
-const ALLOWED: [&str; 18] = [
+const ALLOWED: [&str; 19] = [
     "serde",
     "serde_validate",
     "serde_json",
@@ -28,6 +28,8 @@ const ALLOWED: [&str; 18] = [
     "omni_path_utils",
     "config_utils",
     "toml",
+    // Dev-only: the contract digest guard (`tests/contract_guards.rs`).
+    "sha2",
 ];
 
 fn collect(table: &Table, out: &mut Vec<String>) {

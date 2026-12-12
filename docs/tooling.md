@@ -56,6 +56,9 @@ directory of real lockfiles to include the lockfile group. The `aarch64-unknown-
 - `scripts/check-plugin-bench.sh`: advisory plugin benchmark tripwire (B1, B3
   native, B6 Wasm) against `scripts/plugin-bench-baseline.json`; see
   `CONTRIBUTING.md` for the env switches and the baseline recording command.
+- `scripts/check-plugin-release-gate.sh`: automated RFC 0024 §14.6 release gate
+  with a zero-match test guard (`--self-test` verifies the guard). Runs in CI
+  inside `plugin-feature-matrix` reusing `target/plugin-feature-matrix/default`.
 
 ## Remote-cache worker tests
 

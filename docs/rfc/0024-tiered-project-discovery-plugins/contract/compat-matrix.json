@@ -1,0 +1,17 @@
+{
+  "status": "pre-v1-experimental",
+  "freeze_tracking_issue": 252,
+  "rust_authoring_sdk": "none",
+  "supported_contracts": [
+    {
+      "compat_dir": "0.1",
+      "envelope": "0.1.0",
+      "module_api": "0.1.0",
+      "wit_package": "omni:project-discovery@0.1.0",
+      "stability": "experimental",
+      "adapters": [],
+      "deprecated_in": null,
+      "planned_removal": null
+    }
+  ]
+}
