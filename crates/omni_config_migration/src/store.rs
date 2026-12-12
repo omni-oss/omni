@@ -75,6 +75,13 @@ struct ObservedSnapshot {
     stamp: Stamp,
 }
 
+fn sys_read_digest<S: ConfigMigrationReadSys>(
+    sys: &S,
+    path: &Path,
+) -> Option<String> {
+    sys.fs_read(path).ok().map(|bytes| hash_bytes(&bytes))
+}
+
 fn hash_bytes(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
@@ -952,6 +959,20 @@ where
                 ));
             }
             let target_abs = self.root.join(&rel);
+            // Re-check the target against the snapshot immediately before it is
+            // replaced, so an external edit during staging is not overwritten.
+            // The window between this read and the rename cannot be closed with
+            // the available traits (no conditional rename), so it is a known
+            // limitation. Stop here: earlier files are already migrated, so the
+            // journal stays and resume fails closed on the unexpected bytes.
+            let current_target = sys_read_digest(self.sys, &target_abs);
+            if current_target.as_deref()
+                != Some(hash_bytes(&before_bytes).as_str())
+            {
+                return StepOutcome::RecoveryRequired(
+                    MigrationError::StalePlan,
+                );
+            }
             if write_file_atomic(self.sys, &target_abs, &after_bytes).is_err() {
                 return StepOutcome::RecoveryRequired(MigrationError::Io(
                     "io error".into(),

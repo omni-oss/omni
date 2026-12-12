@@ -68,6 +68,8 @@ If a multi-file apply is interrupted:
     omni migrate apply --resume <plan_digest>
     ```
 
+Before each file is replaced, apply re-reads it and stops if it no longer matches the planned snapshot, so an edit made during the apply is not overwritten. A concurrent external write between that last check and the rename cannot be excluded, because the filesystem layer offers no conditional rename; avoid editing scoped files while a migration runs.
+
 `--resume` validates every journal path, backup digest and staged target digest
 under an exclusive lock and fails closed (`RecoveryBlocked`) if any evidence is
 inconsistent. You can also restore original files directly from

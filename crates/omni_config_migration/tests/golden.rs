@@ -635,6 +635,53 @@ fn a_scoped_file_edited_between_steps_is_rejected_before_the_next_transform() {
 }
 
 #[test]
+fn a_target_edited_during_apply_is_not_overwritten_and_resume_fails_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    setup_multi_file_workspace(tmp.path());
+    let catalog = TestMultiStepCatalog::v1_to_v3();
+    let plan =
+        plan_migration(&RealSys, tmp.path(), &catalog, Some(Version(2)), None)
+            .expect("plan v1->v2");
+
+    // Renames: 3 staged, 1 journal, then file a (orig backup, step backup,
+    // target) = 7, and the journal update for file a = 8. The user then edits
+    // file b, which has not been replaced yet.
+    let sys = FaultInjectingSys::fail_at_rename(usize::MAX);
+    let edited = b"tasks:\n  lint: {}\n".to_vec();
+    sys.tamper_after_rename(
+        8,
+        tmp.path().join("configs/b.apply.omni.yaml"),
+        edited.clone(),
+    );
+    let err = apply_migration(
+        &sys,
+        tmp.path(),
+        &catalog,
+        &plan.plan_digest,
+        Some(Version(2)),
+        None,
+    )
+    .expect_err("a changed target must stop the apply");
+    assert!(
+        matches!(err, ConfigMigrationError::RecoveryRequired { .. }),
+        "expected RecoveryRequired, got {err:?}"
+    );
+
+    // The external edit survives: the apply never replaced file b.
+    let b =
+        std::fs::read(tmp.path().join("configs/b.apply.omni.yaml")).unwrap();
+    assert_eq!(b, edited);
+
+    // Resume refuses: b matches neither its before nor its after digest.
+    let err = resume_migration(&RealSys, tmp.path(), &plan.plan_digest)
+        .expect_err("resume must fail closed on the unexpected target bytes");
+    assert!(
+        matches!(err, ConfigMigrationError::RecoveryBlocked { .. }),
+        "expected RecoveryBlocked, got {err:?}"
+    );
+}
+
+#[test]
 fn interrupted_step_2_of_multi_step_migration_resumes_cleanly() {
     let tmp = tempfile::tempdir().unwrap();
     setup_multi_file_workspace(tmp.path());
