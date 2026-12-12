@@ -1,10 +1,12 @@
+use std::path::Path;
+
 use clap::{ArgGroup, Args, Subcommand};
 use omni_api::{
     MigrateApplyRequest, MigrateApplyResponse, MigrateApplyStatus,
-    MigratePlanResponse, MigratePlanStatus, OmniApi,
+    MigratePlanResponse, MigratePlanStatus,
+    operations::migrate::{handle_migrate_apply, handle_migrate_plan},
 };
-use omni_context::Context;
-use omni_messages::NoopSubscriber;
+use system_traits::impls::RealSys;
 
 #[derive(Args, Debug)]
 pub struct MigrateCommand {
@@ -53,11 +55,19 @@ pub struct MigrateApplyArgs {
     pub json: bool,
 }
 
-pub async fn run(command: &MigrateCommand, ctx: &Context) -> eyre::Result<()> {
-    let api = OmniApi::new_with_sys(ctx.clone(), NoopSubscriber);
+/// Runs `omni migrate` against the discovered workspace root without building a
+/// `Context`, so the explicit `schema_version: 1` baseline and resume journals
+/// are handled before any current-schema workspace validation.
+pub fn run(command: &MigrateCommand, root: Option<&Path>) -> eyre::Result<()> {
+    let root = root.ok_or_else(|| {
+        eyre::eyre!(
+            "no omni workspace found in the current directory or its ancestors"
+        )
+    })?;
+    let sys = RealSys;
     match &command.subcommand {
         MigrateSubcommand::Plan(args) => {
-            let response = api.migrate_plan().await?;
+            let response = handle_migrate_plan(&sys, root)?;
             if args.json {
                 println!("{}", serde_json::to_string_pretty(&response)?);
             } else {
@@ -65,12 +75,14 @@ pub async fn run(command: &MigrateCommand, ctx: &Context) -> eyre::Result<()> {
             }
         }
         MigrateSubcommand::Apply(args) => {
-            let response = api
-                .migrate_apply(MigrateApplyRequest {
+            let response = handle_migrate_apply(
+                &sys,
+                root,
+                MigrateApplyRequest {
                     plan: args.plan.clone(),
                     resume: args.resume.clone(),
-                })
-                .await?;
+                },
+            )?;
             if args.json {
                 println!("{}", serde_json::to_string_pretty(&response)?);
             } else {

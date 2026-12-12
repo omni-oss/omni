@@ -525,13 +525,20 @@ where
     Ok(view)
 }
 
+/// The single verified observation behind a plan: the stamp the plan binds and
+/// the revision each step is planned to read, keyed by the step's `from` version.
+struct PlanObservation {
+    stamp: Stamp,
+    step_revisions: BTreeMap<u32, Revision>,
+}
+
 fn plan_migration_with_stamp<S, Step>(
     sys: &S,
     root: &Path,
     catalog: &impl ConfigCatalog<Step>,
     target: Option<Version>,
     policy: Option<Policy>,
-) -> Result<(MigrationPlanView, Option<Stamp>), ConfigMigrationError>
+) -> Result<(MigrationPlanView, Option<PlanObservation>), ConfigMigrationError>
 where
     S: ConfigMigrationReadSys,
     Step: StepId,
@@ -613,7 +620,10 @@ where
                 manual_steps: Vec::new(),
                 pending_recovery_digest: None,
             },
-            Some(snapshot.stamp),
+            Some(PlanObservation {
+                stamp: snapshot.stamp,
+                step_revisions: BTreeMap::new(),
+            }),
         ));
     }
 
@@ -636,7 +646,9 @@ where
     let mut unsupported = Vec::new();
     let mut manual_steps = Vec::new();
 
+    let mut step_revisions: BTreeMap<u32, Revision> = BTreeMap::new();
     for &(step, _caps) in plan.steps() {
+        step_revisions.insert(step.from.0, revision_for_files(&current_files));
         let outcome = catalog.transform_step(step.id, &current_files);
         choices.extend(outcome.choices);
         unsupported.extend(outcome.unsupported);
@@ -705,7 +717,10 @@ where
             manual_steps,
             pending_recovery_digest: None,
         },
-        Some(snapshot.stamp),
+        Some(PlanObservation {
+            stamp: snapshot.stamp,
+            step_revisions,
+        }),
     ))
 }
 
@@ -719,6 +734,7 @@ where
     root: &'a Path,
     catalog: &'a C,
     plan_digest: String,
+    step_revisions: BTreeMap<u32, Revision>,
     _step: std::marker::PhantomData<Step>,
 }
 
@@ -733,6 +749,7 @@ where
     root: &'a Path,
     catalog: &'a C,
     plan_digest: String,
+    step_revisions: BTreeMap<u32, Revision>,
     _guard: MigrationGuard<<S as system_traits::BaseFsOpen>::File>,
     _step: std::marker::PhantomData<Step>,
 }
@@ -762,6 +779,7 @@ where
             root: self.root,
             catalog: self.catalog,
             plan_digest: self.plan_digest.clone(),
+            step_revisions: self.step_revisions.clone(),
             _guard: guard,
             _step: std::marker::PhantomData,
         })
@@ -828,6 +846,13 @@ where
                 ));
             }
         };
+        if self
+            .step_revisions
+            .get(&step_def.from.0)
+            .is_some_and(|expected| *expected != snap.stamp.revision)
+        {
+            return StepOutcome::NotCommitted(MigrationError::StalePlan);
+        }
         if snap.version != step_def.from {
             return StepOutcome::NotCommitted(
                 MigrationError::UnexpectedVersion,
@@ -978,22 +1003,23 @@ where
         });
     }
 
-    let (plan_view, observed_stamp) = plan_migration_with_stamp(
+    let (plan_view, observed) = plan_migration_with_stamp(
         sys,
         root,
         catalog,
         Some(target),
         Some(policy),
     )?;
-    let stamp = observed_stamp.ok_or_else(|| {
-        ConfigMigrationError::RecoveryRequired {
+    let observation =
+        observed.ok_or_else(|| ConfigMigrationError::RecoveryRequired {
             plan_digest: plan_view.plan_digest.clone(),
             backup_dir: format!(
                 ".omni/scratch/migrations/{}/backups",
                 plan_view.plan_digest
             ),
-        }
-    })?;
+        })?;
+    let stamp = observation.stamp.clone();
+    let step_revisions = observation.step_revisions;
 
     // Already at target: idempotent UpToDate if digest matches either the
     // current UpToDate plan digest or the recorded last-applied plan digest
@@ -1065,6 +1091,7 @@ where
         root,
         catalog,
         plan_digest: plan_view.plan_digest.clone(),
+        step_revisions,
         _step: std::marker::PhantomData,
     };
 
@@ -1336,6 +1363,11 @@ where
         })?;
 
         if hash_bytes(&current_bytes) != after_digest {
+            let original_abs =
+                root.join(format!("{}/{}", journal.backup_dir, rel));
+            if !sys.fs_exists_no_err(&original_abs) {
+                write_file_atomic(sys, &original_abs, &current_bytes)?;
+            }
             let backup_abs = root.join(&backup_rel);
             if !sys.fs_exists_no_err(&backup_abs) {
                 write_file_atomic(sys, &backup_abs, &current_bytes)?;

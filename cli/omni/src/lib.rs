@@ -143,8 +143,7 @@ pub async fn run(
             commands::plugin::run(cmd, &context).await?;
         }
         CliSubcommands::Migrate(cmd) => {
-            let context = create_ctx()?;
-            commands::migrate::run(cmd, &context).await?;
+            commands::migrate::run(cmd, ws_root_dir)?;
         }
         CliSubcommands::Projection(cmd) => {
             let context = create_ctx()?;

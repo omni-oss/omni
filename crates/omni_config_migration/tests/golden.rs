@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use omni_config_migration::{
@@ -268,6 +268,7 @@ struct FaultInjectingSys {
     inner: RealSys,
     rename_count: AtomicUsize,
     fail_on_rename: AtomicUsize,
+    tamper: std::sync::Mutex<Option<(usize, PathBuf, Vec<u8>)>>,
 }
 
 impl FaultInjectingSys {
@@ -276,7 +277,14 @@ impl FaultInjectingSys {
             inner: RealSys,
             rename_count: AtomicUsize::new(0),
             fail_on_rename: AtomicUsize::new(n),
+            tamper: std::sync::Mutex::new(None),
         }
+    }
+
+    /// After the `after`-th rename completes, overwrite `path` with `bytes`,
+    /// simulating a user editing a scoped file between two migration steps.
+    fn tamper_after_rename(&self, after: usize, path: PathBuf, bytes: Vec<u8>) {
+        *self.tamper.lock().unwrap() = Some((after, path, bytes));
     }
 
     fn clear_fault(&self) {
@@ -331,7 +339,13 @@ impl BaseFsRename for FaultInjectingSys {
                 format!("injected crash at rename #{count}"),
             ));
         }
-        self.inner.base_fs_rename(from, to)
+        self.inner.base_fs_rename(from, to)?;
+        if let Some((after, path, bytes)) = self.tamper.lock().unwrap().as_ref()
+            && *after == count
+        {
+            std::fs::write(path, bytes)?;
+        }
+        Ok(())
     }
 }
 
@@ -578,6 +592,46 @@ fn interrupted_multi_file_apply_leaves_journal_and_resumes_cleanly() {
         std::fs::read_to_string(tmp.path().join("configs/b.apply.omni.yaml"))
             .unwrap();
     assert!(b.starts_with("# migrated-v2\n"), "{b}");
+}
+
+#[test]
+fn a_scoped_file_edited_between_steps_is_rejected_before_the_next_transform() {
+    let tmp = tempfile::tempdir().unwrap();
+    setup_multi_file_workspace(tmp.path());
+    let catalog = TestMultiStepCatalog::v1_to_v3();
+
+    let plan = plan_migration(&RealSys, tmp.path(), &catalog, None, None)
+        .expect("plan v1->v3");
+
+    // Step 1 (v1 -> v2) completes its 16th rename at the end of its last file's
+    // journal update. A user then edits an apply file before step 2 reads it.
+    let sys = FaultInjectingSys::fail_at_rename(usize::MAX);
+    sys.tamper_after_rename(
+        16,
+        tmp.path().join("configs/a.apply.omni.yaml"),
+        b"tasks:\n  lint: {}\n".to_vec(),
+    );
+    let err = apply_migration(
+        &sys,
+        tmp.path(),
+        &catalog,
+        &plan.plan_digest,
+        None,
+        None,
+    )
+    .expect_err("an edited intermediate input must stop the apply");
+    assert!(
+        matches!(
+            err,
+            ConfigMigrationError::Runner(omni_migration::Error::StalePlan)
+        ),
+        "expected StalePlan from the step-2 input check, got {err:?}"
+    );
+
+    // Step 1 committed; step 2 wrote nothing.
+    let ws = std::fs::read_to_string(tmp.path().join("workspace.omni.yaml"))
+        .unwrap();
+    assert!(ws.starts_with("schema_version: 2\n"), "{ws}");
 }
 
 #[test]
