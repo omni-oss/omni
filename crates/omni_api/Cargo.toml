@@ -48,6 +48,7 @@ sets = { workspace = true }
 derive-new = { workspace = true }
 bytesize = { workspace = true }
 path-clean = { workspace = true }
+omni_config_migration = { workspace = true }
 url = { workspace = true }
 value-bag = { workspace = true }
 system_traits = { workspace = true, features = [

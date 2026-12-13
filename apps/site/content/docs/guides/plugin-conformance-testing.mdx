@@ -1,0 +1,53 @@
+---
+title: "Plugin conformance testing"
+description: "Verify discovery plugins against the RFC 0024 contract fixtures, behavioral matrix and compatibility suite"
+---
+
+Omni verifies both native builtins and external Wasm plugins against one
+shared conformance suite.
+
+## Contract fixtures (H01–H25, JS01–JS12, CG01–CG10)
+
+The normative fixtures live under
+`docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/`.
+
+- Validate fixture structure and markers locally:
+
+    ```bash
+    python3 docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/validate.py
+    ```
+
+- Run the native contract and negotiation tests:
+
+    ```bash
+    cargo test -p omni_plugin
+    ```
+
+- Run the Wasm conformance, import-containment and compatibility suites:
+
+    ```bash
+    cargo test -p omni_plugin_runtime_wasm --features plugin
+    ```
+
+## Behavioral matrix and host guarantees
+
+`omni_plugin_host` tests hook ordering/batching invariance, parallel batches
+(`max_concurrency > 1`), host-owned session-state round trips, cache
+invalidation, permission negatives and budget calibration:
+
+```bash
+cargo test -p omni_plugin_host
+```
+
+## Old-artifact compatibility fixtures
+
+Pinned Wasm artifacts live under
+`crates/omni_plugin_runtime_wasm/tests/compat/<contract>/` with `manifest.json`,
+`transcript.json` and append-only `digests.json`. Run them with:
+
+```bash
+cargo test -p omni_plugin_runtime_wasm --features plugin --test compat
+```
+
+Do not overwrite an existing pinned artifact when changing the host; add a new
+entry if a new contract version is introduced.

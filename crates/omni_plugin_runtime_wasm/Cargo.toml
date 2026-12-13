@@ -56,8 +56,10 @@ tracing = { workspace = true, optional = true }
 wasmtime = { workspace = true, optional = true }
 
 [dev-dependencies]
+config_utils = { workspace = true }
 omni_path_utils = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 tokio = { workspace = true }
 wasmtime = { workspace = true }
 
@@ -93,6 +95,11 @@ required-features = ["plugin"]
 [[test]]
 name = "parity"
 path = "tests/parity.rs"
+required-features = ["plugin"]
+
+[[test]]
+name = "compat"
+path = "tests/compat.rs"
 required-features = ["plugin"]
 
 [lints]

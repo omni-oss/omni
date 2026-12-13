@@ -107,13 +107,13 @@ fn manifest(plugin: &BuiltinPlugin) -> Result<PluginManifest, BuiltinError> {
     let (include, exclude) = input_scopes(plugin.name);
     let value = json!({
         "name": plugin.name,
-        "version": "0.1.0",
-        "protocol": ">=0.1.0, <0.2.0",
+        "version": env!("CARGO_PKG_VERSION"),
+        "protocol": omni_plugin::contract::ENVELOPE_REQ,
         "runtime": "native",
         "entry": "native",
         "modules": {
             "project_discovery": {
-                "api": ">=0.1.0, <0.2.0",
+                "api": omni_plugin::contract::MODULE_API_REQ,
                 "hooks": ["on-workspace", "infer-projects", "resolve-dependencies"],
                 "claims": {
                     "publishes": [

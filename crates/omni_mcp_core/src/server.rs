@@ -348,6 +348,7 @@ where
             "plugin_inspect" => {
                 call1(args, |p| self.tool_plugin_inspect(p)).await
             }
+            "migrate_plan" => call1(args, |p| self.tool_migrate_plan(p)).await,
             "generator_list" => call0(self.tool_generator_list()).await,
             "generator_inspect" => {
                 call1(args, |p| self.tool_generator_inspect(p)).await
@@ -417,6 +418,7 @@ fn shared_working_dir(
         "project_config" => parse::<ProjectConfigParams>(args),
         "plugin_list" => parse::<PluginListParams>(args),
         "plugin_inspect" => parse::<PluginInspectParams>(args),
+        "migrate_plan" => parse::<MigratePlanParams>(args),
         "generator_inspect" => parse::<GeneratorInspectParams>(args),
         "generator_run" => parse::<GeneratorRunParams>(args),
         "generator_validate_input" => {
