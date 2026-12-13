@@ -1,0 +1,75 @@
+---
+title: "Plugin compatibility and versioning"
+description: "Version domains, pre-v1 status, post-1.0 semver policy and support matrix for discovery plugins"
+---
+
+Omni keeps its plugin contract version domains separate so host upgrades,
+module additions and workspace schema changes evolve independently (RFC 0024
+§14).
+
+## Current status: pre-v1 experimental (`0.1.0`)
+
+Omni is currently pre-v1, and the `project_discovery` plugin contract is **not
+frozen at 1.0 yet** (tracked in GitHub issue #252). During the `0.x` line,
+experimental protocol and module releases may break between minors; when a
+break occurs, omni documents the change and the recovery steps rather than
+carrying pre-v1 compatibility adapters.
+
+| Contract | Envelope | Module API | WIT package                    | Stability           | Adapters | Deprecated in | Planned removal                           |
+| -------- | -------- | ---------- | ------------------------------ | ------------------- | -------- | ------------- | ----------------------------------------- |
+| `0.1`    | `0.1.0`  | `0.1.0`    | `omni:project-discovery@0.1.0` | Pre-v1 experimental | None     | —             | None planned (1.0 freeze tracked in #252) |
+
+### Rust authoring SDK status
+
+There is currently **no published Rust authoring SDK crate** (`SDK: none`).
+External Wasm plugins author directly against the WIT package
+(`omni:project-discovery@0.1.0`) using `wit-bindgen`. The WIT file and contract
+fixtures are pinned by SHA-256 (`contract-0.1.sha256`) and exercised against the
+committed example guest in CI.
+
+| SDK                            | Target protocol | Supported host versions | Codemods |
+| ------------------------------ | --------------- | ----------------------- | -------- |
+| None (use WIT + `wit-bindgen`) | `0.1.0`         | Current pre-v1 host     | N/A      |
+
+## Version domains
+
+- **Omni release:** host product version. Once `1.0` ships, breaking stable
+  contract majors are introduced only in omni major releases.
+- **Plugin package version:** author release metadata; not a protocol promise
+  or artifact identity.
+- **Envelope protocol:** semver request/response framing, negotiation, host
+  calls and error semantics.
+- **Module API (`project_discovery`):** independent semver for hooks, stages,
+  payloads, claims, queries and observable behavior.
+- **Configuration schema:** explicit schema version for persistent workspace
+  configuration when required for unambiguous migration.
+- **Session and inference cache:** internal rebuildable data; invalidated
+  automatically when schema, artifact or negotiated contract changes.
+
+## Post-1.0 semver and deprecation policy
+
+Once the contract freezes at `1.0.0` (#252):
+
+- Backward-compatible additions use minor versions (new hooks and features are
+  opt-in); fixes use patch versions; breaking changes require a new major.
+- A breaking stable protocol or module major is introduced only in an omni
+  major release. The preceding major stays supported throughout that transition
+  omni major and may be removed only in a subsequent omni major after
+  deprecation and publication of a migration path.
+- Patch and minor host upgrades never turn deprecation into a load failure.
+- Compatibility adapters must preserve old observable semantics, not merely
+  rename fields.
+- **Security-fix exception:** a security fix may reject previously unsafe
+  behavior within a major; omni documents the exception and remediation rather
+  than silently granting broader access.
+
+## Benchmarks and release gate
+
+Published discovery and Wasm runtime benchmarks live in
+`docs/rfc/0024-tiered-project-discovery-plugins/implementation/plugins/P15-benchmarks.md`.
+Every PR runs the automated §14.6 release gate
+(`scripts/check-plugin-release-gate.sh`) inside `plugin-feature-matrix`,
+covering old-artifact fixtures (`compat`, `golden_registration`), negotiation
+(`negotiation`, `negotiation_gate`, `negotiation_seam`, `imports`), contract
+digests (`contract_guards`, `wit`), explicit activation (`plugin_features`),
+migration goldens (`omni_config_migration`) and this matrix.

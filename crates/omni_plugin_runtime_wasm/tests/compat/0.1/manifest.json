@@ -1,0 +1,34 @@
+{
+  "name": "@omni/compat-fixture-0-1",
+  "version": "0.1.0",
+  "protocol": ">=0.1.0, <0.2.0",
+  "runtime": "wasm",
+  "entry": "plugin.wasm",
+  "modules": {
+    "project_discovery": {
+      "api": ">=0.1.0, <0.2.0",
+      "hooks": [
+        "on-workspace",
+        "filter-candidates",
+        "infer-projects",
+        "resolve-dependencies",
+        "observe"
+      ],
+      "claims": {
+        "publishes": [
+          "workspace-membership"
+        ]
+      },
+      "package_systems": {
+        "publishes": [
+          "cargo"
+        ]
+      },
+      "discovery": {
+        "markers": [
+          "package.json"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,43 @@
+---
+title: "Plugin toolchain pinning"
+description: "Pinned Wasmtime, wit-bindgen and wasm-tools versions for building and verifying Wasm discovery plugins"
+---
+
+Component Model tooling versions must agree across host bindings, guest
+bindings and component wrapping; mismatches surface as instantiation errors
+(RFC 0024 §10).
+
+## Pinned versions
+
+| Tool / crate  | Pinned version | Where enforced                                        |
+| ------------- | -------------- | ----------------------------------------------------- |
+| `wasmtime`    | `=50.0.4`      | Workspace `Cargo.toml` / `Cargo.lock`                 |
+| `wit-bindgen` | `=0.63.0`      | Guest `Cargo.toml` (`fixtures/rust-guest/Cargo.toml`) |
+| `wasm-tools`  | `1.263.0`      | `scripts/build-plugin-fixtures.sh`                    |
+
+## Rebuilding and checking fixtures
+
+Run the fixture build script to rebuild the committed guest components and
+verify the pinned `wasm-tools` version:
+
+```bash
+scripts/build-plugin-fixtures.sh
+```
+
+The script refuses any `wasm-tools` version other than `1.263.0`.
+
+## Contract version agreement
+
+`crates/omni_plugin_runtime_wasm/tests/wit.rs` checks that:
+
+- the production WIT header matches `omni_plugin::contract::MODULE_API_STR`;
+- `WIT_PACKAGE_VERSION`, `HOST_INTERFACE` and `HOOKS_INTERFACE` agree with the
+  single-source contract constants;
+- the production world contains no `wasi:`, `async func`, `stream<` or
+  `future<` constructs.
+
+Run the check with:
+
+```bash
+cargo test -p omni_plugin_runtime_wasm --features plugin --test wit
+```

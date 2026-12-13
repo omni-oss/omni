@@ -14,7 +14,7 @@ use crate::engine::{RuntimeError, WasmEngine};
 use super::CompiledPlugin;
 
 /// The WIT package version is part of every compiled-cache key.
-pub const WIT_PACKAGE_VERSION: &str = "0.1.0";
+pub const WIT_PACKAGE_VERSION: &str = omni_plugin::contract::MODULE_API_STR;
 
 const CACHE_DOMAIN: &str = "omni.plugin-wasm-cache\0\x01";
 

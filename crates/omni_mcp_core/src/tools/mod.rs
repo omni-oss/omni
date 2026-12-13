@@ -3,6 +3,7 @@ pub mod code;
 pub mod generator;
 pub mod hash;
 pub mod ignore;
+pub mod migrate;
 pub mod plugin;
 pub mod project;
 pub mod projection;
@@ -43,6 +44,11 @@ pub fn tool_list_for_mode(shared: bool) -> Vec<rmcp::model::Tool> {
         schemas.typed::<PluginInspectParams>(
             "plugin_inspect",
             "Inspect the accepted plugin discovery pass, optionally one activation; the read-only load may publish accepted inference records",
+            true,
+        ),
+        schemas.typed::<MigratePlanParams>(
+            "migrate_plan",
+            "Plan workspace configuration migrations without modifying any files; returns source/target schema versions, affected files, diffs and plan digest",
             true,
         ),
         schemas.noargs(
@@ -344,6 +350,23 @@ mod tests {
         };
         assert_eq!(read_only(&by_name("ignore_sync")), Some(false));
         assert_eq!(read_only(&by_name("ignore_clean")), Some(false));
+    }
+
+    #[test]
+    fn migrate_plan_is_listed_and_read_only_and_apply_is_cli_only() {
+        let tools = tool_list();
+        let plan = tools
+            .iter()
+            .find(|t| t.name == "migrate_plan")
+            .expect("migrate_plan is listed");
+        assert_eq!(
+            plan.annotations.as_ref().and_then(|a| a.read_only_hint),
+            Some(true)
+        );
+        assert!(
+            !tools.iter().any(|t| t.name == "migrate_apply"),
+            "migrate_apply must remain CLI-only"
+        );
     }
 
     #[test]

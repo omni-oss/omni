@@ -8,6 +8,7 @@
 
 pub mod claim;
 pub mod command;
+pub mod contract;
 pub mod contribution;
 pub mod error;
 pub mod hook;

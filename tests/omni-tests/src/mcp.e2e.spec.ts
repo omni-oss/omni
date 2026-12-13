@@ -357,7 +357,7 @@ describe(
         tags: ["mcp"],
     },
     () => {
-        it("tools/list returns all 28 expected tools", async () => {
+        it("tools/list returns all 29 expected tools", async () => {
             const ws = makeWorkspace(singleProjectSpec());
             const { client } = await connectMcp({ cwd: ws.cwd });
 
@@ -380,6 +380,7 @@ describe(
                     "hash_workspace",
                     "ignore_clean",
                     "ignore_sync",
+                    "migrate_plan",
                     "plugin_inspect",
                     "plugin_list",
                     "project_config",
@@ -411,6 +412,7 @@ describe(
                 "project_config",
                 "plugin_list",
                 "plugin_inspect",
+                "migrate_plan",
                 "generator_list",
                 "generator_inspect",
                 "generator_validate_input",

@@ -5,6 +5,7 @@ pub mod exec;
 pub mod generator;
 pub mod hash;
 pub mod ignore;
+pub mod migrate;
 pub mod pack;
 #[cfg_attr(not(feature = "plugin-host"), allow(dead_code))]
 pub mod plugin;

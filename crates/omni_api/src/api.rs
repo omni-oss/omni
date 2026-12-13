@@ -562,6 +562,39 @@ where
         crate::operations::plugin::handle_plugin_inspect(&loaded, req)
     }
 
+    /// Plan a workspace configuration migration (read-only; never writes).
+    pub async fn migrate_plan(
+        &self,
+    ) -> eyre::Result<crate::operations::migrate::MigratePlanResponse>
+    where
+        TSys: omni_config_migration::ConfigMigrationReadSys + Clone,
+    {
+        let (sys, root) = {
+            let guard = self.ctx.lock().await;
+            let ctx = guard.as_context();
+            (ctx.sys().clone(), ctx.root_dir().to_path_buf())
+        };
+        crate::operations::migrate::handle_migrate_plan(&sys, &root)
+    }
+
+    /// Apply or resume a previously planned workspace configuration migration.
+    pub async fn migrate_apply(
+        &self,
+        req: crate::operations::migrate::MigrateApplyRequest,
+    ) -> eyre::Result<crate::operations::migrate::MigrateApplyResponse>
+    where
+        TSys: omni_config_migration::ConfigMigrationSys + Clone,
+        <TSys as system_traits::BaseFsOpen>::File:
+            system_traits::FsFileLock + system_traits::FsFileSyncAll,
+    {
+        let (sys, root) = {
+            let guard = self.ctx.lock().await;
+            let ctx = guard.as_context();
+            (ctx.sys().clone(), ctx.root_dir().to_path_buf())
+        };
+        crate::operations::migrate::handle_migrate_apply(&sys, &root, req)
+    }
+
     async fn inspection_loaded_context(
         &self,
     ) -> eyre::Result<LoadedContext<TSys>> {

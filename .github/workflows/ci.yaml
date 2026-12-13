@@ -459,6 +459,11 @@ jobs:
       - name: Run the plugin feature matrix
         run: scripts/check-plugin-features.sh
 
+      - name: Run the plugin release gate (§14.6)
+        env:
+          CARGO_TARGET_DIR: target/plugin-feature-matrix/default
+        run: scripts/check-plugin-release-gate.sh
+
   # Static gatekeeper: this is the ONLY status check to require in the
   # branch protection rule / ruleset for `main`. GitHub cannot match the
   # dynamic / matrix check names produced by the reusable workflows above
