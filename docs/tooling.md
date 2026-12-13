@@ -53,9 +53,9 @@ directory of real lockfiles to include the lockfile group. The `aarch64-unknown-
 - `scripts/check-plugin-features.sh`: builds, tests and asserts the four plugin
   feature configurations, including that the minimal `omni_bench` build has no
   `wasmtime`.
-- `scripts/check-plugin-bench.sh`: advisory plugin benchmark tripwire (B1, B3
-  native, B6 Wasm) against `scripts/plugin-bench-baseline.json`; see
-  `CONTRIBUTING.md` for the env switches and the baseline recording command.
+- `scripts/check-plugin-bench.sh`: local-only plugin benchmark tripwire (B1, B3
+  native, B6 Wasm) against `scripts/plugin-bench-baseline.json` (not run in CI);
+  see `CONTRIBUTING.md` for the env switches and the baseline recording command.
 
 ## Remote-cache worker tests
 
