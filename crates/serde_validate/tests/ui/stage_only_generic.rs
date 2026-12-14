@@ -23,7 +23,7 @@ serde_validate::declare_generic_pipeline!(
     stages: [Stage<P>],
 );
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
 struct Holder {
     #[serde(with = "stage_only")]
     value: String,
