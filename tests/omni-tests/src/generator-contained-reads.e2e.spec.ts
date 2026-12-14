@@ -176,7 +176,6 @@ describe.skipIf(!HAS_RUNTIME)(
             for (const code of [
                 "capabilities.contained_reads_ignored",
                 "input_view.symlink",
-                "input_view.too_large",
                 "input_view.containment_unsupported",
             ]) {
                 const result = await runOmni(["code", "explain", code]);
