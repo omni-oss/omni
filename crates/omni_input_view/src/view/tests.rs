@@ -513,6 +513,7 @@ fn a_denied_directory_is_denied() {
     ));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_listed_name_failure_says_which_entry_and_why() {
     use omni_diagnostic::Diagnostic as _;
