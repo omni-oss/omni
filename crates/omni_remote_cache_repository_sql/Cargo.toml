@@ -21,7 +21,7 @@ mysql = ["sqlx/mysql"]
 async-trait = { workspace = true }
 futures = { workspace = true }
 omni_remote_cache_repository_query = { workspace = true }
-sqlx = { version = "^0.9.0", default-features = false, features = [
+sqlx = { workspace = true, default-features = false, features = [
     "any",
     "runtime-tokio",
 ] }
