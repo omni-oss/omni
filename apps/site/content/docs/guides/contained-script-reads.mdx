@@ -38,15 +38,15 @@ script unconfined, reads nothing differently, and raises the notice
 
 For a confined script that reads a file inside the workspace:
 
-| Before                                                         | After                                                                               |
-| -------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| A symlink in the path was followed if its target was allowed.  | The read fails with `input_view.symlink` (`input_view.reparse_point` on Windows).   |
-| The check and the open were separate steps.                    | The path is authorized, then opened once inside the workspace.                      |
-| Names such as `a:b`, `con` or `x.` could be read on Linux.     | They fail with `input_view.unsupported_name` on every OS.                           |
-| A FIFO or device could be read.                                | It fails with `input_view.not_regular`.                                             |
-| `a/../b` was resolved by the OS (through a symlink if `a` is). | The path is cleaned lexically, so it reads `b`.                                     |
-| A path that is not valid UTF-8 was readable.                   | It fails with `InvalidInput`.                                                       |
-| On Windows the spelling of the name did not matter.            | The exact spelling is required, or the read fails with `input_view.case_mismatch`.  |
+| Before                                                         | After                                                                              |
+| -------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| A symlink in the path was followed if its target was allowed.  | The read fails with `input_view.symlink` (`input_view.reparse_point` on Windows).  |
+| The check and the open were separate steps.                    | The path is authorized, then opened once inside the workspace.                     |
+| Names such as `a:b`, `con` or `x.` could be read on Linux.     | They fail with `input_view.unsupported_name` on every OS.                          |
+| A FIFO or device could be read.                                | It fails with `input_view.not_regular`.                                            |
+| `a/../b` was resolved by the OS (through a symlink if `a` is). | The path is cleaned lexically, so it reads `b`.                                    |
+| A path that is not valid UTF-8 was readable.                   | It fails with `InvalidInput`.                                                      |
+| On Windows the spelling of the name did not matter.            | The exact spelling is required, or the read fails with `input_view.case_mismatch`. |
 
 Every other file call (`pathExists`, `readDirectory`, `stat`, writes and so
 on) and the cache keys are unchanged.
