@@ -1,6 +1,6 @@
-//! The tracked view: authorize, open beneath the root, enforce limits before
-//! allocating, and record what was observed. Effective authority is
-//! `authorizer ∩ containment ∩ limits`; the view never grants.
+//! The tracked view: authorize, open beneath the root, and record what was
+//! observed. Effective authority is `authorizer ∩ containment`; the view never
+//! grants.
 
 use std::{
     collections::HashMap,
@@ -10,17 +10,15 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use omni_path_utils::{WorkspacePath, WorkspacePathError};
+use omni_path_utils::WorkspacePath;
 
 use crate::{
     auth::{AuthDecision, InputAuthorizer},
-    budget::InputBudget,
     cancel::Cancellation,
     contain::{ContainedRoot, Want, entries},
     digest::{Blake3Digest, DigestSink},
-    error::{BudgetKind, EntryKind, InputError, NameProblem},
+    error::{EntryKind, InputError, NameProblem},
     evidence::{Evidence, FileIdentity, Observation, PathEvidence},
-    limits::InputLimits,
     name::{check_name, check_path},
 };
 
@@ -28,11 +26,7 @@ const CHUNK: usize = 64 * 1024;
 
 pub struct InputViewOptions {
     pub authorizer: Arc<dyn InputAuthorizer>,
-    pub limits: InputLimits,
     pub symlinks: SymlinkPolicy,
-    /// Shared with every other view of the same command. `None` keeps the
-    /// per-view limits as the only bound.
-    pub budget: Option<Arc<InputBudget>>,
 }
 
 /// What to do with a symlink on a path. Only `Reject` is implemented.
@@ -72,16 +66,6 @@ pub struct Listing {
     pub entries: Vec<(String, EntryKind)>,
 }
 
-/// Counters for the budgets that charge per attempt. The live view has one;
-/// every revalidation pass gets a fresh one, so a pass over everything that was
-/// tracked cannot be starved by the reads that tracked it.
-#[derive(Default)]
-struct Meter {
-    operations: usize,
-    total_bytes: u64,
-    total_dir_entries: usize,
-}
-
 #[derive(Default, Clone)]
 struct State {
     captured: HashMap<WorkspacePath, Arc<[u8]>>,
@@ -91,9 +75,6 @@ struct State {
 pub struct InputView {
     root: ContainedRoot,
     authorizer: Arc<dyn InputAuthorizer>,
-    limits: InputLimits,
-    budget: Option<Arc<InputBudget>>,
-    live: Mutex<Meter>,
     state: Mutex<State>,
 }
 
@@ -140,9 +121,6 @@ impl InputView {
         Ok(Self {
             root: ContainedRoot::open(root)?,
             authorizer: options.authorizer,
-            limits: options.limits,
-            budget: options.budget,
-            live: Mutex::default(),
             state: Mutex::default(),
         })
     }
@@ -158,8 +136,7 @@ impl InputView {
     }
 
     /// Record bytes loaded outside the view (workspace config/bootstrap
-    /// layers), so final revalidation covers them. Against a shared budget the
-    /// bytes are charged once per path and digest.
+    /// layers), so final revalidation covers them.
     pub fn track_loaded_file(
         &self,
         path: WorkspacePath,
@@ -168,9 +145,6 @@ impl InputView {
         let mut hasher = crate::digest::Blake3Digest::new();
         hasher.update(bytes);
         let digest = hasher.finalize();
-        if let Some(budget) = &self.budget {
-            budget.charge_loaded(&path, digest, bytes.len() as u64)?;
-        }
         let observation = Observation::File {
             len: bytes.len() as u64,
             digest,
@@ -186,7 +160,6 @@ impl InputView {
         path: WorkspacePath,
         observation: Observation,
     ) -> Result<(), InputError> {
-        self.charge_operation()?;
         let mut state = self.lock();
         self.record_locked(&mut state, &path, observation)
     }
@@ -196,7 +169,6 @@ impl InputView {
         &self,
         evidence: &Evidence,
     ) -> Result<(), InputError> {
-        self.charge_operation()?;
         // Stage the import: a bound failure part-way through must leave no
         // observations from the rejected record in the pass view.
         let mut state = self.lock();
@@ -235,7 +207,7 @@ impl InputView {
         path: &WorkspacePath,
         cx: &Cancellation,
     ) -> Result<Exists, InputError> {
-        self.begin(&self.live, path, cx)?;
+        self.begin(path, cx)?;
         let Some(kind) = self.capture_kind(path)? else {
             self.record(cx, path, Observation::Missing)?;
             return Ok(Exists::Missing);
@@ -259,8 +231,8 @@ impl InputView {
         dir: &WorkspacePath,
         cx: &Cancellation,
     ) -> Result<List, InputError> {
-        self.begin(&self.live, dir, cx)?;
-        let capture = match self.capture_dir(&self.live, dir, cx)? {
+        self.begin(dir, cx)?;
+        let capture = match self.capture_dir(dir, cx)? {
             DirOutcome::Missing => {
                 self.record(cx, dir, Observation::Missing)?;
                 return Ok(List::Missing);
@@ -292,7 +264,7 @@ impl InputView {
         cx: &Cancellation,
         after_chunk: &mut dyn FnMut(),
     ) -> Result<Read, InputError> {
-        self.begin(&self.live, path, cx)?;
+        self.begin(path, cx)?;
         let captured = self.lock().captured.get(path).cloned();
         if let Some(bytes) = captured {
             if cx.is_cancelled() {
@@ -300,7 +272,7 @@ impl InputView {
             }
             return Ok(Read::Found(bytes));
         }
-        match self.capture_file(&self.live, path, cx, after_chunk)? {
+        match self.capture_file(path, cx, after_chunk)? {
             FileOutcome::Missing => {
                 self.record(cx, path, Observation::Missing)?;
                 Ok(Read::Missing)
@@ -334,7 +306,6 @@ impl InputView {
     /// Opens and reads the file at `path` (already admitted by `begin`).
     fn capture_file(
         &self,
-        meter: &Mutex<Meter>,
         path: &WorkspacePath,
         cx: &Cancellation,
         after_chunk: &mut dyn FnMut(),
@@ -359,23 +330,10 @@ impl InputView {
             EntryKind::File => {}
             other => return Ok(FileOutcome::NotFile(other)),
         }
-        let len = metadata.len();
-        // Never more than a `Vec` can hold, even on a 32-bit target.
-        let limit = self.limits.max_file_bytes.min(isize::MAX as u64);
-        if len > limit {
-            return Err(InputError::TooLarge {
-                path: path.clone(),
-                len,
-                limit,
-            });
-        }
-        // Charged for the attempt and not refunded if the read later fails.
-        self.charge_bytes(meter, len)?;
         if cx.is_cancelled() {
             return Err(InputError::Cancelled);
         }
-        let (bytes, digest) =
-            self.read_all(meter, file, path, len, limit, cx, after_chunk)?;
+        let (bytes, digest) = self.read_all(file, path, cx, after_chunk)?;
         Ok(FileOutcome::File(Box::new(FileCapture {
             bytes,
             digest,
@@ -384,10 +342,9 @@ impl InputView {
     }
 
     /// Lists the directory at `dir` (already admitted by `begin`): every entry
-    /// is authorized before it is counted, denied ones are omitted.
+    /// is authorized before it is returned, and denied ones are omitted.
     fn capture_dir(
         &self,
-        meter: &Mutex<Meter>,
         dir: &WorkspacePath,
         cx: &Cancellation,
     ) -> Result<DirOutcome, InputError> {
@@ -417,17 +374,12 @@ impl InputView {
         let id = identity(&handle_metadata(&handle, dir)?);
 
         let mut found: Vec<(String, EntryKind)> = Vec::new();
-        let mut raw = 0usize;
         let reader = entries(handle).map_err(|error| io_error(dir, &error))?;
         for entry in reader {
             if cx.is_cancelled() {
                 return Err(InputError::Cancelled);
             }
             let entry = entry.map_err(|error| io_error(dir, &error))?;
-            raw += 1;
-            if raw > self.limits.max_dir_scan_entries {
-                return Err(InputError::Budget(BudgetKind::DirScan));
-            }
             // A name that cannot be a workspace path at all (not UTF-8, a
             // backslash, a drive prefix) cannot be authorized, so it fails the
             // list. Every other entry is authorized first, so a denied entry
@@ -455,10 +407,6 @@ impl InputView {
                     problem,
                 }
             })?;
-            if found.len() >= self.limits.max_dir_entries {
-                return Err(InputError::Budget(BudgetKind::DirEntries));
-            }
-            self.charge_dir_entry(meter)?;
             found.push((name, entry.kind));
         }
         found.sort_by(|a, b| a.0.cmp(&b.0));
@@ -468,25 +416,17 @@ impl InputView {
         Ok(DirOutcome::Dir(DirCapture { entries: found, id }))
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn read_all(
         &self,
-        meter: &Mutex<Meter>,
         file: File,
         path: &WorkspacePath,
-        len: u64,
-        limit: u64,
         cx: &Cancellation,
         after_chunk: &mut dyn FnMut(),
     ) -> Result<(Vec<u8>, crate::digest::Digest), InputError> {
-        // `len <= limit` here, so this allocation is already bounded.
-        let mut bytes = Vec::with_capacity(len as usize);
+        let mut bytes = Vec::new();
         let mut sink = Blake3Digest::new();
-        // Already charged by the caller; growth beyond it is charged here,
-        // before the bytes are buffered.
-        let mut charged = len;
-        let mut reader = file.take(limit.saturating_add(1));
-        let mut chunk = vec![0u8; CHUNK.min(len.saturating_add(1) as usize)];
+        let mut reader = file;
+        let mut chunk = vec![0u8; CHUNK];
         loop {
             if cx.is_cancelled() {
                 return Err(InputError::Cancelled);
@@ -497,31 +437,10 @@ impl InputView {
             if read == 0 {
                 break;
             }
-            // Refuse before growing the buffer past the limit.
-            let total = bytes.len() as u64 + read as u64;
-            if total > limit {
-                return Err(InputError::TooLarge {
-                    path: path.clone(),
-                    len: total,
-                    limit,
-                });
-            }
-            if total > charged {
-                self.charge_bytes(meter, total - charged)?;
-                charged = total;
-            }
-            // A failed reservation is an error, not a capacity-overflow panic.
-            // Amortized growth can ask for more than a 32-bit target has when
-            // the bytes still fit, so retry once for exactly what is needed.
-            if bytes.try_reserve(read).is_err() {
-                bytes.try_reserve_exact(read).map_err(|_| {
-                    InputError::TooLarge {
-                        path: path.clone(),
-                        len: total,
-                        limit,
-                    }
-                })?;
-            }
+            bytes.try_reserve(read).map_err(|_| InputError::Io {
+                path: path.clone(),
+                kind: std::io::ErrorKind::OutOfMemory,
+            })?;
             sink.update(&chunk[..read]);
             bytes.extend_from_slice(&chunk[..read]);
             after_chunk();
@@ -529,34 +448,15 @@ impl InputView {
         Ok((bytes, sink.finalize()))
     }
 
-    /// Charges the attempt, then checks cancellation, path shape, names and
-    /// authorization, in that order, before any filesystem access.
+    /// Checks cancellation, path shape, names and authorization, in that
+    /// order, before any filesystem access.
     fn begin(
         &self,
-        meter: &Mutex<Meter>,
         path: &WorkspacePath,
         cx: &Cancellation,
     ) -> Result<(), InputError> {
-        {
-            let mut meter = lock(meter);
-            if meter.operations >= self.limits.max_operations {
-                return Err(InputError::Budget(BudgetKind::Operations));
-            }
-            meter.operations += 1;
-        }
-        self.charge_operation()?;
         if cx.is_cancelled() {
             return Err(InputError::Cancelled);
-        }
-        let len = path.as_str().len();
-        if len > self.limits.max_path_bytes {
-            return Err(InputError::InvalidPath(WorkspacePathError::TooLong {
-                len,
-                max: self.limits.max_path_bytes,
-            }));
-        }
-        if path.segments().count() > self.limits.max_path_depth {
-            return Err(InputError::Budget(BudgetKind::PathDepth));
         }
         check_path(path)?;
         match self.authorize(path)? {
@@ -592,47 +492,10 @@ impl InputView {
         Ok(Some((file, metadata)))
     }
 
-    fn charge_operation(&self) -> Result<(), InputError> {
-        match &self.budget {
-            Some(budget) => budget.charge_operation(),
-            None => Ok(()),
-        }
-    }
-
-    fn charge_bytes(
-        &self,
-        meter: &Mutex<Meter>,
-        bytes: u64,
-    ) -> Result<(), InputError> {
-        let mut meter = lock(meter);
-        let total = meter.total_bytes.saturating_add(bytes);
-        if total > self.limits.max_total_bytes {
-            return Err(InputError::Budget(BudgetKind::TotalBytes));
-        }
-        if let Some(budget) = &self.budget {
-            budget.charge_bytes(bytes)?;
-        }
-        meter.total_bytes = total;
-        Ok(())
-    }
-
-    fn charge_dir_entry(&self, meter: &Mutex<Meter>) -> Result<(), InputError> {
-        let mut meter = lock(meter);
-        if meter.total_dir_entries >= self.limits.max_total_dir_entries {
-            return Err(InputError::Budget(BudgetKind::TotalDirEntries));
-        }
-        if let Some(budget) = &self.budget {
-            budget.charge_dir_entry()?;
-        }
-        meter.total_dir_entries += 1;
-        Ok(())
-    }
-
     /// Records the file observation and keeps the first capture: if another
     /// read of the same path finished first, its bytes win and are returned,
     /// so every caller sees one snapshot per path (a later divergence is a
-    /// revalidation finding). The losing read was already charged for its
-    /// buffer, which over-counts the budget (the safe direction).
+    /// revalidation finding).
     fn record_file(
         &self,
         cx: &Cancellation,
@@ -682,24 +545,13 @@ impl InputView {
         path: &WorkspacePath,
         observation: Observation,
     ) -> Result<(), InputError> {
-        let tracked = state.evidence.paths.len();
-        if !state.evidence.paths.contains_key(path)
-            && tracked >= self.limits.max_tracked_inputs
-        {
-            return Err(InputError::Budget(BudgetKind::Inputs));
-        }
         // A path is only added once its first observation is accepted, so a
         // refused observation leaves no empty entry behind.
-        let max = self.limits.max_observations_per_path;
         if let Some(entry) = state.evidence.paths.get_mut(path) {
-            if !entry.record(observation, max) {
-                return Err(InputError::Budget(BudgetKind::Observations));
-            }
+            entry.record(observation);
         } else {
             let mut entry = PathEvidence::default();
-            if !entry.record(observation, max) {
-                return Err(InputError::Budget(BudgetKind::Observations));
-            }
+            entry.record(observation);
             state.evidence.paths.insert(path.clone(), entry);
         }
         Ok(())
@@ -838,9 +690,7 @@ mod unsupported_tests {
     fn options(symlinks: SymlinkPolicy) -> InputViewOptions {
         InputViewOptions {
             authorizer: Arc::new(Never),
-            limits: InputLimits::default(),
             symlinks,
-            budget: None,
         }
     }
 

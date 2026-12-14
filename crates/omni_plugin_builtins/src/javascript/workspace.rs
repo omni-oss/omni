@@ -158,8 +158,7 @@ pub(crate) async fn own_root(
     let (mut dependency_claims, mut notices) =
         super::claims::build(ctx, root, &package, &index).await?;
     claims.append(&mut dependency_claims);
-    let (tasks, task_notices) =
-        super::tasks::build(manager, &package, options, ctx.limits);
+    let (tasks, task_notices) = super::tasks::build(manager, &package, options);
     if !tasks.is_empty() {
         contribution.tasks = config_utils::Presence::Value(Some(tasks));
     }

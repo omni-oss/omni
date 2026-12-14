@@ -10,7 +10,6 @@ use serde_json::Value;
 use crate::claim::Claim;
 use crate::contribution::{ProjectContribution, RootRef};
 use crate::error::ProjectDiscoveryError;
-use crate::limits::{LimitExceededDetail, LimitId, Limits};
 use crate::notice::Notice;
 use crate::path::{InputPath, PathPattern, ProjectRootId, WorkspacePath};
 use crate::state::{StateSnapshot, StateUpdate, StateValue};
@@ -32,7 +31,6 @@ pub struct Envelope {
     #[serde(with = "crate::json::strict_value_map")]
     pub options: BTreeMap<String, Value>,
     pub negotiated_features: Vec<String>,
-    pub limits: Limits,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_state: Option<StateValue>,
 }
@@ -46,12 +44,8 @@ pub enum HookError {
         expected: PluginHook,
         found: PluginHook,
     },
-    #[error("missing required limit `{limit}`")]
-    MissingRequiredLimit { limit: LimitId },
     #[error("state snapshot does not match the envelope")]
     StateMismatch,
-    #[error("state is {observed} bytes, over the {configured}-byte limit")]
-    StateTooLarge { observed: u64, configured: u64 },
 }
 
 impl Envelope {
@@ -532,30 +526,8 @@ pub enum OutputError {
     NonLiteralOperand { index: usize },
     #[error("a shell command is not an argv plan")]
     ShellIsNotArgv,
-    #[error("state is {observed} bytes, over the {configured}-byte limit")]
-    StateTooLarge { observed: u64, configured: u64 },
-    #[error("too many claims: {observed}, over {configured}")]
-    ClaimCountTooLarge { observed: u64, configured: u64 },
-    #[error("claim is {observed} bytes, over the {configured}-byte limit")]
-    ClaimTooLarge { observed: u64, configured: u64 },
-    #[error("claims total {observed} bytes, over the {configured}-byte limit")]
-    ClaimsTotalTooLarge { observed: u64, configured: u64 },
-    #[error("too many notices: {observed}, over {configured}")]
-    NoticeCountTooLarge { observed: u64, configured: u64 },
-    #[error("task name is {observed} bytes, over the {configured}-byte limit")]
-    TaskNameTooLong { observed: u64, configured: u64 },
-    #[error("too many queries: {count}, over {max}")]
-    TooManyQueries { count: usize, max: u64 },
-    #[error("too many page items: {count}, over {max}")]
-    TooManyPageItems { count: usize, max: u64 },
-    #[error("page is {observed} bytes, over the {configured}-byte limit")]
-    PageTooLarge { observed: u64, configured: u64 },
     #[error("page has a next cursor but no items")]
     EmptyPageWithNext,
-    #[error("too many inspection entries: {count}, over {max}")]
-    TooManyInspectionEntries { count: usize, max: u64 },
-    #[error("inspection value is {len} bytes, over the {max}-byte limit")]
-    InspectionValueTooLarge { len: u64, max: u64 },
     #[error("input {path} is outside the hook scope")]
     ExtraInputOutsideScope { path: InputPath },
     #[error("inspection root {root} is not authorized")]
@@ -564,10 +536,6 @@ pub enum OutputError {
     EmptyInspectionKey,
     #[error("subject {subject} is not authorized")]
     UnauthorizedSubject { subject: ProjectRootId },
-    #[error("missing limit `{limit}`")]
-    MissingLimit { limit: LimitId },
-    #[error("limit exceeded: {0:?}")]
-    LimitExceeded(LimitExceededDetail),
     #[error("inspection float must be finite")]
     NonFiniteFloat,
     #[error("invalid task name: {source}")]
@@ -613,20 +581,6 @@ pub fn validate_envelope_state(
     roots: &[crate::services::RootStateMirror],
     snapshot: &StateSnapshot,
 ) -> Result<(), HookError> {
-    let limits = &envelope.limits;
-    if let Some(state) = &envelope.workspace_state {
-        state.validate(limits).map_err(|problem| match problem {
-            crate::limits::LimitProblem::Missing { limit } => {
-                HookError::MissingRequiredLimit { limit }
-            }
-            crate::limits::LimitProblem::Exceeded(violation) => {
-                HookError::StateTooLarge {
-                    observed: violation.observed,
-                    configured: violation.configured,
-                }
-            }
-        })?;
-    }
     if envelope.workspace_state != snapshot.workspace {
         return Err(HookError::StateMismatch);
     }
@@ -643,19 +597,6 @@ pub fn validate_envelope_state(
         }
         if mirror.state != snapshot.roots.get(&mirror.root).cloned() {
             return Err(HookError::StateMismatch);
-        }
-        if let Some(state) = &mirror.state {
-            state.validate(limits).map_err(|problem| match problem {
-                crate::limits::LimitProblem::Missing { limit } => {
-                    HookError::MissingRequiredLimit { limit }
-                }
-                crate::limits::LimitProblem::Exceeded(violation) => {
-                    HookError::StateTooLarge {
-                        observed: violation.observed,
-                        configured: violation.configured,
-                    }
-                }
-            })?;
         }
     }
     Ok(())
@@ -727,7 +668,6 @@ mod state_tests {
             invocation_id: "i".into(),
             options: BTreeMap::new(),
             negotiated_features: vec![],
-            limits: Limits::new(),
             workspace_state: None,
         };
         let snapshot = StateSnapshot::default();

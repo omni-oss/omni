@@ -13,7 +13,6 @@ pub mod contribution;
 pub mod error;
 pub mod hook;
 pub mod json;
-pub mod limits;
 pub mod negotiation;
 pub mod notice;
 pub mod package_system;
@@ -53,11 +52,6 @@ pub use hook::{
     validate_envelope_state, validate_root_coverage,
 };
 pub use json::StrictJson;
-pub use limits::{
-    HostConfigError, HostConfigReason, InvalidLimit, LimitExceededDetail,
-    LimitId, LimitProblem, LimitScope, LimitUnit, LimitViolation, Limits,
-    MissingLimit,
-};
 pub use negotiation::{
     ActivationRequirement, BindingRequirement, EnvelopeSupport, FeatureSet,
     HostSupport, ModuleRequirement, NegotiatedActivation, NegotiatedModule,
@@ -85,8 +79,8 @@ pub use query::{
     claim_pipeline, classify_catalog_query, classify_claim_query,
     classify_claim_request, classify_observe_subject,
     coalesce_exact_duplicates, coalesce_raw_claims, observe_claim_pipeline,
-    observe_subject, pack_page_by_size, render_all_view,
-    retain_observe_subjects, sort_claim_rows,
+    observe_subject, pack_page, render_all_view, retain_observe_subjects,
+    sort_claim_rows,
 };
 pub use registry::{
     FilterCandidatesHandler, InferProjectsHandler, ModuleRegistry,
@@ -94,9 +88,9 @@ pub use registry::{
     RegisteredProjectDiscovery, RegistryError, ResolveDependenciesHandler,
 };
 pub use services::{
-    Budget, BudgetError, Cancellation, CandidateContext, CatalogQueries,
-    ClaimQueries, ExistsRequest, FinalCache, FinalCacheKey, FinalCacheOutput,
-    FinalEnv, FinalGlobs, FinalOutputLogs, FinalProject, FinalProjectPage,
+    Cancellation, CandidateContext, CatalogQueries, ClaimQueries,
+    ExistsRequest, FinalCache, FinalCacheKey, FinalCacheOutput, FinalEnv,
+    FinalGlobs, FinalOutputLogs, FinalProject, FinalProjectPage,
     FinalProjectQueries, FinalProjectQueryRequest, FinalProjectQueryResponse,
     FinalRetry, FinalTask, FinalTaskDependency, IndexEntry, IndexKind,
     IndexView, InferenceContext, ListObservation, ListRequest, NeverCancelled,

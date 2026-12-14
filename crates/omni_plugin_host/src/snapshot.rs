@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use omni_plugin::{
-    Claim, LimitId, Limits, Notice, ProjectContribution, ProjectRootId,
-    StateSnapshot, StateUpdate, StateValue,
+    Claim, Notice, ProjectContribution, ProjectRootId, StateSnapshot,
+    StateUpdate, StateValue,
 };
 
 use crate::error::StageError;
@@ -209,64 +209,14 @@ fn apply_state(current: &mut Option<StateValue>, update: StateUpdate) {
     }
 }
 
-/// Validate one state update against `max_state_bytes`.
-pub fn validate_state_update(
-    update: &StateUpdate,
-    limits: &Limits,
-) -> Result<(), StageError> {
-    if let StateUpdate::Replace(value) = update {
-        value.validate(limits).map_err(|problem| match problem {
-            omni_plugin::LimitProblem::Missing { limit } => {
-                StageError::MissingLimit { limit }
-            }
-            omni_plugin::LimitProblem::Exceeded(violation) => {
-                StageError::LimitExceeded {
-                    detail: violation.to_error_detail(),
-                    split_eligible: false,
-                    root: None,
-                }
-            }
-        })?;
-    }
-    Ok(())
-}
-
-/// Validate one response's notices: count, per-notice bytes and paths.
-/// Validate one response's total notice count.
-pub fn validate_notice_count(
-    activation: &str,
-    total: usize,
-    limits: &Limits,
-) -> Result<(), StageError> {
-    let max = limits
-        .require(LimitId::MaxNoticesPerResponse)
-        .map_err(|_| StageError::MissingLimit {
-            limit: LimitId::MaxNoticesPerResponse,
-        })?;
-    if total as u64 > max {
-        return Err(StageError::Output {
-            activation: activation.to_owned(),
-            hook: "notices",
-            source: omni_plugin::OutputError::NoticeCountTooLarge {
-                observed: total as u64,
-                configured: max,
-            },
-        });
-    }
-    Ok(())
-}
-
-/// Validate each notice in one result. The response-wide count is checked once
-/// by [`validate_notice_count`], because the contract limit is per hook
-/// response, not per result.
+/// Validate the canonical notice code and shape.
 pub fn validate_notices(
     activation: &str,
     notices: &[Notice],
-    limits: &Limits,
 ) -> Result<(), StageError> {
     for notice in notices {
         notice
-            .validate(limits)
+            .validate()
             .map_err(|error| StageError::InvalidNotice {
                 activation: activation.to_owned(),
                 message: error.to_string(),
@@ -275,17 +225,14 @@ pub fn validate_notices(
     Ok(())
 }
 
-/// Validate a published claim against host limits.
+/// Validate the semantic claim rules.
 pub fn validate_claim(
     activation: &str,
     claim: &Claim,
-    limits: &Limits,
 ) -> Result<(), StageError> {
-    claim
-        .validate(limits)
-        .map_err(|error| StageError::InvalidOutput {
-            activation: activation.to_owned(),
-            hook: "claims",
-            message: error.to_string(),
-        })
+    claim.validate().map_err(|error| StageError::InvalidOutput {
+        activation: activation.to_owned(),
+        hook: "claims",
+        message: error.to_string(),
+    })
 }

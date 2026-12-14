@@ -1,13 +1,11 @@
 //! `project_discovery` component bindings and stage-scoped host services.
 
-use std::sync::Arc;
-use std::time::Duration;
-
 use omni_plugin::{
-    ExistsRequest, InputPath, OwnedPluginServices, ProjectRootId,
-    ReadObservation, ReadRequest,
+    ExistsRequest, InputPath, NeverCancelled, OwnedPluginServices,
+    ProjectRootId, ReadObservation, ReadRequest,
 };
 use serde::Deserialize;
+use std::sync::Arc;
 use wasmtime::component::types::ComponentItem;
 
 mod cache;
@@ -61,105 +59,15 @@ fn sanitize_name(name: &str) -> String {
     out
 }
 
-/// A store limiter that caps the aggregate linear memory across every memory
-/// in the store, not just each memory separately.
-#[derive(Clone)]
-pub struct AggregateMemoryLimiter {
-    limit: usize,
-    used: usize,
-    inner: wasmtime::StoreLimits,
-}
-
-impl AggregateMemoryLimiter {
-    pub fn new(limit: usize, inner: wasmtime::StoreLimits) -> Self {
-        Self {
-            limit,
-            used: 0,
-            inner,
-        }
-    }
-}
-
-impl wasmtime::ResourceLimiter for AggregateMemoryLimiter {
-    fn memory_growing(
-        &mut self,
-        current: usize,
-        desired: usize,
-        maximum: Option<usize>,
-    ) -> wasmtime::Result<bool> {
-        let delta = desired.saturating_sub(current);
-        if self.used.saturating_add(delta) > self.limit {
-            return Err(wasmtime::Error::msg(format!(
-                "aggregate guest memory limit of {} bytes exceeded (used {} + requested {} bytes)",
-                self.limit, self.used, delta
-            )));
-        }
-        let allowed = self.inner.memory_growing(current, desired, maximum)?;
-        if allowed {
-            self.used = self.used.saturating_add(delta);
-        }
-        Ok(allowed)
-    }
-
-    fn memory_grow_failed(
-        &mut self,
-        error: wasmtime::Error,
-    ) -> wasmtime::Result<()> {
-        self.inner.memory_grow_failed(error)
-    }
-
-    fn table_growing(
-        &mut self,
-        current: usize,
-        desired: usize,
-        maximum: Option<usize>,
-    ) -> wasmtime::Result<bool> {
-        self.inner.table_growing(current, desired, maximum)
-    }
-
-    fn table_grow_failed(
-        &mut self,
-        error: wasmtime::Error,
-    ) -> wasmtime::Result<()> {
-        self.inner.table_grow_failed(error)
-    }
-
-    fn instances(&self) -> usize {
-        self.inner.instances()
-    }
-
-    fn tables(&self) -> usize {
-        self.inner.tables()
-    }
-
-    fn memories(&self) -> usize {
-        self.inner.memories()
-    }
-}
-
 /// Host state for one store/instance.
 #[derive(Clone)]
 pub struct HostState {
     pub services: OwnedPluginServices,
-    pub limits: AggregateMemoryLimiter,
-    remaining_read_bytes: u64,
 }
 
 impl HostState {
-    pub fn new(
-        services: OwnedPluginServices,
-        limits: AggregateMemoryLimiter,
-    ) -> Self {
-        let remaining_read_bytes = services
-            .limits
-            .as_ref()
-            .and_then(|limits| limits.get(omni_plugin::LimitId::MaxReadBytes))
-            .unwrap_or(u64::MAX);
-        Self {
-            services,
-            limits,
-            remaining_read_bytes,
-        }
+    pub fn new(services: OwnedPluginServices) -> Self {
+        Self { services }
     }
 }
 
@@ -211,26 +119,12 @@ async fn read_impl(
         .await
         .map_err(|error| host_error("read_denied", error.to_string()))?;
     Ok(match observation {
-        ReadObservation::Found { path, bytes } => {
-            let len = bytes.len() as u64;
-            if len > state.remaining_read_bytes {
-                return Err(host_error(
-                    "limit_exceeded",
-                    format!(
-                        "read of `{}` is {len} bytes, over the {} remaining batch bytes",
-                        path.as_str(),
-                        state.remaining_read_bytes
-                    ),
-                ));
-            }
-            state.remaining_read_bytes -= len;
-            json!({
-                "kind": "found",
-                "path": path.as_str(),
-                "bytes": bytes,
-            })
-            .to_string()
-        }
+        ReadObservation::Found { path, bytes } => json!({
+            "kind": "found",
+            "path": path.as_str(),
+            "bytes": bytes,
+        })
+        .to_string(),
         ReadObservation::Missing { path } => json!({
             "kind": "missing",
             "path": path.as_str(),
@@ -362,14 +256,12 @@ pub struct CompiledPlugin {
     component: wasmtime::component::Component,
     pre: wasmtime::component::InstancePre<HostState>,
     digest: String,
-    retained_bytes: usize,
 }
 
 impl std::fmt::Debug for CompiledPlugin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CompiledPlugin")
             .field("digest", &self.digest)
-            .field("retained_bytes", &self.retained_bytes)
             .finish_non_exhaustive()
     }
 }
@@ -402,17 +294,11 @@ impl CompiledPlugin {
             component,
             pre,
             digest,
-            retained_bytes: bytes.len(),
         })
     }
 
     pub fn digest(&self) -> &str {
         &self.digest
-    }
-
-    /// Captured component bytes retained by this compiled entry.
-    pub fn retained_bytes(&self) -> usize {
-        self.retained_bytes
     }
 
     pub fn component(&self) -> &wasmtime::component::Component {
@@ -425,37 +311,24 @@ impl CompiledPlugin {
         hook: omni_plugin_configurations::PluginHook,
         request: String,
         services: OwnedPluginServices,
-        deadline: Duration,
     ) -> Result<String, InvokeError> {
-        let host_memory = services
-            .limits
-            .as_ref()
-            .and_then(|limits| {
-                limits.get(omni_plugin::LimitId::MaxRuntimeMemoryBytes)
-            })
-            .unwrap_or(usize::MAX as u64)
-            .min(self.engine.config().max_memory_bytes as u64)
-            as usize;
-        let limits = wasmtime::StoreLimitsBuilder::new()
-            .memory_size(host_memory)
-            .instances(8)
-            .trap_on_grow_failure(true)
-            .build();
-        let limits = AggregateMemoryLimiter::new(host_memory, limits);
+        let cancellation = services
+            .cancellation
+            .clone()
+            .unwrap_or_else(|| Arc::new(NeverCancelled));
         let mut store = wasmtime::Store::new(
             self.engine.engine(),
-            HostState::new(services, limits),
+            HostState::new(services),
         );
-        store.limiter(|state| &mut state.limits);
-        store
-            .set_fuel(self.engine.config().fuel_per_attempt)
-            .map_err(|error| {
-                InvokeError::Runtime(crate::engine::RuntimeError::classify(
-                    &error,
-                ))
-            })?;
-        let deadline = deadline.min(self.engine.config().attempt_deadline);
-        store.set_epoch_deadline(self.engine.epoch_deadline(deadline));
+        let epoch_cancellation = Arc::clone(&cancellation);
+        store.epoch_deadline_callback(move |_| {
+            if epoch_cancellation.is_cancelled() {
+                Err(wasmtime::Error::msg("guest cancelled"))
+            } else {
+                Ok(wasmtime::UpdateDeadline::Continue(1))
+            }
+        });
+        store.set_epoch_deadline(1);
         let call = async {
             let instance =
                 self.pre.instantiate_async(&mut store).await.map_err(
@@ -498,16 +371,19 @@ impl CompiledPlugin {
             }
             .map_err(|error| crate::engine::RuntimeError::classify(&error))
         };
-        match tokio::time::timeout(deadline, call).await {
-            Ok(Ok(Ok(value))) => Ok(value),
-            Ok(Ok(Err(error))) => Err(InvokeError::Guest {
+        let result = tokio::select! {
+            result = call => result,
+            () = cancellation.cancelled() => {
+                Err(crate::engine::RuntimeError::Cancelled)
+            }
+        };
+        match result {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(error)) => Err(InvokeError::Guest {
                 kind: error.kind,
                 message: error.message,
             }),
-            Ok(Err(error)) => Err(InvokeError::Runtime(error)),
-            Err(_) => {
-                Err(InvokeError::Runtime(crate::engine::RuntimeError::Deadline))
-            }
+            Err(error) => Err(InvokeError::Runtime(error)),
         }
     }
 }
@@ -623,26 +499,4 @@ pub fn validate_exports(
 
 pub fn _arc<T>(value: T) -> Arc<T> {
     Arc::new(value)
-}
-
-#[cfg(test)]
-mod limiter_tests {
-    use super::*;
-    use wasmtime::ResourceLimiter as _;
-
-    #[test]
-    fn aggregate_memory_cap_charges_every_memory() {
-        let inner = wasmtime::StoreLimitsBuilder::new()
-            .memory_size(1024 * 1024)
-            .trap_on_grow_failure(true)
-            .build();
-        let mut limiter = AggregateMemoryLimiter::new(1024 * 1024, inner);
-
-        // One memory may use 640 KiB.
-        assert!(limiter.memory_growing(0, 640 * 1024, None).unwrap());
-        // A second 640 KiB memory would exceed the 1 MiB aggregate cap.
-        assert!(limiter.memory_growing(0, 640 * 1024, None).is_err());
-        // A smaller second memory still fits.
-        assert!(limiter.memory_growing(0, 128 * 1024, None).unwrap());
-    }
 }

@@ -22,7 +22,7 @@ use omni_configurations::{
     FieldPath, FinalizedProject, LoadedLayer, OverrideLocation, OverrideTier,
     Workspace, attach_cache_enabled_overrides,
 };
-use omni_input_view::{InputBudget, InputError, InputLimits};
+use omni_input_view::InputError;
 use omni_plugin::Cancellation as _;
 use omni_plugin::{
     CatalogRoot, ExplicitProjectKind, InferenceMode, WorkspacePath,
@@ -30,9 +30,9 @@ use omni_plugin::{
 use omni_plugin_configurations::PluginHook;
 use omni_plugin_host::{
     ActivationDefaults, ApplySelection, AssignedRoot, Assignments,
-    BudgetLedger, ComposedContribution, Host, HostConfig, HostIdentityInputs,
-    HostRegistry, InferenceRuntime, PublishToken, SkippedApply, StageError,
-    StaticCatalog, apply_files, resolve_budget_config,
+    ComposedContribution, Host, HostConfig, HostIdentityInputs, HostRegistry,
+    InferenceRuntime, PublishToken, SkippedApply, StageError, StaticCatalog,
+    apply_files,
 };
 use omni_types::OmniPath;
 
@@ -76,9 +76,6 @@ pub struct WorkspaceLoadInputs {
     pub registry: HostRegistry,
     /// Base config with the identity inputs recomputed from the workspace.
     pub config: HostConfig,
-    /// The input-view limits for this load: the pinned value if the runtime has
-    /// one, otherwise the live containment limits.
-    pub input_limits: InputLimits,
     /// Declared input scopes keyed by effective id.
     pub scopes: BTreeMap<String, Vec<omni_plugin::InputScope>>,
     /// Declared scope parse failures keyed by effective id.
@@ -389,16 +386,9 @@ impl omni_plugin::Cancellation for DiscoveryCancellation {
 pub struct DiscoveryOptions {
     /// Use the disk inference store under the context cache directory.
     pub enable_inference_cache: bool,
-    /// Pin the input-view limits. `None` resolves them from the live containment
-    /// configuration on every load.
-    pub input_limits: Option<InputLimits>,
     /// An external cancellation handle shared with the caller.
     pub cancellation: Option<Arc<DiscoveryCancellation>>,
 }
-
-/// Inference cache bounds used by the composition root.
-pub(crate) const INFERENCE_STORE_LIMITS: (usize, u64, u64, u64, usize, u64) =
-    (4, 1 << 20, 4 << 20, 64 << 20, 8, 1 << 20);
 
 /// The inference runtime: the disk store at `cache_dir` (layout
 /// `<cache_dir>/.inference/v1`) scoped to the canonical root. Inputs are
@@ -413,14 +403,6 @@ pub(crate) fn inference_store_inner(
     cache_dir: &Path,
     canonical_root: &Path,
 ) -> InferenceRuntime {
-    let (
-        max_candidates,
-        max_body,
-        max_total,
-        max_lookup,
-        max_records,
-        max_bytes,
-    ) = INFERENCE_STORE_LIMITS;
     InferenceRuntime {
         cache: Arc::new(omni_cache::inference::DiskInferenceCache::new(
             cache_dir,
@@ -429,12 +411,6 @@ pub(crate) fn inference_store_inner(
         scope: omni_cache::inference::CacheScope::from_canonical_root(
             canonical_root,
         ),
-        max_candidates,
-        max_body_bytes: max_body,
-        max_total_bytes: max_total,
-        max_command_lookup_bytes: max_lookup,
-        max_provisional_records: max_records,
-        max_provisional_bytes: max_bytes,
     }
 }
 
@@ -459,11 +435,6 @@ pub struct PluginDiscoveryRuntime {
     inference_is_disk_store: bool,
     input_root: Option<std::path::PathBuf>,
     inputs: Option<Arc<crate::input_view_service::InputViewEvidence>>,
-    /// Command-scoped host ledger shared by every attempt of every load.
-    budget: Arc<Mutex<BudgetLedger>>,
-    /// Command-scoped input budget shared by every view this runtime opens.
-    /// Sized from the resolved input limits on the first load.
-    input_budget: std::sync::OnceLock<Arc<InputBudget>>,
     /// The current pass token. A new one is created per command so a timeout
     /// cannot poison later loads.
     cancellation: std::sync::Mutex<DiscoveryCancellation>,
@@ -475,9 +446,6 @@ pub struct PluginDiscoveryRuntime {
     /// The external-cancellation watcher for the current section. Aborted when
     /// the section ends so watchers do not accumulate.
     pass_watcher: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    /// Input-view limits pinned by the composition root. `None` resolves the
-    /// live containment limits on every load.
-    input_limits_pin: Option<InputLimits>,
     /// Test-only: the effective ids and options configured by the last load.
     #[cfg(test)]
     configured_for_test:
@@ -521,21 +489,15 @@ pub(crate) type InferenceInputsWrapper = Arc<
         + Sync,
 >;
 
-/// What one attempt's host committed, and the input operations charged so far.
+/// What one attempt's host committed.
 #[cfg(test)]
 #[derive(Debug, Clone)]
 pub(crate) struct PassProbe {
-    pub(crate) input_operations: usize,
-    /// Host work units charged to the shared ledger so far.
-    pub(crate) host_units: u64,
     pub(crate) committed: omni_plugin_host::CommittedGraph,
 }
 
 impl PluginDiscoveryRuntime {
     pub fn new(registry: HostRegistry, config: HostConfig) -> Self {
-        let budget = Arc::new(Mutex::new(BudgetLedger::new(
-            resolve_budget_config(&config),
-        )));
         Self {
             registry,
             config,
@@ -544,13 +506,10 @@ impl PluginDiscoveryRuntime {
             inference_is_disk_store: false,
             input_root: None,
             inputs: None,
-            budget,
-            input_budget: std::sync::OnceLock::new(),
             cancellation: Mutex::new(DiscoveryCancellation::default()),
             external_cancellation: DiscoveryCancellation::default(),
             pass_lock: tokio::sync::Mutex::new(()),
             pass_watcher: Mutex::new(None),
-            input_limits_pin: None,
             #[cfg(test)]
             configured_for_test: Mutex::new(Vec::new()),
             #[cfg(test)]
@@ -595,12 +554,6 @@ impl PluginDiscoveryRuntime {
         std::sync::Arc<dyn omni_plugin_host::ExternalPluginRegistrationSource>,
     > {
         lock_unpoisoned(&self.external_source).clone()
-    }
-
-    /// Pin the input-view limits instead of resolving them from containment.
-    pub fn with_input_limits(mut self, limits: InputLimits) -> Self {
-        self.input_limits_pin = Some(limits);
-        self
     }
 
     /// Replace the command's cancellation handle. Every pass observes it.
@@ -648,33 +601,6 @@ impl PluginDiscoveryRuntime {
 
     pub(crate) fn pass_lock(&self) -> &tokio::sync::Mutex<()> {
         &self.pass_lock
-    }
-
-    /// The host budget ledger shared by every pass of this runtime.
-    pub fn budget(&self) -> Arc<Mutex<BudgetLedger>> {
-        Arc::clone(&self.budget)
-    }
-
-    /// A fresh command ledger for one inspection load, leaving the runtime's
-    /// shared ledger untouched.
-    pub fn new_budget(&self) -> Arc<Mutex<BudgetLedger>> {
-        Arc::new(Mutex::new(BudgetLedger::new(resolve_budget_config(
-            &self.config,
-        ))))
-    }
-
-    /// The command input budget shared by every pass of this runtime. `None`
-    /// until the first load sizes it from the resolved input limits.
-    pub fn input_budget(&self) -> Option<Arc<InputBudget>> {
-        self.input_budget.get().map(Arc::clone)
-    }
-
-    /// The command budget, created on first use from `limits`.
-    fn input_budget_for(&self, limits: &InputLimits) -> Arc<InputBudget> {
-        Arc::clone(
-            self.input_budget
-                .get_or_init(|| Arc::new(InputBudget::new(limits.clone()))),
-        )
     }
 
     /// wiring: the pass opens its view on `canonical_root` at load
@@ -767,8 +693,8 @@ impl PluginDiscoveryRuntime {
         self
     }
 
-    /// Rebinds the inference store to `cache_dir`. Budgets, limits
-    /// and cancellation are unchanged; the store is replaced only when the
+    /// Rebinds the inference store to `cache_dir`. Cancellation is unchanged;
+    /// the store is replaced only when the
     /// runtime already has one. A load calls this with its own context's
     /// cache dir, so runtimes shared by reloaded contexts stay per-context.
     pub(crate) fn rebind_inference_cache_dir(&self, cache_dir: &Path) {
@@ -948,8 +874,7 @@ impl PluginDiscoveryRuntime {
     /// Run the host for inferred-only roots and return their finalized projects.
     ///
     /// A pass whose captured inputs changed is retried up to `max_restarts`
-    /// times. Each attempt gets a fresh view, host and per-attempt state, but
-    /// shares the command ledger and input budget, so spent work is not refunded.
+    /// times. Each attempt gets a fresh view, host and per-attempt state.
     #[allow(clippy::result_large_err, clippy::too_many_arguments)]
     pub(crate) async fn inferred_projects(
         &self,
@@ -961,8 +886,6 @@ impl PluginDiscoveryRuntime {
             Vec<omni_configurations::LoadedLayer>,
         >,
         workspace: &WorkspaceLoadInputs,
-        input_budget: Option<Arc<InputBudget>>,
-        host_budget: Option<Arc<Mutex<BudgetLedger>>>,
     ) -> Result<PreparedDiscovery, ContextError> {
         let mut prepared = self
             .inferred_projects_pass(
@@ -971,8 +894,6 @@ impl PluginDiscoveryRuntime {
                 bootstrap,
                 explicit_layers,
                 workspace,
-                input_budget,
-                host_budget,
             )
             .await?;
         for name in &workspace.unmatched {
@@ -1003,8 +924,6 @@ impl PluginDiscoveryRuntime {
             Vec<omni_configurations::LoadedLayer>,
         >,
         workspace: &WorkspaceLoadInputs,
-        input_budget: Option<Arc<InputBudget>>,
-        host_budget: Option<Arc<Mutex<BudgetLedger>>>,
     ) -> Result<PreparedDiscovery, ContextError> {
         if let Some(input_root) = &self.input_root {
             let root = root_dir
@@ -1040,8 +959,6 @@ impl PluginDiscoveryRuntime {
                     workspace,
                     attempt,
                     &classification_changed,
-                    input_budget.clone(),
-                    host_budget.clone(),
                 )
                 .await
             {
@@ -1072,8 +989,6 @@ impl PluginDiscoveryRuntime {
         workspace: &WorkspaceLoadInputs,
         attempt: u32,
         classification_changed: &std::sync::atomic::AtomicBool,
-        input_budget: Option<Arc<InputBudget>>,
-        host_budget: Option<Arc<Mutex<BudgetLedger>>>,
     ) -> Result<PreparedDiscovery, ContextError> {
         #[cfg(test)]
         if let Some(checkpoint) = &self.attempt_checkpoint {
@@ -1084,14 +999,9 @@ impl PluginDiscoveryRuntime {
         // loader-captured bootstrap bytes are re-applied.
         let inputs = match &self.input_root {
             Some(root) => {
-                let budget = input_budget.clone().unwrap_or_else(|| {
-                    self.input_budget_for(&workspace.input_limits)
-                });
                 let view =
                     match crate::input_view_service::InputViewEvidence::open_with(
                         root,
-                        workspace.input_limits.clone(),
-                        Some(budget),
                         self.cancellation().input_handle(),
                         workspace.capabilities.clone(),
                     ) {
@@ -1120,7 +1030,6 @@ impl PluginDiscoveryRuntime {
                                     false,
                                     attempt,
                                     classification_changed,
-                                    host_budget.clone(),
                                 )
                                 .await;
                         }
@@ -1221,7 +1130,6 @@ impl PluginDiscoveryRuntime {
                                         changes: vec![std::path::PathBuf::from(
                                             &relative,
                                         )],
-                                        remainder: 0,
                                         attempts: attempt,
                                     }
                                     .into(),
@@ -1299,7 +1207,6 @@ impl PluginDiscoveryRuntime {
                                     changes: vec![std::path::PathBuf::from(
                                         &path,
                                     )],
-                                    remainder: 0,
                                     attempts: attempt,
                                 }
                                 .into(),
@@ -1344,7 +1251,6 @@ impl PluginDiscoveryRuntime {
             true,
             attempt,
             classification_changed,
-            host_budget,
         )
         .await
     }
@@ -1363,7 +1269,6 @@ impl PluginDiscoveryRuntime {
         allow_inference: bool,
         attempt: u32,
         classification_changed: &std::sync::atomic::AtomicBool,
-        host_budget: Option<Arc<Mutex<BudgetLedger>>>,
     ) -> Result<PreparedDiscovery, ContextError> {
         let infer_capable: BTreeSet<String> = workspace
             .registry
@@ -1422,11 +1327,10 @@ impl PluginDiscoveryRuntime {
                 );
             }
         }
-        let mut host = Host::start_with_budget(
+        let mut host = Host::start(
             &workspace.registry,
             workspace.config.clone(),
             Arc::new(self.cancellation()),
-            host_budget.unwrap_or_else(|| Arc::clone(&self.budget)),
         )
         .map_err(host_start_error)?;
         if let Some(inputs) = inputs {
@@ -1471,10 +1375,6 @@ impl PluginDiscoveryRuntime {
             .map_err(|error| host_stage_error(error, inputs))?;
         #[cfg(test)]
         self.probes.lock().expect("probes").push(PassProbe {
-            input_operations: self
-                .input_budget()
-                .map_or(0, |budget| budget.usage().operations),
-            host_units: self.budget.lock().expect("budget").host_used(),
             committed: host.committed().clone(),
         });
         if self.cancellation().is_cancelled() {
@@ -1627,18 +1527,11 @@ impl PluginDiscoveryRuntime {
                 .revalidate(&self.cancellation().input_handle())
             {
                 Ok(omni_input_view::Revalidation::Unchanged) => {}
-                Ok(omni_input_view::Revalidation::Changed {
-                    changes,
-                    remainder,
-                }) => {
+                Ok(omni_input_view::Revalidation::Changed { changes }) => {
                     host.discard_inference_cache();
-                    // Unlisted changes may include a classification change, so
-                    // a truncated report is never retried.
-                    if remainder > 0
-                        || changes.iter().any(|change| {
-                            is_classification_change(change, workspace, roots)
-                        })
-                    {
+                    if changes.iter().any(|change| {
+                        is_classification_change(change, workspace, roots)
+                    }) {
                         classification_changed
                             .store(true, std::sync::atomic::Ordering::SeqCst);
                     }
@@ -1652,7 +1545,6 @@ impl PluginDiscoveryRuntime {
                                     )
                                 })
                                 .collect(),
-                            remainder,
                             attempts: attempt,
                         }
                         .into(),
@@ -1840,7 +1732,6 @@ async fn check_unselected_markers(
                     .store(true, std::sync::atomic::Ordering::SeqCst);
                 return Err(crate::context::ContextErrorInner::InputsChanged {
                     changes: vec![std::path::PathBuf::from(&path)],
-                    remainder: 0,
                     attempts: attempt,
                 }
                 .into());
@@ -2248,37 +2139,15 @@ pub(crate) fn workspace_load_inputs_with_external(
     }
 
     let mut config = base.config.clone();
-    let mut input_limits = base.input_limits_pin.clone().unwrap_or_default();
     if let Some(workspace) = workspace {
-        let fs = workspace.containment.fs_read_limits().map_err(|error| {
-            plugin_composition_error(".", error.to_string())
-        })?;
-        if base.input_limits_pin.is_none() {
-            input_limits = InputLimits {
-                max_path_bytes: fs.max_path_bytes,
-                max_path_depth: fs.max_path_depth,
-                max_file_bytes: fs.max_file_bytes,
-                max_total_bytes: fs.max_total_bytes,
-                max_tracked_inputs: fs.max_tracked_inputs,
-                max_dir_entries: fs.max_dir_entries,
-                max_total_dir_entries: fs.max_total_dir_entries,
-                max_dir_scan_entries: fs.max_dir_scan_entries,
-                max_operations: fs.max_operations,
-                max_reported_changes: fs.max_reported_changes,
-                max_observations_per_path: fs.max_observations_per_path,
-            };
-        }
         config.identity = HostIdentityInputs {
             permission_profile: Some(permission_profile_encoding(
-                &workspace.containment,
                 &workspace.capabilities,
             )?),
-            input_limits: input_limits_encoding(&input_limits),
         };
     } else {
         config.identity = HostIdentityInputs {
             permission_profile: base.config.identity.permission_profile.clone(),
-            input_limits: input_limits_encoding(&input_limits),
         };
     }
 
@@ -2302,7 +2171,6 @@ pub(crate) fn workspace_load_inputs_with_external(
         unmatched,
         registry,
         config,
-        input_limits,
         scopes,
         scope_errors,
         workspace_root: workspace_root.to_path_buf(),
@@ -2315,39 +2183,15 @@ pub(crate) fn workspace_load_inputs_with_external(
     })
 }
 
-/// The permission-profile identity: the workspace containment and capability
-/// policy as their canonical JSON, with explicit field names.
+/// The permission-profile identity: the workspace capability policy as its
+/// canonical JSON.
 #[allow(clippy::result_large_err)]
 fn permission_profile_encoding(
-    containment: &omni_configurations::ContainmentConfiguration,
     capabilities: &impl serde::Serialize,
 ) -> Result<String, ContextError> {
-    let containment = serde_json::to_string(containment)
-        .map_err(|error| plugin_composition_error(".", error.to_string()))?;
     let capabilities = serde_json::to_string(capabilities)
         .map_err(|error| plugin_composition_error(".", error.to_string()))?;
-    Ok(format!(
-        "containment={containment};capabilities={capabilities}"
-    ))
-}
-
-/// The input-limits identity: every field, in declaration order, as
-/// `name=value`. Equal limits encode equal; any changed field changes the value.
-fn input_limits_encoding(limits: &InputLimits) -> String {
-    format!(
-        "max_path_bytes={};max_path_depth={};max_file_bytes={};max_total_bytes={};max_tracked_inputs={};max_dir_entries={};max_total_dir_entries={};max_dir_scan_entries={};max_operations={};max_reported_changes={};max_observations_per_path={}",
-        limits.max_path_bytes,
-        limits.max_path_depth,
-        limits.max_file_bytes,
-        limits.max_total_bytes,
-        limits.max_tracked_inputs,
-        limits.max_dir_entries,
-        limits.max_total_dir_entries,
-        limits.max_dir_scan_entries,
-        limits.max_operations,
-        limits.max_reported_changes,
-        limits.max_observations_per_path,
-    )
+    Ok(format!("capabilities={capabilities}"))
 }
 
 /// The declared discovery input scope of each registration, by effective id.
@@ -3299,12 +3143,6 @@ fn build_plugin_inspection(
         });
     }
 
-    let mut effective_limits = BTreeMap::new();
-    for (id, value) in workspace.config.limits.iter() {
-        effective_limits.insert(id.as_ref().to_owned(), value);
-    }
-    let input = &workspace.input_limits;
-
     let mut inspection = pi::PluginInspection {
         negotiation,
         activations,
@@ -3313,22 +3151,6 @@ fn build_plugin_inspection(
             groups: claim_groups,
             omitted_groups: omitted.claim_groups,
             omitted_samples: omitted.claim_samples,
-        },
-        limits: pi::PluginLimits {
-            effective: effective_limits,
-            input: pi::InputLimitsInfo {
-                max_path_bytes: input.max_path_bytes,
-                max_path_depth: input.max_path_depth,
-                max_file_bytes: input.max_file_bytes,
-                max_total_bytes: input.max_total_bytes,
-                max_tracked_inputs: input.max_tracked_inputs,
-                max_dir_entries: input.max_dir_entries,
-                max_total_dir_entries: input.max_total_dir_entries,
-                max_dir_scan_entries: input.max_dir_scan_entries,
-                max_operations: input.max_operations,
-                max_reported_changes: input.max_reported_changes,
-                max_observations_per_path: input.max_observations_per_path,
-            },
         },
         omitted,
     };
@@ -3361,8 +3183,8 @@ mod tests {
     };
     use omni_plugin_configurations::PluginManifest;
     use omni_plugin_host::{
-        ActivationRegistration, BatchConfig, BudgetConfig, HostConfig,
-        HostIdentityInputs, HostRegistry,
+        ActivationRegistration, BatchConfig, HostConfig, HostIdentityInputs,
+        HostRegistry,
     };
     use omni_tracing_subscriber::TracingConfig;
     use semver::Version;
@@ -3473,32 +3295,6 @@ mod tests {
     }
 
     fn config() -> HostConfig {
-        let mut limits = omni_plugin::Limits::new();
-        for (limit, value) in [
-            (omni_plugin::LimitId::MaxPathBytes, 1024),
-            (omni_plugin::LimitId::MaxTaskNameBytes, 256),
-            (omni_plugin::LimitId::MaxStateBytes, 4096),
-            (omni_plugin::LimitId::MaxNoticeBytes, 4096),
-            (omni_plugin::LimitId::MaxNoticesPerResponse, 16),
-            (omni_plugin::LimitId::MaxClaimsPerRoot, 16),
-            (omni_plugin::LimitId::MaxClaimBytes, 8192),
-            (omni_plugin::LimitId::MaxClaimsTotal, 128),
-            (omni_plugin::LimitId::MaxPackageNameBytes, 256),
-            (omni_plugin::LimitId::MaxPackageSystemBytes, 256),
-            (omni_plugin::LimitId::MaxVersionBytes, 128),
-            (omni_plugin::LimitId::MaxQueriesPerCall, 16),
-            (omni_plugin::LimitId::MaxPageSize, 50),
-            (omni_plugin::LimitId::MaxPageBytes, 1 << 20),
-            (omni_plugin::LimitId::MaxPriorContributionsPerRoot, 8),
-            (omni_plugin::LimitId::MaxPriorContributionBytes, 1 << 16),
-            (omni_plugin::LimitId::MaxInspectionEntries, 16),
-            (omni_plugin::LimitId::MaxInspectionBytes, 4096),
-            (omni_plugin::LimitId::MaxIndexEntries, 64),
-            (omni_plugin::LimitId::MaxIndexDepth, 8),
-            (omni_plugin::LimitId::MaxOutputBytes, 1 << 20),
-        ] {
-            limits.set(limit, value).unwrap();
-        }
         HostConfig {
             support: HostSupport {
                 envelopes: vec![EnvelopeSupport {
@@ -3511,16 +3307,12 @@ mod tests {
                     vec![Version::new(0, 1, 0)],
                 )]),
             },
-            limits,
-            budgets: BudgetConfig::new(100_000, 100_000, 64, 8),
             batches: BatchConfig {
                 max_roots: 8,
-                max_bytes: 1 << 20,
                 max_concurrency: 2,
             },
             identity: HostIdentityInputs {
                 permission_profile: Some("test".into()),
-                input_limits: "test".into(),
             },
         }
     }
@@ -4202,12 +3994,6 @@ mod tests {
                 scope: omni_cache::inference::CacheScope::from_canonical_root(
                     tmp.path(),
                 ),
-                max_candidates: 4,
-                max_body_bytes: 1 << 20,
-                max_total_bytes: 4 << 20,
-                max_command_lookup_bytes: 64 << 20,
-                max_provisional_records: 8,
-                max_provisional_bytes: 1 << 20,
             });
         let roots = RootIndex {
             roots: Vec::new(),
@@ -4229,8 +4015,6 @@ mod tests {
                     Path::new("."),
                 )
                 .unwrap(),
-                None,
-                None,
             )
             .await;
         assert!(
@@ -4309,8 +4093,6 @@ mod tests {
                     Path::new("."),
                 )
                 .unwrap(),
-                None,
-                None,
             )
             .await
             .unwrap();
@@ -4378,8 +4160,6 @@ mod tests {
                     Path::new("."),
                 )
                 .unwrap(),
-                None,
-                None,
             )
             .await
             .err()
@@ -4922,7 +4702,6 @@ mod tests {
         let context = solo_context(tmp.path(), runtime.clone());
         let projects = context.load_project_configurations().await.unwrap();
         assert!(projects.iter().any(|project| project.name == "solo"));
-        assert_eq!(runtime.budget().lock().unwrap().attempts(), 2);
         let compositions = runtime
             .compositions_for_test()
             .expect("the latest attempt recorded its compositions");
@@ -4935,48 +4714,6 @@ mod tests {
             "the retried attempt replays the apply file it read"
         );
         assert_eq!(compositions.len(), 1, "no entry for another root");
-    }
-
-    #[tokio::test]
-    async fn a_classification_change_in_the_truncated_remainder_is_not_retried()
-    {
-        let tmp = tempfile::tempdir().unwrap();
-        let marker = solo_workspace(tmp.path());
-        let Some(inputs) =
-            crate::input_view_service::test_input_evidence(tmp.path())
-        else {
-            return;
-        };
-        let attempts = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let seen = attempts.clone();
-        let runtime = Arc::new(
-            PluginDiscoveryRuntime::new(
-                javascript_registry(Arc::new(Infer::default())),
-                config(),
-            )
-            .with_input_view(Arc::new(inputs))
-            .with_input_limits(InputLimits {
-                max_reported_changes: 0,
-                ..InputLimits::default()
-            })
-            .with_max_restarts_for_test(1)
-            .with_attempt_checkpoint_for_test(Arc::new(move |attempt| {
-                seen.fetch_max(attempt, std::sync::atomic::Ordering::SeqCst);
-            }))
-            .with_finalize_checkpoint_for_test(checkpoint(
-                move || {
-                    let _ = std::fs::remove_file(&marker);
-                },
-            )),
-        );
-        let context = solo_context(tmp.path(), runtime);
-        let error = context.load_project_configurations().await.unwrap_err();
-        assert_eq!(error.kind(), crate::ContextErrorKind::InputsChanged);
-        assert_eq!(
-            attempts.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "a truncated classification change is not retried"
-        );
     }
 
     #[tokio::test]
@@ -5097,8 +4834,6 @@ mod tests {
         let inputs =
             match crate::input_view_service::InputViewEvidence::open_with(
                 tmp.path(),
-                InputLimits::default(),
-                None,
                 cancellation,
                 CapabilityRules::default(),
             ) {
@@ -6109,31 +5844,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn tightening_containment_moves_the_host_identity() {
-        let runtime =
-            javascript_runtime(javascript_registry(Arc::new(Infer::default())));
-        let load = |max_file_bytes: u64| {
-            let workspace: omni_configurations::WorkspaceConfiguration =
-                serde_json::from_str(&format!(
-                    r#"{{"projects":[],"plugins":[],"containment":{{"limits":{{"fs":{{"read":{{"max_file_bytes":{max_file_bytes}}}}}}}}}}}"#
-                ))
-                .unwrap();
-            workspace_load_inputs(
-                &runtime,
-                Some(&workspace),
-                Path::new("/ws"),
-                Path::new("/ws/workspace.omni.yaml"),
-            )
-            .unwrap()
-            .config
-            .identity
-        };
-        let loose = load(1 << 20);
-        let tight = load(1024);
-        assert_ne!(loose, tight, "a tighter input limit changes the identity");
-    }
-
     /// Accepts `build` and `lint` for every root with no description.
     struct BuildAndLint;
 
@@ -6292,103 +6002,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn containment_limits_reach_the_input_view() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(
-            tmp.path().join("workspace.omni.yaml"),
-            "projects:\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\ncontainment:\n  limits:\n    fs:\n      read:\n        max_file_bytes: 1\n",
-        )
-        .unwrap();
-        Tree::new()
-            .file("solo/package.json", "{}")
-            .write_to(tmp.path());
-        let Some(runtime) = runtime_with_test_inputs(
-            tmp.path(),
-            javascript_registry_for_test(Arc::new(Infer::default())),
-        ) else {
-            return;
-        };
-        let error = solo_context(tmp.path(), runtime)
-            .load_project_configurations()
-            .await
-            .unwrap_err();
-        assert!(
-            input_view_code(&error),
-            "the configured one-byte file limit rejects the marker: {error}"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_pinned_input_limit_overrides_the_containment_limits() {
-        let tmp = tempfile::tempdir().unwrap();
-        solo_workspace(tmp.path());
-        let Some(inputs) =
-            crate::input_view_service::test_input_evidence(tmp.path())
-        else {
-            return;
-        };
-        let runtime = Arc::new(
-            PluginDiscoveryRuntime::new(
-                javascript_registry(Arc::new(Infer::default())),
-                config(),
-            )
-            .with_input_view(Arc::new(inputs))
-            .with_input_limits(InputLimits {
-                max_file_bytes: 1,
-                ..InputLimits::default()
-            }),
-        );
-        let error = solo_context(tmp.path(), runtime)
-            .load_project_configurations()
-            .await
-            .unwrap_err();
-        assert!(input_view_code(&error), "{error}");
-    }
-
-    #[test]
-    fn identity_is_deterministic_and_limit_sensitive() {
-        let runtime =
-            javascript_runtime(javascript_registry(Arc::new(Infer::default())));
-        let identity = |max_file_bytes: u64| {
-            let workspace: omni_configurations::WorkspaceConfiguration =
-                serde_json::from_str(&format!(
-                    r#"{{"projects":[],"plugins":[],"containment":{{"limits":{{"fs":{{"read":{{"max_file_bytes":{max_file_bytes}}}}}}}}}}}"#
-                ))
-                .unwrap();
-            workspace_load_inputs(
-                &runtime,
-                Some(&workspace),
-                Path::new("/ws"),
-                Path::new("/ws/workspace.omni.yaml"),
-            )
-            .unwrap()
-            .config
-            .identity
-        };
-        let first = identity(1024);
-        assert_eq!(first, identity(1024), "equal inputs hash equal");
-        assert_ne!(
-            first,
-            identity(2048),
-            "a changed limit changes the identity"
-        );
-        assert!(
-            first.input_limits.starts_with(
-                "max_path_bytes=4096;max_path_depth=64;max_file_bytes=1024;"
-            ),
-            "explicit field encoding: {}",
-            first.input_limits
-        );
-        assert!(
-            first
-                .permission_profile
-                .as_deref()
-                .is_some_and(|profile| profile.starts_with("containment={")),
-            "explicit permission profile encoding"
-        );
-    }
-
-    #[tokio::test]
     async fn pass_time_change_recovers_with_one_restart() {
         let tmp = tempfile::tempdir().unwrap();
         let marker = solo_workspace(tmp.path());
@@ -6418,7 +6031,6 @@ mod tests {
             2,
             "the mutated attempt is retried once"
         );
-        assert_eq!(runtime.budget().lock().unwrap().attempts(), 2);
     }
 
     #[tokio::test]
@@ -6716,23 +6328,12 @@ mod tests {
         );
     }
 
-    /// Cancels the command at the commit checkpoint. The checkpoint first
-    /// asserts that the accepted pass still holds provisional bytes, so the
-    /// cancel really lands after a record was staged. The runtime's budget is
-    /// filled into `slot` once the runtime exists.
+    /// Cancels the command at the commit checkpoint.
     fn cancel_at_commit_checkpoint(
         cancellation: &DiscoveryCancellation,
-        slot: Arc<Mutex<Option<Arc<Mutex<BudgetLedger>>>>>,
     ) -> Arc<dyn Fn() + Send + Sync> {
         let trigger = cancellation.clone();
-        Arc::new(move || {
-            let budget = slot.lock().unwrap().clone().expect("budget slot");
-            assert!(
-                budget.lock().unwrap().retained_bytes() > 0,
-                "a record is staged before the cancel"
-            );
-            trigger.cancel();
-        })
+        Arc::new(move || trigger.cancel())
     }
 
     #[tokio::test]
@@ -6746,7 +6347,6 @@ mod tests {
         };
         let cancellation = DiscoveryCancellation::default();
         let cache = Arc::new(CountingCache::default());
-        let slot = Arc::new(Mutex::new(None));
         let runtime = Arc::new(
             PluginDiscoveryRuntime::new(
                 cached_javascript_registry(Arc::new(Infer::default())),
@@ -6756,12 +6356,9 @@ mod tests {
             .with_cancellation(cancellation.clone())
             .with_commit_checkpoint_for_test(cancel_at_commit_checkpoint(
                 &cancellation,
-                slot.clone(),
             ))
             .with_inference(cached_runtime(tmp.path(), cache.clone())),
         );
-        *slot.lock().unwrap() = Some(runtime.budget());
-        let retained_before = runtime.budget().lock().unwrap().retained_bytes();
         let Err(error) = solo_context(tmp.path(), runtime.clone())
             .into_loaded()
             .await
@@ -6771,11 +6368,6 @@ mod tests {
         assert_eq!(
             error.kind(),
             crate::ContextErrorKind::PluginDiscoveryCancelled
-        );
-        assert_eq!(
-            runtime.budget().lock().unwrap().retained_bytes(),
-            retained_before,
-            "a cancelled pass releases its staged bytes"
         );
         assert_eq!(
             cache.publishes.load(std::sync::atomic::Ordering::SeqCst),
@@ -6796,7 +6388,6 @@ mod tests {
         };
         let cancellation = DiscoveryCancellation::default();
         let cache = Arc::new(CountingCache::default());
-        let slot = Arc::new(Mutex::new(None));
         let runtime = Arc::new(
             PluginDiscoveryRuntime::new(
                 cached_javascript_registry(Arc::new(Infer::default())),
@@ -6806,11 +6397,9 @@ mod tests {
             .with_cancellation(cancellation.clone())
             .with_commit_checkpoint_for_test(cancel_at_commit_checkpoint(
                 &cancellation,
-                slot.clone(),
             ))
             .with_inference(cached_runtime(tmp.path(), cache.clone())),
         );
-        *slot.lock().unwrap() = Some(runtime.budget());
         let error = solo_context(tmp.path(), runtime)
             .load_project_config_entries()
             .await
@@ -6882,67 +6471,6 @@ mod tests {
             0,
             "a cancelled pass publishes nothing"
         );
-    }
-
-    #[tokio::test]
-    async fn command_ledger_and_input_budget_are_shared_across_passes() {
-        let tmp = tempfile::tempdir().unwrap();
-        let marker = solo_workspace(tmp.path());
-        let handler = Arc::new(Infer::default());
-        let Some(runtime) =
-            runtime_with_test_inputs(tmp.path(), javascript_registry(handler))
-        else {
-            return;
-        };
-        let roots = solo_roots(&marker);
-        let bootstrap = runtime.begin_load();
-        runtime
-            .inferred_projects(
-                tmp.path(),
-                &roots,
-                &bootstrap,
-                &BTreeMap::new(),
-                &workspace_load_inputs(
-                    &runtime,
-                    Some(&named_javascript_workspace()),
-                    Path::new("."),
-                    Path::new("."),
-                )
-                .unwrap(),
-                None,
-                None,
-            )
-            .await
-            .unwrap()
-            .commit()
-            .await
-            .unwrap();
-        let first_ops = runtime.input_budget().unwrap().usage().operations;
-        let first_attempts = runtime.budget().lock().unwrap().attempts();
-        runtime
-            .inferred_projects(
-                tmp.path(),
-                &roots,
-                &bootstrap,
-                &BTreeMap::new(),
-                &workspace_load_inputs(
-                    &runtime,
-                    Some(&named_javascript_workspace()),
-                    Path::new("."),
-                    Path::new("."),
-                )
-                .unwrap(),
-                None,
-                None,
-            )
-            .await
-            .unwrap()
-            .commit()
-            .await
-            .unwrap();
-        assert_eq!(first_attempts, 1);
-        assert_eq!(runtime.budget().lock().unwrap().attempts(), 2);
-        assert!(runtime.input_budget().unwrap().usage().operations > first_ops);
     }
 
     #[tokio::test]
@@ -7150,12 +6678,6 @@ mod tests {
             scope: omni_cache::inference::CacheScope::from_canonical_root(
                 &std::fs::canonicalize(root).unwrap(),
             ),
-            max_candidates: 4,
-            max_body_bytes: 1 << 20,
-            max_total_bytes: 4 << 20,
-            max_command_lookup_bytes: 64 << 20,
-            max_provisional_records: 8,
-            max_provisional_bytes: 1 << 20,
         }
     }
 
@@ -7324,71 +6846,6 @@ mod tests {
             .collect();
         assert!(!states.is_empty());
         assert!(states.iter().all(|state| state.bytes == b"call-1"));
-
-        assert!(probes[0].input_operations > 0, "attempt 1 charged reads");
-        assert!(
-            probes[1].input_operations > probes[0].input_operations,
-            "attempt 2 adds its reads to the command budget"
-        );
-        assert!(probes[0].host_units > 0, "attempt 1 charged host work");
-        assert!(
-            probes[1].host_units > probes[0].host_units,
-            "attempt 2 adds its work to the shared host ledger"
-        );
-    }
-
-    #[tokio::test]
-    async fn restart_attempt_two_has_only_the_remaining_host_work() {
-        async fn spend(
-            host_units: u64,
-        ) -> Option<(Result<(), ContextError>, Arc<PluginDiscoveryRuntime>)>
-        {
-            let tmp = tempfile::tempdir().unwrap();
-            let marker = solo_workspace(tmp.path());
-            let inputs =
-                crate::input_view_service::test_input_evidence(tmp.path())?;
-            let mut limited = config();
-            limited.budgets.host_units = host_units;
-            let runtime = Arc::new(
-                PluginDiscoveryRuntime::new(
-                    evolving_registry(Arc::new(Evolving {
-                        marker,
-                        calls: std::sync::atomic::AtomicUsize::new(0),
-                    })),
-                    limited,
-                )
-                .with_input_view(Arc::new(inputs))
-                .with_max_restarts_for_test(1),
-            );
-            let context = solo_context(tmp.path(), runtime.clone());
-            let result = context.load_project_configurations().await;
-            Some((result.map(|_| ()), runtime))
-        }
-        let Some((unlimited, runtime)) = spend(u64::MAX / 4).await else {
-            return;
-        };
-        unlimited.unwrap();
-        let probes = runtime.probes_for_test();
-        let first = probes[0].host_units;
-        let second = probes[1].host_units - first;
-        assert!(second > 0);
-
-        // Attempt 1 fits; attempt 2 needs more than the remainder.
-        let budget = first + second / 2;
-        let Some((limited, runtime)) = spend(budget).await else {
-            return;
-        };
-        let error = limited.unwrap_err();
-        assert_ne!(error.kind(), crate::ContextErrorKind::InputsChanged);
-        // Only attempt 1 reached its probe; attempt 2 was rejected by the ledger.
-        let probes = runtime.probes_for_test();
-        assert_eq!(probes.len(), 1, "attempt 2 was rejected before its probe");
-        let used = runtime.budget().lock().unwrap().host_used();
-        assert!(used <= budget, "no overspend: used {used} of {budget}");
-        assert_eq!(
-            used, first,
-            "the rejected charge is atomic: no partial spend"
-        );
     }
 
     #[tokio::test]
@@ -8437,7 +7894,7 @@ mod tests {
 
     #[cfg(feature = "plugin-native-builtins")]
     #[tokio::test]
-    async fn reload_keeps_the_builtin_runtime_and_budgets() {
+    async fn reload_keeps_the_builtin_runtime() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("workspace.omni.yaml"),
@@ -8899,11 +8356,6 @@ mod tests {
             0,
             "a rejected pass writes no .inference records"
         );
-        assert_eq!(
-            runtime.budget().lock().unwrap().retained_bytes(),
-            0,
-            "provisional bytes are released after accept_pass"
-        );
 
         toggle
             .dangling
@@ -8924,7 +8376,6 @@ mod tests {
             cache.publishes.load(std::sync::atomic::Ordering::SeqCst) > 0,
             "the accepted reload publishes"
         );
-        assert_eq!(runtime.budget().lock().unwrap().retained_bytes(), 0);
     }
 
     #[tokio::test]
@@ -9068,7 +8519,6 @@ mod tests {
             0,
             "an exhausted restart publishes nothing"
         );
-        assert_eq!(runtime.budget().lock().unwrap().retained_bytes(), 0);
 
         let Some(inputs) =
             crate::input_view_service::test_input_evidence(tmp.path())
@@ -9182,7 +8632,6 @@ mod tests {
             0,
             "cache prune never publishes"
         );
-        assert_eq!(runtime.budget().lock().unwrap().retained_bytes(), 0);
 
         solo_context(tmp.path(), runtime)
             .into_loaded()
@@ -9217,7 +8666,6 @@ mod tests {
             0,
             "a dangling edge publishes nothing"
         );
-        assert_eq!(runtime.budget().lock().unwrap().retained_bytes(), 0);
 
         toggle
             .edge
@@ -9318,11 +8766,6 @@ mod tests {
             0,
             "no .inference records"
         );
-        assert_eq!(
-            runtime.budget().lock().unwrap().retained_bytes(),
-            0,
-            "no provisional bytes"
-        );
 
         toggle.own.store(false, std::sync::atomic::Ordering::SeqCst);
         let loaded = solo_context(tmp.path(), runtime)
@@ -9371,8 +8814,6 @@ mod tests {
                     Path::new("."),
                 )
                 .unwrap(),
-                None,
-                None,
             )
             .await
         else {
@@ -9382,7 +8823,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn prepared_drop_releases_provisional_bytes_after_accept() {
+    async fn prepared_drop_publishes_nothing() {
         let tmp = tempfile::tempdir().unwrap();
         let marker = solo_workspace(tmp.path());
         let cache = Arc::new(CountingCache::default());
@@ -9415,17 +8856,10 @@ mod tests {
                     Path::new("."),
                 )
                 .unwrap(),
-                None,
-                None,
             )
             .await
             .unwrap();
-        assert!(
-            runtime.budget().lock().unwrap().retained_bytes() > 0,
-            "the accepted pass holds its provisional bytes before release"
-        );
         drop(prepared);
-        assert_eq!(runtime.budget().lock().unwrap().retained_bytes(), 0);
         assert_eq!(
             cache.publishes.load(std::sync::atomic::Ordering::SeqCst),
             0
@@ -9694,11 +9128,6 @@ mod tests {
             "a disabled entry omits its registration on reload"
         );
         let last = disabled.plugin_discovery_for_test().unwrap();
-        assert!(Arc::ptr_eq(&runtime.budget(), &last.budget()));
-        assert!(Arc::ptr_eq(
-            &runtime.input_budget().unwrap(),
-            &last.input_budget().unwrap()
-        ));
         runtime.cancellation().cancel();
         assert!(
             last.cancellation().is_cancelled(),
@@ -9771,44 +9200,6 @@ mod tests {
             Some("second"),
             "the edited apply value is used by the next load"
         );
-    }
-
-    #[tokio::test]
-    async fn discovery_tightened_containment_misses_the_old_scope() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_path = tmp.path().join("workspace.omni.yaml");
-        let with_limit = |bytes: u64| {
-            format!(
-                "projects:\n  - solo/**\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\ncontainment:\n  limits:\n    fs:\n      read:\n        max_file_bytes: {bytes}\n"
-            )
-        };
-        std::fs::write(&config_path, with_limit(4096)).unwrap();
-        Tree::new()
-            .file("solo/package.json", "{}")
-            .write_to(tmp.path());
-        if crate::input_view_service::test_input_evidence(tmp.path()).is_none()
-        {
-            return;
-        }
-        let context = discovery_context_for_test(tmp.path(), true);
-        let cold = context.clone().into_loaded().await.unwrap();
-        let cold = cold.retained_discovery().unwrap().metrics;
-        assert!(cold.dispatches > 0, "the cold load dispatches");
-
-        let warm = context.clone().into_loaded().await.unwrap();
-        let warm = warm.retained_discovery().unwrap().metrics;
-        assert!(warm.inference_hits > 0, "the same identity hits");
-        assert_eq!(warm.dispatches, 0);
-
-        std::fs::write(&config_path, with_limit(2048)).unwrap();
-        let reloaded = context.reload().unwrap();
-        let tightened = reloaded.into_loaded().await.unwrap();
-        let tightened = tightened.retained_discovery().unwrap().metrics;
-        assert_eq!(
-            tightened.inference_hits, 0,
-            "a tighter ceiling moves identity, so the old record is not reused"
-        );
-        assert!(tightened.dispatches > 0, "the handler reruns");
     }
 
     #[tokio::test]
@@ -10416,11 +9807,6 @@ mod tests {
             .expect_err("the un-ignored lockfile now selects");
         assert_eq!(error.kind(), crate::ContextErrorKind::InputsChanged);
         assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert_eq!(
-            runtime.budget().lock().unwrap().retained_bytes(),
-            0,
-            "the rejected pass releases its provisional records"
-        );
         solo_context(tmp.path(), runtime)
             .load_project_configurations()
             .await
@@ -10557,8 +9943,6 @@ mod tests {
                     Path::new("."),
                 )
                 .unwrap(),
-                None,
-                None,
             )
             .await
         else {
@@ -10594,110 +9978,6 @@ mod tests {
             "the canonical root reuses the record written through the link"
         );
         assert_eq!(metrics.dispatches, 0);
-    }
-
-    #[tokio::test]
-    async fn input_budget_is_sized_from_the_pinned_limits_on_first_load() {
-        let tmp = tempfile::tempdir().unwrap();
-        let marker = solo_workspace(tmp.path());
-        let supported =
-            crate::input_view_service::test_input_evidence(tmp.path())
-                .is_some();
-        let runtime = Arc::new(
-            PluginDiscoveryRuntime::new(
-                javascript_registry(Arc::new(Infer::default())),
-                config(),
-            )
-            .with_input_root_for_test(
-                std::fs::canonicalize(tmp.path()).unwrap(),
-            )
-            .with_input_limits(InputLimits {
-                max_operations: 8,
-                ..InputLimits::default()
-            }),
-        );
-        assert!(runtime.input_budget().is_none(), "unsized before a load");
-        let roots = solo_roots(&marker);
-        let bootstrap = runtime.begin_load();
-        runtime
-            .inferred_projects(
-                tmp.path(),
-                &roots,
-                &bootstrap,
-                &BTreeMap::new(),
-                &workspace_load_inputs(
-                    &runtime,
-                    Some(&named_javascript_workspace()),
-                    Path::new("."),
-                    Path::new("."),
-                )
-                .unwrap(),
-                None,
-                None,
-            )
-            .await
-            .unwrap()
-            .commit()
-            .await
-            .unwrap();
-        // Without containment the pass runs live and charges no view budget.
-        if supported {
-            assert_eq!(
-                runtime.input_budget().unwrap().usage().operations,
-                4,
-                "a solo pass costs four view operations"
-            );
-            assert_eq!(
-                runtime.input_budget().unwrap().limits().max_operations,
-                8,
-                "the command budget uses the resolved limits, not the defaults"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn command_budget_caps_the_total_operations() {
-        let tmp = tempfile::tempdir().unwrap();
-        let marker = solo_workspace(tmp.path());
-        if crate::input_view_service::test_input_evidence(tmp.path()).is_none()
-        {
-            return;
-        }
-        let runtime = Arc::new(
-            PluginDiscoveryRuntime::new(
-                javascript_registry(Arc::new(Infer::default())),
-                config(),
-            )
-            .with_input_root_for_test(
-                std::fs::canonicalize(tmp.path()).unwrap(),
-            )
-            .with_input_limits(InputLimits {
-                max_operations: 2,
-                ..InputLimits::default()
-            }),
-        );
-        let roots = solo_roots(&marker);
-        let bootstrap = runtime.begin_load();
-        let result = runtime
-            .inferred_projects(
-                tmp.path(),
-                &roots,
-                &bootstrap,
-                &BTreeMap::new(),
-                &workspace_load_inputs(
-                    &runtime,
-                    Some(&named_javascript_workspace()),
-                    Path::new("."),
-                    Path::new("."),
-                )
-                .unwrap(),
-                None,
-                None,
-            )
-            .await;
-        assert!(result.is_err(), "the workspace operation cap rejects");
-        let used = runtime.input_budget().unwrap().usage().operations;
-        assert!(used <= 2, "the command total stays within the cap: {used}");
     }
 }
 
@@ -10932,24 +10212,25 @@ mod inspection_tests {
             ArtifactModuleInfo, CacheOutcome, ClaimGroup, ClaimSummary,
             DependencySlotInfo, FieldProvenance, InferenceCacheInfo,
             ModuleDeclaration, OverriddenContributorInfo, PackageSystemsInfo,
-            PluginActivation, PluginInspection, PluginLimits,
-            PluginNegotiation, PluginRoot, ReadGrant, SkippedModuleInfo,
+            PluginActivation, PluginInspection, PluginNegotiation, PluginRoot,
+            ReadGrant, SkippedModuleInfo,
         };
-        let mut inspection = PluginInspection::default();
-        inspection.limits = PluginLimits::default();
-        inspection.negotiation = Some(PluginNegotiation {
-            envelope: "0.1.0".into(),
-            api: "0.1.0".into(),
-            features: (0..70).map(|i| format!("f{i}")).collect(),
-            skipped_modules: (0..70)
-                .map(|i| SkippedModuleInfo {
-                    activation: "a".into(),
-                    module: format!("m{i}"),
-                    requested: "1".into(),
-                    reason: "x".into(),
-                })
-                .collect(),
-        });
+        let mut inspection = PluginInspection {
+            negotiation: Some(PluginNegotiation {
+                envelope: "0.1.0".into(),
+                api: "0.1.0".into(),
+                features: (0..70).map(|i| format!("f{i}")).collect(),
+                skipped_modules: (0..70)
+                    .map(|i| SkippedModuleInfo {
+                        activation: "a".into(),
+                        module: format!("m{i}"),
+                        requested: "1".into(),
+                        reason: "x".into(),
+                    })
+                    .collect(),
+            }),
+            ..PluginInspection::default()
+        };
         for index in 0..130 {
             let scope = crate::plugin_inspection::InspectedInputScope {
                 include: (0..40)
@@ -11140,175 +10421,5 @@ mod inspection_tests {
             ),
             "package-dependency"
         );
-    }
-
-    use crate::plugin_discovery::DiscoveryOptions;
-    use omni_diagnostic::Diagnostic as _;
-    use omni_plugin_host::HostConfig;
-    use omni_tracing_subscriber::TracingConfig;
-    use system_traits::impls::RealSys;
-
-    struct SlowSource {
-        dropped: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    }
-
-    #[async_trait::async_trait]
-    impl omni_plugin_host::ExternalPluginRegistrationSource for SlowSource {
-        async fn registrations(
-            &self,
-            _workspace: &omni_configurations::WorkspaceConfiguration,
-            _workspace_root: &std::path::Path,
-            _sources_dir: &std::path::Path,
-            _lockfile_path: &std::path::Path,
-            _cancellation: &dyn omni_plugin::Cancellation,
-            _deadline: std::time::Instant,
-        ) -> Result<
-            Vec<omni_plugin_host::ExternalPluginRegistration>,
-            omni_plugin_host::ExternalPluginLoadError,
-        > {
-            struct Guard(std::sync::Arc<std::sync::atomic::AtomicBool>);
-            impl Drop for Guard {
-                fn drop(&mut self) {
-                    self.0.store(true, std::sync::atomic::Ordering::SeqCst);
-                }
-            }
-            let _guard = Guard(self.dropped.clone());
-            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-            Ok(Vec::new())
-        }
-    }
-
-    struct FailOnceSource {
-        first: std::sync::atomic::AtomicBool,
-    }
-
-    #[async_trait::async_trait]
-    impl omni_plugin_host::ExternalPluginRegistrationSource for FailOnceSource {
-        async fn registrations(
-            &self,
-            _workspace: &omni_configurations::WorkspaceConfiguration,
-            _workspace_root: &std::path::Path,
-            _sources_dir: &std::path::Path,
-            _lockfile_path: &std::path::Path,
-            _cancellation: &dyn omni_plugin::Cancellation,
-            _deadline: std::time::Instant,
-        ) -> Result<
-            Vec<omni_plugin_host::ExternalPluginRegistration>,
-            omni_plugin_host::ExternalPluginLoadError,
-        > {
-            if self.first.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-            }
-            Ok(Vec::new())
-        }
-    }
-
-    fn command_context(
-        root: &std::path::Path,
-        config: HostConfig,
-    ) -> crate::Context<RealSys> {
-        std::fs::write(
-            root.join("workspace.omni.yaml"),
-            "projects:\n  - solo/**\nplugins:\n  - source: local\n    path: ./ext\n",
-        )
-        .unwrap();
-        std::fs::create_dir_all(root.join("solo")).unwrap();
-        std::fs::write(root.join("solo/package.json"), "{}").unwrap();
-        crate::Context::new(
-            RealSys,
-            "dev",
-            root,
-            false,
-            ".omni",
-            None,
-            &TracingConfig::disabled(),
-        )
-        .unwrap()
-        .with_plugin_discovery(
-            std::iter::empty(),
-            config,
-            DiscoveryOptions {
-                enable_inference_cache: false,
-                ..Default::default()
-            },
-        )
-        .unwrap()
-    }
-
-    fn short_command_deadline() -> HostConfig {
-        let mut config = omni_plugin_host::discovery_host_config();
-        config
-            .limits
-            .set(omni_plugin::LimitId::InferenceCommandDeadline, 200)
-            .unwrap();
-        config
-    }
-
-    #[tokio::test]
-    async fn command_deadline_cancels_pass() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dropped =
-            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let context = command_context(tmp.path(), short_command_deadline())
-            .with_external_plugin_registration_source(std::sync::Arc::new(
-                SlowSource {
-                    dropped: dropped.clone(),
-                },
-            ))
-            .unwrap();
-        let started = std::time::Instant::now();
-        let error = context.into_loaded().await.unwrap_err();
-        assert!(started.elapsed() < std::time::Duration::from_secs(3));
-        assert_eq!(
-            error.code(),
-            "workspace.plugin_discovery_cancelled",
-            "{error}"
-        );
-        assert!(
-            dropped.load(std::sync::atomic::Ordering::SeqCst),
-            "the slow loader future was not dropped"
-        );
-    }
-
-    #[tokio::test]
-    async fn slow_loader_is_cancelled() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dropped =
-            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let context = command_context(tmp.path(), short_command_deadline())
-            .with_external_plugin_registration_source(std::sync::Arc::new(
-                SlowSource {
-                    dropped: dropped.clone(),
-                },
-            ))
-            .unwrap();
-        let error = context.into_loaded().await.unwrap_err();
-        assert_eq!(
-            error.code(),
-            "workspace.plugin_discovery_cancelled",
-            "{error}"
-        );
-        assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
-    }
-
-    #[tokio::test]
-    async fn clean_call_after_command_failure() {
-        let tmp = tempfile::tempdir().unwrap();
-        let failed = command_context(tmp.path(), short_command_deadline())
-            .with_external_plugin_registration_source(std::sync::Arc::new(
-                FailOnceSource {
-                    first: std::sync::atomic::AtomicBool::new(true),
-                },
-            ))
-            .unwrap();
-        let retry = failed.clone();
-        let _ = failed.into_loaded().await.unwrap_err();
-
-        // The same context/runtime gets a fresh pass token after the timeout.
-        let loaded = retry
-            .into_loaded()
-            .await
-            .expect("same context recovers after a command timeout");
-        let _ = loaded;
     }
 }

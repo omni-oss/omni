@@ -12,24 +12,21 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use omni_plugin::{
-    Budget, Cancellation, CandidateContext, CandidateDisposition, Claim,
-    ClaimQuery, ClaimQueryRequest, DependencyResolution, EnvelopeSupport,
-    FeatureSet, FilterCandidatesHandler, FilterCandidatesRequest,
-    FilterCandidatesResponse, FilterCandidatesResult, HostSupport,
-    InferProjectsHandler, InferProjectsRequest, InferProjectsResponse,
-    InferProjectsResult, InferenceContext, InferenceOutcome, InspectionEntry,
-    Limits, ModuleRegistry, ObservationContext, ObserveHandler, ObserveRequest,
-    ObserveResponse, OnWorkspaceHandler, OnWorkspaceRequest, OnWorkspaceResult,
-    PackageSystem, PackageSystemCore, ProjectContribution,
-    ProjectDiscoveryError, ProjectDiscoveryHandlers, ProjectRootId,
-    RegisteredProjectDiscovery, RequestedDependency, ResolutionContext,
-    ResolveDependenciesHandler, ResolveDependenciesRequest,
-    ResolveDependenciesResponse, WorkspacePath,
+    Cancellation, CandidateContext, CandidateDisposition, Claim, ClaimQuery,
+    ClaimQueryRequest, DependencyResolution, EnvelopeSupport, FeatureSet,
+    FilterCandidatesHandler, FilterCandidatesRequest, FilterCandidatesResponse,
+    FilterCandidatesResult, HostSupport, InferProjectsHandler,
+    InferProjectsRequest, InferProjectsResponse, InferProjectsResult,
+    InferenceContext, InferenceOutcome, InspectionEntry, ModuleRegistry,
+    ObservationContext, ObserveHandler, ObserveRequest, ObserveResponse,
+    OnWorkspaceHandler, OnWorkspaceRequest, OnWorkspaceResult, PackageSystem,
+    PackageSystemCore, ProjectContribution, ProjectDiscoveryError,
+    ProjectDiscoveryHandlers, ProjectRootId, RegisteredProjectDiscovery,
+    RequestedDependency, ResolutionContext, ResolveDependenciesHandler,
+    ResolveDependenciesRequest, ResolveDependenciesResponse, WorkspacePath,
 };
 use omni_plugin_configurations::{PluginManifest, PluginRuntime};
-use omni_plugin_host::{
-    ActivationRegistration, BatchConfig, BudgetConfig, HostConfig,
-};
+use omni_plugin_host::{ActivationRegistration, BatchConfig, HostConfig};
 use semver::Version;
 
 pub fn root(value: &str) -> ProjectRootId {
@@ -86,36 +83,6 @@ pub fn dependency_claim(
     }
 }
 
-pub fn test_limits() -> Limits {
-    let mut limits = Limits::new();
-    for (limit, value) in [
-        (omni_plugin::LimitId::MaxPathBytes, 1024),
-        (omni_plugin::LimitId::MaxTaskNameBytes, 256),
-        (omni_plugin::LimitId::MaxStateBytes, 4096),
-        (omni_plugin::LimitId::MaxNoticeBytes, 4096),
-        (omni_plugin::LimitId::MaxNoticesPerResponse, 16),
-        (omni_plugin::LimitId::MaxClaimsPerRoot, 16),
-        (omni_plugin::LimitId::MaxClaimBytes, 8192),
-        (omni_plugin::LimitId::MaxClaimsTotal, 128),
-        (omni_plugin::LimitId::MaxPackageNameBytes, 256),
-        (omni_plugin::LimitId::MaxPackageSystemBytes, 256),
-        (omni_plugin::LimitId::MaxVersionBytes, 128),
-        (omni_plugin::LimitId::MaxQueriesPerCall, 16),
-        (omni_plugin::LimitId::MaxPageSize, 50),
-        (omni_plugin::LimitId::MaxPageBytes, 1 << 20),
-        (omni_plugin::LimitId::MaxPriorContributionsPerRoot, 8),
-        (omni_plugin::LimitId::MaxPriorContributionBytes, 1 << 16),
-        (omni_plugin::LimitId::MaxInspectionEntries, 16),
-        (omni_plugin::LimitId::MaxInspectionBytes, 4096),
-        (omni_plugin::LimitId::MaxIndexEntries, 64),
-        (omni_plugin::LimitId::MaxIndexDepth, 8),
-        (omni_plugin::LimitId::MaxOutputBytes, 1 << 20),
-    ] {
-        limits.set(limit, value).unwrap();
-    }
-    limits
-}
-
 pub fn host_config() -> HostConfig {
     HostConfig {
         support: HostSupport {
@@ -129,16 +96,12 @@ pub fn host_config() -> HostConfig {
                 vec![Version::new(0, 1, 0)],
             )]),
         },
-        limits: test_limits(),
-        budgets: BudgetConfig::new(100_000, 100_000, 64, 8),
         batches: BatchConfig {
             max_roots: 2,
-            max_bytes: 1 << 20,
             max_concurrency: 2,
         },
         identity: omni_plugin_host::identity::HostIdentityInputs {
             permission_profile: Some("test-permissions".into()),
-            input_limits: "test-input-limits".into(),
         },
     }
 }
@@ -206,7 +169,7 @@ pub fn activation_with_id(
     ActivationRegistration::with_declared_id(registered, id)
 }
 
-/// The common mock activation used by scheduling and budget tests.
+/// The common mock activation used by scheduling tests.
 pub fn infer_activation(
     name: &str,
     handler: Arc<InferFn>,
@@ -522,6 +485,3 @@ pub fn claim_query(
 pub fn query_request(queries: Vec<ClaimQuery>) -> ClaimQueryRequest {
     ClaimQueryRequest { queries }
 }
-
-#[allow(dead_code)]
-fn _budget_trait(_: &dyn Budget) {}

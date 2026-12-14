@@ -33,9 +33,8 @@ the groundwork code. Output goes in new docs/fixtures, not Rust.
    policy (normal/build edges, dev-only omitted but retained as claims), target-specific
    and optional handling, task argv (`build`/`check`/`test` with `--manifest-path`
    and `--package`), option schema.
-5. **Budget/counter design:** counter ownership and lifetimes, per-root logical
-   limits, transport batching, split-attempt accounting, pass retries. Candidate values
-   only; calibration happens in P15. See the [P01.5 design](P01.5-budget-accounting.md).
+5. **Timing diagnostics design:** measurement ownership and lifetimes, transport
+   batching, pass retries. Diagnostic values only; see P15.
 6. **Path/permission profile:** discovery read-only capability profile and how
    containment-at-access maps to F10.
 

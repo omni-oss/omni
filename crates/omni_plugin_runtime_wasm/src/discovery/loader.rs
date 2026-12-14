@@ -2,7 +2,6 @@
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
 
 use async_trait::async_trait;
 use omni_configurations::WorkspaceConfiguration;
@@ -17,14 +16,12 @@ use omni_remote_source::{
     manager::config::RemoteSourceConfig, sys::RemoteSourceSys,
 };
 use omni_remote_source_contributors::{
-    PluginDescriptorKind, PluginSourceLimits, PluginSourceResolver,
+    PluginDescriptorKind, PluginSourceResolver,
 };
 
 use super::CompiledCache;
 use super::registration::registration;
 use crate::engine::{WasmEngine, WasmEngineConfig};
-
-const DEFAULT_CACHE_ENTRIES: usize = 8;
 
 static CACHE: OnceLock<Result<Arc<CompiledCache>, String>> = OnceLock::new();
 
@@ -34,11 +31,7 @@ fn global_cache() -> Result<&'static Arc<CompiledCache>, String> {
             let config = WasmEngineConfig::default();
             let engine = WasmEngine::new(config.clone())
                 .map_err(|error| error.to_string())?;
-            Ok(Arc::new(CompiledCache::new(
-                engine,
-                DEFAULT_CACHE_ENTRIES,
-                config.max_retained_component_bytes as usize,
-            )))
+            Ok(Arc::new(CompiledCache::new(engine)))
         })
         .as_ref()
         .map_err(Clone::clone)
@@ -52,37 +45,13 @@ fn cancelled_error() -> ExternalPluginLoadError {
 }
 
 /// Cancels the blocking P09 capture when the loader future is dropped or
-/// returns through the deadline/cancellation branch.
+/// returns through the cancellation branch.
 struct CancelCaptureOnDrop(omni_input_view::Cancellation);
 
 impl Drop for CancelCaptureOnDrop {
     fn drop(&mut self) {
         self.0.cancel();
     }
-}
-
-fn deadline_error() -> ExternalPluginLoadError {
-    ExternalPluginLoadError::new(
-        "plugin_runtime.cancelled",
-        "external plugin source resolution exceeded the command deadline",
-    )
-}
-
-fn source_limits(
-    workspace: &WorkspaceConfiguration,
-) -> Result<PluginSourceLimits, ExternalPluginLoadError> {
-    let fs = workspace.containment.fs_read_limits().map_err(|error| {
-        ExternalPluginLoadError::new(
-            "plugin_source.limits",
-            format!("invalid `containment` configuration: {error}"),
-        )
-    })?;
-    PluginSourceLimits::from_input_limits(omni_contained_read::input_limits(
-        &fs,
-    ))
-    .map_err(|error| {
-        ExternalPluginLoadError::new("plugin_source.limits", error.to_string())
-    })
 }
 
 /// Loads enabled external plugin descriptors through P09 and compiles them.
@@ -114,19 +83,10 @@ where
         sources_dir: &Path,
         lockfile_path: &Path,
         cancellation: &dyn Cancellation,
-        deadline: Instant,
     ) -> Result<Vec<ExternalPluginRegistration>, ExternalPluginLoadError> {
         if cancellation.is_cancelled() {
             return Err(cancelled_error());
         }
-        if Instant::now() >= deadline {
-            return Err(deadline_error());
-        }
-
-        let deadline_future =
-            tokio::time::sleep_until(tokio::time::Instant::from_std(deadline));
-        tokio::pin!(deadline_future);
-
         let manager = tokio::select! {
             result = RemoteSourceManager::new(
                 RemoteSourceConfig::builder()
@@ -140,14 +100,12 @@ where
                     error.to_string(),
                 )
             })?,
-            () = &mut deadline_future => return Err(deadline_error()),
             () = cancellation.cancelled() => return Err(cancelled_error()),
         };
 
         let resolver = PluginSourceResolver::new(
             workspace.plugins.clone(),
             workspace_root.to_path_buf(),
-            source_limits(workspace)?,
         );
         let leases = LeaseSet::new();
         let refs_path = lockfile_path
@@ -171,7 +129,6 @@ where
                     error.to_string(),
                 )
             })?,
-            () = &mut deadline_future => return Err(deadline_error()),
             () = cancellation.cancelled() => return Err(cancelled_error()),
         };
 
@@ -179,9 +136,6 @@ where
         for descriptor in sources.descriptors {
             if cancellation.is_cancelled() {
                 return Err(cancelled_error());
-            }
-            if Instant::now() >= deadline {
-                return Err(deadline_error());
             }
             let PluginDescriptorKind::External {
                 source,
@@ -201,8 +155,7 @@ where
             // Compile and check the import/export boundary before the
             // registration becomes usable, so an invalid component is a
             // load-time `plugin_runtime.invalid_imports` failure rather than a
-            // first-hook surprise. The compile runs on the blocking pool so the
-            // deadline can stop waiting for it.
+            // first-hook surprise. The compile runs on the blocking pool.
             let compile_cache = Arc::clone(cache);
             let compile_entry = Arc::clone(&entry);
             let compile = tokio::task::spawn_blocking(move || {
@@ -216,7 +169,6 @@ where
                         error.to_string(),
                     )
                 })?,
-                () = &mut deadline_future => return Err(deadline_error()),
                 () = cancellation.cancelled() => return Err(cancelled_error()),
             };
             compiled.map_err(|error| {

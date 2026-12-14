@@ -117,22 +117,6 @@ pub(crate) enum PluginSourceErrorInner {
         second: String,
     },
 
-    #[error("plugin source limits are too small: {message}")]
-    #[diagnostic(
-        code = "plugin_source.limits_too_small",
-        hint = "raise the workspace `containment.limits.fs.read` values used for plugin source capture"
-    )]
-    LimitsTooSmall { message: String },
-
-    #[error(
-        "workspace enables {count} git plugin sources, above the limit of {max}"
-    )]
-    #[diagnostic(
-        code = "plugin_source.too_many_sources",
-        hint = "disable some `plugins` entries or split the workspace"
-    )]
-    TooManySources { count: usize, max: usize },
-
     #[error(
         "cannot materialize plugin source {locator} for {activation}: {source}"
     )]

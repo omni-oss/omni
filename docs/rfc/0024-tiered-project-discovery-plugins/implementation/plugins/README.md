@@ -51,8 +51,7 @@ vocabulary; P03.2 adds the canonical contribution types and restricted
 validators in `omni_plugin`, plus the prior-contribution contract; P03.3
 canonicalizes the observe DTOs in
 [#235](https://github.com/omni-oss/omni/pull/235) (open, not merged); P04.2
-consumes the canonical contributions; the rest of P04 remains pending. P01.5's [budget-accounting design](P01.5-budget-accounting.md)
-supplies the counter ownership, lifetimes and worked checks.
+consumes the canonical contributions; the rest of P04 remains pending. P01.5 (budget accounting) was retired with the contract's numeric limits.
 
 | ID                                                 | Title                                                                      | Groundwork gate                                   | Size |
 | -------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------- | ---- |

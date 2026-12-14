@@ -1,5 +1,5 @@
 21962b225d106cb2ffdfe24906311be429a8df77d713632df30e1b4e8dada7f0  crates/omni_plugin_runtime_wasm/wit/project-discovery/project-discovery.wit
-e5725fbce5f14b5156b68463e7a366af601a2adf8b477827f00e4992f39676b9  docs/rfc/0024-tiered-project-discovery-plugins/contract/project-discovery-v0.md
+2a184ca04bd09540798b9f65f08240e277cd09414e711afd9f62fe5a45400f25  docs/rfc/0024-tiered-project-discovery-plugins/contract/project-discovery-v0.md
 172d8a930ab5b77f36b96eaa10bc104f12b9dcc81e9a0bd68f47480abe171e3e  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/cargo/CG01.json
 c2eba311eeb7a739365ccde461d423555abf135211d5bc1addf384731ac28dfe  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/cargo/CG02.json
 d0a2f31a58972e04dbbd04cd628847eaefa5ef35eab08dd6d7a8581fb7804947  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/cargo/CG03.json
@@ -14,13 +14,13 @@ b315c3eb3b98901442814f2d055cfe298e1aecbf4e110f7657d836183e1f15a5  docs/rfc/0024-
 7182baaa0ca9f698be16ac92445d98d291660ac824c099616ff6b9a3161edb3c  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H02.json
 48f2513d459cbc8e31349442222d89ec28f18b674476e681354f3b8742b47aa5  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H03.json
 38019a10abbdd0eeaaab0b76ec2bb1aaccf843701f0d240791e068c91b37f2b4  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H04.json
-66e2a30e1267a5b35b8de536958977316156bdc7705444ec42b97434a28d4007  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H05.json
+5910031266d967bfa931ee54edfce1a4d847356d4d157af5ac4bb0ff01b0f075  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H05.json
 85f0975cf4abd93bba89fe8fe8d66fd1d7a15692082637211b4cd6e4556ce8d0  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H06.json
 7951732ea27e6f560541e03d83944380eba73d7087b2027287438f97e430c51b  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H07.json
 cbde4e0a270b192711ba07960f1e5997f87866f62d9ea6dbc752e389f07e97a3  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H08.json
 ced27072be3f910ea06f717f18113cd9ff4bb39466b32da35ac653d60469a201  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H09.json
 c82fec92ec320f05966455bdd6e404024496b38359621ba7cd464cbaa0af4d1a  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H10.json
-6734d3b2d0f019a3a0e235787fba23df53ec765a69d2632b922536bfc0c895b2  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H11.json
+6ba69e8596e9e6deded6fdf6b6e7daf8f8df992227def7539773b7ab94c30508  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H11.json
 d49561b7b9ddc778a9c6aa2e5e2f413619be7a0529d7ae19555ea96e1c391cb4  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H12.json
 9275a4f4c1a3dd66247b56a5d6ac81ef5e90945c74e2043cfdaf26de4a40a961  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H13.json
 9e3e1c0227f6d40dbcb004cd4741c9737cad6321f1519c1354c7cd4676fdefac  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H14.json
@@ -29,11 +29,10 @@ e7096cc0a44b8e20de8e28f44a1459e6e5b1c5893651c6c952829c9fbd630910  docs/rfc/0024-
 af8f70fc29e85f7a8377f04cc4d7c58eed820acc0bf8f3104290aa11b133195a  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H17.json
 a517b7bedb7c28498268e6ad3f67178d7bfe475d8c77da7981aa5385070d1ffb  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H18.json
 81c3cb2a6277509cf91c3e8bfe1431528204a08ee7e28f69934b7e56ce69397a  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H19.json
-644f4a0afeb4a6733eb7584afd9b0926bd68f8b44dd99819a2353d13e3b748fe  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H20.json
+1d6fa6354544ce82fb4d07a1a9656f921cf1ff4fabebc0d2eb158e34aabe8f23  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H20.json
 6d7dccdc761d71d624825a51168bdb1bf2c5da4897422b612a53b94fdb07ed02  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H21.json
-41b614d2bb016743289895451013c1094d91e3ca6f3a104f23cf28d8a716859f  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H22.json
 8bbfc66837af9bb6587f549abfed9408d134dcb6e9f9fb1269d7a30ccf07122b  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H23.json
-80a9b858483046e1166d0936e727cf5be0dce762a2e8fddc7c691b47b982ebe4  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H24.json
+2b18d20231f2695e4dc99f1825b7e1aac7dc972dee3d8d65350bd85b794a473a  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H24.json
 cfdf3b04ae4c5e05ec0a13f382a2c36eb6070e9e4ddbd6d03d066cc74df58e10  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/h/H25.json
 983c7591a692af402b8b29721104879fae1861ecd36462517cc7d3d0db569bb7  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/javascript/JS01.json
 e492a57299683fd45ccd919a3d52726e4531004e94b9b7e480e5810c5dd754ce  docs/rfc/0024-tiered-project-discovery-plugins/contract/fixtures/javascript/JS02.json

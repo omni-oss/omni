@@ -1495,7 +1495,6 @@ dependencies = [
  "omni_capabilities",
  "omni_capability_enforcement",
  "omni_codes",
- "omni_containment_configurations",
  "omni_messages",
  "omni_notice",
  "omni_utils",
@@ -7030,7 +7029,6 @@ dependencies = [
  "omni_configuration_discovery",
  "omni_configurations",
  "omni_constants",
- "omni_contained_read",
  "omni_context",
  "omni_core",
  "omni_diagnostic",
@@ -7477,7 +7475,6 @@ dependencies = [
  "omni_codes",
  "omni_command_config",
  "omni_config_types",
- "omni_containment_configurations",
  "omni_core",
  "omni_diagnostic",
  "omni_experimental_features",
@@ -7522,7 +7519,6 @@ dependencies = [
  "async-trait",
  "omni_capabilities",
  "omni_capability_sys",
- "omni_containment_configurations",
  "omni_diagnostic",
  "omni_input_view",
  "omni_path_utils",
@@ -7533,16 +7529,6 @@ dependencies = [
  "tempfile",
  "tokio 1.54.1",
  "tracing",
-]
-
-[[package]]
-name = "omni_containment_configurations"
-version = "0.1.0"
-dependencies = [
- "schemars",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -7798,7 +7784,6 @@ dependencies = [
  "omni_configurations",
  "omni_constants",
  "omni_contained_read",
- "omni_containment_configurations",
  "omni_diagnostic",
  "omni_discovery",
  "omni_file_data_serde",
@@ -8305,7 +8290,6 @@ dependencies = [
  "blake3",
  "config_utils",
  "omni_configurations",
- "omni_contained_read",
  "omni_diagnostic",
  "omni_input_view",
  "omni_path_utils",
@@ -9010,7 +8994,6 @@ dependencies = [
  "omni_configuration_discovery",
  "omni_constants",
  "omni_contained_read",
- "omni_containment_configurations",
  "omni_diagnostic",
  "omni_discovery",
  "omni_file_data_serde",

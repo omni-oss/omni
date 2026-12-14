@@ -7,9 +7,7 @@ mod support;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use omni_plugin::{
-    LimitId, NeverCancelled, ProducerContribution, ProjectContribution,
-};
+use omni_plugin::{NeverCancelled, ProducerContribution, ProjectContribution};
 use omni_plugin_host::{
     ActivationRegistration, AssignedRoot, Assignments, Host, HostRegistry,
     InferenceCacheIdentity, StageError, build_activation_graph, grant_identity,
@@ -98,7 +96,6 @@ fn prior_view_is_direct_bound_producers_at_the_same_root() {
         &target,
         &accepted,
         &BTreeMap::new(),
-        &test_limits(),
     )
     .expect("valid prior view");
     assert_eq!(view.len(), 2);
@@ -132,68 +129,9 @@ fn declared_contribution_slot_can_be_empty_for_a_declined_root() {
         &target,
         &BTreeMap::new(),
         &declined,
-        &test_limits(),
     )
     .expect("decline is not an error");
     assert!(view.is_empty());
-}
-
-#[test]
-fn count_and_byte_limits_are_invalid_prior_contribution() {
-    let consumer = consumer(
-        "@t/consumer",
-        json!({
-            "p1": {"plugin": "@t/p1", "read": {"contributions": true}},
-            "p2": {"plugin": "@t/p2", "read": {"contributions": true}},
-        }),
-    );
-    let p1 = producer("@t/p1");
-    let p2 = producer("@t/p2");
-    let graph = build_activation_graph(&[consumer, p1, p2]).unwrap();
-    let consumer = graph.get("@t/consumer").unwrap();
-    let target = root("packages/app");
-    let accepted = BTreeMap::from([
-        (
-            "@t/p1".to_owned(),
-            BTreeMap::from([(target.clone(), contribution("one", "build"))]),
-        ),
-        (
-            "@t/p2".to_owned(),
-            BTreeMap::from([(target.clone(), contribution("two", "test"))]),
-        ),
-    ]);
-
-    let mut count_limits = test_limits();
-    count_limits
-        .set(LimitId::MaxPriorContributionsPerRoot, 1)
-        .unwrap();
-    assert!(matches!(
-        materialize_prior_contributions(
-            &graph,
-            consumer,
-            &target,
-            &accepted,
-            &BTreeMap::new(),
-            &count_limits,
-        ),
-        Err(StageError::InvalidPriorContribution { .. })
-    ));
-
-    let mut byte_limits = test_limits();
-    byte_limits
-        .set(LimitId::MaxPriorContributionBytes, 8)
-        .unwrap();
-    assert!(matches!(
-        materialize_prior_contributions(
-            &graph,
-            consumer,
-            &target,
-            &accepted,
-            &BTreeMap::new(),
-            &byte_limits,
-        ),
-        Err(StageError::InvalidPriorContribution { .. })
-    ));
 }
 
 #[test]
@@ -219,7 +157,6 @@ fn invalid_stored_contribution_is_invalid_prior_contribution() {
         &target,
         &accepted,
         &BTreeMap::new(),
-        &test_limits(),
     )
     .expect_err("invalid producer output is never omitted");
     match error {

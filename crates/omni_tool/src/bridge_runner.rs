@@ -18,7 +18,7 @@ use omni_capabilities::{CapabilityFloors, Root};
 use omni_capability_enforcement::ShimPolicy;
 use omni_capability_sys::{EvaluatingAuthorizer, PolicyEnforcingSys};
 use omni_contained_read::{
-    ContainedReader, PlainReadThrough, SharedAuthorizer, input_limits,
+    ContainedReader, PlainReadThrough, SharedAuthorizer,
 };
 use omni_tool_configurations::{Tool, ToolJsRuntime};
 use serde_json::Value;
@@ -209,7 +209,7 @@ where
                 ));
             }
             // Contained reads need enforcement; without it they do nothing.
-            if policy.contained_reads.is_some() {
+            if policy.contained_reads {
                 self.raise(omni_messages::notice_event!(
                     bridge_rpc_runner::ContainedReadsIgnored
                 ));
@@ -234,16 +234,9 @@ where
         // Contained reads apply only to an enforced run; the view root is the
         // canonical workspace root (absent means every contained read fails
         // closed).
-        let contained = policy
-            .enforce
-            .then_some(policy.contained_reads)
-            .flatten()
-            .map(|reads| {
-                (
-                    reads.limits,
-                    roots.base(Root::Workspace).map(|root| root.to_path_buf()),
-                )
-            });
+        let contained = (policy.enforce && policy.contained_reads).then(|| {
+            roots.base(Root::Workspace).map(|root| root.to_path_buf())
+        });
         let authorizer = if policy.enforce {
             EvaluatingAuthorizer::layered(policy.effective_levels(), roots, ())
         } else {
@@ -321,13 +314,12 @@ where
                         // workspace files through the input view; every other
                         // route, and reads outside the workspace, stay with the
                         // broker.
-                        Some((limits, root)) => {
+                        Some(root) => {
                             let reader = ContainedReader::new(
                                 enforcing.clone(),
                                 PlainReadThrough(sys),
                                 authorizer,
                                 root,
-                                input_limits(&limits),
                             );
                             register_services_with_defaults_and_reader(
                                 &mut router,
@@ -428,7 +420,7 @@ mod tests {
             context: (),
             strictness,
             enforce,
-            contained_reads: None,
+            contained_reads: false,
         }
     }
 

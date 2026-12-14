@@ -169,7 +169,6 @@ mod tests {
     fn host_config_is_the_neutral_discovery_baseline() {
         let ours = host_config();
         let neutral = omni_plugin_host::discovery_host_config();
-        assert_eq!(ours.limits, neutral.limits);
         assert_eq!(ours.support.envelopes, neutral.support.envelopes);
         assert_eq!(ours.support.modules, neutral.support.modules);
     }

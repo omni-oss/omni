@@ -8,7 +8,7 @@
 //!   capability policy to the view's `InputAuthorizer`;
 //! - [`ContainedReader`] implements `BaseFsReadAsync`: it authorizes, then
 //!   reads a name inside the workspace through a fresh `InputView` (symlinks
-//!   rejected, limits enforced before allocation) and hands any other path to
+//!   rejected) and hands any other path to
 //!   the existing broker unchanged;
 //! - [`ReadThrough`] is the seam for a sys that has state of its own (the
 //!   generator overlay) to answer first.
@@ -25,12 +25,10 @@
 
 mod authorizer;
 mod error;
-mod limits;
 mod reader;
 mod resolve;
 
 pub use authorizer::{CapabilityInputAuthorizer, SharedAuthorizer};
 pub use error::to_io_error;
-pub use limits::input_limits;
 pub use reader::{ContainedReader, PlainReadThrough, ReadThrough, RealRead};
 pub use resolve::resolve_real_path;

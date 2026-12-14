@@ -61,8 +61,7 @@ pub struct ExecuteActionsArgs<'a, S: GeneratorEventSubscriber = NoopSubscriber>
     /// enforcement for `run-javascript`: when `false`, scripts run unconfined.
     pub enable_experimental: bool,
     /// See [`HandlerContext::contained_reads`].
-    pub contained_reads:
-        Option<omni_containment_configurations::ContainedReads>,
+    pub contained_reads: bool,
     pub use_input_defaults: bool,
     pub js_script_runner: &'a dyn JsScriptRunner,
     pub input_provider: &'a dyn omni_input_provider::InputProvider<

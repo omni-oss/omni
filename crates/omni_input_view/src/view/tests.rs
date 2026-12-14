@@ -10,7 +10,6 @@ use crate::{
     auth::{AuthError, DenyCause, DenyReason},
     digest::DigestSink,
 };
-use omni_diagnostic::Diagnostic as _;
 
 struct Policy {
     deny: Mutex<HashSet<String>>,
@@ -134,17 +133,11 @@ impl Fixture {
     }
 
     fn view(&self) -> InputView {
-        self.view_with(InputLimits::default())
-    }
-
-    fn view_with(&self, limits: InputLimits) -> InputView {
         InputView::open(
             &self.root,
             InputViewOptions {
                 authorizer: self.policy.clone(),
-                limits,
                 symlinks: SymlinkPolicy::Reject,
-                budget: None,
             },
         )
         .unwrap()
@@ -179,10 +172,6 @@ fn text(read: Read) -> Option<String> {
         Read::Found(bytes) => Some(String::from_utf8(bytes.to_vec()).unwrap()),
         Read::Missing => None,
     }
-}
-
-fn is_budget(error: &InputError, kind: BudgetKind) -> bool {
-    matches!(error, InputError::Budget(found) if *found == kind)
 }
 
 #[test]
@@ -292,26 +281,6 @@ fn exists_then_read_of_the_same_file_is_not_a_conflict() {
 }
 
 #[test]
-fn a_refused_first_observation_leaves_no_evidence_entry_behind() {
-    let fixture = fixture!();
-    let view = fixture.view_with(InputLimits {
-        max_observations_per_path: 0,
-        max_tracked_inputs: 1,
-        ..InputLimits::default()
-    });
-    assert!(is_budget(
-        &view.exists(&wp("first"), &cx()).unwrap_err(),
-        BudgetKind::Observations
-    ));
-    // The refused path did not use up the tracked-input budget.
-    assert!(is_budget(
-        &view.exists(&wp("second"), &cx()).unwrap_err(),
-        BudgetKind::Observations
-    ));
-    assert!(view.evidence().paths.is_empty());
-}
-
-#[test]
 fn evidence_is_ordered_by_path() {
     let fixture = fixture!();
     let view = fixture.view();
@@ -327,7 +296,7 @@ fn evidence_is_ordered_by_path() {
     assert_eq!(paths, ["a/b/file", "mid", "zeta"]);
 }
 
-// Authority: authorizer ∩ containment ∩ limits.
+// Authority: authorizer ∩ containment.
 
 #[test]
 fn a_denied_path_is_denied_never_missing_and_is_not_probed() {
@@ -446,133 +415,6 @@ fn a_fifo_is_not_regular_and_does_not_block() {
     ));
 }
 
-// Limits.
-
-#[test]
-fn path_shape_limits_are_checked_before_any_io() {
-    let fixture = fixture!();
-    let view = fixture.view_with(InputLimits {
-        max_path_depth: 2,
-        max_path_bytes: 12,
-        ..InputLimits::default()
-    });
-    assert!(is_budget(
-        &view.read(&wp("x/y/z"), &cx()).unwrap_err(),
-        BudgetKind::PathDepth
-    ));
-    assert!(matches!(
-        view.read(&wp("longer-than/twelve"), &cx()),
-        Err(InputError::InvalidPath(WorkspacePathError::TooLong {
-            max: 12,
-            ..
-        }))
-    ));
-    assert!(fixture.policy.calls().is_empty());
-}
-
-#[test]
-fn an_oversized_file_is_too_large() {
-    let fixture = fixture!();
-    fs::write(fixture.root.join("big"), "0123456789").unwrap();
-    let view = fixture.view_with(InputLimits {
-        max_file_bytes: 5,
-        ..InputLimits::default()
-    });
-    assert!(matches!(
-        view.read(&wp("big"), &cx()),
-        Err(InputError::TooLarge {
-            len: 10,
-            limit: 5,
-            ..
-        })
-    ));
-    assert!(view.evidence().paths.is_empty());
-}
-
-#[test]
-fn a_file_that_grows_during_the_read_is_caught_by_the_cap() {
-    let fixture = fixture!();
-    let big = fixture.root.join("grow");
-    fs::write(&big, vec![b'x'; CHUNK + 10]).unwrap();
-    let view = fixture.view_with(InputLimits {
-        max_file_bytes: (CHUNK + 20) as u64,
-        ..InputLimits::default()
-    });
-    let mut grown = false;
-    let result = view.read_with(&wp("grow"), &cx(), &mut || {
-        if !grown {
-            grown = true;
-            fs::write(&big, vec![b'y'; 4 * CHUNK]).unwrap();
-        }
-    });
-    assert!(
-        matches!(result, Err(InputError::TooLarge { .. })),
-        "{result:?}"
-    );
-    assert!(view.evidence().paths.is_empty());
-}
-
-#[test]
-fn total_bytes_are_charged_before_reading() {
-    let fixture = fixture!();
-    fs::write(fixture.root.join("one"), "123456").unwrap();
-    fs::write(fixture.root.join("two"), "abcdef").unwrap();
-    let view = fixture.view_with(InputLimits {
-        max_total_bytes: 10,
-        ..InputLimits::default()
-    });
-    view.read(&wp("one"), &cx()).unwrap();
-    assert!(is_budget(
-        &view.read(&wp("two"), &cx()).unwrap_err(),
-        BudgetKind::TotalBytes
-    ));
-    assert!(!view.evidence().paths.contains_key(&wp("two")));
-}
-
-#[test]
-fn operations_count_misses_and_failures() {
-    let fixture = fixture!();
-    let view = fixture.view_with(InputLimits {
-        max_operations: 3,
-        ..InputLimits::default()
-    });
-    assert_eq!(view.read(&wp("m1"), &cx()).unwrap(), Read::Missing);
-    assert!(view.read(&wp("a/b"), &cx()).is_err());
-    assert_eq!(view.exists(&wp("m2"), &cx()).unwrap(), Exists::Missing);
-    assert!(is_budget(
-        &view.read(&wp("m3"), &cx()).unwrap_err(),
-        BudgetKind::Operations
-    ));
-}
-
-#[test]
-fn tracked_inputs_and_observations_per_path_are_bounded() {
-    let fixture = fixture!();
-    let view = fixture.view_with(InputLimits {
-        max_tracked_inputs: 2,
-        ..InputLimits::default()
-    });
-    view.exists(&wp("p1"), &cx()).unwrap();
-    view.exists(&wp("p2"), &cx()).unwrap();
-    assert!(is_budget(
-        &view.exists(&wp("p3"), &cx()).unwrap_err(),
-        BudgetKind::Inputs
-    ));
-    // The same path again still works.
-    view.exists(&wp("p1"), &cx()).unwrap();
-
-    let view = fixture.view_with(InputLimits {
-        max_observations_per_path: 1,
-        ..InputLimits::default()
-    });
-    assert_eq!(view.exists(&wp("flip"), &cx()).unwrap(), Exists::Missing);
-    fs::write(fixture.root.join("flip"), "x").unwrap();
-    assert!(is_budget(
-        &view.exists(&wp("flip"), &cx()).unwrap_err(),
-        BudgetKind::Observations
-    ));
-}
-
 // Directory listing.
 
 fn listing_fixture() -> Fixture {
@@ -671,76 +513,6 @@ fn a_denied_directory_is_denied() {
     ));
 }
 
-#[test]
-fn raw_scan_threshold_is_the_only_way_denied_entries_can_fail_a_list() {
-    // Exactly `max_dir_scan_entries` raw entries (one denied) lists fine; one
-    // more denied entry makes the same list fail with DirScan, never with a
-    // visible-budget error, and the error carries no counts or names.
-    let fixture = fixture!();
-    fs::create_dir(fixture.root.join("s")).unwrap();
-    for name in ["one", "two", "three"] {
-        fs::write(fixture.root.at("s").join(name), name).unwrap();
-    }
-    fixture.policy.deny("s/three");
-    let limits = InputLimits {
-        max_dir_scan_entries: 3,
-        max_dir_entries: 2,
-        ..InputLimits::default()
-    };
-    let view = fixture.view_with(limits.clone());
-    assert_eq!(names(view.list(&wp("s"), &cx()).unwrap()).len(), 2);
-
-    fs::write(fixture.root.at("s").join("four"), "x").unwrap();
-    fixture.policy.deny("s/four");
-    let view = fixture.view_with(limits);
-    let error = view.list(&wp("s"), &cx()).unwrap_err();
-    assert!(is_budget(&error, BudgetKind::DirScan), "{error:?}");
-}
-
-#[test]
-fn visible_budgets_do_not_depend_on_denied_entries() {
-    for denied in [0usize, 1, 5] {
-        let fixture = fixture!();
-        fs::create_dir(fixture.root.join("s")).unwrap();
-        for name in ["one", "two"] {
-            fs::write(fixture.root.at("s").join(name), name).unwrap();
-        }
-        for index in 0..denied {
-            let name = format!("denied{index}");
-            fs::write(fixture.root.at("s").join(&name), "x").unwrap();
-            fixture.policy.deny(&format!("s/{name}"));
-        }
-        let view = fixture.view_with(InputLimits {
-            max_dir_entries: 2,
-            max_total_dir_entries: 4,
-            ..InputLimits::default()
-        });
-        // Two visible entries fit the per-list limit; the total allows two lists.
-        view.list(&wp("s"), &cx()).unwrap();
-        view.list(&wp("s"), &cx()).unwrap();
-        let error = view.list(&wp("s"), &cx()).unwrap_err();
-        assert!(
-            is_budget(&error, BudgetKind::TotalDirEntries),
-            "{denied}: {error:?}"
-        );
-    }
-}
-
-#[test]
-fn dir_entries_limit_stops_the_list() {
-    let fixture = listing!();
-    let view = fixture.view_with(InputLimits {
-        max_dir_entries: 3,
-        ..InputLimits::default()
-    });
-    assert!(is_budget(
-        &view.list(&wp("d"), &cx()).unwrap_err(),
-        BudgetKind::DirEntries
-    ));
-    assert!(view.evidence().paths.is_empty());
-}
-
-#[cfg(target_os = "linux")]
 #[test]
 fn a_listed_name_failure_says_which_entry_and_why() {
     use omni_diagnostic::Diagnostic as _;
@@ -911,13 +683,6 @@ fn a_wrong_case_request_is_a_case_mismatch_and_records_nothing() {
 }
 
 #[test]
-fn defaults_match_the_recorded_decision() {
-    let limits = InputLimits::default();
-    assert_eq!(limits.max_observations_per_path, 16);
-    assert_eq!(limits.max_file_bytes, 8 * 1024 * 1024);
-}
-
-#[test]
 fn overlapping_reads_keep_the_first_capture() {
     let fixture = fixture!();
     let view = fixture.view();
@@ -960,9 +725,7 @@ fn an_authorizer_that_cancels_stops_the_call() {
         &fixture.root,
         InputViewOptions {
             authorizer: Arc::new(Cancelling(cancel.clone())),
-            limits: InputLimits::default(),
             symlinks: SymlinkPolicy::Reject,
-            budget: None,
         },
     )
     .unwrap();
@@ -974,33 +737,6 @@ fn an_authorizer_that_cancels_stops_the_call() {
 }
 
 #[test]
-fn growth_during_the_read_is_charged_before_buffering() {
-    let fixture = fixture!();
-    let big = fixture.root.join("grow");
-    fs::write(&big, vec![b'x'; CHUNK + 10]).unwrap();
-    let view = fixture.view_with(InputLimits {
-        max_total_bytes: (CHUNK + 10) as u64 + 100,
-        ..InputLimits::default()
-    });
-    let mut chunks = 0usize;
-    let result = view.read_with(&wp("grow"), &cx(), &mut || {
-        chunks += 1;
-        if chunks == 1 {
-            fs::write(&big, vec![b'y'; 4 * CHUNK]).unwrap();
-        }
-    });
-    // Refused when the first grown chunk was seen, before any more was buffered.
-    assert_eq!(chunks, 1);
-    assert!(
-        matches!(result, Err(InputError::Budget(BudgetKind::TotalBytes))),
-        "{result:?}"
-    );
-    assert!(view.evidence().paths.is_empty());
-}
-
-// F10.2c: symlinks are rejected; following is not implemented.
-
-#[test]
 fn following_symlinks_is_unsupported_and_follows_nothing() {
     let fixture = Fixture::new();
     for max_hops in [0u8, 1, 8] {
@@ -1008,9 +744,7 @@ fn following_symlinks_is_unsupported_and_follows_nothing() {
             &fixture.root,
             InputViewOptions {
                 authorizer: fixture.policy.clone(),
-                limits: InputLimits::default(),
                 symlinks: SymlinkPolicy::FollowInRoot { max_hops },
-                budget: None,
             },
         )
         .err()
@@ -1023,9 +757,7 @@ fn following_symlinks_is_unsupported_and_follows_nothing() {
         &missing,
         InputViewOptions {
             authorizer: fixture.policy.clone(),
-            limits: InputLimits::default(),
             symlinks: SymlinkPolicy::FollowInRoot { max_hops: 1 },
-            budget: None,
         },
     )
     .err()
@@ -1247,13 +979,10 @@ mod revalidation {
     fn changed(view: &InputView) -> Vec<(String, ChangeKind)> {
         match view.revalidate(&cx()).unwrap() {
             Revalidation::Unchanged => Vec::new(),
-            Revalidation::Changed { changes, remainder } => {
-                assert_eq!(remainder, 0);
-                changes
-                    .into_iter()
-                    .map(|change| (change.path.to_string(), change.kind))
-                    .collect()
-            }
+            Revalidation::Changed { changes } => changes
+                .into_iter()
+                .map(|change| (change.path.to_string(), change.kind))
+                .collect(),
         }
     }
 
@@ -1461,23 +1190,6 @@ mod revalidation {
         ));
     }
 
-    #[test]
-    fn a_directory_that_outgrew_its_limit_is_an_error_not_a_change() {
-        let fixture = listing!();
-        let view = fixture.view_with(InputLimits {
-            max_dir_entries: 5,
-            ..InputLimits::default()
-        });
-        view.list(&wp("d"), &cx()).unwrap();
-        for name in ["n1", "n2", "n3"] {
-            fs::write(fixture.root.at("d").join(name), "x").unwrap();
-        }
-        assert!(matches!(
-            view.revalidate(&cx()),
-            Err(InputError::Budget(BudgetKind::DirEntries))
-        ));
-    }
-
     #[cfg(windows)]
     #[test]
     fn a_directory_replaced_by_a_junction_is_a_containment_error_not_a_change()
@@ -1527,37 +1239,7 @@ mod revalidation {
     }
 
     #[test]
-    fn output_is_bounded_with_a_remainder_and_deterministic() {
-        let fixture = fixture!();
-        let view = fixture.view_with(InputLimits {
-            max_reported_changes: 2,
-            ..InputLimits::default()
-        });
-        for name in ["c1", "a1", "d1", "b1"] {
-            view.read(&wp(name), &cx()).unwrap();
-            fs::write(fixture.root.join(name), name).unwrap();
-        }
-        let expected = Revalidation::Changed {
-            changes: vec![
-                Change {
-                    path: wp("a1"),
-                    kind: ChangeKind::Created,
-                },
-                Change {
-                    path: wp("b1"),
-                    kind: ChangeKind::Created,
-                },
-            ],
-            remainder: 2,
-        };
-        assert_eq!(view.revalidate(&cx()).unwrap(), expected);
-        assert_eq!(view.revalidate(&cx()).unwrap(), expected);
-        let rejected = expected.reject_on_change().unwrap_err();
-        assert_eq!((rejected.changes.len(), rejected.remainder), (2, 2));
-    }
-
-    #[test]
-    fn denial_containment_io_and_budget_failures_are_errors_not_changes() {
+    fn denial_and_policy_failures_are_errors_not_changes() {
         // Denied during the pass.
         let fixture = fixture!();
         let view = fixture.view();
@@ -1574,39 +1256,6 @@ mod revalidation {
             view.revalidate(&cx()),
             Err(InputError::PolicyUnavailable)
         ));
-
-        // A limit hit during the pass (the file grew past the cap).
-        let fixture = fixture!();
-        let view = fixture.view_with(InputLimits {
-            max_file_bytes: 10,
-            ..InputLimits::default()
-        });
-        track_file(&view);
-        fs::write(fixture.root.at("a/b/file"), vec![b'x'; 50]).unwrap();
-        assert!(matches!(
-            view.revalidate(&cx()),
-            Err(InputError::TooLarge { .. })
-        ));
-    }
-
-    #[test]
-    fn the_pass_has_its_own_budgets() {
-        // Tracking used every operation; the pass still has a full set.
-        let fixture = fixture!();
-        fs::write(fixture.root.join("second"), "x").unwrap();
-        let view = fixture.view_with(InputLimits {
-            max_operations: 2,
-            max_total_bytes: 7,
-            ..InputLimits::default()
-        });
-        track_file(&view);
-        view.read(&wp("second"), &cx()).unwrap();
-        assert!(matches!(
-            view.read(&wp("third"), &cx()),
-            Err(InputError::Budget(BudgetKind::Operations))
-        ));
-        assert_eq!(view.revalidate(&cx()).unwrap(), Revalidation::Unchanged);
-        assert_eq!(view.revalidate(&cx()).unwrap(), Revalidation::Unchanged);
     }
 
     #[cfg(unix)]
@@ -1654,192 +1303,44 @@ mod revalidation {
         // Nothing is asserted here: the pass already returned.
     }
 
-    #[cfg(windows)]
     #[test]
-    fn a_case_only_rename_of_a_tracked_path_is_deleted() {
+    fn cancellation_during_revalidate_is_not_a_clean_result() {
+        struct CancelOnCall {
+            cancel: Cancellation,
+            on: usize,
+            calls: Mutex<usize>,
+        }
+        impl InputAuthorizer for CancelOnCall {
+            fn authorize_read(
+                &self,
+                _: &WorkspacePath,
+            ) -> Result<AuthDecision, AuthError> {
+                let mut calls = self.calls.lock().unwrap();
+                *calls += 1;
+                if *calls == self.on {
+                    self.cancel.cancel();
+                }
+                Ok(AuthDecision::Allow)
+            }
+        }
         let fixture = fixture!();
-        fs::write(fixture.root.join("Readme.md"), "x").unwrap();
-        let view = fixture.view();
-        view.read(&wp("Readme.md"), &cx()).unwrap();
-        fs::rename(
-            fixture.root.join("Readme.md"),
-            fixture.root.join("README.MD"),
+        let cancel = cx();
+        let view = InputView::open(
+            &fixture.root,
+            InputViewOptions {
+                authorizer: Arc::new(CancelOnCall {
+                    cancel: cancel.clone(),
+                    on: 2,
+                    calls: Mutex::new(0),
+                }),
+                symlinks: SymlinkPolicy::Reject,
+            },
         )
         .unwrap();
-        assert_eq!(
-            changed(&view),
-            [("Readme.md".to_string(), ChangeKind::Deleted)]
-        );
+        view.read(&wp("a/b/file"), &cancel).unwrap();
+        assert!(matches!(
+            view.revalidate(&cancel),
+            Err(InputError::Cancelled)
+        ));
     }
-}
-
-fn budgeted(fixture: &Fixture, budget: &Arc<InputBudget>) -> InputView {
-    InputView::open(
-        &fixture.root,
-        InputViewOptions {
-            authorizer: fixture.policy.clone(),
-            limits: InputLimits::default(),
-            symlinks: SymlinkPolicy::Reject,
-            budget: Some(budget.clone()),
-        },
-    )
-    .unwrap()
-}
-
-fn command_budget(limits: InputLimits) -> Arc<InputBudget> {
-    Arc::new(InputBudget::new(limits))
-}
-
-fn is_command_budget(error: &InputError, kind: BudgetKind) -> bool {
-    matches!(error, InputError::CommandBudget(found) if *found == kind)
-}
-
-#[test]
-fn one_budget_is_shared_by_two_views_and_the_second_attempt_exhausts_it() {
-    let fixture = fixture!();
-    let budget = command_budget(InputLimits {
-        max_operations: 3,
-        ..InputLimits::default()
-    });
-    let first = budgeted(&fixture, &budget);
-    assert_eq!(
-        text(first.read(&wp("a/b/file"), &cx()).unwrap()).as_deref(),
-        Some("inside")
-    );
-    assert!(first.exists(&wp("a/b/file"), &cx()).is_ok());
-    assert!(first.list(&wp("a/b"), &cx()).is_ok());
-    let usage = budget.usage();
-    assert_eq!(usage.operations, 3);
-    assert_eq!(usage.total_bytes, 6);
-    assert_eq!(usage.total_dir_entries, 1);
-
-    let second = budgeted(&fixture, &budget);
-    let error = second.read(&wp("a/b/file"), &cx()).unwrap_err();
-    assert!(is_command_budget(&error, BudgetKind::Operations), "{error}");
-    assert_eq!(error.code(), "input_view.command_budget_exhausted");
-    assert_eq!(
-        budget.usage().operations,
-        3,
-        "a refused charge is not counted"
-    );
-}
-
-#[test]
-fn the_command_byte_budget_is_separate_from_the_per_view_limit() {
-    let fixture = fixture!();
-    let budget = command_budget(InputLimits {
-        max_total_bytes: 4,
-        ..InputLimits::default()
-    });
-    let view = budgeted(&fixture, &budget);
-    let error = view.read(&wp("a/b/file"), &cx()).unwrap_err();
-    assert!(is_command_budget(&error, BudgetKind::TotalBytes), "{error}");
-    assert!(view.evidence().paths.is_empty());
-    assert_eq!(budget.usage().total_bytes, 0);
-}
-
-#[test]
-fn an_identical_bootstrap_replay_is_charged_once_across_views() {
-    let fixture = fixture!();
-    let budget = command_budget(InputLimits::default());
-    let first = budgeted(&fixture, &budget);
-    first
-        .track_loaded_file(wp("workspace.omni.yaml"), b"inside")
-        .unwrap();
-    let second = budgeted(&fixture, &budget);
-    second
-        .track_loaded_file(wp("workspace.omni.yaml"), b"inside")
-        .unwrap();
-
-    let usage = budget.usage();
-    assert_eq!(usage.total_bytes, 6);
-    assert_eq!(usage.loaded_files, 1);
-    assert_eq!(
-        second.evidence().paths[&wp("workspace.omni.yaml")]
-            .observations
-            .len(),
-        1,
-        "the replayed view still records the bytes it was given"
-    );
-
-    second
-        .track_loaded_file(wp("workspace.omni.yaml"), b"changed")
-        .unwrap();
-    assert_eq!(budget.usage().total_bytes, 13);
-    assert_eq!(budget.usage().loaded_files, 2);
-}
-
-#[test]
-fn tracked_observations_and_evidence_are_charged_as_operations() {
-    let fixture = fixture!();
-    let budget = command_budget(InputLimits {
-        max_operations: 1,
-        ..InputLimits::default()
-    });
-    let view = budgeted(&fixture, &budget);
-    view.track_observation(wp("a/b/file"), Observation::Missing)
-        .unwrap();
-    let error = view
-        .track_observation(wp("a/b/other"), Observation::Missing)
-        .unwrap_err();
-    assert!(is_command_budget(&error, BudgetKind::Operations), "{error}");
-    let error = view.track_evidence(&Evidence::default()).unwrap_err();
-    assert!(is_command_budget(&error, BudgetKind::Operations), "{error}");
-}
-
-#[test]
-fn revalidation_exhausts_the_command_budget_after_the_reads_fit() {
-    let fixture = fixture!();
-    let budget = command_budget(InputLimits {
-        max_operations: 2,
-        ..InputLimits::default()
-    });
-    let view = budgeted(&fixture, &budget);
-    view.read(&wp("a/b/file"), &cx()).unwrap();
-    view.exists(&wp("a/b"), &cx()).unwrap();
-    let error = view.revalidate(&cx()).unwrap_err();
-    assert!(is_command_budget(&error, BudgetKind::Operations), "{error}");
-}
-
-#[test]
-fn cancellation_during_revalidate_is_not_a_clean_result() {
-    struct CancelOnCall {
-        cancel: Cancellation,
-        on: usize,
-        calls: Mutex<usize>,
-    }
-    impl InputAuthorizer for CancelOnCall {
-        fn authorize_read(
-            &self,
-            _: &WorkspacePath,
-        ) -> Result<AuthDecision, AuthError> {
-            let mut calls = self.calls.lock().unwrap();
-            *calls += 1;
-            if *calls == self.on {
-                self.cancel.cancel();
-            }
-            Ok(AuthDecision::Allow)
-        }
-    }
-    let fixture = fixture!();
-    let cancel = cx();
-    let view = InputView::open(
-        &fixture.root,
-        InputViewOptions {
-            authorizer: Arc::new(CancelOnCall {
-                cancel: cancel.clone(),
-                on: 2,
-                calls: Mutex::new(0),
-            }),
-            limits: InputLimits::default(),
-            symlinks: SymlinkPolicy::Reject,
-            budget: None,
-        },
-    )
-    .unwrap();
-    view.read(&wp("a/b/file"), &cancel).unwrap();
-    assert!(matches!(
-        view.revalidate(&cancel),
-        Err(InputError::Cancelled)
-    ));
 }

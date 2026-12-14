@@ -11,8 +11,7 @@ const ENVELOPE: &str = r#"{
     "hook": "infer-projects",
     "invocation_id": "i",
     "options": {},
-    "negotiated_features": [],
-    "limits": {}
+    "negotiated_features": []
 }"#;
 
 fn request(value: Value) -> InferProjectsRequest {
@@ -33,9 +32,8 @@ const FULL_REQUEST: &str = r#"{
         "hook": "infer-projects",
         "invocation_id": "i",
         "options": {},
-        "negotiated_features": [],
-        "limits": {}
-    },
+        "negotiated_features": []
+        },
     "roots": [{"root": "packages/app"}],
     "dependency_handles": {"javascript": "handle-a", "cargo": "handle-b"},
     "producer_contributions": {
@@ -184,52 +182,12 @@ fn invalid_prior_contribution_is_host_origin_and_serializes_snake_case() {
     assert!(error.kind.is_host_origin());
     assert!(!error.kind.is_plugin_origin());
     assert_eq!(
-        error.validate_guest(&[], &Limits::new()),
+        error.validate_guest(&[]),
         Err(ErrorValidation::GuestKindIsHostOrigin(
             ErrorKind::InvalidPriorContribution
         ))
     );
-    assert!(error.validate_host(&Limits::new()).is_ok());
-}
-
-#[test]
-fn prior_contribution_limits_have_documented_scope_and_unit() {
-    assert_eq!(
-        LimitId::MaxPriorContributionsPerRoot.scope(),
-        LimitScope::Root
-    );
-    assert_eq!(
-        LimitId::MaxPriorContributionsPerRoot.unit(),
-        LimitUnit::Count
-    );
-    assert_eq!(LimitId::MaxPriorContributionBytes.scope(), LimitScope::Root);
-    assert_eq!(LimitId::MaxPriorContributionBytes.unit(), LimitUnit::Bytes);
-    assert_eq!(
-        LimitId::MaxPriorContributionsPerRoot.as_str(),
-        "max_prior_contributions_per_root"
-    );
-
-    let mut limits = Limits::new();
-    limits
-        .set(LimitId::MaxPriorContributionsPerRoot, 2)
-        .unwrap();
-    limits
-        .set(LimitId::MaxPriorContributionBytes, 4096)
-        .unwrap();
-    assert_eq!(limits.require(LimitId::MaxPriorContributionsPerRoot), Ok(2));
-    assert_eq!(limits.require(LimitId::MaxPriorContributionBytes), Ok(4096));
-
-    let detail = LimitViolation {
-        limit: LimitId::MaxPriorContributionBytes,
-        configured: 4096,
-        observed: 4097,
-    }
-    .to_error_detail();
-    assert_eq!(detail.limit, LimitId::MaxPriorContributionBytes);
-    assert_eq!(detail.scope, LimitScope::Root);
-    assert_eq!(detail.unit, LimitUnit::Bytes);
-    assert_eq!(detail.configured, 4096);
-    assert_eq!(detail.observed, 4097);
+    assert!(error.validate_host().is_ok());
 }
 
 #[test]

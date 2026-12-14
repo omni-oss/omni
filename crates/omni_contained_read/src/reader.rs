@@ -8,8 +8,8 @@ use std::{
 use async_trait::async_trait;
 use omni_capability_sys::CapabilityAuthorizer;
 use omni_input_view::{
-    AuthDecision, Cancellation, InputAuthorizer, InputError, InputLimits,
-    InputView, InputViewOptions, Read, SymlinkPolicy,
+    AuthDecision, Cancellation, InputAuthorizer, InputError, InputView,
+    InputViewOptions, Read, SymlinkPolicy,
 };
 use omni_path_utils::{WorkspacePath, WorkspacePathError};
 use system_traits::{BaseFsReadAsync, EnvCurrentDirAsync};
@@ -76,8 +76,7 @@ where
 /// resolved on disk), then:
 ///
 /// - **inside the workspace root**: authorize, ask the seam's own state, and
-///   on a miss read through a fresh `InputView` (symlinks rejected, limits
-///   before allocation);
+///   on a miss read through a fresh `InputView` (symlinks rejected);
 /// - **wholly outside the root** (`OutsideRoot`, and only that): refused if
 ///   it, in its cleaned or original spelling, resolves back into the
 ///   workspace (a best-effort alias check); otherwise the cleaned path (the
@@ -91,7 +90,6 @@ pub struct ContainedReader<S, T> {
     through: T,
     root: Option<PathBuf>,
     authorizer: Arc<dyn InputAuthorizer>,
-    limits: InputLimits,
 }
 
 impl<S, T> ContainedReader<S, T> {
@@ -103,7 +101,6 @@ impl<S, T> ContainedReader<S, T> {
         through: T,
         authorizer: A,
         root: Option<PathBuf>,
-        limits: InputLimits,
     ) -> Self
     where
         A: CapabilityAuthorizer + 'static,
@@ -117,7 +114,6 @@ impl<S, T> ContainedReader<S, T> {
             through,
             root,
             authorizer: Arc::new(adapter),
-            limits,
         }
     }
 }
@@ -133,7 +129,6 @@ impl Drop for CancelOnDrop {
 struct ViewRead {
     root: PathBuf,
     authorizer: Arc<dyn InputAuthorizer>,
-    limits: InputLimits,
 }
 
 #[async_trait]
@@ -148,7 +143,6 @@ impl RealRead for ViewRead {
         .map_err(|_| invalid_path())?;
         let root = self.root.clone();
         let authorizer = Arc::clone(&self.authorizer);
-        let limits = self.limits.clone();
         let cancellation = Cancellation::new();
         let _guard = CancelOnDrop(cancellation.clone());
         let read = tokio::task::spawn_blocking(move || {
@@ -156,9 +150,7 @@ impl RealRead for ViewRead {
                 &root,
                 InputViewOptions {
                     authorizer,
-                    limits,
                     symlinks: SymlinkPolicy::Reject,
-                    budget: None,
                 },
             )?;
             view.read(&relative, &cancellation)
@@ -228,7 +220,6 @@ where
                 let real = ViewRead {
                     root: root.clone(),
                     authorizer: Arc::clone(&self.authorizer),
-                    limits: self.limits.clone(),
                 };
                 // The seam gets the path as it resolved it (its own state is
                 // keyed that way); the view cleans it again before reading. A

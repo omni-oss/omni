@@ -1,18 +1,17 @@
 //! Host trait implementations for one compiled Wasm plugin.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use omni_plugin::{
-    CandidateContext, ErrorDetail, ErrorKind, FilterCandidatesHandler,
+    CandidateContext, ErrorKind, FilterCandidatesHandler,
     FilterCandidatesRequest, FilterCandidatesResponse, InferProjectsHandler,
-    InferProjectsRequest, InferProjectsResponse, LimitExceededDetail, LimitId,
-    LimitScope, LimitUnit, ModuleRegistry, ObservationContext, ObserveHandler,
-    ObserveRequest, ObserveResponse, OnWorkspaceHandler, OnWorkspaceRequest,
-    OnWorkspaceResult, OwnedPluginServices, ProjectDiscoveryError,
-    ProjectDiscoveryHandlers, ResolutionContext, ResolveDependenciesHandler,
-    ResolveDependenciesRequest, ResolveDependenciesResponse,
+    InferProjectsRequest, InferProjectsResponse, ModuleRegistry,
+    ObservationContext, ObserveHandler, ObserveRequest, ObserveResponse,
+    OnWorkspaceHandler, OnWorkspaceRequest, OnWorkspaceResult,
+    OwnedPluginServices, ProjectDiscoveryError, ProjectDiscoveryHandlers,
+    ResolutionContext, ResolveDependenciesHandler, ResolveDependenciesRequest,
+    ResolveDependenciesResponse,
 };
 use omni_plugin_configurations::{PluginHook, PluginManifest, PluginRuntime};
 use omni_plugin_host::{ActivationRegistration, ArtifactIdentity};
@@ -21,9 +20,8 @@ use super::{CompiledCache, InvokeError};
 
 /// One Wasm plugin and its hook handlers.
 ///
-/// The handler holds the captured bytes and the shared cache, not a compiled
-/// component, so cache eviction can release compiled artifacts while the
-/// registration stays usable (a later invocation recompiles).
+/// The handler holds the captured bytes and shared compiled cache. It compiles
+/// on the first invocation and reuses the cached component afterwards.
 pub struct WasmProjectDiscovery {
     cache: Arc<CompiledCache>,
     entry: Arc<[u8]>,
@@ -64,7 +62,6 @@ impl WasmProjectDiscovery {
         hook: PluginHook,
         request: &impl serde::Serialize,
         services: OwnedPluginServices,
-        limits: &omni_plugin::Limits,
         cancellation: &dyn omni_plugin::Cancellation,
     ) -> Result<String, ProjectDiscoveryError> {
         if cancellation.is_cancelled() {
@@ -73,63 +70,16 @@ impl WasmProjectDiscovery {
         let request = serde_json::to_string(request).map_err(|error| {
             guest("invalid_output", ErrorKind::Internal, error.to_string())
         })?;
-        let deadline = limits
-            .get(LimitId::HookBatchDeadline)
-            .map(Duration::from_millis)
-            .unwrap_or_else(|| Duration::from_secs(5));
         let component = self
             .cache
             .get_or_compile(&self.entry)
             .map_err(|error| map_invoke(InvokeError::Runtime(error)))?;
         let response = component
-            .invoke(hook, request, services, deadline)
+            .invoke(hook, request, services)
             .await
             .map_err(map_invoke)?;
-        check_output_size(&response, limits)?;
         Ok(response)
     }
-}
-
-/// Reject a normalized guest response larger than the transport byte cap before
-/// the host decodes or commits it.
-fn check_output_size(
-    response: &str,
-    limits: &omni_plugin::Limits,
-) -> Result<(), ProjectDiscoveryError> {
-    let max = limits.require(LimitId::MaxOutputBytes).map_err(|missing| {
-        ProjectDiscoveryError {
-            kind: ErrorKind::Internal,
-            message: format!("missing host limit `{}`", missing.limit),
-            root: None,
-            path: None,
-            detail: None,
-            format: None,
-            version: None,
-        }
-    })?;
-    let observed = response.len() as u64;
-    if observed <= max {
-        return Ok(());
-    }
-    let detail = LimitExceededDetail {
-        limit: LimitId::MaxOutputBytes,
-        scope: LimitScope::Transport,
-        unit: LimitUnit::Bytes,
-        configured: max,
-        observed,
-        attempt: None,
-    };
-    Err(ProjectDiscoveryError {
-        kind: ErrorKind::LimitExceeded,
-        message: format!(
-            "plugin output is {observed} bytes, over the {max}-byte limit"
-        ),
-        root: None,
-        path: None,
-        detail: Some(ErrorDetail::limit_exceeded(&detail)),
-        format: None,
-        version: None,
-    })
 }
 
 fn guest(
@@ -153,13 +103,7 @@ fn map_invoke(error: InvokeError) -> ProjectDiscoveryError {
     match error {
         InvokeError::Runtime(runtime) => {
             let kind = match runtime {
-                crate::engine::RuntimeError::Deadline => ErrorKind::Timeout,
                 crate::engine::RuntimeError::Cancelled => ErrorKind::Cancelled,
-                crate::engine::RuntimeError::FuelExhausted
-                | crate::engine::RuntimeError::MemoryExhausted
-                | crate::engine::RuntimeError::ComponentTooLarge { .. } => {
-                    ErrorKind::LimitExceeded
-                }
                 _ => ErrorKind::Internal,
             };
             guest("runtime", kind, runtime.to_string())
@@ -188,7 +132,6 @@ impl OnWorkspaceHandler for WasmProjectDiscovery {
                 PluginHook::OnWorkspace,
                 &req,
                 ctx.owned.clone().unwrap_or_default(),
-                ctx.limits,
                 ctx.cancellation,
             )
             .await?;
@@ -214,7 +157,6 @@ impl FilterCandidatesHandler for WasmProjectDiscovery {
                 PluginHook::FilterCandidates,
                 &req,
                 ctx.owned.clone().unwrap_or_default(),
-                ctx.limits,
                 ctx.cancellation,
             )
             .await?;
@@ -240,7 +182,6 @@ impl InferProjectsHandler for WasmProjectDiscovery {
                 PluginHook::InferProjects,
                 &req,
                 ctx.owned.clone().unwrap_or_default(),
-                ctx.limits,
                 ctx.cancellation,
             )
             .await?;
@@ -266,7 +207,6 @@ impl ResolveDependenciesHandler for WasmProjectDiscovery {
                 PluginHook::ResolveDependencies,
                 &req,
                 ctx.owned.clone().unwrap_or_default(),
-                ctx.limits,
                 ctx.cancellation,
             )
             .await?;
@@ -292,7 +232,6 @@ impl ObserveHandler for WasmProjectDiscovery {
                 PluginHook::Observe,
                 &req,
                 ctx.owned.clone().unwrap_or_default(),
-                ctx.limits,
                 ctx.cancellation,
             )
             .await?;

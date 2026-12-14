@@ -379,10 +379,9 @@ mod tests {
 
     use async_trait::async_trait;
     use omni_plugin::{
-        Budget, BudgetError, ClaimQueries, ClaimQueryRequest,
-        ClaimQueryResponse, InferenceContext, LimitId, Limits, ProjectRootId,
-        ReadObservation, ReadRequest, StateSnapshot, TrackedInputs,
-        WorkspacePath,
+        ClaimQueries, ClaimQueryRequest, ClaimQueryResponse, InferenceContext,
+        ProjectRootId, ReadObservation, ReadRequest, StateSnapshot,
+        TrackedInputs, WorkspacePath,
     };
 
     use super::*;
@@ -437,23 +436,6 @@ mod tests {
         }
     }
 
-    struct NoBudget;
-
-    #[async_trait]
-    impl Budget for NoBudget {
-        async fn remaining(&self, _limit: LimitId) -> Result<u64, BudgetError> {
-            Ok(u64::MAX)
-        }
-
-        async fn check(
-            &self,
-            _limit: LimitId,
-            _amount: u64,
-        ) -> Result<u64, BudgetError> {
-            Ok(u64::MAX)
-        }
-    }
-
     fn options(manager: Option<PackageManager>) -> JsOptions {
         JsOptions {
             package_manager: manager,
@@ -476,17 +458,13 @@ mod tests {
                 .collect(),
         };
         let claims = NoClaims;
-        let budget = NoBudget;
         let state = StateSnapshot::default();
-        let limits = Limits::new();
         let cancellation = omni_plugin::NeverCancelled;
         let ctx = InferenceContext {
             inputs: &inputs,
             claims: &claims,
             state: &state,
-            limits: &limits,
             cancellation: &cancellation,
-            budget: &budget,
             owned: None,
         };
         let root = ProjectRootId::try_from("packages/app".to_owned()).unwrap();
@@ -699,17 +677,13 @@ mod tests {
             )]),
         };
         let claims = NoClaims;
-        let budget = NoBudget;
         let state = StateSnapshot::default();
-        let limits = Limits::new();
         let cancellation = omni_plugin::NeverCancelled;
         let ctx = InferenceContext {
             inputs: &inputs,
             claims: &claims,
             state: &state,
-            limits: &limits,
             cancellation: &cancellation,
-            budget: &budget,
             owned: None,
         };
         let root = ProjectRootId::try_from("packages/app".to_owned()).unwrap();

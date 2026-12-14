@@ -12,8 +12,8 @@ use omni_contained_read::CapabilityInputAuthorizer;
 use omni_diagnostic::Diagnostic as _;
 use omni_input_view::{
     AuthDecision, AuthError, Cancellation, DenyCause, Digest, DigestSink,
-    EntryKind, Evidence, Exists, InputAuthorizer, InputBudget, InputError,
-    InputLimits, InputView, InputViewOptions, Observation, Read, SymlinkPolicy,
+    EntryKind, Evidence, Exists, InputAuthorizer, InputError, InputView,
+    InputViewOptions, Observation, Read, SymlinkPolicy,
 };
 use omni_plugin::{
     ExistsRequest, InputPath, InputRoot, ProjectDiscoveryError, ProjectRootId,
@@ -156,22 +156,13 @@ impl Drop for CancelReadOnDrop {
 impl InputViewEvidence {
     #[allow(clippy::result_large_err)]
     pub fn open(root: &std::path::Path) -> Result<Self, InputError> {
-        Self::open_with(
-            root,
-            InputLimits::default(),
-            None,
-            Cancellation::new(),
-            CapabilityRules::default(),
-        )
+        Self::open_with(root, Cancellation::new(), CapabilityRules::default())
     }
 
-    /// Opens a pass view that charges `budget` (shared by the command) and
-    /// observes `cancellation` (shared by the pass).
+    /// Opens a pass view that observes `cancellation` (shared by the pass).
     #[allow(clippy::result_large_err)]
     pub fn open_with(
         root: &std::path::Path,
-        limits: InputLimits,
-        budget: Option<Arc<InputBudget>>,
         cancellation: Cancellation,
         rules: CapabilityRules<Workspace>,
     ) -> Result<Self, InputError> {
@@ -186,9 +177,7 @@ impl InputViewEvidence {
                     rules,
                     root.to_path_buf(),
                 )),
-                limits,
                 symlinks: SymlinkPolicy::Reject,
-                budget,
             },
         )?;
         Ok(Self {
@@ -671,7 +660,7 @@ impl InferenceInputs for InputViewEvidence {
         evidence: &EvidenceRecord,
     ) -> Result<EvidenceValidation, InputValidationError> {
         if !self.authorized_evidence(activation, root, evidence) {
-            return Err(InputValidationError::Limit(
+            return Err(InputValidationError::Denied(
                 "cached evidence is outside the activation's input scopes"
                     .into(),
             ));
@@ -681,7 +670,7 @@ impl InferenceInputs for InputViewEvidence {
             Ok(omni_input_view::Revalidation::Unchanged) => {
                 Ok(EvidenceValidation::Unchanged)
             }
-            Ok(omni_input_view::Revalidation::Changed { changes, .. }) => {
+            Ok(omni_input_view::Revalidation::Changed { changes }) => {
                 Ok(EvidenceValidation::Changed {
                     changes: changes
                         .into_iter()
@@ -690,10 +679,6 @@ impl InferenceInputs for InputViewEvidence {
                 })
             }
             Err(InputError::Cancelled) => Err(InputValidationError::Cancelled),
-            // A per-record view bound is a reuse miss, not a stage failure.
-            Err(InputError::Budget(_)) => Err(InputValidationError::Limit(
-                "input view budget exhausted".into(),
-            )),
             Err(error) => Err(input_validation_error(error)),
         }
     }
@@ -706,7 +691,7 @@ impl InferenceInputs for InputViewEvidence {
         evidence: &EvidenceRecord,
     ) -> Result<(), InputValidationError> {
         if !self.authorized_evidence(activation, root, evidence) {
-            return Err(InputValidationError::Limit(
+            return Err(InputValidationError::Denied(
                 "cached evidence is outside the activation's input scopes"
                     .into(),
             ));
@@ -783,8 +768,9 @@ fn to_input_evidence(
 ) -> Result<Evidence, InputValidationError> {
     let mut out = Evidence::default();
     for entry in &evidence.paths {
-        let path = omni_path_utils::WorkspacePath::parse(&entry.path)
-            .map_err(|error| InputValidationError::Limit(error.to_string()))?;
+        let path = omni_path_utils::WorkspacePath::parse(&entry.path).map_err(
+            |error| InputValidationError::InvalidEvidence(error.to_string()),
+        )?;
         let observation = match &entry.observation {
             ObservationRecord::File { len, digest } => Observation::File {
                 len: *len,
@@ -807,13 +793,9 @@ fn to_input_evidence(
             },
         };
         let entry = out.paths.entry(path).or_default();
-        if !entry.record(observation, usize::MAX) {
-            return Err(InputValidationError::Limit(
-                "evidence has too many observations for one path".into(),
-            ));
-        }
+        entry.record(observation);
         if entry.conflict {
-            return Err(InputValidationError::Limit(
+            return Err(InputValidationError::InvalidEvidence(
                 "cached evidence contains contradictory observations".into(),
             ));
         }
@@ -823,14 +805,16 @@ fn to_input_evidence(
 
 fn parse_digest(value: &str) -> Result<[u8; 32], InputValidationError> {
     if value.len() != 64 {
-        return Err(InputValidationError::Limit(
+        return Err(InputValidationError::InvalidEvidence(
             "evidence digest is not 32 bytes".into(),
         ));
     }
     let mut out = [0u8; 32];
     for (index, byte) in out.iter_mut().enumerate() {
         *byte = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16)
-            .map_err(|error| InputValidationError::Limit(error.to_string()))?;
+            .map_err(|error| {
+                InputValidationError::InvalidEvidence(error.to_string())
+            })?;
     }
     Ok(out)
 }
@@ -841,7 +825,7 @@ fn parse_kind(value: &str) -> Result<EntryKind, InputValidationError> {
         "dir" => Ok(EntryKind::Dir),
         "symlink" => Ok(EntryKind::Symlink),
         "other" => Ok(EntryKind::Other),
-        other => Err(InputValidationError::Limit(format!(
+        other => Err(InputValidationError::InvalidEvidence(format!(
             "unknown evidence kind `{other}`"
         ))),
     }
@@ -871,12 +855,6 @@ fn input_error(error: InputError) -> ProjectDiscoveryError {
 fn input_validation_error(error: InputError) -> InputValidationError {
     match error {
         InputError::Cancelled => InputValidationError::Cancelled,
-        // A per-record evidence bound is a reuse miss; a command budget
-        // exhaustion is fatal, so the host can report it as a budget stage.
-        InputError::Budget(_) => InputValidationError::Limit(error.to_string()),
-        InputError::CommandBudget(_) => {
-            InputValidationError::Budget(error.to_string())
-        }
         other => InputValidationError::Unavailable(other.to_string()),
     }
 }
@@ -957,8 +935,6 @@ mod tests {
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         let inputs = match InputViewEvidence::open_with(
             &root,
-            InputLimits::default(),
-            None,
             Cancellation::new(),
             rules,
         ) {
@@ -1263,7 +1239,7 @@ mod tests {
                     &mismatch,
                 )
                 .await,
-            Err(InputValidationError::Limit(_))
+            Err(InputValidationError::Denied(_))
         ));
         let mut matching = EvidenceRecord::default();
         matching.push_input(
@@ -1304,7 +1280,7 @@ mod tests {
                     &evidence,
                 )
                 .await,
-            Err(InputValidationError::Limit(_))
+            Err(InputValidationError::Denied(_))
         ));
         assert!(matches!(
             inputs
@@ -1315,7 +1291,7 @@ mod tests {
                     &evidence,
                 )
                 .await,
-            Err(InputValidationError::Limit(_))
+            Err(InputValidationError::Denied(_))
         ));
     }
 
@@ -1369,13 +1345,10 @@ mod tests {
 
     fn open_or_skip(
         root: &Path,
-        budget: Option<Arc<InputBudget>>,
         cancellation: Cancellation,
     ) -> Option<InputViewEvidence> {
         match InputViewEvidence::open_with(
             root,
-            InputLimits::default(),
-            budget,
             cancellation,
             CapabilityRules::default(),
         ) {
@@ -1386,44 +1359,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_exhausted_command_budget_is_fatal_not_a_cache_miss() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("a.txt"), b"one").unwrap();
-        let budget = Arc::new(InputBudget::new(InputLimits {
-            max_operations: 0,
-            ..InputLimits::default()
-        }));
-        let Some(inputs) =
-            open_or_skip(tmp.path(), Some(budget), Cancellation::new())
-        else {
-            return;
-        };
-        let mut evidence = EvidenceRecord::default();
-        evidence.push_input(
-            "p/a.txt",
-            Some("@project/a.txt".into()),
-            ObservationRecord::Missing,
-        );
-        let root = root();
-        assert!(matches!(
-            inputs
-                .validate_evidence(
-                    "a",
-                    CachedHook::InferProjects,
-                    Some(&root),
-                    &evidence,
-                )
-                .await,
-            Err(InputValidationError::Budget(_))
-        ));
-    }
-
-    #[tokio::test]
     async fn cancellation_during_cache_hit_validation_is_cancelled() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("a.txt"), b"one").unwrap();
         let cancellation = Cancellation::new();
-        let Some(inputs) = open_or_skip(tmp.path(), None, cancellation.clone())
+        let Some(inputs) = open_or_skip(tmp.path(), cancellation.clone())
         else {
             return;
         };
@@ -1453,7 +1393,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("a.txt"), b"one").unwrap();
         let cancellation = Cancellation::new();
-        let Some(inputs) = open_or_skip(tmp.path(), None, cancellation.clone())
+        let Some(inputs) = open_or_skip(tmp.path(), cancellation.clone())
         else {
             return;
         };

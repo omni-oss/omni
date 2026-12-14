@@ -7,8 +7,7 @@ use std::{fs, io, path::Path};
 
 use omni_capabilities::{CapabilityRules, PathRoots, Root};
 use omni_capability_sys::{EvaluatingAuthorizer, PolicyEnforcingSys};
-use omni_contained_read::{ContainedReader, SharedAuthorizer, input_limits};
-use omni_containment_configurations::FsReadLimits;
+use omni_contained_read::{ContainedReader, SharedAuthorizer};
 use omni_generator::TransactionSys;
 use system_traits::{
     BaseFsReadAsync, FsRemoveFileAsync, FsRenameAsync, FsWriteAsync,
@@ -48,13 +47,8 @@ fn setup() -> Setup {
     ));
     let tx = TransactionSys::new(RealSys);
     let broker = PolicyEnforcingSys::new(tx.clone(), shared.clone());
-    let reader = ContainedReader::new(
-        broker,
-        tx.clone(),
-        shared,
-        Some(root.clone()),
-        input_limits(&FsReadLimits::DEFAULT),
-    );
+    let reader =
+        ContainedReader::new(broker, tx.clone(), shared, Some(root.clone()));
     Setup {
         _tmp: tmp,
         root,
@@ -133,33 +127,6 @@ async fn a_host_read_of_a_symlink_does_not_hand_outside_bytes_to_a_script() {
         "{text}"
     );
     assert!(!text.contains("OUTSIDE"));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_host_read_of_an_oversized_file_is_still_limited_for_a_script() {
-    let setup = tokio::task::spawn_blocking(setup).await.unwrap();
-    if !contained_supported(&setup).await {
-        return;
-    }
-    // One byte above the default `max_file_bytes` (8 MiB).
-    let big = setup.root.join("big.bin");
-    fs::write(&big, vec![b'a'; 8 * 1024 * 1024 + 1]).unwrap();
-    // A host action reads it: the mirror now holds the whole file.
-    let mirrored = setup.tx.base_fs_read_async(&big).await.unwrap();
-    assert_eq!(mirrored.len(), 8 * 1024 * 1024 + 1);
-
-    // The script read goes through the view, so the limit applies.
-    let error = setup.reader.base_fs_read_async(&big).await.unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
-    assert!(
-        error.to_string().starts_with("input_view.too_large"),
-        "{error}"
-    );
-
-    // A buffered deletion still shadows, even with a mirror in place.
-    setup.tx.fs_remove_file_async(&big).await.unwrap();
-    let error = setup.reader.base_fs_read_async(&big).await.unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::NotFound);
 }
 
 /// A committed transaction drops its buffered view, so a path it once wrote is

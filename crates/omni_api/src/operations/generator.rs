@@ -320,7 +320,7 @@ where
         .enable_experimental
         .capabilities();
 
-    let contained_reads = ctx.workspace_configuration().contained_reads()?;
+    let contained_reads = ctx.workspace_configuration().contained_reads();
 
     let redact_policy =
         req.redact

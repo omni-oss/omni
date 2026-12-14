@@ -12,10 +12,10 @@ use omni_plugin::{
     AuthorizedView, Claim, ClaimKind, ClaimPage, ClaimPublisher, ClaimQueries,
     ClaimQuery, ClaimQueryAuthorization, ClaimQueryContext, ClaimQueryRequest,
     ClaimQueryResponse, ClaimRow, ClaimScope, Cursor, CursorBinding,
-    CursorState, DependencyResolutionKind, ErrorDetail, ErrorKind, LimitScope,
-    LimitUnit, PackageDependencySelector, PackageIdentitySelector,
-    PackageSystem, Page, PresentedCursor, ProjectDiscoveryError, ProjectRootId,
-    PublisherView, QueryError, QueryErrorKind, QueryStage, RawClaimRow,
+    CursorState, DependencyResolutionKind, ErrorKind,
+    PackageDependencySelector, PackageIdentitySelector, PackageSystem, Page,
+    PresentedCursor, ProjectDiscoveryError, ProjectRootId, PublisherView,
+    QueryError, QueryErrorKind, QueryStage, RawClaimRow,
     WorkspaceMembershipSelector, WorkspacePath, claim_pipeline,
     classify_claim_request,
 };
@@ -23,8 +23,6 @@ use semver::Version;
 use serde::Serialize;
 
 use crate::activation::{Activation, ActivationGraph};
-use crate::budget::BudgetLedger;
-use crate::error::StageError;
 
 /// Build the query authorization for one activation.
 pub fn build_authorization(
@@ -223,7 +221,6 @@ pub struct ClaimStage {
     pub bindings: BTreeMap<String, String>,
     pub auth: ClaimQueryAuthorization,
     pub rows: Vec<RawClaimRow>,
-    pub limits: omni_plugin::Limits,
     invocation_id: String,
     /// Host-issued cursors for this invocation only. The token is an opaque key,
     /// not a serialized binding, so position/query authority stays in the host.
@@ -233,8 +230,6 @@ pub struct ClaimStage {
     cursor_seq: Arc<Mutex<u64>>,
     /// Fatal query errors a handler must not be able to ignore.
     fatal_errors: Arc<Mutex<Vec<QueryError>>>,
-    /// Command/activation work ledger charged for scans and serialization.
-    budget: Option<Arc<Mutex<BudgetLedger>>>,
 }
 
 static NEXT_INVOCATION: std::sync::atomic::AtomicU64 =
@@ -251,7 +246,6 @@ impl ClaimStage {
         bindings: BTreeMap<String, String>,
         auth: ClaimQueryAuthorization,
         rows: Vec<RawClaimRow>,
-        limits: omni_plugin::Limits,
     ) -> Self {
         let invocation =
             NEXT_INVOCATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -264,12 +258,10 @@ impl ClaimStage {
             bindings,
             auth,
             rows,
-            limits,
             invocation_id: format!("claim-invocation-{invocation}"),
             cursor_state: Arc::new(Mutex::new(BTreeMap::new())),
             cursor_seq: Arc::new(Mutex::new(0)),
             fatal_errors: Arc::new(Mutex::new(Vec::new())),
-            budget: None,
         }
     }
 
@@ -365,18 +357,11 @@ impl ClaimStage {
             bindings: self.bindings.clone(),
             auth: self.auth.clone(),
             rows: self.rows.clone(),
-            limits: self.limits.clone(),
             invocation_id: format!("claim-invocation-{invocation}"),
             cursor_state: Arc::new(Mutex::new(BTreeMap::new())),
             cursor_seq: Arc::new(Mutex::new(0)),
             fatal_errors: Arc::new(Mutex::new(Vec::new())),
-            budget: self.budget.clone(),
         }
-    }
-
-    pub fn with_budget(mut self, budget: Arc<Mutex<BudgetLedger>>) -> Self {
-        self.budget = Some(budget);
-        self
     }
 
     /// The first fatal query error observed by the handler, if any.
@@ -386,38 +371,6 @@ impl ClaimStage {
             .expect("claim errors poisoned")
             .first()
             .cloned()
-    }
-
-    fn charge_query_work(&self, work: u64) -> Result<(), QueryError> {
-        let Some(ledger) = &self.budget else {
-            return Ok(());
-        };
-        let mut ledger = ledger.lock().expect("budget ledger poisoned");
-        ledger
-            .try_charge_work(&self.activation, work)
-            .map_err(|error| {
-                let (configured, observed) = match error {
-                    StageError::BudgetExhausted {
-                        configured,
-                        observed,
-                        ..
-                    } => (configured, observed),
-                    StageError::MissingLimit { limit } => {
-                        return QueryError::missing_limit(limit);
-                    }
-                    _ => (work, work),
-                };
-                QueryError {
-                    kind: QueryErrorKind::LimitExceeded,
-                    detail: Some(ErrorDetail {
-                        scope: Some(LimitScope::Command),
-                        unit: Some(LimitUnit::Units),
-                        configured: Some(configured),
-                        observed: Some(observed),
-                        ..ErrorDetail::default()
-                    }),
-                }
-            })
     }
 
     fn record_error(&self, error: &QueryError) {
@@ -447,46 +400,14 @@ impl ClaimStage {
         &self,
         request: ClaimQueryRequest,
     ) -> Result<ClaimQueryResponse, QueryError> {
-        let max_page_bytes = self
-            .limits
-            .require(omni_plugin::LimitId::MaxPageBytes)
-            .map_err(|_| {
-                QueryError::missing_limit(omni_plugin::LimitId::MaxPageBytes)
-            })?;
-        let max_queries = self
-            .limits
-            .require(omni_plugin::LimitId::MaxQueriesPerCall)
-            .map_err(|_| {
-                QueryError::missing_limit(
-                    omni_plugin::LimitId::MaxQueriesPerCall,
-                )
-            })?;
-        if request.queries.len() as u64 > max_queries {
-            return Err(QueryError::limit_exceeded(
-                omni_plugin::LimitViolation {
-                    limit: omni_plugin::LimitId::MaxQueriesPerCall,
-                    configured: max_queries,
-                    observed: request.queries.len() as u64,
-                },
-            ));
-        }
-        let max_page = self
-            .limits
-            .require(omni_plugin::LimitId::MaxPageSize)
-            .map_err(|_| {
-            QueryError::missing_limit(omni_plugin::LimitId::MaxPageSize)
-        })?;
         // Page shape is a query error and must win over cursor validation.
         for query in &request.queries {
-            query_page(query).validate(max_page)?;
+            query_page(query).validate()?;
         }
 
         let mut filtered = Vec::with_capacity(request.queries.len());
         let mut presented = Vec::with_capacity(request.queries.len());
         for query in &request.queries {
-            // Charge the scan this query actually starts before touching the
-            // snapshot. A later query that is never reached is never charged.
-            self.charge_query_work(self.rows.len() as u64)?;
             let rows = self.rows_for(query);
             let page = query_page(query);
             let fingerprint = query_fingerprint(query);
@@ -526,7 +447,6 @@ impl ClaimStage {
 
         let context = ClaimQueryContext {
             auth: &self.auth,
-            limits: &self.limits,
             presented_cursors: &presented,
             result_counts: &filtered
                 .iter()
@@ -543,23 +463,7 @@ impl ClaimStage {
                 .as_ref()
                 .map(|cursor| cursor.state.binding.position as usize)
                 .unwrap_or(0);
-            let sizes: Vec<usize> = rows
-                .iter()
-                .map(|row| {
-                    serde_json::to_vec(row)
-                        .map(|bytes| bytes.len())
-                        .unwrap_or(usize::MAX)
-                })
-                .collect();
-            let packed = omni_plugin::pack_page_by_size(
-                &sizes,
-                page.limit,
-                max_page_bytes,
-                start,
-            );
-            if let Some(error) = packed.error {
-                return Err(error);
-            }
+            let packed = omni_plugin::pack_page(rows.len(), page.limit, start);
             let end = (start + packed.count).min(rows.len());
             let items: Vec<ClaimRow> = rows
                 .get(start..end)
@@ -819,8 +723,6 @@ fn query_error_to_discovery(error: QueryError) -> ProjectDiscoveryError {
         QueryErrorKind::InvalidQuery => ErrorKind::InvalidQuery,
         QueryErrorKind::InvalidCursor => ErrorKind::InvalidCursor,
         QueryErrorKind::ClaimAccessDenied => ErrorKind::ClaimAccessDenied,
-        QueryErrorKind::LimitExceeded => ErrorKind::LimitExceeded,
-        QueryErrorKind::MissingLimit => ErrorKind::InvalidOutput,
     };
     let detail = error.detail;
     ProjectDiscoveryError {
@@ -829,7 +731,6 @@ fn query_error_to_discovery(error: QueryError) -> ProjectDiscoveryError {
             ErrorKind::InvalidQuery => "invalid claim query",
             ErrorKind::InvalidCursor => "invalid claim cursor",
             ErrorKind::ClaimAccessDenied => "claim access denied",
-            ErrorKind::LimitExceeded => "claim query limit exceeded",
             _ => "claim query failed",
         }
         .into(),
@@ -885,7 +786,6 @@ mod authorization_tests {
             BTreeMap::new(),
             ClaimQueryAuthorization::default(),
             Vec::new(),
-            omni_plugin::Limits::default(),
         )
     }
 

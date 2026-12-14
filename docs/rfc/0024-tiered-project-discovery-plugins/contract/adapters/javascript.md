@@ -179,7 +179,7 @@ never a guessed local edge. A bare name match alone is never evidence.
 - Valid option narrowing:
   `options.scripts.include` / `options.scripts.exclude` (see
   [Options](#options)); an include list may only narrow.
-- Invalid declarations (non-string, empty, NUL, over `max_task_name_bytes`) receive a
+- Invalid declarations (non-string, empty, NUL) receive a
   diagnostic; they do not disappear silently.
 - `JS06` pins these rules.
 

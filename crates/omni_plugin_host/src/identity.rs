@@ -459,8 +459,6 @@ impl ArtifactIdentity {
 pub struct HostIdentityInputs {
     /// Canonical capability/read profile. `None` disables inference caching.
     pub permission_profile: Option<String>,
-    /// Canonical input-view limits (`InputLimits`).
-    pub input_limits: String,
 }
 
 impl HostIdentityInputs {
@@ -468,7 +466,6 @@ impl HostIdentityInputs {
         self.permission_profile
             .as_deref()
             .is_some_and(|profile| !profile.is_empty())
-            && !self.input_limits.is_empty()
     }
 }
 
@@ -483,8 +480,6 @@ pub struct HookIdentityInputs<'a> {
     pub protocol: &'a semver::Version,
     pub api: &'a semver::Version,
     pub features: &'a [String],
-    pub limits: &'a omni_plugin::Limits,
-    pub budget: &'a crate::budget::BudgetConfig,
     pub identity: &'a HostIdentityInputs,
     pub grants: &'a GrantIdentity,
     pub authorization: &'a str,
@@ -525,24 +520,7 @@ impl HookIdentityInputs<'_> {
         for feature in self.features {
             encoder.str(feature);
         }
-        let mut limits: Vec<(String, u64)> = self
-            .limits
-            .iter()
-            .map(|(id, value)| (id.as_ref().to_owned(), value))
-            .collect();
-        limits.sort();
-        encoder.u64(limits.len() as u64);
-        for (id, value) in limits {
-            encoder.str(&id);
-            encoder.u64(value);
-        }
         encoder.str(self.identity.permission_profile.as_deref().unwrap_or(""));
-        encoder.str(&self.identity.input_limits);
-        encoder.u64(self.budget.host_units);
-        encoder.u64(self.budget.plugin_units);
-        encoder.u64(self.budget.max_attempts);
-        encoder.u64(self.budget.max_split_depth as u64);
-        encoder.u64(self.budget.max_memory_bytes);
         encoder.json(self.grants);
         encoder.str(self.authorization);
         encoder.str(self.claim_view);
@@ -627,13 +605,11 @@ impl CanonicalEncoder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omni_plugin::{InputScope, Limits, StateSnapshot, WorkspacePath};
+    use omni_plugin::{InputScope, StateSnapshot, WorkspacePath};
 
     struct Fixture {
         artifact: ArtifactIdentity,
         options: BTreeMap<String, serde_json::Value>,
-        limits: Limits,
-        budget: crate::budget::BudgetConfig,
         identity: HostIdentityInputs,
         grants: GrantIdentity,
         authorization: String,
@@ -647,10 +623,6 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
-            let mut limits = Limits::new();
-            limits
-                .set(omni_plugin::LimitId::MaxOutputBytes, 1024)
-                .unwrap();
             Self {
                 artifact: ArtifactIdentity::from_captured(
                     b"manifest",
@@ -658,11 +630,8 @@ mod tests {
                     "entry.js",
                 ),
                 options: BTreeMap::from([("key".into(), serde_json::json!(1))]),
-                limits,
-                budget: crate::budget::BudgetConfig::new(10, 10, 2, 1),
                 identity: HostIdentityInputs {
                     permission_profile: Some("profile".into()),
-                    input_limits: "input-limits".into(),
                 },
                 grants: GrantIdentity {
                     activation: "a".into(),
@@ -709,8 +678,6 @@ mod tests {
                 protocol,
                 api,
                 features,
-                limits: &self.limits,
-                budget: &self.budget,
                 identity: &self.identity,
                 grants: &self.grants,
                 authorization: &self.authorization,
@@ -817,13 +784,6 @@ mod tests {
                 f.options.insert("key".into(), serde_json::json!(2));
             }),
             Box::new(|f| {
-                f.limits
-                    .set(omni_plugin::LimitId::MaxOutputBytes, 2048)
-                    .unwrap();
-            }),
-            Box::new(|f| f.budget.max_memory_bytes += 1),
-            Box::new(|f| f.budget.host_units += 1),
-            Box::new(|f| {
                 f.grants.published_claims.insert("kind".into());
             }),
             Box::new(|f| {
@@ -847,7 +807,6 @@ mod tests {
             Box::new(|f| {
                 f.identity.permission_profile = Some("narrower".into());
             }),
-            Box::new(|f| f.identity.input_limits = "other".into()),
             Box::new(|f| f.grants.activation = "b".into()),
             Box::new(|f| f.authorization = "other".into()),
             Box::new(|f| f.claim_view = "other".into()),
@@ -913,7 +872,7 @@ mod tests {
             fixture
                 .inputs("infer-projects", &protocol, &api, &[])
                 .fingerprint_with_build("test-build"),
-            "9bb147a9553ab138a685ecf588491b564d4fa9e550130baffc606030f1d09df7"
+            "bf3bcad847b24e4721a0a0f5c27fe51fbfda0d0660c0657ad315fb0615879187"
         );
     }
 

@@ -438,14 +438,10 @@ pub struct ConfigFingerprint(Vec<(PathBuf, Option<FileStamp>)>);
 /// File size and, where the platform supports it, last modification time.
 type FileStamp = (u64, Option<std::time::SystemTime>);
 
-/// Bounds one section (walk or load) with `InferenceCommandDeadline`.
-///
-/// On timeout the section's pass token is set, so in-flight blocking reads
-/// observe it and the pass publishes nothing. A later load on the same
-/// `Context` starts a fresh pass token and succeeds.
+/// Serializes a command section and gives it a fresh cancellation token.
 #[cfg(feature = "plugin-host")]
 #[allow(clippy::result_large_err)]
-async fn run_with_command_deadline<T, F>(
+async fn run_command<T, F>(
     runtime: Option<
         std::sync::Arc<crate::plugin_discovery::PluginDiscoveryRuntime>,
     >,
@@ -455,47 +451,10 @@ where
     F: std::future::Future<Output = Result<T, ContextError>>,
 {
     if let Some(runtime) = runtime {
-        // The command deadline includes waiting for a concurrent section.
-        let deadline = runtime
-            .config
-            .limits
-            .get(omni_plugin::LimitId::InferenceCommandDeadline)
-            .map(|millis| {
-                tokio::time::Instant::now()
-                    + std::time::Duration::from_millis(millis)
-            });
-        let guard = match deadline {
-            Some(deadline) => {
-                match tokio::time::timeout_at(
-                    deadline,
-                    runtime.pass_lock().lock(),
-                )
-                .await
-                {
-                    Ok(guard) => guard,
-                    Err(_) => {
-                        return Err(
-                            ContextErrorInner::PluginDiscoveryCancelled.into(),
-                        );
-                    }
-                }
-            }
-            None => runtime.pass_lock().lock().await,
-        };
-        // A fresh pass token so a timeout cancels only this section.
-        let pass = runtime.begin_command();
-        let result = match deadline {
-            Some(deadline) => {
-                match tokio::time::timeout_at(deadline, future).await {
-                    Ok(result) => result,
-                    Err(_) => {
-                        pass.cancel();
-                        Err(ContextErrorInner::PluginDiscoveryCancelled.into())
-                    }
-                }
-            }
-            None => future.await,
-        };
+        let guard = runtime.pass_lock().lock().await;
+        // A fresh pass token so cancellation affects only this section.
+        runtime.begin_command();
+        let result = future.await;
         drop(guard);
         runtime.stop_command_watcher();
         return result;
@@ -505,10 +464,7 @@ where
 
 #[cfg(not(feature = "plugin-host"))]
 #[allow(clippy::result_large_err)]
-async fn run_with_command_deadline<T, F>(
-    _runtime: (),
-    future: F,
-) -> Result<T, ContextError>
+async fn run_command<T, F>(_runtime: (), future: F) -> Result<T, ContextError>
 where
     F: std::future::Future<Output = Result<T, ContextError>>,
 {
@@ -584,9 +540,9 @@ impl<TSys: ContextSys> Context<TSys> {
 
     /// The supported plugin discovery composition root. The runtime keeps only
     /// the unfiltered `registrations`, the open inference store, the canonical
-    /// root, the command budgets and the cancellation handle. Workspace
+    /// root and the cancellation handle. Workspace
     /// configuration (enabled entries, `id` aliases, options, bindings, defaults,
-    /// apply, identity limits) is rebuilt on every load, including `reload`.
+    /// apply, and identity) is rebuilt on every load, including `reload`.
     #[allow(clippy::result_large_err)]
     #[cfg(feature = "plugin-host")]
     pub fn with_plugin_discovery(
@@ -609,9 +565,6 @@ impl<TSys: ContextSys> Context<TSys> {
             registry, config,
         )
         .with_discovery_root_inner(canonical_root.clone());
-        if let Some(limits) = options.input_limits {
-            runtime = runtime.with_input_limits(limits);
-        }
         if let Some(cancellation) = options.cancellation {
             runtime = runtime.with_cancellation((*cancellation).clone());
         }
@@ -747,7 +700,7 @@ impl<TSys: ContextSys> Context<TSys> {
         #[cfg(not(feature = "plugin-host"))]
         {
             Ok(self
-                .load_project_config_entries_with_discovery_inner(false)
+                .load_project_config_entries_with_discovery_inner()
                 .await?
                 .0)
         }
@@ -767,13 +720,12 @@ impl<TSys: ContextSys> Context<TSys> {
         ),
         ContextError,
     > {
-        self.load_project_config_entries_with_discovery_inner(false)
+        self.load_project_config_entries_with_discovery_inner()
             .await
     }
 
-    /// Like [`Self::load_project_config_entries_with_discovery`], but gives the
-    /// accepted pass fresh command budgets so repeated bare-context inspection
-    /// requests do not inherit a spent ledger.
+    /// Like [`Self::load_project_config_entries_with_discovery`]. Kept as a
+    /// named inspection entry point; each load already starts a fresh pass.
     #[allow(clippy::result_large_err)]
     #[cfg(feature = "plugin-host")]
     pub async fn load_project_config_entries_with_discovery_fresh(
@@ -785,24 +737,22 @@ impl<TSys: ContextSys> Context<TSys> {
         ),
         ContextError,
     > {
-        self.load_project_config_entries_with_discovery_inner(true)
+        self.load_project_config_entries_with_discovery_inner()
             .await
     }
 
     #[allow(clippy::result_large_err)]
     async fn load_project_config_entries_with_discovery_inner(
         &self,
-        fresh_budgets: bool,
     ) -> Result<(Vec<ProjectConfigEntry>, RetainedDiscoveryResult), ContextError>
     {
         let start = std::time::Instant::now();
         let runtime = self.command_runtime();
-        let loaded = run_with_command_deadline(runtime, async {
+        let loaded = run_command(runtime, async {
             let project_paths = self.discover_project_paths().await?;
             self.load_discovered_project_configs(
                 project_paths,
                 self.default_marker_reselect(),
-                fresh_budgets,
             )
             .await
         })
@@ -858,17 +808,15 @@ impl<TSys: ContextSys> Context<TSys> {
     ) -> Result<LoadedContext<TSys>, ContextError> {
         let start = std::time::Instant::now();
         let runtime = self.command_runtime();
-        let project_paths = run_with_command_deadline(runtime, async {
-            self.discover_project_paths().await
-        })
-        .await?;
+        let project_paths =
+            run_command(runtime, async { self.discover_project_paths().await })
+                .await?;
         let reselect = self.default_marker_reselect();
         let result = Box::pin(self.into_loaded_impl(
             project_paths,
             LoadEnvironment::Normal,
             PublicationMode::Publish,
             reselect,
-            false,
         ))
         .await;
 
@@ -891,7 +839,7 @@ impl<TSys: ContextSys> Context<TSys> {
     {
         let start = std::time::Instant::now();
         let runtime = self.command_runtime();
-        let project_paths = run_with_command_deadline(runtime, async {
+        let project_paths = run_command(runtime, async {
             self.discover_project_paths_with(walker).await
         })
         .await?;
@@ -904,7 +852,6 @@ impl<TSys: ContextSys> Context<TSys> {
             LoadEnvironment::Normal,
             PublicationMode::Publish,
             reselect,
-            false,
         ))
         .await;
 
@@ -924,16 +871,11 @@ impl<TSys: ContextSys> Context<TSys> {
         environment: LoadEnvironment,
         publication: PublicationMode,
         reselect: MarkerReselectArg,
-        fresh_budgets: bool,
     ) -> Result<LoadedContext<TSys>, ContextError> {
         let runtime = self.command_runtime();
-        let loaded = run_with_command_deadline(runtime, async {
-            self.load_discovered_project_configs(
-                project_paths,
-                reselect,
-                fresh_budgets,
-            )
-            .await
+        let loaded = run_command(runtime, async {
+            self.load_discovered_project_configs(project_paths, reselect)
+                .await
         })
         .await?;
         let LoadedProjectConfigs {
@@ -1165,7 +1107,6 @@ impl<TSys: ContextSys> Context<TSys> {
             .load_discovered_project_configs(
                 paths,
                 self.default_marker_reselect(),
-                false,
             )
             .await?;
         if let Some(prepared) = loaded.prepared.take() {
@@ -1207,14 +1148,6 @@ impl<TSys: ContextSys> Context<TSys> {
         };
         let sources_dir = self.sources_dir()?;
         let lockfile = self.omni_dir().join("sources").join("lock.json");
-        let deadline = std::time::Instant::now()
-            + std::time::Duration::from_millis(
-                runtime
-                    .config
-                    .limits
-                    .get(omni_plugin::LimitId::InferenceCommandDeadline)
-                    .unwrap_or(30_000),
-            );
         let cancellation = runtime.cancellation();
         source
             .registrations(
@@ -1223,7 +1156,6 @@ impl<TSys: ContextSys> Context<TSys> {
                 sources_dir,
                 &lockfile,
                 &cancellation,
-                deadline,
             )
             .await
             .map_err(|error| {
@@ -1249,10 +1181,9 @@ impl<TSys: ContextSys> Context<TSys> {
         &self,
         project_paths: DiscoveredProjectPaths,
         reselect: MarkerReselectArg,
-        fresh_budgets: bool,
     ) -> Result<LoadedProjectConfigs, ContextError> {
         #[cfg(not(feature = "plugin-host"))]
-        let _ = (reselect, fresh_budgets);
+        let _ = reselect;
         let discovered_paths = project_paths.explicit_files().to_vec();
         let marker_hits = project_paths.marker_hits().to_vec();
         #[cfg(feature = "plugin-host")]
@@ -1410,12 +1341,6 @@ impl<TSys: ContextSys> Context<TSys> {
                     &external,
                 )?;
             workspace_inputs.reselect_markers = Some(reselect);
-            let input_budget = fresh_budgets.then(|| {
-                std::sync::Arc::new(omni_input_view::InputBudget::new(
-                    workspace_inputs.input_limits.clone(),
-                ))
-            });
-            let host_budget = fresh_budgets.then(|| runtime.new_budget());
             let mut discovered = runtime
                 .inferred_projects(
                     self.root_dir(),
@@ -1423,8 +1348,6 @@ impl<TSys: ContextSys> Context<TSys> {
                     bootstrap,
                     &explicit_layers,
                     &workspace_inputs,
-                    input_budget,
-                    host_budget,
                 )
                 .await?;
             let discovered_projects = discovered.take_projects();
@@ -1535,17 +1458,15 @@ impl<TSys: ContextSys> Context<TSys> {
             LoadEnvironment::DefinitionsOnly
         };
         let runtime = self.command_runtime();
-        let project_paths = run_with_command_deadline(runtime, async {
-            self.discover_project_paths().await
-        })
-        .await?;
+        let project_paths =
+            run_command(runtime, async { self.discover_project_paths().await })
+                .await?;
         let reselect = self.default_marker_reselect();
         Box::pin(self.into_loaded_impl(
             project_paths,
             environment,
             PublicationMode::ReadOnly,
             reselect,
-            false,
         ))
         .await
     }
@@ -1557,17 +1478,15 @@ impl<TSys: ContextSys> Context<TSys> {
         self,
     ) -> Result<LoadedContext<TSys>, ContextError> {
         let runtime = self.command_runtime();
-        let project_paths = run_with_command_deadline(runtime, async {
-            self.discover_project_paths().await
-        })
-        .await?;
+        let project_paths =
+            run_command(runtime, async { self.discover_project_paths().await })
+                .await?;
         let reselect = self.default_marker_reselect();
         Box::pin(self.into_loaded_impl(
             project_paths,
             LoadEnvironment::DefinitionsOnly,
             PublicationMode::ReadOnly,
             reselect,
-            false,
         ))
         .await
     }
@@ -1580,17 +1499,15 @@ impl<TSys: ContextSys> Context<TSys> {
         self,
     ) -> Result<LoadedContext<TSys>, ContextError> {
         let runtime = self.command_runtime();
-        let project_paths = run_with_command_deadline(runtime, async {
-            self.discover_project_paths().await
-        })
-        .await?;
+        let project_paths =
+            run_command(runtime, async { self.discover_project_paths().await })
+                .await?;
         let reselect = self.default_marker_reselect();
         Box::pin(self.into_loaded_impl(
             project_paths,
             LoadEnvironment::DefinitionsOnly,
             PublicationMode::Publish,
             reselect,
-            true,
         ))
         .await
     }
@@ -1847,10 +1764,6 @@ fn get_workspace_configuration(
             *x = string.replace("{ENV}", env).into();
         }
     });
-
-    w.containment
-        .fs_read_limits()
-        .map_err(ContextErrorInner::Containment)?;
 
     Ok((w, source))
 }
@@ -2274,7 +2187,7 @@ pub(crate) enum ContextErrorInner {
 
     /// Captured discovery inputs changed during a pass.
     #[cfg(feature = "plugin-host")]
-    #[error("inputs changed during the discovery pass after {attempts} attempt(s) ({} listed, {remainder} more)", changes.len())]
+    #[error("inputs changed during the discovery pass after {attempts} attempt(s) ({} listed)", changes.len())]
     #[diagnostic(
         code = "workspace.inputs_changed",
         hint = "retry the command; the pass was rejected rather than accepting an inconsistent graph"
@@ -2282,7 +2195,6 @@ pub(crate) enum ContextErrorInner {
     InputsChanged {
         #[diagnostic(detail)]
         changes: Vec<PathBuf>,
-        remainder: u64,
         attempts: u32,
     },
 
@@ -2310,18 +2222,6 @@ pub(crate) enum ContextErrorInner {
         hint = "use one worktree configuration file and a dedicated nonempty literal sources path that neither equals nor contains a workspace"
     )]
     SourcesDirectory(String),
-
-    /// The `containment` block of the workspace configuration is invalid.
-    ///
-    /// A limit is `0`, above its host ceiling, or `max_file_bytes` is above
-    /// `max_total_bytes`. The configuration parser reports only the key path, so
-    /// the bounds are checked after the parse and this names the key and bound.
-    #[error("invalid `containment` configuration")]
-    #[diagnostic(
-        code = "workspace.invalid_containment",
-        hint = "set each `containment.limits.fs.read` value between 1 and its host ceiling, and keep `max_file_bytes` at or below `max_total_bytes`"
-    )]
-    Containment(#[source] omni_configurations::LimitsError),
 
     /// The worktree configuration file could not be loaded.
     #[error("failed to load worktree configuration: '{0}'")]

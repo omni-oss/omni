@@ -21,10 +21,6 @@ use crate::identity::host_build_id;
 
 /// Bump when the record/evidence encoding changes. A cache-only cold start.
 pub const INFERENCE_RECORD_FORMAT_VERSION: u32 = 3;
-/// Evidence bounds (also enforced by the P08 adapter's input limits).
-pub const MAX_EVIDENCE_PATHS: usize = 4096;
-pub const MAX_EVIDENCE_PATH_BYTES: usize = 4096;
-
 /// A hook whose output can be reused.
 #[derive(
     Debug,
@@ -180,21 +176,15 @@ impl EvidenceRecord {
         self.paths.dedup();
     }
 
-    /// Enforce count/path/digest bounds and reject malformed evidence.
+    /// Validate evidence paths and digests before reuse.
     pub fn validate(&self) -> Result<(), InputValidationError> {
-        if self.paths.len() > MAX_EVIDENCE_PATHS {
-            return Err(InputValidationError::Limit(format!(
-                "evidence has more than {MAX_EVIDENCE_PATHS} paths"
-            )));
-        }
         for entry in &self.paths {
             if entry.path.is_empty()
-                || entry.path.len() > MAX_EVIDENCE_PATH_BYTES
                 || entry.path.starts_with('/')
                 || entry.path.contains('\\')
                 || entry.path.split('/').any(|segment| segment == "..")
             {
-                return Err(InputValidationError::Limit(format!(
+                return Err(InputValidationError::InvalidEvidence(format!(
                     "invalid evidence path `{}`",
                     entry.path
                 )));
@@ -208,10 +198,12 @@ impl EvidenceRecord {
                     if digest.len() != 64
                         || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
                     {
-                        return Err(InputValidationError::Limit(format!(
-                            "invalid evidence digest for `{}`",
-                            entry.path
-                        )));
+                        return Err(InputValidationError::InvalidEvidence(
+                            format!(
+                                "invalid evidence digest for `{}`",
+                                entry.path
+                            ),
+                        ));
                     }
                 }
                 ObservationRecord::Present { kind } => {
@@ -219,9 +211,9 @@ impl EvidenceRecord {
                         kind.as_str(),
                         "file" | "dir" | "symlink" | "other"
                     ) {
-                        return Err(InputValidationError::Limit(format!(
-                            "invalid evidence kind `{kind}`"
-                        )));
+                        return Err(InputValidationError::InvalidEvidence(
+                            format!("invalid evidence kind `{kind}`"),
+                        ));
                     }
                 }
                 ObservationRecord::Missing => {}
@@ -362,12 +354,10 @@ pub enum InputValidationError {
     Denied(String),
     #[error("input evidence is outside the containment root: {0}")]
     Containment(String),
-    #[error("input evidence exceeded a bound: {0}")]
-    Limit(String),
+    #[error("input evidence is malformed: {0}")]
+    InvalidEvidence(String),
     #[error("input validation was cancelled")]
     Cancelled,
-    #[error("input validation exhausted a command budget: {0}")]
-    Budget(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -420,8 +410,7 @@ pub trait InferenceInputs: Send + Sync {
         true
     }
 
-    /// Re-observe external evidence for one target. A mismatch is a reuse
-    /// miss; `Cancelled`/`Budget` are fatal for the pass.
+    /// Re-observe external evidence for one target. A mismatch is a reuse miss.
     async fn validate_evidence(
         &self,
         activation: &str,
@@ -446,16 +435,10 @@ pub struct InferenceRuntime {
     pub cache: Arc<dyn InferenceCache>,
     pub inputs: Arc<dyn InferenceInputs>,
     pub scope: CacheScope,
-    pub max_candidates: usize,
-    pub max_body_bytes: u64,
-    pub max_total_bytes: u64,
-    pub max_command_lookup_bytes: u64,
-    pub max_provisional_records: usize,
-    pub max_provisional_bytes: u64,
 }
 
-/// A bounded, sanitized cache warning. These never fail a pass. Attribution is
-/// optional: sites that know the activation, hook or root record it.
+/// A cache warning. These never fail a pass. Attribution is optional: sites
+/// that know the activation, hook or root record it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CacheWarning {
     pub code: &'static str,
@@ -464,8 +447,6 @@ pub struct CacheWarning {
     pub hook: Option<&'static str>,
     pub root: Option<ProjectRootId>,
 }
-
-pub const MAX_CACHE_WARNINGS: usize = 16;
 
 /// A service that disables inference caching: claimers always miss.
 pub struct UnavailableInferenceInputs;

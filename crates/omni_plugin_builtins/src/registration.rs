@@ -204,11 +204,4 @@ mod tests {
     fn the_feature_off_build_registers_no_handlers() {
         assert!(registrations().expect("registrations").is_empty());
     }
-
-    #[test]
-    fn every_limit_the_host_needs_is_present() {
-        let config = host_config();
-        let neutral = omni_plugin_host::discovery_host_config();
-        assert_eq!(config.limits, neutral.limits);
-    }
 }

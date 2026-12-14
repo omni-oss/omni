@@ -12,17 +12,6 @@
         "strictness": "warn"
       }
     },
-    "containment": {
-      "description": "How the host bounds what scripts it does not fully trust can read.\nToday this holds the file-read budgets under `limits.fs.read`; every key\nis optional (absent means the host default) and a value of `0` or above\nthe host ceiling is a configuration error. Only the workspace file can\nset them. They apply only when `enable_experimental.contained_reads`\nand capabilities enforcement are both on.",
-      "$ref": "#/$defs/ContainmentConfiguration",
-      "default": {
-        "limits": {
-          "fs": {
-            "read": {}
-          }
-        }
-      }
-    },
     "enable_experimental": {
       "description": "Opts this workspace into experimental / in-progress features.\n\nAccepts either a bare boolean (enable or disable *every* experimental\nfeature) or a per-feature map that toggles features by name:\n\n```yaml\nenable_experimental: true          # all experimental features\n# or\nenable_experimental:\n  capabilities: true               # just the named feature(s)\n```\n\nOff by default. Currently the only feature is **capabilities**\n(capability-based sandboxing and enforcement of generator scripts): when\ndisabled, declared capabilities are still parsed and validated but not\nenforced, and generator scripts run unconfined; when enabled, the\ndeclared capability policy is enforced.",
       "$ref": "#/$defs/ExperimentalFeatures",
@@ -272,34 +261,6 @@
         }
       ]
     },
-    "ContainmentConfiguration": {
-      "description": "The workspace `containment` block: how the host bounds what code it does\nnot fully trust can read.",
-      "type": "object",
-      "properties": {
-        "limits": {
-          "$ref": "#/$defs/ContainmentLimits",
-          "default": {
-            "fs": {
-              "read": {}
-            }
-          }
-        }
-      },
-      "additionalProperties": false
-    },
-    "ContainmentLimits": {
-      "description": "The `containment.limits` block: host-owned budgets, set only here.",
-      "type": "object",
-      "properties": {
-        "fs": {
-          "$ref": "#/$defs/FsLimits",
-          "default": {
-            "read": {}
-          }
-        }
-      },
-      "additionalProperties": false
-    },
     "ExistingPolicy": {
       "description": "What to do when a destination already exists.",
       "type": "string",
@@ -359,124 +320,6 @@
       "required": [
         "match"
       ]
-    },
-    "FsLimits": {
-      "description": "The `containment.limits.fs` block.",
-      "type": "object",
-      "properties": {
-        "read": {
-          "description": "Budgets for reading files and directories.",
-          "$ref": "#/$defs/FsReadLimitsConfiguration",
-          "default": {}
-        }
-      },
-      "additionalProperties": false
-    },
-    "FsReadLimitsConfiguration": {
-      "description": "The `containment.limits.fs.read` block. Every key is optional; an\nabsent key means the host default. Values must be between 1 and the\nhost ceiling; that is checked by [`FsReadLimitsConfiguration::resolve`]\n(the configuration loader's parse errors name only the key path, so\nthe bound check runs after the parse, where the message can name the\nkey and the ceiling).",
-      "type": "object",
-      "properties": {
-        "max_dir_entries": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint",
-          "maximum": 100000,
-          "minimum": 1
-        },
-        "max_dir_scan_entries": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint",
-          "maximum": 1000000,
-          "minimum": 1
-        },
-        "max_file_bytes": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "maximum": 67108864,
-          "minimum": 1
-        },
-        "max_observations_per_path": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint",
-          "maximum": 64,
-          "minimum": 1
-        },
-        "max_operations": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint",
-          "maximum": 100000,
-          "minimum": 1
-        },
-        "max_path_bytes": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint",
-          "maximum": 4096,
-          "minimum": 1
-        },
-        "max_path_depth": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint",
-          "maximum": 64,
-          "minimum": 1
-        },
-        "max_reported_changes": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint",
-          "maximum": 1000,
-          "minimum": 1
-        },
-        "max_total_bytes": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "maximum": 268435456,
-          "minimum": 1
-        },
-        "max_total_dir_entries": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint",
-          "maximum": 500000,
-          "minimum": 1
-        },
-        "max_tracked_inputs": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint",
-          "maximum": 32768,
-          "minimum": 1
-        }
-      },
-      "additionalProperties": false
     },
     "GlobConfig": {
       "description": "A bare pattern, a list of patterns, or an explicit include/exclude object.\n\nMerges last-writer-wins, so a later layer replaces an earlier one whole.",

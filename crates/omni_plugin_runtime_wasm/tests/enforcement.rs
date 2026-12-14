@@ -1,11 +1,7 @@
 #![cfg(feature = "wasm-rt")]
 
+use omni_plugin_runtime_wasm::engine::{WasmEngine, WasmEngineConfig};
 use std::path::PathBuf;
-use std::time::Duration;
-
-use omni_plugin_runtime_wasm::engine::{
-    RuntimeError, WasmEngine, WasmEngineConfig,
-};
 
 fn fixture() -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -37,24 +33,12 @@ fn engine_compiles_a_component_with_the_expected_import_namespace() {
 }
 
 #[test]
-fn oversized_component_is_rejected_before_compilation() {
-    let config = WasmEngineConfig {
-        max_component_bytes: 16,
-        attempt_deadline: Duration::from_millis(50),
-        ..Default::default()
-    };
-    let engine = WasmEngine::new(config).expect("engine");
-    let error = engine.compile(&fixture()).expect_err("oversized");
-    assert!(matches!(
-        error,
-        RuntimeError::ComponentTooLarge { configured: 16, .. }
-    ));
-}
-
-#[test]
-fn engine_config_fingerprint_changes_with_limits() {
+fn engine_config_fingerprint_tracks_pooling_and_cancellation_tick() {
     let a = WasmEngineConfig::default();
-    let mut b = a.clone();
-    b.max_memory_bytes += 1;
-    assert_ne!(a.fingerprint(), b.fingerprint());
+    let mut pool = a.clone();
+    pool.pool_size += 1;
+    assert_ne!(a.fingerprint(), pool.fingerprint());
+    let mut tick = a.clone();
+    tick.epoch_tick = std::time::Duration::from_millis(20);
+    assert_ne!(a.fingerprint(), tick.fingerprint());
 }

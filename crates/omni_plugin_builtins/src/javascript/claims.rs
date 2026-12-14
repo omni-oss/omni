@@ -10,8 +10,6 @@ use omni_plugin::{
 use super::lockfile::LockfileIndex;
 use super::workspace::PackageJson;
 
-const MAX_UNRESOLVED_NOTICES: usize = 16;
-
 pub(crate) async fn build(
     ctx: &InferenceContext<'_>,
     root: &ProjectRootId,
@@ -101,29 +99,17 @@ pub(crate) async fn build(
             claims.push(claim);
         }
     }
-    let mut notices = Vec::new();
-    for name in unresolved.iter().take(MAX_UNRESOLVED_NOTICES) {
-        notices.push(Notice {
+    let notices = unresolved
+        .iter()
+        .map(|name| Notice {
             code: "plugin_builtins_unresolved_dependency".to_owned(),
             severity: NoticeSeverity::Warning,
             message: format!(
                 "dependency `{name}` has no workspace or registry resolution evidence"
             ),
             path: Some(root_path.clone()),
-        });
-    }
-    if unresolved.len() > MAX_UNRESOLVED_NOTICES {
-        notices.push(Notice {
-            code: "plugin_builtins_unresolved_dependencies_truncated"
-                .to_owned(),
-            severity: NoticeSeverity::Warning,
-            message: format!(
-                "{} unresolved dependencies were omitted from notices",
-                unresolved.len() - MAX_UNRESOLVED_NOTICES
-            ),
-            path: Some(root_path.clone()),
-        });
-    }
+        })
+        .collect();
     Ok((claims, notices))
 }
 

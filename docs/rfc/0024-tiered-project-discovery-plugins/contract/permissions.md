@@ -4,8 +4,7 @@ Status: profile specification for `@omni/*` discovery plugins. It answers
 [§18.3's containment row](../018.00-readiness-and-open-decisions.md#183-implementation-gates-grounded-in-current-code),
 [§12.4](../012.00-rust-trait-sketches.md#124-host-services-plugin-side-view) and
 [P01 item 6](../implementation/plugins/P01-contract-and-adapter-specs.md). It grants
-nothing new: discovery's authority is the intersection of policy, containment and
-limits.
+nothing new: discovery's authority is the intersection of policy and containment.
 
 Audience: P02 (`Discovery` profile type), P06 (host enforcement), P09/P13 (runtime
 adapters) and F10 consumers.
@@ -56,7 +55,7 @@ impl CapabilityProfile for Discovery {
 ## Effective authority
 
 ```text
-effective read authority = policy(authorizer) ∩ containment(at access) ∩ limits
+effective read authority = policy(authorizer) ∩ containment(at access)
 ```
 
 An F10 `InputView` is the host-side implementation
@@ -84,12 +83,11 @@ docs admit the race.
 
 | Condition                          | Result                                   |
 | ---------------------------------- | ---------------------------------------- |
-| Authorized, regular, within limits | `Read::Found(bytes)`; record `File`      |
+| Authorized, regular                | `Read::Found(bytes)`; record `File`      |
 | Authorized, absent                 | `Read::Missing`; record `Observation::Missing` (success) |
 | Denied                             | `Denied` error; never `Missing`          |
 | Symlink/reparse/escape/mount crossing | `Containment` error                   |
 | FIFO/device/other non-regular      | `NotRegular`/`input_unavailable`         |
-| Over a limit                       | `TooLarge`/`Budget`/`limit_exceeded`     |
 | I/O failure                        | `Io`/`input_unavailable`                 |
 
 - `Missing` is tracked evidence keyed by the normalized requested address; creation,
@@ -97,8 +95,7 @@ docs admit the race.
   revalidation.
 - Directory `list` authorizes every entry, not only the directory; a denied child is
   omitted and never disclosed. The raw-scan cap is the single documented residual.
-- Evidence is recorded only after a completed operation; budget charges for the
-  attempt are kept regardless.
+- Evidence is recorded only after a completed operation.
 - Revalidation re-reads and re-digests; `FileIdentity` is advisory and never skips
   the digest.
 
@@ -147,12 +144,11 @@ requires the literal/expandable distinction through composition.
   `read.contributions: true` for that producer and root;
 - observation of a root it did not accept;
 - environment, clock, randomness, network, process or raw filesystem handles;
-- a retry, budget increase or split classification.
+- a retry or a changed classification.
 
 ## Verification
 
 The authority tests belong to P06/P13 and the F10 suites: refused what the authorizer
-denies, refused what containment rejects even when allowed, refused what exceeds
-limits, an unevaluable policy fails closed, and a denied path never becomes
+denies, refused what containment rejects even when allowed, an unevaluable policy fails closed, and a denied path never becomes
 `Missing`. The unchanged `omni_capabilities` and `omni_capability_sys` suites only
 show those crates were not edited.

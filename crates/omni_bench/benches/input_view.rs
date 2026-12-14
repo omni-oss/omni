@@ -4,7 +4,7 @@
 //!   and list every directory, plain `std::fs` against a fresh `InputView`.
 //! - `lockfiles`: real pnpm and yarn lockfiles, read plain against through the
 //!   view. Set `OMNI_BENCH_LOCKFILES` to a directory holding them; the group is
-//!   skipped when it is unset. Used to calibrate the default `InputLimits`.
+//!   skipped when it is unset.
 //!
 //! The view is only built for Linux and Windows (macOS is `Unsupported`).
 #![allow(clippy::disallowed_macros)]
@@ -19,8 +19,8 @@ mod real {
 
     use criterion::{BenchmarkId, Criterion, Throughput, criterion_group};
     use omni_input_view::{
-        AuthDecision, AuthError, Cancellation, InputAuthorizer, InputLimits,
-        InputView, InputViewOptions, SymlinkPolicy,
+        AuthDecision, AuthError, Cancellation, InputAuthorizer, InputView,
+        InputViewOptions, SymlinkPolicy,
     };
     use omni_path_utils::WorkspacePath;
 
@@ -35,14 +35,12 @@ mod real {
         }
     }
 
-    fn view(root: &Path, limits: InputLimits) -> InputView {
+    fn view(root: &Path) -> InputView {
         InputView::open(
             root,
             InputViewOptions {
                 authorizer: Arc::new(AllowAll),
-                limits,
                 symlinks: SymlinkPolicy::Reject,
-                budget: None,
             },
         )
         .expect("open view")
@@ -90,7 +88,7 @@ mod real {
         });
         group.bench_function("read/view", |bench| {
             bench.iter(|| {
-                let view = view(&root, InputLimits::default());
+                let view = view(&root);
                 let mut total = 0usize;
                 for path in &paths {
                     if let omni_input_view::Read::Found(bytes) =
@@ -113,7 +111,7 @@ mod real {
         });
         group.bench_function("list/view", |bench| {
             bench.iter(|| {
-                let view = view(&root, InputLimits::default());
+                let view = view(&root);
                 let mut total = 0usize;
                 for path in &dir_paths {
                     if let omni_input_view::List::Found(listing) =
@@ -158,7 +156,7 @@ mod real {
                 |bench, _| {
                     bench.iter(|| {
                         // Fresh view each time so the first-capture path is timed.
-                        let view = view(&dir, InputLimits::default());
+                        let view = view(&dir);
                         match view.read(&path, &cx).unwrap() {
                             omni_input_view::Read::Found(bytes) => bytes.len(),
                             omni_input_view::Read::Missing => 0,

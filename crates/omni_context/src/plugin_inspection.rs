@@ -3,8 +3,6 @@
 //! The data is inspection-only: it never feeds cache keys, hashes or execution.
 //! The API layer converts these serde-only types into its schema'd wire mirror.
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 
 /// The most activations an accepted pass retains for inspection.
@@ -46,7 +44,6 @@ pub struct PluginInspection {
     pub activations: Vec<PluginActivation>,
     pub roots: Vec<PluginRoot>,
     pub claims: ClaimSummary,
-    pub limits: PluginLimits,
     pub omitted: PluginOmitted,
 }
 
@@ -222,27 +219,6 @@ pub struct ClaimGroup {
     pub kind: String,
     pub count: u64,
     pub sample_roots: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginLimits {
-    pub effective: BTreeMap<String, u64>,
-    pub input: InputLimitsInfo,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct InputLimitsInfo {
-    pub max_path_bytes: usize,
-    pub max_path_depth: usize,
-    pub max_file_bytes: u64,
-    pub max_total_bytes: u64,
-    pub max_tracked_inputs: usize,
-    pub max_dir_entries: usize,
-    pub max_total_dir_entries: usize,
-    pub max_dir_scan_entries: usize,
-    pub max_operations: usize,
-    pub max_reported_changes: usize,
-    pub max_observations_per_path: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

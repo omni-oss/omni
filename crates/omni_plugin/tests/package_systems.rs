@@ -7,10 +7,9 @@ use std::collections::BTreeMap;
 use omni_plugin::{
     AuthorizedView, Claim, ClaimKind, ClaimPackageSystemError, ClaimQuery,
     ClaimQueryAuthorization, ClaimQueryContext, ClaimQueryRequest, ClaimScope,
-    LimitId, LimitScope, LimitUnit, Limits, PackageIdentitySelector,
-    PackageSystem, PackageSystemCore, Page, ProjectRootId, PublisherView,
-    RawClaimRow, WorkspacePath, claim_pipeline, classify_claim_request,
-    validate_claim_package_system,
+    PackageIdentitySelector, PackageSystem, PackageSystemCore, Page,
+    ProjectRootId, PublisherView, RawClaimRow, WorkspacePath, claim_pipeline,
+    classify_claim_request, validate_claim_package_system,
 };
 use omni_plugin_configurations::PackageSystemId;
 
@@ -55,14 +54,6 @@ fn slot(slot: &str) -> PublisherView {
     PublisherView::Slot { slot: slot.into() }
 }
 
-fn limits() -> Limits {
-    let mut limits = Limits::new();
-    limits.set(LimitId::MaxQueriesPerCall, 10).unwrap();
-    limits.set(LimitId::MaxPageSize, 100).unwrap();
-    limits.set(LimitId::MaxPackageSystemBytes, 1024).unwrap();
-    limits
-}
-
 fn query(
     scope: ClaimScope,
     package_system: Option<PackageSystem>,
@@ -83,14 +74,12 @@ fn query(
 
 fn classify(
     auth: &ClaimQueryAuthorization,
-    limits: &Limits,
     query: ClaimQuery,
 ) -> Result<(), omni_plugin::QueryError> {
     let empty = [];
     let counts = [0usize];
     let ctx = ClaimQueryContext {
         auth,
-        limits,
         presented_cursors: &empty,
         result_counts: &counts,
     };
@@ -154,31 +143,7 @@ fn malformed_query_system_is_a_deserialization_failure() {
 }
 
 #[test]
-fn over_limit_query_system_reports_the_bytes_limit_at_activation_scope() {
-    let long = "@acme/abcdefghij";
-    let mut limits = Limits::new();
-    limits.set(LimitId::MaxQueriesPerCall, 10).unwrap();
-    limits.set(LimitId::MaxPageSize, 100).unwrap();
-    limits.set(LimitId::MaxPackageSystemBytes, 8).unwrap();
-    let auth = ClaimQueryAuthorization::default();
-    let err = classify(
-        &auth,
-        &limits,
-        query(ClaimScope::All {}, Some(system(long)), 10),
-    )
-    .expect_err("over-limit system");
-    assert_eq!(err.kind, omni_plugin::QueryErrorKind::LimitExceeded);
-    let detail = err.detail.expect("limit detail");
-    assert_eq!(detail.limit, Some(LimitId::MaxPackageSystemBytes));
-    assert_eq!(detail.scope, Some(LimitScope::Activation));
-    assert_eq!(detail.unit, Some(LimitUnit::Bytes));
-    assert_eq!(detail.configured, Some(8));
-    assert_eq!(detail.observed, Some(long.len() as u64));
-}
-
-#[test]
 fn explicit_self_outside_publishes_is_denied() {
-    let limits = limits();
     let mut auth = ClaimQueryAuthorization::default();
     auth.declared_claims.insert(ClaimKind::PackageIdentity);
     auth.authorized_views.insert(view(
@@ -187,25 +152,16 @@ fn explicit_self_outside_publishes_is_denied() {
         PublisherView::SelfView {},
     ));
 
-    let err = classify(
-        &auth,
-        &limits,
-        query(ClaimScope::SelfView {}, Some(npm()), 10),
-    )
-    .expect_err("npm is not a published self system");
+    let err = classify(&auth, query(ClaimScope::SelfView {}, Some(npm()), 10))
+        .expect_err("npm is not a published self system");
     assert_eq!(err.kind, omni_plugin::QueryErrorKind::ClaimAccessDenied);
 
-    classify(
-        &auth,
-        &limits,
-        query(ClaimScope::SelfView {}, Some(cargo()), 10),
-    )
-    .expect("cargo is published");
+    classify(&auth, query(ClaimScope::SelfView {}, Some(cargo()), 10))
+        .expect("cargo is published");
 }
 
 #[test]
 fn explicit_slot_outside_the_pair_is_denied() {
-    let limits = limits();
     let mut auth = ClaimQueryAuthorization::default();
     auth.declared_claims.insert(ClaimKind::PackageIdentity);
     auth.bound_slots.insert("javascript".into());
@@ -217,7 +173,6 @@ fn explicit_slot_outside_the_pair_is_denied() {
 
     let err = classify(
         &auth,
-        &limits,
         query(
             ClaimScope::Slot {
                 slot: "javascript".into(),
@@ -231,7 +186,6 @@ fn explicit_slot_outside_the_pair_is_denied() {
 
     classify(
         &auth,
-        &limits,
         query(
             ClaimScope::Slot {
                 slot: "javascript".into(),
@@ -244,7 +198,6 @@ fn explicit_slot_outside_the_pair_is_denied() {
 
     let err = classify(
         &auth,
-        &limits,
         query(
             ClaimScope::Slot {
                 slot: "unbound".into(),
@@ -259,7 +212,6 @@ fn explicit_slot_outside_the_pair_is_denied() {
 
 #[test]
 fn all_with_a_declared_type_but_no_package_system_pair_is_denied() {
-    let limits = limits();
     let mut auth = ClaimQueryAuthorization::default();
     auth.declared_claims.insert(ClaimKind::PackageIdentity);
     auth.bound_slots.insert("javascript".into());
@@ -271,14 +223,13 @@ fn all_with_a_declared_type_but_no_package_system_pair_is_denied() {
         slot("javascript"),
     ));
 
-    let err = classify(&auth, &limits, query(ClaimScope::All {}, None, 10))
+    let err = classify(&auth, query(ClaimScope::All {}, None, 10))
         .expect_err("no `(view, system)` pair exists for package-identity");
     assert_eq!(err.kind, omni_plugin::QueryErrorKind::ClaimAccessDenied);
 }
 
 #[test]
 fn all_with_a_matching_pair_and_no_rows_is_a_successful_empty_page() {
-    let limits = limits();
     let mut auth = ClaimQueryAuthorization::default();
     auth.declared_claims.insert(ClaimKind::PackageIdentity);
     auth.authorized_views.insert(view(
@@ -287,7 +238,7 @@ fn all_with_a_matching_pair_and_no_rows_is_a_successful_empty_page() {
         PublisherView::SelfView {},
     ));
 
-    classify(&auth, &limits, query(ClaimScope::All {}, None, 10))
+    classify(&auth, query(ClaimScope::All {}, None, 10))
         .expect("a pair exists, so all is authorized");
     let rows = claim_pipeline(
         Vec::new(),
@@ -366,7 +317,6 @@ fn all_filters_rows_by_their_own_pair_and_renders_the_smallest_slot() {
 
 #[test]
 fn all_system_filtering_is_a_host_concern() {
-    let limits = limits();
     let mut auth = ClaimQueryAuthorization::default();
     auth.declared_claims.insert(ClaimKind::PackageIdentity);
     auth.authorized_views.insert(view(
@@ -375,10 +325,9 @@ fn all_system_filtering_is_a_host_concern() {
         PublisherView::SelfView {},
     ));
 
-    classify(&auth, &limits, query(ClaimScope::All {}, Some(npm()), 10))
-        .expect(
-            "all filters systems, so a non-matching system is an empty page",
-        );
+    classify(&auth, query(ClaimScope::All {}, Some(npm()), 10)).expect(
+        "all filters systems, so a non-matching system is an empty page",
+    );
     let rows = claim_pipeline(
         vec![row("consumer", identity(cargo(), "cargo-pkg", "p"))],
         &BTreeMap::new(),
@@ -393,7 +342,6 @@ fn all_system_filtering_is_a_host_concern() {
 
 #[test]
 fn explicit_subject_authorization_includes_the_package_system() {
-    let limits = limits();
     let subject = root("apps/a");
     let mut auth = ClaimQueryAuthorization::default();
     auth.declared_claims.insert(ClaimKind::PackageIdentity);
@@ -413,13 +361,13 @@ fn explicit_subject_authorization_includes_the_package_system() {
     if let ClaimQuery::PackageIdentity { filter, .. } = &mut cargo_query {
         filter.project_root = Some(WorkspacePath::parse("apps/a").unwrap());
     }
-    classify(&auth, &limits, cargo_query).expect("cargo subject is authorized");
+    classify(&auth, cargo_query).expect("cargo subject is authorized");
 
     let mut npm_query = query(ClaimScope::All {}, Some(npm()), 10);
     if let ClaimQuery::PackageIdentity { filter, .. } = &mut npm_query {
         filter.project_root = Some(WorkspacePath::parse("apps/a").unwrap());
     }
-    let err = classify(&auth, &limits, npm_query)
+    let err = classify(&auth, npm_query)
         .expect_err("the subject view authorizes cargo only");
     assert_eq!(err.kind, omni_plugin::QueryErrorKind::ClaimAccessDenied);
 }

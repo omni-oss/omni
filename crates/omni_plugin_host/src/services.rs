@@ -4,18 +4,15 @@
 //! the real index, tracked-input, catalog and final-project services.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use omni_plugin::{
-    Budget, BudgetError, CatalogQueries, CatalogQueryRequest,
-    CatalogQueryResponse, FinalProject, FinalProjectQueries,
-    FinalProjectQueryRequest, FinalProjectQueryResponse, IndexView, LimitId,
-    LimitViolation, ListObservation, ListRequest, ProjectDiscoveryError,
+    CatalogQueries, CatalogQueryRequest, CatalogQueryResponse, FinalProject,
+    FinalProjectQueries, FinalProjectQueryRequest, FinalProjectQueryResponse,
+    IndexView, ListObservation, ListRequest, ProjectDiscoveryError,
     ProjectRootId, TrackedInputs, WorkspacePath,
 };
-
-use crate::budget::BudgetLedger;
 
 /// An index view that reports the service as unavailable.
 ///
@@ -81,112 +78,6 @@ impl TrackedInputs for UnavailableInputs {
             format: None,
             version: None,
         })
-    }
-}
-
-/// Budget view backed by the command ledger and the configured finite limits.
-pub struct StageBudget {
-    ledger: Arc<Mutex<BudgetLedger>>,
-    activation: String,
-    limits: BTreeMap<LimitId, u64>,
-    used: Mutex<BTreeMap<LimitId, u64>>,
-}
-
-impl StageBudget {
-    pub fn from_shared(
-        ledger: Arc<Mutex<BudgetLedger>>,
-        activation: impl Into<String>,
-        limits: BTreeMap<LimitId, u64>,
-    ) -> Self {
-        Self {
-            ledger,
-            activation: activation.into(),
-            limits,
-            used: Mutex::new(BTreeMap::new()),
-        }
-    }
-
-    fn limit_ceiling(&self, limit: LimitId) -> Result<u64, BudgetError> {
-        self.limits
-            .get(&limit)
-            .copied()
-            .ok_or(BudgetError::MissingLimit(limit))
-    }
-
-    fn limit_used(&self, limit: LimitId) -> u64 {
-        self.used
-            .lock()
-            .expect("budget usage poisoned")
-            .get(&limit)
-            .copied()
-            .unwrap_or(0)
-    }
-
-    fn remaining_for(
-        &self,
-        limit: LimitId,
-        ceiling: u64,
-    ) -> Result<u64, BudgetError> {
-        let ledger = self.ledger.lock().expect("budget ledger poisoned");
-        let host = ledger.remaining_host();
-        let plugin = ledger.remaining_plugin(&self.activation);
-        let limit_remaining = ceiling.saturating_sub(self.limit_used(limit));
-        Ok(host.min(plugin).min(limit_remaining))
-    }
-}
-
-#[async_trait]
-impl Budget for StageBudget {
-    async fn remaining(&self, limit: LimitId) -> Result<u64, BudgetError> {
-        let ceiling = self.limit_ceiling(limit)?;
-        self.remaining_for(limit, ceiling)
-    }
-
-    async fn check(
-        &self,
-        limit: LimitId,
-        amount: u64,
-    ) -> Result<u64, BudgetError> {
-        let ceiling = self.limit_ceiling(limit)?;
-        let remaining = self.remaining_for(limit, ceiling)?;
-        let used = self.limit_used(limit).saturating_add(amount);
-        if amount > remaining {
-            return Err(BudgetError::Exceeded(LimitViolation {
-                limit,
-                configured: ceiling,
-                observed: used,
-            }));
-        }
-        {
-            let mut budgets =
-                self.ledger.lock().expect("budget ledger poisoned");
-            budgets
-                .charge_work(&self.activation, amount)
-                .map_err(|error| match error {
-                    crate::error::StageError::BudgetExhausted {
-                        configured,
-                        observed,
-                        ..
-                    } => BudgetError::Exceeded(LimitViolation {
-                        limit,
-                        configured,
-                        observed,
-                    }),
-                    crate::error::StageError::MissingLimit { limit } => {
-                        BudgetError::MissingLimit(limit)
-                    }
-                    _other => BudgetError::Exceeded(LimitViolation {
-                        limit,
-                        configured: ceiling,
-                        observed: used,
-                    }),
-                })?;
-        }
-        self.used
-            .lock()
-            .expect("budget usage poisoned")
-            .insert(limit, used);
-        Ok(remaining.saturating_sub(amount))
     }
 }
 
@@ -395,45 +286,6 @@ pub fn markers_for(
         .and_then(|roots| roots.iter().find(|entry| &entry.root == root))
         .map(|entry| entry.markers.clone())
         .unwrap_or_default()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::budget::{BudgetConfig, BudgetLedger};
-
-    #[tokio::test]
-    async fn stage_budget_enforces_limit_host_and_plugin_ceilings() {
-        let ledger = Arc::new(Mutex::new(BudgetLedger::new(
-            BudgetConfig::new(5, 4, 4, 0),
-        )));
-        let limits = BTreeMap::from([(LimitId::MaxPageSize, 2)]);
-        let budget = StageBudget::from_shared(ledger.clone(), "a", limits);
-        assert_eq!(budget.remaining(LimitId::MaxPageSize).await.unwrap(), 2);
-        budget.check(LimitId::MaxPageSize, 2).await.unwrap();
-        assert_eq!(budget.remaining(LimitId::MaxPageSize).await.unwrap(), 0);
-        assert!(matches!(
-            budget.check(LimitId::MaxPageSize, 1).await,
-            Err(BudgetError::Exceeded(_))
-        ));
-        assert!(matches!(
-            budget.remaining(LimitId::MaxPathBytes).await,
-            Err(BudgetError::MissingLimit(LimitId::MaxPathBytes))
-        ));
-    }
-
-    #[tokio::test]
-    async fn stage_budget_reports_host_exhaustion_before_the_limit() {
-        let ledger = Arc::new(Mutex::new(BudgetLedger::new(
-            BudgetConfig::new(1, 10, 4, 0),
-        )));
-        let limits = BTreeMap::from([(LimitId::MaxPageSize, 10)]);
-        let budget = StageBudget::from_shared(ledger, "a", limits);
-        assert!(matches!(
-            budget.check(LimitId::MaxPageSize, 2).await,
-            Err(BudgetError::Exceeded(_))
-        ));
-    }
 }
 
 #[cfg(test)]
