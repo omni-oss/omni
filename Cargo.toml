@@ -14,7 +14,7 @@ members = [
 [workspace.package]
 license = "MIT"
 repository = "https://github.com/omni-oss/omni"
-rust-version = "1.100.0"
+rust-version = "1.100.1"
 edition = "2024"
 version = "0.22.0"
 authors = ["Clarence Manuel <rencedm112@gmail.com>"]
@@ -27,20 +27,20 @@ disallowed_macros = "deny"
 [workspace.dependencies]
 cap-std = "4.0.3"
 cap-fs-ext = "4.0.3"
-rustix = { version = "1.1.5", default-features = false, features = ["std", "fs"] }
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
 libc = "0.2"
-serde = { version = "^1.0.229", features = ["derive", "rc", "alloc"] }
+serde = { version = "^1.0.230", features = ["derive", "rc", "alloc"] }
 semver = { version = "^1.0.28", features = ["serde"] }
 serde-untagged = { version = "^0.1.9" }
 serde_path_to_error = { version = "^0.1.20" }
-sys_traits = { version = "^0.1.29", features = ["real"] }
+sys_traits = { version = "^0.1.30", features = ["real"] }
 system_traits = { path = "./crates/system_traits" }
 async-trait = { version = "^0.1.92" }
-serde_json = { version = "^1.0.154" }
+serde_json = { version = "^1.0.157" }
 serde_bytes = { version = "^0.11.19" }
 tracing = { version = "^0.1.44" }
 tracing-log = { version = "^0.2.0" }
-tracing-core = { version = "^0.1.36" }
+tracing-core = { version = "^0.1.37" }
 tracing-subscriber = { version = "^0.3.23", features = ["json", "env-filter"] }
 test-log = { version = "=0.2.20", default-features = false, features = [
     "trace",
@@ -56,7 +56,7 @@ derive-new = { version = "^0.7.0" }
 strum = { version = "^0.28.0", features = ["derive"] }
 strsim = { version = "^0.11.1" }
 merge = { version = "0.2.0" }
-tokio = { version = "^1.54.1", features = [
+tokio = { version = "^1.54.2", features = [
     "rt",
     "rt-multi-thread",
     "tracing",
@@ -81,30 +81,30 @@ reqwest = { version = "^0.13.5", features = [
 ], default-features = false }
 reqwest-middleware = { version = "^0.5.2" }
 reqwest-tracing = { version = "^0.7.1" }
-http = { version = "^1.5.0" }
+http = { version = "^1.6.0" }
 http-body = { version = "^1.1.0" }
-clap = { version = "^4.6.7", features = ["derive", "env", "string"] }
-clap_complete = { version = "^4.6.11" }
+clap = { version = "^4.6.10", features = ["derive", "env", "string"] }
+clap_complete = { version = "^4.6.12" }
 globset = { version = "^0.4" }
 shadow-rs = { version = "^2.0.0", default-features = false }
 embed-manifest = { version = "^1.5" }
 schemars = { version = "^1.2.3", features = ["indexmap2", "either1", "url2"] }
-noyalib = { version = "^0.0.60" }
-ignore = { version = "^0.4.34" }
-regex = { version = "^1.13.1" }
+noyalib = { version = "^0.0.65" }
+ignore = { version = "^0.4.35" }
+regex = { version = "^1.13.2" }
 lazy-regex = { version = "^3.6.2" }
 env = { path = "./crates/env" }
 env_loader = { path = "./crates/env_loader" }
 petgraph = { version = "^0.8.3", features = ["serde-1", "rayon"] }
 omni_core = { path = "./crates/omni_core" }
 config_utils = { path = "./crates/config_utils" }
-toml = { version = "^1.2.1" }
-uuid = { version = "^1.29.2", features = ["v4", "v7", "serde"] }
-url = { version = "^2.5.8", features = ["serde"] }
+toml = { version = "^1.2.3" }
+uuid = { version = "^1.29.3", features = ["v4", "v7", "serde"] }
+url = { version = "^2.5.9", features = ["serde"] }
 parking_lot = { version = "^0.13.0" }
-bincode-next = { version = "^3.1.2", features = ["serde"] }
+bincode-next = { version = "^3.2.1", features = ["serde"] }
 dir_walker = { path = "./crates/dir_walker" }
-which = { version = "^8.0.6" }
+which = { version = "^8.0.7" }
 tera = { version = "2.4.0" }
 tera-contrib = { version = "^0.3.0", features = [
     "base64",
@@ -123,21 +123,21 @@ rmp-serde = { version = "^1.3.1" }
 rmpv = { version = "^1.3.1", features = ["with-serde"] }
 mockall = { version = "^0.15.0" }
 ntest = { version = "^0.10.0" }
-bytes = { version = "^1.12.1" }
-byteorder = { version = "^1.5.0" }
+bytes = { version = "^1.12.2" }
+byteorder = { version = "^1.5.1" }
 rust-embed = { version = "8.14.0", features = [
     "compression",
     "include-exclude",
     "deterministic-timestamps",
 ] }
 garde = { version = "^0.23.0", features = ["full"] }
-os_pipe = { version = "^1.2.3" }
-indexmap = { version = "^2.14.2", features = ["serde", "rayon"] }
+os_pipe = { version = "^1.2.4" }
+indexmap = { version = "^2.15.0", features = ["serde", "rayon"] }
 dashmap = { version = "^6.2.1", features = ["serde", "rayon"] }
 # Must match the major version used by `ahash`: it is only depended on to enable
 # the `wasm_js` feature on ahash's getrandom for wasm32-unknown-unknown builds.
 #getrandom = { version = "^0.4.3" }
-ahash = { version = "^0.8.12" }
+ahash = { version = "^0.8.17" }
 maps = { path = "./crates/maps" }
 sets = { path = "./crates/sets" }
 criterion = { version = "^0.8.2", features = ["html_reports", "async_tokio"] }
@@ -145,23 +145,23 @@ dhat = { version = "^0.3.3" }
 enum-map = { version = "^3.1.0", features = ["serde", "bytemuck"] }
 portable-pty = { version = "^0.9.0" }
 terminal_size = { version = "^0.4.4" }
-rmcp = { version = "^3.10.0", features = ["server", "macros", "transport-io"] }
+rmcp = { version = "^3.13.0", features = ["server", "macros", "transport-io"] }
 rs_merkle = { version = "^1.5.0" }
 omni_cache = { path = "./crates/omni_cache" }
 omni_hasher = { path = "./crates/omni_hasher" }
 derive_builder = { version = "^0.20.2" }
-blake3 = { version = "^1.8.7" }
+blake3 = { version = "^1.8.9" }
 tempfile = { version = "^3.27.0" }
 bs58 = { version = "^0.5.1" }
 yoke = { version = "^0.8.4", features = ["derive"] }
-owo-colors = { version = "^4.4.0" }
+owo-colors = { version = "^4.4.2" }
 tiny-gradient = { version = "^0.1.0" }
 omni_expressions = { path = "./crates/omni_expressions" }
 omni_cli_core = { path = "./crates/omni_cli_core" }
-cel = { version = "^0.15.0", features = ["chrono", "json", "regex", "bytes"] }
+cel = { version = "^0.16.1", features = ["chrono", "json", "regex", "bytes"] }
 omni_test_utils = { path = "./crates/omni_test_utils" }
 omni_test_capabilities = { path = "./crates/omni_test_capabilities" }
-reflink-copy = { version = "^0.1.32" }
+reflink-copy = { version = "^0.1.34" }
 crossbeam-channel = { version = "^0.5.17" }
 shlex = { version = "^2.0.1" }
 path-clean = { version = "^1.0.1" }
@@ -256,12 +256,12 @@ pathdiff = { version = "^0.2.3" }
 path-slash = { version = "^0.2.1" }
 atty = { version = "^0.2.14" }
 omni_process = { path = "./crates/omni_process" }
-nix = { version = "^0.31.3" }
+nix = { version = "^0.32.0" }
 base64 = { version = "^0.23.1" }
 zeroize = { version = "^1.9" }
-ed25519-dalek = { version = "^2.2", default-features = false, features = ["std", "zeroize"] }
+ed25519-dalek = { version = "^3.0.0", default-features = false, features = ["zeroize"] }
 clap_declspec = { path = "./crates/clap_declspec" }
-getset = { version = "^0.1.7" }
+getset = { version = "^0.1.8" }
 either = { version = "^1.19.0", features = ["serde"] }
 # Pinned to 0.30.0: ratatui 0.30.1 requires ratatui-widgets ^0.3.1, whose
 # blanket `impl<T: Into<Text>> From<T>` triggers a coherence conflict with the
@@ -275,10 +275,10 @@ vte = { version = "^0.15.0" }
 unicode-width = "^0.2.3" # hard requirement for ratatui
 enumflags2 = { version = "^0.7.12" }
 omni_tracing_subscriber = { path = "./crates/omni_tracing_subscriber" }
-bytesize = { version = "^2.7.0", features = ["serde"] }
+bytesize = { version = "^2.9.0", features = ["serde"] }
 humantime = { version = "^2.4.0" }
 humantime-serde = { version = "^1.1.1" }
-itertools = { version = "^0.15.0" }
+itertools = { version = "^0.16.0" }
 omni_execution_plan = { path = "./crates/omni_execution_plan" }
 omni_task_context = { path = "./crates/omni_task_context" }
 omni_remote_cache_storage_core = { path = "./crates/omni_remote_cache_storage_core" }
@@ -301,11 +301,11 @@ axum-extra = { version = "^0.12.6", default-features = false, features = [
     "error-response",
 ] }
 axum-test = { version = "^21.1.0", features = ["all"] }
-aws-config = { version = "^1.13.2" }
-aws-sdk-s3 = { version = "^1.159.0" }
-aws-credential-types = { version = "^1.3.1" }
-aws-types = { version = "^1.7.0" }
-lru = { version = "^0.19.0" }
+aws-config = { version = "^1.14.0" }
+aws-sdk-s3 = { version = "^1.165.0" }
+aws-credential-types = { version = "^1.3.2" }
+aws-types = { version = "^1.8.0" }
+lru = { version = "^0.19.2" }
 utoipa = { version = "^6.0.0", features = [
     "indexmap",
     "url",
@@ -324,17 +324,16 @@ flate2 = { version = "^1.1.11", features = [
     "zlib-rs",
 ], default-features = false }
 tar = { version = "^0.4.46" }
-keyring-core = { version = "^1.0.1", features = ["sample"] }
-apple-native-keyring-store = { version = "^1.0.2", features = ["keychain"] }
-windows-native-keyring-store = { version = "^1.1.0" }
+keyring-core = { version = "^1.1.0", features = ["sample"] }
+apple-native-keyring-store = { version = "^1.0.3", features = ["keychain"] }
 zbus-secret-service-keyring-store = { version = "^1.0.1", features = [
     "crypto-rust",
 ] }
 linux-keyutils-keyring-store = { version = "^1.0.0" }
 machine-uid = { version = "^0.6.0" }
-rand = { version = "^0.10.3" }
+rand = { version = "^0.10.5" }
 ring = { version = "^0.17.14" }
-gix = { version = "^0.90.0", features = [
+gix = { version = "^0.91.0", features = [
     "blocking-network-client",
     "blocking-http-transport-reqwest-rust-tls",
 ] }
@@ -363,13 +362,13 @@ bridge_rpc_core = { path = "./crates/bridge_rpc_core" }
 #     "bstr",
 #     "ipnet",
 # ] }
-cruet = { version = "^1.0.0" }
+cruet = { version = "^2.0.0" }
 scopeguard = { version = "^1.2.0" }
 mimalloc = { version = "^0.1.52", default-features = false }
 bon = { version = "^3.10.3" }
 paste = { version = "^1.0" }
-rstest = { version = "^0.28.0" }
-rstest_reuse = { version = "^0.7.1" }
+rstest = { version = "^0.29.1" }
+rstest_reuse = { version = "^0.7.2" }
 fastrand = { version = "^2.5.0" }
 directories = { version = "^6.0.0" }
 target-lexicon = { version = "^0.13.6" }
@@ -379,7 +378,11 @@ indicatif = { version = "^0.18.6" }
 comfy-table = { version = "^8.0.1", features = ["custom_styling"] }
 normalize-line-endings = { version = "^0.3.0" }
 hmac = { version = "^0.13.0" }
-sha2 = { version = "^0.11.1" }
+sha2 = { version = "^0.11.3" }
+educe = { version = "0.8.2" }
+sqlx = { version = "^0.9.1" }
+windows-native-keyring-store = { version = "^1.1.0" }
+windows-sys = { version = "^0.101.0", features = [] }
 
 [patch.crates-io]
 # Force all dependencies asking for any version of security-framework

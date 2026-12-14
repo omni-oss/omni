@@ -29,7 +29,7 @@ libc = "0.2"
 # access via object ACLs, and build the process inside the container via
 # `STARTUPINFOEX` + `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`.
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
@@ -49,7 +49,7 @@ tempfile = { workspace = true }
 # SDDL string). Feature-unified with the target dependency above for the test
 # build only; the library itself does not use these.
 [target.'cfg(target_os = "windows")'.dev-dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",

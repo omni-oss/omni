@@ -19,7 +19,7 @@ rustix = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 cap-std = { workspace = true }
-windows-sys = { version = "0.61", features = [
+windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
 ] }
