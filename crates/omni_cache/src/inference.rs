@@ -299,6 +299,12 @@ pub trait InferenceCache: Send + Sync {
             if let Ok(candidates) = &outcome {
                 let bytes: u64 =
                     candidates.iter().map(|c| c.body.len() as u64).sum();
+                if index > 0
+                    && retained_bytes.saturating_add(bytes)
+                        > request.max_batch_bytes
+                {
+                    break;
+                }
                 retained_bytes = retained_bytes.saturating_add(bytes);
             }
             results.push(outcome);
@@ -961,10 +967,30 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
             fallback_indices.extend(0..count);
         }
 
-        // Phase 2: fetch fallback keys under the shared chunk byte budget,
-        // accounting for index 0 first if it is a fallback key.
+        // Pre-account for packed entries in prefix order before fetching
+        // fallback keys so fallback reads cannot temporarily exceed
+        // `max_batch_bytes` when packed entries precede them.
+        let mut packed_budget_used = 0u64;
+        for (index, size) in packed_sizes.iter().enumerate() {
+            if let Some(entry_bytes) = size {
+                if index > 0
+                    && packed_budget_used.saturating_add(*entry_bytes)
+                        > request.max_batch_bytes
+                {
+                    prefix_len = prefix_len.min(index);
+                    break;
+                }
+                packed_budget_used =
+                    packed_budget_used.saturating_add(*entry_bytes);
+            }
+        }
+        fallback_indices.retain(|&index| index < prefix_len);
+
+        // Phase 2: fetch fallback keys under the shared chunk byte budget
+        // remaining after packed entries, accounting for index 0 first if it is
+        // a fallback key.
         if !fallback_indices.is_empty() {
-            let mut fallback_retained = 0u64;
+            let mut fallback_retained = packed_budget_used;
             let mut start_pos = 0usize;
             if fallback_indices[0] == 0 {
                 start_pos = 1;
@@ -4132,9 +4158,100 @@ mod tests {
         assert_eq!(chunks, 2, "fallback and packed keys split into two chunks");
         assert_eq!(
             collected,
-            vec![b_fallback, b_packed],
+            vec![b_fallback.clone(), b_packed.clone()],
             "deferred packed key is preserved for the next chunk"
         );
+
+        // Reverse order: packed key first, fallback key second.
+        let hashes_rev = [h_packed.clone(), h_fallback.clone()];
+        let mut session_rev = store.begin_lookup_session(&scope).await;
+        let mut collected_rev = Vec::new();
+        let mut chunks_rev = 0usize;
+        let mut offset_rev = 0usize;
+        while offset_rev < hashes_rev.len() {
+            let chunk = session_rev
+                .lookup_chunk(BatchLookupRequest {
+                    scope: &scope,
+                    format: 1,
+                    host_impl: "host-1",
+                    lookup_hashes: &hashes_rev[offset_rev..],
+                    max_candidates: 4,
+                    max_body_bytes: 1 << 20,
+                    max_total_bytes: 4 << 20,
+                    max_batch_bytes: 1500,
+                })
+                .await;
+            assert!(!chunk.is_empty());
+            let chunk_len = chunk.len();
+            let mut chunk_bytes = 0u64;
+            for item in chunk {
+                let body = item.unwrap().pop().unwrap().body;
+                chunk_bytes += body.len() as u64;
+                collected_rev.push(body);
+            }
+            assert!(
+                chunk_bytes <= 1500,
+                "packed-first mixed chunk retained {chunk_bytes} bytes, exceeding 1500-byte cap"
+            );
+            chunks_rev += 1;
+            offset_rev += chunk_len;
+        }
+        assert_eq!(chunks_rev, 2);
+        assert_eq!(collected_rev, vec![b_packed, b_fallback]);
+    }
+
+    #[tokio::test]
+    async fn default_lookup_session_enforces_returned_prefix_byte_limit() {
+        let store = MemoryInferenceCache::default();
+        let scope = CacheScope::from_canonical_root(Path::new("/mem-cap"));
+        let (h1, h2) = ("1".repeat(64), "2".repeat(64));
+        let (b1, b2) = (vec![b'x'; 1024], vec![b'y'; 1024]);
+        let hd1 = header(1, "host-1", &h1, &b1);
+        let hd2 = header(1, "host-1", &h2, &b2);
+        store
+            .publish(publish_req(&scope, &h1, &hd1, &b1))
+            .await
+            .unwrap();
+        store
+            .publish(publish_req(&scope, &h2, &hd2, &b2))
+            .await
+            .unwrap();
+
+        let hashes = [h1, h2];
+        let mut session = store.begin_lookup_session(&scope).await;
+        let mut collected = Vec::new();
+        let mut chunks = 0usize;
+        let mut offset = 0usize;
+        while offset < hashes.len() {
+            let chunk = session
+                .lookup_chunk(BatchLookupRequest {
+                    scope: &scope,
+                    format: 1,
+                    host_impl: "host-1",
+                    lookup_hashes: &hashes[offset..],
+                    max_candidates: 4,
+                    max_body_bytes: 1 << 20,
+                    max_total_bytes: 4 << 20,
+                    max_batch_bytes: 1500,
+                })
+                .await;
+            assert!(!chunk.is_empty());
+            let chunk_len = chunk.len();
+            let mut chunk_bytes = 0u64;
+            for item in chunk {
+                let body = item.unwrap().pop().unwrap().body;
+                chunk_bytes += body.len() as u64;
+                collected.push(body);
+            }
+            assert!(
+                chunk_bytes <= 1500,
+                "default session chunk retained {chunk_bytes} bytes, exceeding 1500-byte cap"
+            );
+            chunks += 1;
+            offset += chunk_len;
+        }
+        assert_eq!(chunks, 2);
+        assert_eq!(collected, vec![b1, b2]);
     }
 }
 
