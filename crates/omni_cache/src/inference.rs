@@ -916,44 +916,42 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
         let mut results: Vec<Result<Vec<CacheCandidate>, CacheIoError>> =
             (0..count).map(|_| Ok(Vec::new())).collect();
         let mut any_hit = false;
-        let mut retained_bytes = 0u64;
         let mut prefix_len = count;
+        let mut packed_sizes: Vec<Option<u64>> = vec![None; count];
         let mut fallback_indices = Vec::new();
 
-        if let Some(pack) = pack.as_mut() {
+        // Phase 1: classify keys without removing from `pack.entries` yet so
+        // any packed key truncated out of this chunk's prefix stays available
+        // for the next chunk.
+        if let Some(pack_ref) = pack.as_ref() {
             for (index, hash) in request.lookup_hashes.iter().enumerate() {
                 if !is_hash(hash) {
                     continue;
                 }
-                if let Some(records) = pack.entries.get(hash) {
+                if let Some(records) = pack_ref.entries.get(hash) {
                     let limit = bounds
                         .max_candidates
                         .min(self.config.max_candidates)
                         .min(records.len());
-                    let entry_bytes: u64 = records
-                        .iter()
-                        .take(limit)
-                        .filter(|rec| {
-                            self.header_matches(&rec.header, hash, &bounds)
-                                && rec.body.len() as u64 == rec.header.body_len
-                        })
-                        .map(|rec| rec.header.body_len)
-                        .sum();
-                    if index > 0
-                        && retained_bytes.saturating_add(entry_bytes)
-                            > request.max_batch_bytes
-                    {
-                        prefix_len = index;
-                        break;
+                    let mut entry_bytes = 0u64;
+                    let mut matched = false;
+                    for rec in records.iter().take(limit) {
+                        if !self.header_matches(&rec.header, hash, &bounds)
+                            || rec.body.len() as u64 != rec.header.body_len
+                        {
+                            continue;
+                        }
+                        if entry_bytes.saturating_add(rec.header.body_len)
+                            > bounds.max_total_bytes
+                        {
+                            break;
+                        }
+                        entry_bytes =
+                            entry_bytes.saturating_add(rec.header.body_len);
+                        matched = true;
                     }
-                    if let Some(out) = self.take_from_pack(pack, hash, &bounds)
-                        && !out.is_empty()
-                    {
-                        any_hit = true;
-                        let bytes: u64 =
-                            out.iter().map(|c| c.body.len() as u64).sum();
-                        retained_bytes = retained_bytes.saturating_add(bytes);
-                        results[index] = Ok(out);
+                    if matched {
+                        packed_sizes[index] = Some(entry_bytes);
                         continue;
                     }
                 }
@@ -963,12 +961,10 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
             fallback_indices.extend(0..count);
         }
 
-        fallback_indices.retain(|&index| index < prefix_len);
-
+        // Phase 2: fetch fallback keys under the shared chunk byte budget,
+        // accounting for index 0 first if it is a fallback key.
         if !fallback_indices.is_empty() {
-            // Account for index 0 first when it is a fallback key so its bytes
-            // are deducted from the shared budget before later keys reserve
-            // from it (while still guaranteeing at least one key makes progress).
+            let mut fallback_retained = 0u64;
             let mut start_pos = 0usize;
             if fallback_indices[0] == 0 {
                 start_pos = 1;
@@ -984,9 +980,9 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
                     any_hit = true;
                 }
                 let bytes: u64 = out.iter().map(|c| c.body.len() as u64).sum();
-                retained_bytes = retained_bytes.saturating_add(bytes);
+                fallback_retained = fallback_retained.saturating_add(bytes);
                 results[0] = Ok(out);
-                if retained_bytes >= request.max_batch_bytes
+                if fallback_retained >= request.max_batch_bytes
                     && fallback_indices.len() > 1
                 {
                     prefix_len = prefix_len.min(fallback_indices[1]);
@@ -998,7 +994,9 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
                 const MAX_CONCURRENCY: usize = 16;
                 let remaining_budget =
                     std::sync::Arc::new(std::sync::atomic::AtomicU64::new(
-                        request.max_batch_bytes.saturating_sub(retained_bytes),
+                        request
+                            .max_batch_bytes
+                            .saturating_sub(fallback_retained),
                     ));
                 let mut set = tokio::task::JoinSet::new();
                 let mut next = 0usize;
@@ -1062,6 +1060,47 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
                 }
             }
         }
+
+        // Phase 3: walk the contiguous prefix in index order, enforcing one
+        // shared byte cap across mixed fallback and packed keys and removing
+        // from `pack.entries` only for packed keys that stay in the prefix.
+        let mut retained_bytes = 0u64;
+        for index in 0..prefix_len {
+            if let Some(entry_bytes) = packed_sizes[index] {
+                if index > 0
+                    && retained_bytes.saturating_add(entry_bytes)
+                        > request.max_batch_bytes
+                {
+                    prefix_len = index;
+                    break;
+                }
+                if let Some(pack_mut) = pack.as_mut()
+                    && let Some(out) = self.take_from_pack(
+                        pack_mut,
+                        &request.lookup_hashes[index],
+                        &bounds,
+                    )
+                    && !out.is_empty()
+                {
+                    any_hit = true;
+                    let bytes: u64 =
+                        out.iter().map(|c| c.body.len() as u64).sum();
+                    retained_bytes = retained_bytes.saturating_add(bytes);
+                    results[index] = Ok(out);
+                }
+            } else if let Ok(out) = &results[index] {
+                let bytes: u64 = out.iter().map(|c| c.body.len() as u64).sum();
+                if index > 0
+                    && retained_bytes.saturating_add(bytes)
+                        > request.max_batch_bytes
+                {
+                    prefix_len = index;
+                    break;
+                }
+                retained_bytes = retained_bytes.saturating_add(bytes);
+            }
+        }
+
         results.truncate(prefix_len.max(1));
         if any_hit {
             self.touch_scope_throttled(request.scope).await;
@@ -4023,6 +4062,79 @@ mod tests {
             "each 1 KiB record requires its own bounded chunk"
         );
         assert_eq!(collected, bodies);
+    }
+
+    #[tokio::test]
+    async fn mixed_pack_and_fallback_session_respects_byte_limit_and_preserves_deferred_pack_entries()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(dir.path());
+        let scope = CacheScope::from_canonical_root(Path::new("/mixed-cap"));
+        let (h_fallback, h_packed) = ("1".repeat(64), "2".repeat(64));
+        let (b_fallback, b_packed) = (vec![b'f'; 1024], vec![b'p'; 1024]);
+        let hd_fallback = header(1, "host-1", &h_fallback, &b_fallback);
+        let hd_packed = header(1, "host-1", &h_packed, &b_packed);
+
+        // Batch-publish h_packed (pack-only), then single-publish h_fallback
+        // (per-record file, keeping h_packed in pack.bin).
+        store
+            .publish_batch(
+                &scope,
+                &[publish_req(&scope, &h_packed, &hd_packed, &b_packed)],
+                None,
+            )
+            .await
+            .unwrap();
+        store
+            .publish(publish_req(
+                &scope,
+                &h_fallback,
+                &hd_fallback,
+                &b_fallback,
+            ))
+            .await
+            .unwrap();
+
+        let hashes = [h_fallback.clone(), h_packed.clone()];
+        let mut session = store.begin_lookup_session(&scope).await;
+        let mut collected = Vec::new();
+        let mut chunks = 0usize;
+        let mut offset = 0usize;
+        while offset < hashes.len() {
+            let chunk = session
+                .lookup_chunk(BatchLookupRequest {
+                    scope: &scope,
+                    format: 1,
+                    host_impl: "host-1",
+                    lookup_hashes: &hashes[offset..],
+                    max_candidates: 4,
+                    max_body_bytes: 1 << 20,
+                    max_total_bytes: 4 << 20,
+                    // 1,500 B cap cannot hold both 1 KiB records in one chunk.
+                    max_batch_bytes: 1500,
+                })
+                .await;
+            assert!(!chunk.is_empty());
+            let chunk_len = chunk.len();
+            let mut chunk_bytes = 0u64;
+            for item in chunk {
+                let body = item.unwrap().pop().unwrap().body;
+                chunk_bytes += body.len() as u64;
+                collected.push(body);
+            }
+            assert!(
+                chunk_bytes <= 1500,
+                "mixed chunk retained {chunk_bytes} bytes, exceeding 1500-byte cap"
+            );
+            chunks += 1;
+            offset += chunk_len;
+        }
+        assert_eq!(chunks, 2, "fallback and packed keys split into two chunks");
+        assert_eq!(
+            collected,
+            vec![b_fallback, b_packed],
+            "deferred packed key is preserved for the next chunk"
+        );
     }
 }
 
