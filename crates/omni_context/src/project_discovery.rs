@@ -235,6 +235,7 @@ pub(crate) struct RawRootIndex {
     unindexed_explicit_files: Vec<PathBuf>,
 }
 
+#[cfg(feature = "plugin-host")]
 impl RawRootIndex {
     /// True when at least one discovered root has a selected or unselected
     /// plugin marker.
