@@ -197,6 +197,11 @@ fn next_host_id() -> u64 {
 }
 
 /// The scheduler.
+/// Maximum number of roots decoded from an inference cache lookup session
+/// before validating and committing them, bounding peak memory retained before
+/// cache-hit validation.
+const LOOKUP_CHUNK_SIZE: usize = 64;
+
 pub struct Host {
     graph: ActivationGraph,
     negotiated: Option<omni_plugin::NegotiatedSession>,
@@ -449,22 +454,30 @@ impl Host {
                         }
                     })
                     .collect();
-            if let Err(error) =
-                runtime.cache.publish_batch(&runtime.scope, &requests).await
+            let cancellation = Arc::clone(&self.cancellation);
+            let is_cancelled = move || cancellation.is_cancelled();
+            match runtime
+                .cache
+                .publish_batch(&runtime.scope, &requests, Some(&is_cancelled))
+                .await
             {
-                let message = format!("inference cache write failed: {error}");
-                for (record, _, _, _) in &encoded {
-                    self.cache_warn_at(
-                        "plugin_host.inference_cache_write_failed",
-                        message.clone(),
-                        &record.activation,
-                        record.hook,
-                        record.root.as_ref(),
-                    );
+                Ok(()) => {}
+                Err(omni_cache::inference::CacheIoError::Cancelled) => {
+                    return Err(StageError::Cancelled);
                 }
-            }
-            if self.cancellation.is_cancelled() {
-                return Err(StageError::Cancelled);
+                Err(error) => {
+                    let message =
+                        format!("inference cache write failed: {error}");
+                    for (record, _, _, _) in &encoded {
+                        self.cache_warn_at(
+                            "plugin_host.inference_cache_write_failed",
+                            message.clone(),
+                            &record.activation,
+                            record.hook,
+                            record.root.as_ref(),
+                        );
+                    }
+                }
             }
         } else {
             for (record, header, body, evidence_paths) in &encoded {
@@ -1103,85 +1116,98 @@ impl Host {
                 }
                 root_identities.push(identity);
             }
-            let mut batched_records = if let Some(runtime) = &runtime {
-                self.cached_records_batch(
-                    runtime,
-                    &root_identities,
-                    CachedHook::FilterCandidates,
-                    &activation.effective_id,
-                    &roots,
-                )
-                .await?
-            } else {
-                vec![Vec::new(); roots.len()]
-            };
             let mut live_roots = Vec::new();
-            for (root, (identity, records)) in roots
-                .into_iter()
-                .zip(root_identities.iter().zip(batched_records.drain(..)))
-            {
-                let mut hit = false;
-                if let (Some(runtime), Some(_identity)) = (&runtime, identity) {
-                    for record in records {
-                        if !self
-                            .validate_candidate(
-                                runtime,
-                                CachedHook::FilterCandidates,
-                                &activation.effective_id,
-                                Some(&root.root),
-                                &record,
-                            )
-                            .await?
-                        {
-                            continue;
-                        }
-                        let result =
-                            filter_result_from_record(&root.root, &record);
-                        if let Ok(validated) = state
-                            .validate_result(&activation.effective_id, result)
-                        {
-                            match runtime
-                                .inputs
-                                .track_validated(
+            if let Some(runtime) = &runtime {
+                let mut session =
+                    runtime.cache.begin_lookup_session(&runtime.scope).await;
+                for (root_chunk, identity_chunk) in roots
+                    .chunks(LOOKUP_CHUNK_SIZE)
+                    .zip(root_identities.chunks(LOOKUP_CHUNK_SIZE))
+                {
+                    let mut chunk_records = self
+                        .cached_records_chunk(
+                            runtime,
+                            session.as_mut(),
+                            identity_chunk,
+                            CachedHook::FilterCandidates,
+                            &activation.effective_id,
+                            root_chunk,
+                        )
+                        .await?;
+                    for (root, (identity, records)) in root_chunk
+                        .iter()
+                        .zip(identity_chunk.iter().zip(chunk_records.drain(..)))
+                    {
+                        let mut hit = false;
+                        if identity.is_some() {
+                            for record in records {
+                                if !self
+                                    .validate_candidate(
+                                        runtime,
+                                        CachedHook::FilterCandidates,
+                                        &activation.effective_id,
+                                        Some(&root.root),
+                                        &record,
+                                    )
+                                    .await?
+                                {
+                                    continue;
+                                }
+                                let result = filter_result_from_record(
+                                    &root.root, &record,
+                                );
+                                if let Ok(validated) = state.validate_result(
                                     &activation.effective_id,
-                                    CachedHook::FilterCandidates,
-                                    Some(&root.root),
-                                    &record.evidence,
-                                )
-                                .await
-                            {
-                                Ok(()) => {
-                                    state.commit_validated(
-                                        &activation.effective_id,
-                                        validated,
-                                    );
-                                    self.metrics.inference_hits += 1;
-                                    self.note_inference_outcome(
-                                        &activation.effective_id,
-                                        Some(&root.root),
-                                        true,
-                                    );
-                                    hit = true;
-                                    break;
-                                }
-                                Err(InputValidationError::Cancelled) => {
-                                    return Err(StageError::Cancelled);
-                                }
-                                Err(_) => {
-                                    self.metrics.inference_misses += 1;
-                                    self.note_inference_outcome(
-                                        &activation.effective_id,
-                                        Some(&root.root),
-                                        false,
-                                    );
+                                    result,
+                                ) {
+                                    match runtime
+                                        .inputs
+                                        .track_validated(
+                                            &activation.effective_id,
+                                            CachedHook::FilterCandidates,
+                                            Some(&root.root),
+                                            &record.evidence,
+                                        )
+                                        .await
+                                    {
+                                        Ok(()) => {
+                                            state.commit_validated(
+                                                &activation.effective_id,
+                                                validated,
+                                            );
+                                            self.metrics.inference_hits += 1;
+                                            self.note_inference_outcome(
+                                                &activation.effective_id,
+                                                Some(&root.root),
+                                                true,
+                                            );
+                                            hit = true;
+                                            break;
+                                        }
+                                        Err(
+                                            InputValidationError::Cancelled,
+                                        ) => {
+                                            return Err(StageError::Cancelled);
+                                        }
+                                        Err(_) => {
+                                            self.metrics.inference_misses += 1;
+                                            self.note_inference_outcome(
+                                                &activation.effective_id,
+                                                Some(&root.root),
+                                                false,
+                                            );
+                                        }
+                                    }
                                 }
                             }
                         }
+                        if !hit {
+                            live_roots.push(root.clone());
+                        }
                     }
                 }
-                if !hit {
-                    live_roots.push(root);
-                }
+            } else {
+                live_roots = roots;
             }
             if live_roots.is_empty() {
                 continue;
@@ -1540,85 +1566,96 @@ impl Host {
                 root_identities.push(identity);
             }
 
-            let mut batched_records = if let Some(runtime) = &runtime {
-                self.cached_records_batch(
-                    runtime,
-                    &root_identities,
-                    CachedHook::InferProjects,
-                    &activation.effective_id,
-                    &roots,
-                )
-                .await?
-            } else {
-                vec![Vec::new(); roots.len()]
-            };
-
             let mut live_roots = Vec::new();
-            for (root, (identity, records)) in roots
-                .iter()
-                .zip(root_identities.iter().zip(batched_records.drain(..)))
-            {
-                let mut hit = None;
-                if let (Some(runtime), Some(_identity)) = (&runtime, identity) {
-                    for record in records {
-                        if !self
-                            .validate_candidate(
-                                runtime,
-                                CachedHook::InferProjects,
-                                &activation.effective_id,
-                                Some(&root.root),
-                                &record,
-                            )
-                            .await?
-                        {
-                            continue;
-                        }
-                        let result =
-                            infer_result_from_record(&root.root, &record);
-                        if let Ok(validated) =
-                            state.validate_result(activation, result)
-                        {
-                            match runtime
-                                .inputs
-                                .track_validated(
-                                    &activation.effective_id,
-                                    CachedHook::InferProjects,
-                                    Some(&root.root),
-                                    &record.evidence,
-                                )
-                                .await
-                            {
-                                Ok(()) => {
-                                    state.commit_validated(
-                                        activation, validated,
-                                    );
-                                    self.metrics.inference_hits += 1;
-                                    self.note_inference_outcome(
+            if let Some(runtime) = &runtime {
+                let mut session =
+                    runtime.cache.begin_lookup_session(&runtime.scope).await;
+                for (root_chunk, identity_chunk) in roots
+                    .chunks(LOOKUP_CHUNK_SIZE)
+                    .zip(root_identities.chunks(LOOKUP_CHUNK_SIZE))
+                {
+                    let mut chunk_records = self
+                        .cached_records_chunk(
+                            runtime,
+                            session.as_mut(),
+                            identity_chunk,
+                            CachedHook::InferProjects,
+                            &activation.effective_id,
+                            root_chunk,
+                        )
+                        .await?;
+                    for (root, (identity, records)) in root_chunk
+                        .iter()
+                        .zip(identity_chunk.iter().zip(chunk_records.drain(..)))
+                    {
+                        let mut hit = None;
+                        if identity.is_some() {
+                            for record in records {
+                                if !self
+                                    .validate_candidate(
+                                        runtime,
+                                        CachedHook::InferProjects,
                                         &activation.effective_id,
                                         Some(&root.root),
-                                        true,
-                                    );
-                                    hit = Some(record);
-                                    break;
+                                        &record,
+                                    )
+                                    .await?
+                                {
+                                    continue;
                                 }
-                                Err(InputValidationError::Cancelled) => {
-                                    return Err(StageError::Cancelled);
-                                }
-                                Err(_) => {
-                                    self.metrics.inference_misses += 1;
-                                    self.note_inference_outcome(
-                                        &activation.effective_id,
-                                        Some(&root.root),
-                                        false,
-                                    );
+                                let result = infer_result_from_record(
+                                    &root.root, &record,
+                                );
+                                if let Ok(validated) =
+                                    state.validate_result(activation, result)
+                                {
+                                    match runtime
+                                        .inputs
+                                        .track_validated(
+                                            &activation.effective_id,
+                                            CachedHook::InferProjects,
+                                            Some(&root.root),
+                                            &record.evidence,
+                                        )
+                                        .await
+                                    {
+                                        Ok(()) => {
+                                            state.commit_validated(
+                                                activation, validated,
+                                            );
+                                            self.metrics.inference_hits += 1;
+                                            self.note_inference_outcome(
+                                                &activation.effective_id,
+                                                Some(&root.root),
+                                                true,
+                                            );
+                                            hit = Some(record);
+                                            break;
+                                        }
+                                        Err(
+                                            InputValidationError::Cancelled,
+                                        ) => {
+                                            return Err(StageError::Cancelled);
+                                        }
+                                        Err(_) => {
+                                            self.metrics.inference_misses += 1;
+                                            self.note_inference_outcome(
+                                                &activation.effective_id,
+                                                Some(&root.root),
+                                                false,
+                                            );
+                                        }
+                                    }
                                 }
                             }
                         }
+                        if hit.is_none() {
+                            live_roots.push(root.clone());
+                        }
                     }
                 }
-                if hit.is_none() {
-                    live_roots.push(root.clone());
-                }
+            } else {
+                live_roots = roots;
             }
 
             if live_roots.is_empty() {
@@ -1809,9 +1846,10 @@ impl Host {
         Ok(records)
     }
 
-    async fn cached_records_batch(
+    async fn cached_records_chunk(
         &mut self,
         runtime: &crate::inference_cache::InferenceRuntime,
+        session: &mut dyn omni_cache::inference::InferenceLookupSession,
         identities: &[Option<String>],
         hook: CachedHook,
         activation: &str,
@@ -1853,9 +1891,8 @@ impl Host {
                 Some(&roots[index].root),
             );
         }
-        let batch_candidates = match runtime
-            .cache
-            .lookup_batch(omni_cache::inference::BatchLookupRequest {
+        let batch_outcomes = session
+            .lookup_chunk(omni_cache::inference::BatchLookupRequest {
                 scope: &runtime.scope,
                 format: crate::identity::INFERENCE_CACHE_FORMAT_VERSION,
                 host_impl: crate::identity::host_build_id_str(),
@@ -1864,35 +1901,29 @@ impl Host {
                 max_body_bytes: u64::MAX,
                 max_total_bytes: u64::MAX,
             })
-            .await
+            .await;
+        if self.cancellation.is_cancelled() {
+            return Err(StageError::Cancelled);
+        }
+        for ((&index, hash), outcome) in
+            indices.iter().zip(hashes.iter()).zip(batch_outcomes)
         {
-            Ok(candidates) => candidates,
-            Err(error) => {
-                for &index in &indices {
+            let root = Some(&roots[index].root);
+            let candidates = match outcome {
+                Ok(candidates) => candidates,
+                Err(error) => {
                     self.cache_warn_at(
                         "plugin_host.inference_cache_lookup_failed",
                         format!("inference cache lookup failed: {error}"),
                         activation,
                         hook,
-                        Some(&roots[index].root),
+                        root,
                     );
                     self.metrics.inference_misses += 1;
-                    self.note_inference_outcome(
-                        activation,
-                        Some(&roots[index].root),
-                        false,
-                    );
+                    self.note_inference_outcome(activation, root, false);
+                    continue;
                 }
-                return Ok(out);
-            }
-        };
-        if self.cancellation.is_cancelled() {
-            return Err(StageError::Cancelled);
-        }
-        for ((&index, hash), candidates) in
-            indices.iter().zip(hashes.iter()).zip(batch_candidates)
-        {
-            let root = Some(&roots[index].root);
+            };
             let records = self
                 .decode_candidates(candidates, hook, activation, root, hash);
             if records.is_empty() {
@@ -2197,85 +2228,98 @@ impl Host {
                 }
                 root_identities.push(identity);
             }
-            let mut batched_records = if let Some(runtime) = &runtime {
-                self.cached_records_batch(
-                    runtime,
-                    &root_identities,
-                    CachedHook::ResolveDependencies,
-                    &activation.effective_id,
-                    &roots,
-                )
-                .await?
-            } else {
-                vec![Vec::new(); roots.len()]
-            };
             let mut live_roots = Vec::new();
-            for (root, (identity, records)) in roots
-                .into_iter()
-                .zip(root_identities.iter().zip(batched_records.drain(..)))
-            {
-                let mut hit = false;
-                if let (Some(runtime), Some(_identity)) = (&runtime, identity) {
-                    for record in records {
-                        if !self
-                            .validate_candidate(
-                                runtime,
-                                CachedHook::ResolveDependencies,
-                                &activation.effective_id,
-                                Some(&root.root),
-                                &record,
-                            )
-                            .await?
-                        {
-                            continue;
-                        }
-                        let result =
-                            resolve_result_from_record(&root.root, &record);
-                        if let Ok(validated) = state
-                            .validate_result(&activation.effective_id, result)
-                        {
-                            match runtime
-                                .inputs
-                                .track_validated(
+            if let Some(runtime) = &runtime {
+                let mut session =
+                    runtime.cache.begin_lookup_session(&runtime.scope).await;
+                for (root_chunk, identity_chunk) in roots
+                    .chunks(LOOKUP_CHUNK_SIZE)
+                    .zip(root_identities.chunks(LOOKUP_CHUNK_SIZE))
+                {
+                    let mut chunk_records = self
+                        .cached_records_chunk(
+                            runtime,
+                            session.as_mut(),
+                            identity_chunk,
+                            CachedHook::ResolveDependencies,
+                            &activation.effective_id,
+                            root_chunk,
+                        )
+                        .await?;
+                    for (root, (identity, records)) in root_chunk
+                        .iter()
+                        .zip(identity_chunk.iter().zip(chunk_records.drain(..)))
+                    {
+                        let mut hit = false;
+                        if identity.is_some() {
+                            for record in records {
+                                if !self
+                                    .validate_candidate(
+                                        runtime,
+                                        CachedHook::ResolveDependencies,
+                                        &activation.effective_id,
+                                        Some(&root.root),
+                                        &record,
+                                    )
+                                    .await?
+                                {
+                                    continue;
+                                }
+                                let result = resolve_result_from_record(
+                                    &root.root, &record,
+                                );
+                                if let Ok(validated) = state.validate_result(
                                     &activation.effective_id,
-                                    CachedHook::ResolveDependencies,
-                                    Some(&root.root),
-                                    &record.evidence,
-                                )
-                                .await
-                            {
-                                Ok(()) => {
-                                    state.commit_validated(
-                                        &activation.effective_id,
-                                        validated,
-                                    );
-                                    self.metrics.inference_hits += 1;
-                                    self.note_inference_outcome(
-                                        &activation.effective_id,
-                                        Some(&root.root),
-                                        true,
-                                    );
-                                    hit = true;
-                                    break;
-                                }
-                                Err(InputValidationError::Cancelled) => {
-                                    return Err(StageError::Cancelled);
-                                }
-                                Err(_) => {
-                                    self.metrics.inference_misses += 1;
-                                    self.note_inference_outcome(
-                                        &activation.effective_id,
-                                        Some(&root.root),
-                                        false,
-                                    );
+                                    result,
+                                ) {
+                                    match runtime
+                                        .inputs
+                                        .track_validated(
+                                            &activation.effective_id,
+                                            CachedHook::ResolveDependencies,
+                                            Some(&root.root),
+                                            &record.evidence,
+                                        )
+                                        .await
+                                    {
+                                        Ok(()) => {
+                                            state.commit_validated(
+                                                &activation.effective_id,
+                                                validated,
+                                            );
+                                            self.metrics.inference_hits += 1;
+                                            self.note_inference_outcome(
+                                                &activation.effective_id,
+                                                Some(&root.root),
+                                                true,
+                                            );
+                                            hit = true;
+                                            break;
+                                        }
+                                        Err(
+                                            InputValidationError::Cancelled,
+                                        ) => {
+                                            return Err(StageError::Cancelled);
+                                        }
+                                        Err(_) => {
+                                            self.metrics.inference_misses += 1;
+                                            self.note_inference_outcome(
+                                                &activation.effective_id,
+                                                Some(&root.root),
+                                                false,
+                                            );
+                                        }
+                                    }
                                 }
                             }
                         }
+                        if !hit {
+                            live_roots.push(root.clone());
+                        }
                     }
                 }
-                if !hit {
-                    live_roots.push(root);
-                }
+            } else {
+                live_roots = roots;
             }
             if live_roots.is_empty() {
                 continue;

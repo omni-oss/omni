@@ -245,20 +245,6 @@ impl RawRootIndex {
                 || !group.unselected_markers.is_empty()
         })
     }
-
-    /// Concrete explicit config files whose root has neither selected nor
-    /// unselected plugin markers. Their `project.omni.yaml` cannot affect
-    /// plugin classification or composition.
-    pub(crate) fn explicit_only_files(&self) -> BTreeSet<PathBuf> {
-        self.groups
-            .iter()
-            .filter(|group| {
-                group.marker_hits.is_empty()
-                    && group.unselected_markers.is_empty()
-            })
-            .flat_map(|group| group.explicit_files.iter().cloned())
-            .collect()
-    }
 }
 
 #[derive(Debug)]
@@ -317,7 +303,13 @@ fn unselected_markers<TSys: ContextSys>(
             Ok(_) => {
                 unselected.insert(name.to_owned());
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound
+                        | std::io::ErrorKind::InvalidFilename
+                        | std::io::ErrorKind::InvalidInput
+                ) => {}
             Err(error) => {
                 return Err(ContextErrorInner::Internal(format!(
                     "could not stat `{}` for marker membership: {error}",

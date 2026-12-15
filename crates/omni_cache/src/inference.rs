@@ -224,6 +224,38 @@ pub enum CacheIoError {
     Io(#[from] io::Error),
     #[error("invalid inference cache request: {0}")]
     InvalidRequest(String),
+    #[error("inference cache operation was cancelled")]
+    Cancelled,
+}
+
+/// Optional cancellation predicate checked before lock acquisition and
+/// irreversible writes.
+pub type CancelCheck<'a> = &'a (dyn Fn() -> bool + Send + Sync);
+
+/// A scope-bound lookup session that can serve bounded chunks of keys without
+/// re-reading scope-level bulk storage on every chunk.
+#[async_trait]
+pub trait InferenceLookupSession: Send {
+    async fn lookup_chunk(
+        &mut self,
+        request: BatchLookupRequest<'_>,
+    ) -> Vec<Result<Vec<CacheCandidate>, CacheIoError>>;
+}
+
+struct DefaultLookupSession<'a, C: InferenceCache + ?Sized> {
+    cache: &'a C,
+}
+
+#[async_trait]
+impl<C: InferenceCache + ?Sized> InferenceLookupSession
+    for DefaultLookupSession<'_, C>
+{
+    async fn lookup_chunk(
+        &mut self,
+        request: BatchLookupRequest<'_>,
+    ) -> Vec<Result<Vec<CacheCandidate>, CacheIoError>> {
+        self.cache.lookup_batch(request).await
+    }
 }
 
 #[async_trait]
@@ -234,15 +266,16 @@ pub trait InferenceCache: Send + Sync {
         request: LookupRequest<'_>,
     ) -> Result<Vec<CacheCandidate>, CacheIoError>;
 
-    /// Look up a batch of hashes in `request.scope`, returning candidate lists
-    /// in the same order as `request.lookup_hashes`.
+    /// Look up a batch of hashes in `request.scope`, returning one outcome per
+    /// hash in the same order as `request.lookup_hashes`. An error on one key
+    /// does not discard successful lookups for other keys.
     async fn lookup_batch(
         &self,
         request: BatchLookupRequest<'_>,
-    ) -> Result<Vec<Vec<CacheCandidate>>, CacheIoError> {
+    ) -> Vec<Result<Vec<CacheCandidate>, CacheIoError>> {
         let mut results = Vec::with_capacity(request.lookup_hashes.len());
         for lookup_hash in request.lookup_hashes {
-            let candidates = self
+            let outcome = self
                 .lookup(LookupRequest {
                     scope: request.scope,
                     format: request.format,
@@ -253,10 +286,19 @@ pub trait InferenceCache: Send + Sync {
                     max_total_bytes: request.max_total_bytes,
                     attempted_bytes: Default::default(),
                 })
-                .await?;
-            results.push(candidates);
+                .await;
+            results.push(outcome);
         }
-        Ok(results)
+        results
+    }
+
+    /// Open a lookup session for `scope` so callers can fetch and validate
+    /// bounded chunks of keys while reading scope-level bulk storage once.
+    async fn begin_lookup_session<'a>(
+        &'a self,
+        _scope: &'a CacheScope,
+    ) -> Box<dyn InferenceLookupSession + 'a> {
+        Box::new(DefaultLookupSession { cache: self })
     }
 
     /// Publish one complete record. A failure never exposes an incomplete
@@ -273,13 +315,19 @@ pub trait InferenceCache: Send + Sync {
     }
 
     /// Publish a batch of records for one scope. Implementations may persist
-    /// them in bulk physical storage (RFC 0024 P07).
+    /// them in bulk physical storage (RFC 0024 P07). When `cancel` is supplied
+    /// and returns `true` before the irreversible commit point, returns
+    /// [`CacheIoError::Cancelled`] without publishing.
     async fn publish_batch(
         &self,
         _scope: &CacheScope,
         requests: &[PublishRequest<'_>],
+        cancel: Option<CancelCheck<'_>>,
     ) -> Result<(), CacheIoError> {
         for request in requests {
+            if cancel.is_some_and(|check| check()) {
+                return Err(CacheIoError::Cancelled);
+            }
             self.publish(request.clone()).await?;
         }
         Ok(())
@@ -295,7 +343,7 @@ pub trait InferenceCache: Send + Sync {
 }
 
 /// Magic prefix for the scope-level bulk pack file (`<scope>/pack.bin`).
-const PACK_MAGIC: &[u8; 8] = b"OMNIPK01";
+const PACK_MAGIC: &[u8; 8] = b"OMNIPK02";
 const PACK_FILE: &str = "pack.bin";
 
 mod raw_bytes {
@@ -339,15 +387,60 @@ mod raw_bytes {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct ScopePack {
+    next_seq: u64,
     entries: BTreeMap<String, Vec<PackRecord>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PackRecord {
+    seq: u64,
     record_id: String,
     header: CacheHeader,
     #[serde(with = "raw_bytes")]
     body: Vec<u8>,
+}
+
+impl ScopePack {
+    fn total_records(&self) -> usize {
+        self.entries.values().map(Vec::len).sum()
+    }
+
+    /// Evict up to `count` oldest records by monotonic publication sequence.
+    fn evict_oldest(&mut self, count: usize) -> usize {
+        if count == 0 || self.entries.is_empty() {
+            return 0;
+        }
+        let mut by_age: Vec<(u64, String, usize)> = self
+            .entries
+            .iter()
+            .flat_map(|(key, records)| {
+                records
+                    .iter()
+                    .enumerate()
+                    .map(move |(idx, rec)| (rec.seq, key.clone(), idx))
+            })
+            .collect();
+        by_age.sort_unstable_by_key(|(seq, _, _)| *seq);
+        let to_remove = count.min(by_age.len());
+        let mut remove_by_key: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (_, key, idx) in by_age.into_iter().take(to_remove) {
+            remove_by_key.entry(key).or_default().push(idx);
+        }
+        for (key, mut indices) in remove_by_key {
+            indices.sort_unstable_by(|a, b| b.cmp(a));
+            if let Some(records) = self.entries.get_mut(&key) {
+                for idx in indices {
+                    if idx < records.len() {
+                        records.remove(idx);
+                    }
+                }
+                if records.is_empty() {
+                    self.entries.remove(&key);
+                }
+            }
+        }
+        to_remove
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -647,6 +740,224 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
         Some(out)
     }
 
+    fn take_from_pack(
+        &self,
+        pack: &mut ScopePack,
+        lookup_hash: &str,
+        bounds: &LookupBounds<'_>,
+    ) -> Option<Vec<CacheCandidate>> {
+        let records = pack.entries.remove(lookup_hash)?;
+        let limit = bounds
+            .max_candidates
+            .min(self.config.max_candidates)
+            .min(records.len());
+        let mut out = Vec::new();
+        let mut total = 0u64;
+        for record in records.into_iter().take(limit) {
+            if !self.header_matches(&record.header, lookup_hash, bounds)
+                || record.body.len() as u64 != record.header.body_len
+            {
+                continue;
+            }
+            if total.saturating_add(record.header.body_len)
+                > bounds.max_total_bytes
+            {
+                break;
+            }
+            total = total.saturating_add(record.header.body_len);
+            out.push(CacheCandidate {
+                header: record.header,
+                body: record.body,
+            });
+        }
+        Some(out)
+    }
+
+    async fn acquire_pack_lock_cancellable(
+        &self,
+        lock_path: PathBuf,
+        cancel: Option<CancelCheck<'_>>,
+    ) -> Result<S::Guard, CacheIoError> {
+        let Some(is_cancelled) = cancel else {
+            return self
+                .sys
+                .acquire_exclusive(lock_path)
+                .await
+                .map_err(Into::into);
+        };
+        loop {
+            if is_cancelled() {
+                return Err(CacheIoError::Cancelled);
+            }
+            if let Some(guard) =
+                self.sys.try_acquire_exclusive(lock_path.clone()).await?
+            {
+                if is_cancelled() {
+                    return Err(CacheIoError::Cancelled);
+                }
+                return Ok(guard);
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+
+    /// Remove only `lookup_hash` from `<scope>/pack.bin` under `pack.lock` so
+    /// unrelated packed keys survive a single-record `publish`. Falls back to
+    /// removing `pack.bin` if the pack cannot be updated safely.
+    async fn invalidate_pack_key(&self, scope: &CacheScope, lookup_hash: &str) {
+        let pack_path = self.pack_path(scope);
+        let exists = self
+            .sys
+            .fs_symlink_metadata_async(&pack_path)
+            .await
+            .map(|meta| !meta.file_type().is_symlink())
+            .unwrap_or(false);
+        if !exists {
+            return;
+        }
+        let lock_dir = self.scope_dir(scope).join(".locks");
+        if self.is_symlink(&lock_dir).await
+            || self.sys.fs_create_dir_all_async(&lock_dir).await.is_err()
+        {
+            let _ = self.sys.fs_remove_file_async(&pack_path).await;
+            return;
+        }
+        let Ok(_pack_guard) =
+            self.sys.acquire_exclusive(lock_dir.join("pack.lock")).await
+        else {
+            let _ = self.sys.fs_remove_file_async(&pack_path).await;
+            return;
+        };
+        let Some(mut pack) = self.read_pack(scope).await else {
+            let _ = self.sys.fs_remove_file_async(&pack_path).await;
+            return;
+        };
+        if pack.entries.remove(lookup_hash).is_none() {
+            return;
+        }
+        if pack.entries.is_empty() {
+            let _ = self.sys.fs_remove_file_async(&pack_path).await;
+            return;
+        }
+        let updated = Self::encode_pack(&pack)
+            .ok()
+            .filter(|bytes| bytes.len() as u64 <= self.config.max_scope_bytes);
+        let wrote = match updated {
+            Some(bytes) => {
+                write_atomic(&self.sys, &pack_path, &bytes).await.is_ok()
+            }
+            None => false,
+        };
+        if !wrote {
+            let _ = self.sys.fs_remove_file_async(&pack_path).await;
+        }
+    }
+
+    async fn lookup_chunk_with_pack(
+        &self,
+        pack: &mut Option<ScopePack>,
+        scope_blocked: bool,
+        request: BatchLookupRequest<'_>,
+    ) -> Vec<Result<Vec<CacheCandidate>, CacheIoError>> {
+        let count = request.lookup_hashes.len();
+        if count == 0 {
+            return Vec::new();
+        }
+        if scope_blocked
+            || request.max_candidates == 0
+            || request.max_body_bytes == 0
+        {
+            return (0..count).map(|_| Ok(Vec::new())).collect();
+        }
+        let bounds = LookupBounds {
+            format: request.format,
+            host_impl: request.host_impl,
+            max_candidates: request.max_candidates,
+            max_body_bytes: request.max_body_bytes,
+            max_total_bytes: request.max_total_bytes,
+        };
+        let mut results: Vec<Result<Vec<CacheCandidate>, CacheIoError>> =
+            (0..count).map(|_| Ok(Vec::new())).collect();
+        let mut any_hit = false;
+        let mut fallback_indices = Vec::new();
+
+        if let Some(pack) = pack.as_mut() {
+            for (index, hash) in request.lookup_hashes.iter().enumerate() {
+                if !is_hash(hash) {
+                    continue;
+                }
+                if let Some(out) = self.take_from_pack(pack, hash, &bounds)
+                    && !out.is_empty()
+                {
+                    any_hit = true;
+                    results[index] = Ok(out);
+                    continue;
+                }
+                fallback_indices.push(index);
+            }
+        } else {
+            fallback_indices.extend(0..count);
+        }
+
+        if !fallback_indices.is_empty() {
+            const MAX_CONCURRENCY: usize = 16;
+            let mut set = tokio::task::JoinSet::new();
+            let mut next = 0usize;
+            let scope = request.scope.clone();
+            let host_impl = std::sync::Arc::<str>::from(request.host_impl);
+
+            while next < fallback_indices.len() || !set.is_empty() {
+                while next < fallback_indices.len()
+                    && set.len() < MAX_CONCURRENCY
+                {
+                    let index = fallback_indices[next];
+                    next += 1;
+                    let hash = request.lookup_hashes[index].clone();
+                    let store = self.clone();
+                    let scope = scope.clone();
+                    let host_impl = std::sync::Arc::clone(&host_impl);
+                    set.spawn(async move {
+                        let task_bounds = LookupBounds {
+                            format: bounds.format,
+                            host_impl: &host_impl,
+                            max_candidates: bounds.max_candidates,
+                            max_body_bytes: bounds.max_body_bytes,
+                            max_total_bytes: bounds.max_total_bytes,
+                        };
+                        let out = store
+                            .lookup_without_scope_checks(
+                                &scope,
+                                &hash,
+                                &task_bounds,
+                                None,
+                            )
+                            .await;
+                        (index, out)
+                    });
+                }
+                if let Some(joined) = set.join_next().await {
+                    match joined {
+                        Ok((index, out)) => {
+                            if !out.is_empty() {
+                                any_hit = true;
+                            }
+                            results[index] = Ok(out);
+                        }
+                        Err(error) => {
+                            tracing::debug!(
+                                "inference cache fallback lookup task failed: {error}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        if any_hit {
+            self.touch_scope_throttled(request.scope).await;
+        }
+        results
+    }
+
     async fn lookup_without_scope_checks(
         &self,
         scope: &CacheScope,
@@ -740,6 +1051,24 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
     }
 }
 
+struct DiskLookupSession<'a, S: InferenceSys> {
+    store: &'a DiskInferenceCache<S>,
+    pack: Option<ScopePack>,
+    scope_blocked: bool,
+}
+
+#[async_trait]
+impl<S: InferenceSys> InferenceLookupSession for DiskLookupSession<'_, S> {
+    async fn lookup_chunk(
+        &mut self,
+        request: BatchLookupRequest<'_>,
+    ) -> Vec<Result<Vec<CacheCandidate>, CacheIoError>> {
+        self.store
+            .lookup_chunk_with_pack(&mut self.pack, self.scope_blocked, request)
+            .await
+    }
+}
+
 #[async_trait]
 impl<S: InferenceSys> InferenceCache for DiskInferenceCache<S> {
     async fn lookup(
@@ -788,97 +1117,33 @@ impl<S: InferenceSys> InferenceCache for DiskInferenceCache<S> {
     async fn lookup_batch(
         &self,
         request: BatchLookupRequest<'_>,
-    ) -> Result<Vec<Vec<CacheCandidate>>, CacheIoError> {
-        let count = request.lookup_hashes.len();
-        if count == 0 {
-            return Ok(Vec::new());
-        }
-        if request.max_candidates == 0
-            || request.max_body_bytes == 0
-            || self.is_symlink(&self.scope_dir(request.scope)).await
-        {
-            return Ok(vec![Vec::new(); count]);
-        }
-        let bounds = LookupBounds {
-            format: request.format,
-            host_impl: request.host_impl,
-            max_candidates: request.max_candidates,
-            max_body_bytes: request.max_body_bytes,
-            max_total_bytes: request.max_total_bytes,
-        };
-        let mut results = vec![Vec::new(); count];
-        let mut any_hit = false;
-        let mut fallback_indices = Vec::new();
-
-        if let Some(pack) = self.read_pack(request.scope).await {
-            for (index, hash) in request.lookup_hashes.iter().enumerate() {
-                if !is_hash(hash) {
-                    continue;
-                }
-                if let Some(out) = self.lookup_from_pack(&pack, hash, &bounds)
-                    && !out.is_empty()
-                {
-                    any_hit = true;
-                    results[index] = out;
-                    continue;
-                }
-                fallback_indices.push(index);
-            }
+    ) -> Vec<Result<Vec<CacheCandidate>, CacheIoError>> {
+        let scope_blocked =
+            self.is_symlink(&self.scope_dir(request.scope)).await;
+        let mut pack = if scope_blocked {
+            None
         } else {
-            fallback_indices.extend(0..count);
-        }
+            self.read_pack(request.scope).await
+        };
+        self.lookup_chunk_with_pack(&mut pack, scope_blocked, request)
+            .await
+    }
 
-        if !fallback_indices.is_empty() {
-            const MAX_CONCURRENCY: usize = 16;
-            let mut set = tokio::task::JoinSet::new();
-            let mut next = 0usize;
-            let scope = request.scope.clone();
-            let host_impl = std::sync::Arc::<str>::from(request.host_impl);
-
-            while next < fallback_indices.len() || !set.is_empty() {
-                while next < fallback_indices.len()
-                    && set.len() < MAX_CONCURRENCY
-                {
-                    let index = fallback_indices[next];
-                    next += 1;
-                    let hash = request.lookup_hashes[index].clone();
-                    let store = self.clone();
-                    let scope = scope.clone();
-                    let host_impl = std::sync::Arc::clone(&host_impl);
-                    set.spawn(async move {
-                        let task_bounds = LookupBounds {
-                            format: bounds.format,
-                            host_impl: &host_impl,
-                            max_candidates: bounds.max_candidates,
-                            max_body_bytes: bounds.max_body_bytes,
-                            max_total_bytes: bounds.max_total_bytes,
-                        };
-                        let out = store
-                            .lookup_without_scope_checks(
-                                &scope,
-                                &hash,
-                                &task_bounds,
-                                None,
-                            )
-                            .await;
-                        (index, out)
-                    });
-                }
-                if let Some(joined) = set.join_next().await {
-                    let (index, out) = joined.map_err(|error| {
-                        CacheIoError::Io(io::Error::other(error))
-                    })?;
-                    if !out.is_empty() {
-                        any_hit = true;
-                    }
-                    results[index] = out;
-                }
-            }
-        }
-        if any_hit {
-            self.touch_scope_throttled(request.scope).await;
-        }
-        Ok(results)
+    async fn begin_lookup_session<'a>(
+        &'a self,
+        scope: &'a CacheScope,
+    ) -> Box<dyn InferenceLookupSession + 'a> {
+        let scope_blocked = self.is_symlink(&self.scope_dir(scope)).await;
+        let pack = if scope_blocked {
+            None
+        } else {
+            self.read_pack(scope).await
+        };
+        Box::new(DiskLookupSession {
+            store: self,
+            pack,
+            scope_blocked,
+        })
     }
 
     async fn publish(
@@ -996,11 +1261,10 @@ impl<S: InferenceSys> InferenceCache for DiskInferenceCache<S> {
         {
             let _ = write_atomic(&sys, &refs.join("deps.json"), &bytes).await;
         }
-        // Single-record publish writes per-record files; drop any older bulk
-        // pack so the newly published record is never shadowed.
-        let _ = self
-            .sys
-            .fs_remove_file_async(self.pack_path(request.scope))
+        // Single-record publish writes per-record files; invalidate only this
+        // lookup key in any existing bulk pack so unrelated packed entries
+        // survive while the newly published per-record entry wins on lookup.
+        self.invalidate_pack_key(request.scope, request.lookup_hash)
             .await;
         self.finish_publish(request.scope).await;
         Ok(())
@@ -1014,20 +1278,22 @@ impl<S: InferenceSys> InferenceCache for DiskInferenceCache<S> {
         &self,
         scope: &CacheScope,
         requests: &[PublishRequest<'_>],
+        cancel: Option<CancelCheck<'_>>,
     ) -> Result<(), CacheIoError> {
         if requests.is_empty() {
             return Ok(());
+        }
+        if cancel.is_some_and(|check| check()) {
+            return Err(CacheIoError::Cancelled);
         }
         let mut prepared = Vec::with_capacity(requests.len());
         for request in requests {
             let (_, id) = self.validate_publish_request(request)?;
             prepared.push((
                 request.lookup_hash.to_owned(),
-                PackRecord {
-                    record_id: id,
-                    header: request.header.clone(),
-                    body: request.body.to_vec(),
-                },
+                id,
+                request.header.clone(),
+                request.body.to_vec(),
             ));
         }
 
@@ -1043,43 +1309,64 @@ impl<S: InferenceSys> InferenceCache for DiskInferenceCache<S> {
             ));
         }
         self.sys.fs_create_dir_all_async(&lock_dir).await?;
-        let _pack_guard = self
-            .sys
-            .acquire_exclusive(lock_dir.join("pack.lock"))
-            .await?;
+        {
+            let _pack_guard = self
+                .acquire_pack_lock_cancellable(
+                    lock_dir.join("pack.lock"),
+                    cancel,
+                )
+                .await?;
 
-        let mut pack = self.read_pack(scope).await.unwrap_or_default();
-        for (lookup_hash, record) in prepared {
-            let candidates = pack.entries.entry(lookup_hash).or_default();
-            candidates
-                .retain(|existing| existing.record_id != record.record_id);
-            candidates.insert(0, record);
-            candidates.truncate(self.config.max_candidates);
-        }
-
-        let total_records: usize = pack.entries.values().map(Vec::len).sum();
-        if total_records > self.config.max_records {
-            let mut excess = total_records - self.config.max_records;
-            while excess > 0 {
-                let Some(first_key) = pack.entries.keys().next().cloned()
-                else {
-                    break;
+            let mut pack = self.read_pack(scope).await.unwrap_or_default();
+            for (lookup_hash, id, header, body) in prepared {
+                let seq = pack.next_seq;
+                pack.next_seq = pack.next_seq.saturating_add(1);
+                let record = PackRecord {
+                    seq,
+                    record_id: id,
+                    header,
+                    body,
                 };
-                if let Some(removed) = pack.entries.remove(&first_key) {
-                    excess = excess.saturating_sub(removed.len());
-                }
+                let candidates = pack.entries.entry(lookup_hash).or_default();
+                candidates
+                    .retain(|existing| existing.record_id != record.record_id);
+                candidates.insert(0, record);
+                candidates.truncate(self.config.max_candidates);
             }
-        }
 
-        let encoded = Self::encode_pack(&pack)?;
-        if encoded.len() as u64 > self.config.max_scope_bytes {
-            return Err(CacheIoError::InvalidRequest(format!(
-                "inference scope pack is {} bytes, over the {}-byte cap",
-                encoded.len(),
-                self.config.max_scope_bytes
-            )));
+            let total_records = pack.total_records();
+            if total_records > self.config.max_records {
+                pack.evict_oldest(total_records - self.config.max_records);
+            }
+
+            let mut encoded = Self::encode_pack(&pack)?;
+            while encoded.len() as u64 > self.config.max_scope_bytes
+                && !pack.entries.is_empty()
+            {
+                let remaining = pack.total_records();
+                let evict = (remaining / 4).max(1);
+                pack.evict_oldest(evict);
+                if pack.entries.is_empty() {
+                    break;
+                }
+                encoded = Self::encode_pack(&pack)?;
+            }
+            if pack.entries.is_empty()
+                || encoded.len() as u64 > self.config.max_scope_bytes
+            {
+                return Err(CacheIoError::InvalidRequest(format!(
+                    "inference scope pack is {} bytes, over the {}-byte cap",
+                    encoded.len(),
+                    self.config.max_scope_bytes
+                )));
+            }
+            if cancel.is_some_and(|check| check()) {
+                return Err(CacheIoError::Cancelled);
+            }
+            // Atomic replacement is the commit point: once it succeeds, return
+            // Ok(()) even if cancellation arrives concurrently afterwards.
+            write_atomic(&self.sys, &pack_path, &encoded).await?;
         }
-        write_atomic(&self.sys, &pack_path, &encoded).await?;
         self.finish_publish(scope).await;
         Ok(())
     }
@@ -1377,29 +1664,36 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
             return Ok(report);
         }
         let pack_path = self.pack_path(scope);
-        let remove_pack_len = sys
-            .fs_symlink_metadata_async(&pack_path)
-            .await
-            .ok()
-            .and_then(|meta| {
-                if meta.file_type().is_symlink() {
-                    return None;
-                }
-                let stale = meta
-                    .modified()
-                    .ok()
-                    .and_then(|modified| {
-                        SystemTime::now().duration_since(modified).ok()
-                    })
-                    .is_some_and(|age| age >= self.config.max_record_age);
-                let len = meta.len();
-                (stale || len > self.config.max_scope_bytes).then_some(len)
-            });
-        if let Some(len) = remove_pack_len
-            && sys.fs_remove_file_async(&pack_path).await.is_ok()
+        let lock_dir = scope_dir.join(".locks");
+        if !self.is_symlink(&lock_dir).await
+            && sys.fs_create_dir_all_async(&lock_dir).await.is_ok()
+            && let Ok(Some(_pack_guard)) =
+                sys.try_acquire_exclusive(lock_dir.join("pack.lock")).await
         {
-            report.records_removed += 1;
-            report.bytes_removed = report.bytes_removed.saturating_add(len);
+            let remove_pack_len = sys
+                .fs_symlink_metadata_async(&pack_path)
+                .await
+                .ok()
+                .and_then(|meta| {
+                    if meta.file_type().is_symlink() {
+                        return None;
+                    }
+                    let stale = meta
+                        .modified()
+                        .ok()
+                        .and_then(|modified| {
+                            SystemTime::now().duration_since(modified).ok()
+                        })
+                        .is_some_and(|age| age >= self.config.max_record_age);
+                    let len = meta.len();
+                    (stale || len > self.config.max_scope_bytes).then_some(len)
+                });
+            if let Some(len) = remove_pack_len
+                && sys.fs_remove_file_async(&pack_path).await.is_ok()
+            {
+                report.records_removed += 1;
+                report.bytes_removed = report.bytes_removed.saturating_add(len);
+            }
         }
         let records_dir = scope_dir.join("records");
         let mut records = Vec::new();
@@ -3297,13 +3591,14 @@ mod tests {
                     publish_req(&scope, &h1, &hd1, b1),
                     publish_req(&scope, &h2, &hd2, b2),
                 ],
+                None,
             )
             .await
             .unwrap();
 
         // Incremental batch merges with existing pack entries.
         store
-            .publish_batch(&scope, &[publish_req(&scope, &h3, &hd3, b3)])
+            .publish_batch(&scope, &[publish_req(&scope, &h3, &hd3, b3)], None)
             .await
             .unwrap();
 
@@ -3317,12 +3612,11 @@ mod tests {
                 max_body_bytes: 1 << 20,
                 max_total_bytes: 4 << 20,
             })
-            .await
-            .unwrap();
+            .await;
         assert_eq!(found.len(), 3);
-        assert_eq!(found[0][0].body, b1);
-        assert_eq!(found[1][0].body, b2);
-        assert_eq!(found[2][0].body, b3);
+        assert_eq!(found[0].as_ref().unwrap()[0].body, b1);
+        assert_eq!(found[1].as_ref().unwrap()[0].body, b2);
+        assert_eq!(found[2].as_ref().unwrap()[0].body, b3);
 
         // Single lookup also reads from the pack.
         let single = store.lookup(lookup(&scope, &h2)).await.unwrap();
@@ -3346,13 +3640,13 @@ mod tests {
             .await
             .unwrap();
         store
-            .publish_batch(&scope, &[publish_req(&scope, &h2, &hd2, b2)])
+            .publish_batch(&scope, &[publish_req(&scope, &h2, &hd2, b2)], None)
             .await
             .unwrap();
 
         // Corrupt pack.bin: h2 (pack-only) becomes a miss, h1 still falls back
         // cleanly to its per-record files.
-        std::fs::write(store.pack_path(&scope), b"OMNIPK01corrupt").unwrap();
+        std::fs::write(store.pack_path(&scope), b"OMNIPK02corrupt").unwrap();
 
         let found = store
             .lookup_batch(BatchLookupRequest {
@@ -3364,27 +3658,36 @@ mod tests {
                 max_body_bytes: 1 << 20,
                 max_total_bytes: 4 << 20,
             })
-            .await
-            .unwrap();
-        assert_eq!(found[0].len(), 1);
-        assert_eq!(found[0][0].body, b1);
-        assert!(found[1].is_empty());
+            .await;
+        assert_eq!(found[0].as_ref().unwrap().len(), 1);
+        assert_eq!(found[0].as_ref().unwrap()[0].body, b1);
+        assert!(found[1].as_ref().unwrap().is_empty());
     }
 
     #[tokio::test]
-    async fn single_publish_invalidates_stale_pack() {
+    async fn single_publish_invalidates_only_its_key_and_keeps_other_packed_entries()
+     {
         let dir = tempfile::tempdir().unwrap();
         let store = DiskInferenceCache::new(dir.path());
         let scope = CacheScope::from_canonical_root(Path::new("/pack-inval"));
-        let h1 = "c".repeat(64);
-        let (old_body, new_body) = (br#"{"v":1}"#.as_slice(), br#"{"v":2}"#);
+        let (h1, h2) = ("c".repeat(64), "e".repeat(64));
+        let (old_body, new_body, other_body) = (
+            br#"{"v":1}"#.as_slice(),
+            br#"{"v":2}"#.as_slice(),
+            br#"{"other":true}"#.as_slice(),
+        );
         let hd_old = header(1, "host-1", &h1, old_body);
         let hd_new = header(1, "host-1", &h1, new_body);
+        let hd_other = header(1, "host-1", &h2, other_body);
 
         store
             .publish_batch(
                 &scope,
-                &[publish_req(&scope, &h1, &hd_old, old_body)],
+                &[
+                    publish_req(&scope, &h1, &hd_old, old_body),
+                    publish_req(&scope, &h2, &hd_other, other_body),
+                ],
+                None,
             )
             .await
             .unwrap();
@@ -3394,10 +3697,100 @@ mod tests {
             .publish(publish_req(&scope, &h1, &hd_new, new_body))
             .await
             .unwrap();
-        assert!(!store.pack_path(&scope).exists());
-        let found = store.lookup(lookup(&scope, &h1)).await.unwrap();
+        assert!(
+            store.pack_path(&scope).exists(),
+            "unrelated packed entry keeps pack.bin alive"
+        );
+        let found_h1 = store.lookup(lookup(&scope, &h1)).await.unwrap();
+        assert_eq!(found_h1.len(), 1);
+        assert_eq!(found_h1[0].body, new_body);
+        let found_h2 = store.lookup(lookup(&scope, &h2)).await.unwrap();
+        assert_eq!(found_h2.len(), 1);
+        assert_eq!(found_h2[0].body, other_body);
+    }
+
+    #[tokio::test]
+    async fn pack_evicts_oldest_by_age_not_hash_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::with_config(
+            dir.path(),
+            InferenceCacheConfig {
+                max_records: 1,
+                ..InferenceCacheConfig::default()
+            },
+        );
+        let scope = CacheScope::from_canonical_root(Path::new("/pack-age"));
+        let old_high_hash = "f".repeat(64);
+        let new_low_hash = "0".repeat(64);
+        let (b_old, b_new) = (br#"{"old":1}"#.as_slice(), br#"{"new":2}"#);
+        let hd_old = header(1, "host-1", &old_high_hash, b_old);
+        let hd_new = header(1, "host-1", &new_low_hash, b_new);
+
+        store
+            .publish_batch(
+                &scope,
+                &[publish_req(&scope, &old_high_hash, &hd_old, b_old)],
+                None,
+            )
+            .await
+            .unwrap();
+        store
+            .publish_batch(
+                &scope,
+                &[publish_req(&scope, &new_low_hash, &hd_new, b_new)],
+                None,
+            )
+            .await
+            .unwrap();
+
+        assert!(
+            store
+                .lookup(lookup(&scope, &old_high_hash))
+                .await
+                .unwrap()
+                .is_empty(),
+            "older record is evicted even with a higher hash"
+        );
+        let found = store.lookup(lookup(&scope, &new_low_hash)).await.unwrap();
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].body, new_body);
+        assert_eq!(found[0].body, b_new);
+    }
+
+    #[tokio::test]
+    async fn pack_evicts_older_entries_to_fit_max_scope_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let scope = CacheScope::from_canonical_root(Path::new("/pack-bytes"));
+        let h1 = "1".repeat(64);
+        let h2 = "2".repeat(64);
+        let b1 = vec![b'a'; 1024];
+        let b2 = vec![b'b'; 1024];
+        let hd1 = header(1, "host-1", &h1, &b1);
+        let hd2 = header(1, "host-1", &h2, &b2);
+
+        // Cap allows one 1 KiB record + metadata, not two.
+        let store = DiskInferenceCache::with_config(
+            dir.path(),
+            InferenceCacheConfig {
+                max_scope_bytes: 2048,
+                ..InferenceCacheConfig::default()
+            },
+        );
+        store
+            .publish_batch(&scope, &[publish_req(&scope, &h1, &hd1, &b1)], None)
+            .await
+            .unwrap();
+        store
+            .publish_batch(&scope, &[publish_req(&scope, &h2, &hd2, &b2)], None)
+            .await
+            .unwrap();
+
+        assert!(
+            store.lookup(lookup(&scope, &h1)).await.unwrap().is_empty(),
+            "older entry evicted to stay under max_scope_bytes"
+        );
+        let found = store.lookup(lookup(&scope, &h2)).await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].body, b2);
     }
 
     #[tokio::test]
@@ -3415,7 +3808,7 @@ mod tests {
         let body = br#"{"v":1}"#;
         let hd = header(1, "host-1", &h1, body);
         store
-            .publish_batch(&scope, &[publish_req(&scope, &h1, &hd, body)])
+            .publish_batch(&scope, &[publish_req(&scope, &h1, &hd, body)], None)
             .await
             .unwrap();
         let pack_path = store.pack_path(&scope);

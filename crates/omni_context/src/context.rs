@@ -1241,12 +1241,9 @@ impl<TSys: ContextSys> Context<TSys> {
             && !enabled_activations.is_empty()
             && raw.has_any_markers()
         {
-            let explicit_only = std::sync::Arc::new(raw.explicit_only_files());
             loader = loader.with_capture(std::sync::Arc::new(
                 move |path: &std::path::Path, bytes: &[u8]| {
-                    if !explicit_only.contains(path) {
-                        runtime.capture_loaded_file(&bootstrap, path, bytes);
-                    }
+                    runtime.capture_loaded_file(&bootstrap, path, bytes);
                 },
             ));
         }
