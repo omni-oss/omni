@@ -97,22 +97,14 @@ impl Observation {
 
 impl PathEvidence {
     /// Adds an observation. Identical ones collapse; a different one is kept
-    /// and marks the path as conflicting unless it is compatible. Returns
-    /// `false` when the per-path bound would be exceeded.
-    pub fn record(
-        &mut self,
-        observation: Observation,
-        max_observations: usize,
-    ) -> bool {
+    /// and marks the path as conflicting unless it is compatible.
+    pub fn record(&mut self, observation: Observation) {
         if self
             .observations
             .iter()
             .any(|seen| seen.same_fact(&observation))
         {
-            return true;
-        }
-        if self.observations.len() >= max_observations {
-            return false;
+            return;
         }
         if !self
             .observations
@@ -122,6 +114,5 @@ impl PathEvidence {
             self.conflict = true;
         }
         self.observations.push(observation);
-        true
     }
 }

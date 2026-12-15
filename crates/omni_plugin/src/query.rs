@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::claim::{Claim, ClaimKind};
 use crate::error::ErrorDetail;
-use crate::limits::{LimitId, LimitViolation, Limits};
 use crate::package_system::PackageSystem;
 use crate::path::{ProjectRootId, WorkspacePath};
 
@@ -114,8 +113,8 @@ pub struct Page {
 }
 
 impl Page {
-    pub fn validate(&self, max_page_size: u64) -> Result<(), QueryError> {
-        if self.limit == 0 || u64::from(self.limit) > max_page_size {
+    pub fn validate(&self) -> Result<(), QueryError> {
+        if self.limit == 0 {
             return Err(QueryError::invalid_query());
         }
         Ok(())
@@ -134,51 +133,19 @@ pub struct PageQuery {
 pub struct PackedPage {
     pub count: usize,
     pub next: bool,
-    pub error: Option<QueryError>,
 }
 
-pub fn pack_page_by_size(
-    item_sizes: &[usize],
-    limit: u16,
-    max_page_bytes: u64,
-    start: usize,
-) -> PackedPage {
-    if start >= item_sizes.len() {
+pub fn pack_page(item_count: usize, limit: u16, start: usize) -> PackedPage {
+    if start >= item_count {
         return PackedPage {
             count: 0,
             next: false,
-            error: None,
         };
     }
-    let mut total = 0u64;
-    let mut count = 0usize;
-    for (index, size) in item_sizes.iter().enumerate().skip(start) {
-        if count >= usize::from(limit) {
-            break;
-        }
-        let size = *size as u64;
-        if count == 0 && size > max_page_bytes {
-            return PackedPage {
-                count: 0,
-                next: false,
-                error: Some(QueryError::limit_exceeded(LimitViolation {
-                    limit: LimitId::MaxPageBytes,
-                    configured: max_page_bytes,
-                    observed: size,
-                })),
-            };
-        }
-        if total + size > max_page_bytes {
-            break;
-        }
-        let _ = index;
-        total += size;
-        count += 1;
-    }
+    let count = usize::from(limit).min(item_count - start);
     PackedPage {
         count,
-        next: count > 0 && start + count < item_sizes.len(),
-        error: None,
+        next: count > 0 && start + count < item_count,
     }
 }
 
@@ -344,7 +311,6 @@ pub struct ClaimQueryAuthorization {
 
 pub struct ClaimQueryContext<'a> {
     pub auth: &'a ClaimQueryAuthorization,
-    pub limits: &'a Limits,
     pub presented_cursors: &'a [Option<PresentedCursor>],
     pub result_counts: &'a [usize],
 }
@@ -361,8 +327,6 @@ pub enum QueryErrorKind {
     InvalidQuery,
     InvalidCursor,
     ClaimAccessDenied,
-    LimitExceeded,
-    MissingLimit,
 }
 
 impl QueryError {
@@ -370,25 +334,6 @@ impl QueryError {
         Self {
             kind: QueryErrorKind::InvalidQuery,
             detail: None,
-        }
-    }
-
-    pub fn missing_limit(limit: LimitId) -> Self {
-        Self {
-            kind: QueryErrorKind::MissingLimit,
-            detail: Some(ErrorDetail {
-                limit: Some(limit),
-                ..ErrorDetail::default()
-            }),
-        }
-    }
-
-    pub fn limit_exceeded(violation: LimitViolation) -> Self {
-        Self {
-            kind: QueryErrorKind::LimitExceeded,
-            detail: Some(ErrorDetail::limit_exceeded(
-                &violation.to_error_detail(),
-            )),
         }
     }
 
@@ -488,28 +433,8 @@ fn query_page(query: &ClaimQuery) -> &Page {
     }
 }
 
-fn validate_query_shape(
-    query: &ClaimQuery,
-    max_page_size: u64,
-    limits: &Limits,
-) -> Result<(), QueryError> {
-    query_page(query).validate(max_page_size)?;
-    if let Some(system) = query_package_system(query) {
-        let max =
-            limits
-                .require(LimitId::MaxPackageSystemBytes)
-                .map_err(|_| {
-                    QueryError::missing_limit(LimitId::MaxPackageSystemBytes)
-                })?;
-        let observed = system.as_str().len() as u64;
-        if observed > max {
-            return Err(QueryError::limit_exceeded(LimitViolation {
-                limit: LimitId::MaxPackageSystemBytes,
-                configured: max,
-                observed,
-            }));
-        }
-    }
+fn validate_query_shape(query: &ClaimQuery) -> Result<(), QueryError> {
+    query_page(query).validate()?;
     if let ClaimQuery::PackageDependency { filter, .. } = query
         && let Some(resolution) = &filter.resolution
         && resolution.project_root.is_some()
@@ -531,23 +456,8 @@ pub fn classify_claim_request(
     if request.queries.is_empty() {
         return Err(QueryError::invalid_query());
     }
-    let max_queries = ctx
-        .limits
-        .require(LimitId::MaxQueriesPerCall)
-        .map_err(|_| QueryError::missing_limit(LimitId::MaxQueriesPerCall))?;
-    if request.queries.len() as u64 > max_queries {
-        return Err(QueryError::limit_exceeded(LimitViolation {
-            limit: LimitId::MaxQueriesPerCall,
-            configured: max_queries,
-            observed: request.queries.len() as u64,
-        }));
-    }
-    let max_page = ctx
-        .limits
-        .require(LimitId::MaxPageSize)
-        .map_err(|_| QueryError::missing_limit(LimitId::MaxPageSize))?;
     for query in &request.queries {
-        validate_query_shape(query, max_page, ctx.limits)?;
+        validate_query_shape(query)?;
     }
     for (index, query) in request.queries.iter().enumerate() {
         if let Some(presented) =
@@ -668,7 +578,6 @@ pub fn classify_claim_query(
     };
     let single = ClaimQueryContext {
         auth: ctx.auth,
-        limits: ctx.limits,
         presented_cursors: ctx
             .presented_cursors
             .get(index)
@@ -727,11 +636,7 @@ pub fn classify_catalog_query(
     index: usize,
     ctx: &ClaimQueryContext<'_>,
 ) -> Result<(), QueryError> {
-    let max_page = ctx
-        .limits
-        .require(LimitId::MaxPageSize)
-        .map_err(|_| QueryError::missing_limit(LimitId::MaxPageSize))?;
-    page.validate(max_page)?;
+    page.validate()?;
     if let Some(presented) =
         ctx.presented_cursors.get(index).and_then(Option::as_ref)
     {
@@ -989,16 +894,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn paging_h24() {
-        let p = pack_page_by_size(&[60, 60, 30], 10, 100, 0);
-        assert_eq!((p.count, p.next, p.error.is_none()), (1, true, true));
-        let p = pack_page_by_size(&[60, 40], 10, 100, 0);
-        assert_eq!((p.count, p.next), (2, false));
-        let p = pack_page_by_size(&[50], 10, 40, 0);
-        assert_eq!((p.count, p.next), (0, false));
-        assert!(p.error.is_some());
-        let p = pack_page_by_size(&[10, 10], 1, 100, 0);
-        assert_eq!((p.count, p.next), (1, true));
+    fn paging_uses_requested_page_size() {
+        let p = pack_page(3, 2, 0);
+        assert_eq!((p.count, p.next), (2, true));
+        let p = pack_page(3, 2, 2);
+        assert_eq!((p.count, p.next), (1, false));
     }
 
     #[test]

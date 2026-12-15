@@ -2,7 +2,7 @@
 //! `docs/rfc/0024-tiered-project-discovery-plugins/implementation/plugins/P15-benchmarks.md`).
 //!
 //! Criterion settings are fixed in code (sample size 30, measurement time 5 s)
-//! so reruns are comparable. Allocation, cache and limit observations are
+//! so reruns are comparable. Allocation and cache observations are
 //! printed as `P15-STAT` lines when `P15_STATS=1`; they run once, outside the
 //! criterion samples. Fixtures are generated outside the timed region.
 //!
@@ -32,17 +32,17 @@ use omni_context::{Context, input_view_service::InputViewEvidence};
 use omni_input_view::InputError;
 use omni_plugin::{
     InferProjectsHandler, InferProjectsRequest, InferProjectsResponse,
-    InferProjectsResult, InferenceContext, InferenceOutcome, LimitId,
-    ModuleRegistry, NeverCancelled, Notice, NoticeSeverity,
-    OwnedPluginServices, ProjectContribution, ProjectDiscoveryError,
-    ProjectDiscoveryHandlers, ProjectRootId, StateUpdate,
+    InferProjectsResult, InferenceContext, InferenceOutcome, ModuleRegistry,
+    NeverCancelled, Notice, NoticeSeverity, OwnedPluginServices,
+    ProjectContribution, ProjectDiscoveryError, ProjectDiscoveryHandlers,
+    ProjectRootId, StateUpdate,
 };
 use omni_plugin_configurations::{PluginHook, PluginManifest, PluginRuntime};
 use omni_plugin_host::{
     ActivationRegistration, ArtifactIdentity, AssignedRoot, Assignments,
-    BudgetConfig, CachedHook, CachedOutcome, EvidenceRecord,
-    EvidenceValidation, Host, HostConfig, HostRegistry, InferenceInputs,
-    InferenceRecord, InferenceRuntime, ObservationRecord, PathEvidenceRecord,
+    CachedHook, CachedOutcome, EvidenceRecord, EvidenceValidation, Host,
+    HostConfig, HostRegistry, InferenceInputs, InferenceRecord,
+    InferenceRuntime, ObservationRecord, PathEvidenceRecord,
     discovery_host_config, inference_cache::INFERENCE_RECORD_FORMAT_VERSION,
 };
 use omni_plugin_runtime_wasm::{
@@ -279,15 +279,9 @@ impl WasmTier {
 
 fn host_config(max_roots: usize) -> HostConfig {
     let mut config = discovery_host_config();
-    config.budgets = BudgetConfig::new(1 << 40, 1 << 40, 1 << 20, 8);
     config.batches.max_roots = max_roots;
     config.batches.max_concurrency = 4;
-    config
-        .limits
-        .set(LimitId::MaxHookAttempts, 1 << 20)
-        .expect("attempts");
     config.identity.permission_profile = Some("p15-bench".into());
-    config.identity.input_limits = "p15-bench".into();
     config
 }
 
@@ -593,57 +587,22 @@ fn b3(c: &mut Criterion) {
         if stats_enabled() {
             let (host, alloc) = measure(|| rt.block_on(fixture.pass()));
             let metrics = host.metrics();
-            let ledger = host.budget();
-            let ledger = ledger.lock().expect("ledger");
             stat(
                 &format!("B3-{tier}"),
                 format!(
-                    "lookups={} hits={} misses={} dispatches={} attempts={} host_units={} retained_bytes={} allocs={} total_bytes={} peak_bytes={}",
+                    "lookups={} hits={} misses={} dispatches={} allocs={} total_bytes={} peak_bytes={}",
                     metrics.inference_lookups,
                     metrics.inference_hits,
                     metrics.inference_misses,
                     metrics.dispatches,
-                    ledger.attempts(),
-                    ledger.host_used(),
-                    ledger.retained_bytes(),
                     alloc.allocations,
                     alloc.total_bytes,
                     alloc.peak_bytes
                 ),
             );
-            drop(ledger);
-            let cold_ledger = {
-                let mut cold = start(&fixture.registry, host_config(max_roots));
-                rt.block_on(cold.run_inference_stage(&fixture.assignments))
-                    .expect("cold");
-                let ledger = cold.budget();
-                let ledger = ledger.lock().expect("ledger");
-                (
-                    ledger.attempts(),
-                    ledger.host_used(),
-                    ledger.plugin_used(&registration_name_of(&fixture)),
-                    ledger.retained_bytes(),
-                )
-            };
-            stat(
-                &format!("B3-{tier}-cold-ledger"),
-                format!(
-                    "attempts={} host_units={} plugin_units={} retained_bytes={}",
-                    cold_ledger.0, cold_ledger.1, cold_ledger.2, cold_ledger.3
-                ),
-            );
         }
     }
     group.finish();
-}
-
-fn registration_name_of(fixture: &Warm) -> String {
-    fixture
-        .assignments
-        .keys()
-        .next()
-        .expect("activation")
-        .clone()
 }
 
 // ---- B5 -----------------------------------------------------------------
@@ -681,10 +640,7 @@ fn b5(c: &mut Criterion) {
 // ---- B6 -----------------------------------------------------------------
 
 fn wasm_services() -> OwnedPluginServices {
-    OwnedPluginServices {
-        limits: Some(Arc::new(host_config(1).limits)),
-        ..Default::default()
-    }
+    OwnedPluginServices::default()
 }
 
 fn wasm_request(roots: usize) -> String {
@@ -698,8 +654,7 @@ fn wasm_request(roots: usize) -> String {
             "hook": "infer-projects",
             "invocation_id": "p15",
             "options": {},
-            "negotiated_features": [],
-            "limits": {}
+            "negotiated_features": []
         },
         "roots": roots,
     })
@@ -818,9 +773,9 @@ fn b7(c: &mut Criterion) {
 
 // ---- B8 -----------------------------------------------------------------
 
-fn bulky(max_output: u64) -> (Arc<InferFn>, HostConfig) {
+fn bulky() -> Arc<InferFn> {
     let message = "x".repeat(100);
-    let handler: Arc<InferFn> = Arc::new(move |req| {
+    Arc::new(move |req| {
         let mut response = accept_all(req)?;
         for result in &mut response.results {
             result.notices.push(Notice {
@@ -831,56 +786,42 @@ fn bulky(max_output: u64) -> (Arc<InferFn>, HostConfig) {
             });
         }
         Ok(response)
-    });
-    let mut config = host_config(64);
-    config
-        .limits
-        .set(LimitId::MaxOutputBytes, max_output)
-        .expect("output");
-    (handler, config)
+    })
 }
 
 fn b8(c: &mut Criterion) {
     let rt = runtime();
     let assigned = assignments("@p15/split", 64);
+    let config = host_config(64);
+    let mut registry = HostRegistry::new();
+    registry.register(native_registration("@p15/split", bulky()));
     let mut group = c.benchmark_group("p15_split_attempts");
-    for (label, max_output) in
-        [("whole_batch_fits", 1u64 << 20), ("split_to_pairs", 700)]
-    {
-        let (handler, config) = bulky(max_output);
-        let mut registry = HostRegistry::new();
-        registry.register(native_registration("@p15/split", handler));
-        group.bench_function(format!("b8_{label}"), |b| {
-            b.iter_batched(
-                || start(&registry, config.clone()),
-                |mut host| {
-                    rt.block_on(host.run_inference_stage(&assigned))
-                        .expect("stage")
-                },
-                BatchSize::SmallInput,
-            );
-        });
-        if stats_enabled() {
-            let mut host = start(&registry, config.clone());
-            let (_, alloc) = measure(|| {
+    group.bench_function("b8_whole_batch", |b| {
+        b.iter_batched(
+            || start(&registry, config.clone()),
+            |mut host| {
                 rt.block_on(host.run_inference_stage(&assigned))
                     .expect("stage")
-            });
-            let ledger = host.budget();
-            let ledger = ledger.lock().expect("ledger");
-            stat(
-                &format!("B8-{label}"),
-                format!(
-                    "attempts={} host_units={} dispatches={} allocs={} total_bytes={} peak_bytes={}",
-                    ledger.attempts(),
-                    ledger.host_used(),
-                    host.metrics().dispatches,
-                    alloc.allocations,
-                    alloc.total_bytes,
-                    alloc.peak_bytes
-                ),
-            );
-        }
+            },
+            BatchSize::SmallInput,
+        );
+    });
+    if stats_enabled() {
+        let mut host = start(&registry, config.clone());
+        let (_, alloc) = measure(|| {
+            rt.block_on(host.run_inference_stage(&assigned))
+                .expect("stage")
+        });
+        stat(
+            "B8-whole_batch",
+            format!(
+                "dispatches={} allocs={} total_bytes={} peak_bytes={}",
+                host.metrics().dispatches,
+                alloc.allocations,
+                alloc.total_bytes,
+                alloc.peak_bytes
+            ),
+        );
     }
     group.finish();
     // The restart row is reported as not measured; see P15-benchmarks.md.
@@ -958,243 +899,6 @@ fn b9_b10(c: &mut Criterion) {
     group.finish();
 }
 
-// ---- LimitId observations ----------------------------------------------
-
-fn tracked_files(root: &Path) -> Option<Vec<PathBuf>> {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["ls-files", "-z"])
-        .output()
-        .ok()?;
-    output.status.success().then(|| {
-        output
-            .stdout
-            .split(|byte| *byte == 0)
-            .filter(|path| !path.is_empty())
-            .map(|path| PathBuf::from(String::from_utf8_lossy(path).as_ref()))
-            .collect()
-    })
-}
-
-struct Observed {
-    entries: usize,
-    tasks: usize,
-    max_task_name: usize,
-    claims: usize,
-    max_claims_per_root: usize,
-    max_claim_bytes: usize,
-    max_package_name: usize,
-    max_version: usize,
-    notices: usize,
-    dispatches: u64,
-    inference_lookups: u64,
-    inference_hits: u64,
-    inference_misses: u64,
-    wall: Duration,
-}
-
-async fn observe(root: &Path) -> Result<Observed, String> {
-    let started = std::time::Instant::now();
-    let (entries, retained) = context(root)
-        .load_project_config_entries_with_discovery()
-        .await
-        .map_err(|error| format!("{error:?}"))?;
-    let wall = started.elapsed();
-    let retained = retained.unwrap_or_default();
-    let mut tasks = 0;
-    let mut max_task_name = 0;
-    for entry in &entries {
-        for name in entry.config.tasks.keys() {
-            tasks += 1;
-            max_task_name = max_task_name.max(name.to_string().len());
-        }
-    }
-    let mut per_root: BTreeMap<String, usize> = BTreeMap::new();
-    let mut max_claim_bytes = 0;
-    let mut max_package_name = 0;
-    let mut max_version = 0;
-    for stored in &retained.claims {
-        *per_root.entry(stored.root.to_string()).or_default() += 1;
-        let value = serde_json::to_value(&stored.claim).expect("claim json");
-        max_claim_bytes = max_claim_bytes
-            .max(serde_json::to_vec(&value).expect("claim bytes").len());
-        if let Some(name) = value.get("name").and_then(|v| v.as_str()) {
-            max_package_name = max_package_name.max(name.len());
-        }
-        if let Some(version) = value.get("version").and_then(|v| v.as_str()) {
-            max_version = max_version.max(version.len());
-        }
-    }
-    Ok(Observed {
-        entries: entries.len(),
-        tasks,
-        max_task_name,
-        claims: retained.claims.len(),
-        max_claims_per_root: per_root.values().copied().max().unwrap_or(0),
-        max_claim_bytes,
-        max_package_name,
-        max_version,
-        notices: retained.diagnostics.items.len(),
-        dispatches: retained.metrics.dispatches,
-        inference_lookups: retained.metrics.inference_lookups,
-        inference_hits: retained.metrics.inference_hits,
-        inference_misses: retained.metrics.inference_misses,
-        wall,
-    })
-}
-
-fn report_observed(
-    label: &str,
-    observed: &Result<Observed, String>,
-    alloc: impl std::fmt::Display,
-) {
-    let observed = match observed {
-        Ok(observed) => observed,
-        Err(error) => {
-            stat(label, format!("failed: {error}"));
-            return;
-        }
-    };
-    stat(
-        label,
-        format!(
-            "entries={} tasks={} max_task_name_bytes={} claims={} max_claims_per_root={} max_claim_bytes={} max_package_name_bytes={} max_version_bytes={} diagnostics={} dispatches={} lookups={} hits={} misses={} wall_ms={} {alloc}",
-            observed.entries,
-            observed.tasks,
-            observed.max_task_name,
-            observed.claims,
-            observed.max_claims_per_root,
-            observed.max_claim_bytes,
-            observed.max_package_name,
-            observed.max_version,
-            observed.notices,
-            observed.dispatches,
-            observed.inference_lookups,
-            observed.inference_hits,
-            observed.inference_misses,
-            observed.wall.as_millis(),
-        ),
-    );
-}
-
-fn file_extremes(root: &Path, files: &[PathBuf], label: &str) {
-    let mut max_path = 0;
-    let mut max_manifest = 0;
-    let mut manifests = 0;
-    let mut max_depth = 0;
-    let mut dir_entries: BTreeMap<PathBuf, usize> = BTreeMap::new();
-    for file in files {
-        max_path = max_path.max(file.as_os_str().len());
-        max_depth = max_depth.max(file.components().count());
-        if let Some(parent) = file.parent() {
-            *dir_entries.entry(parent.to_path_buf()).or_default() += 1;
-        }
-        let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if matches!(name, "package.json" | "Cargo.toml") {
-            manifests += 1;
-            if let Ok(meta) = std::fs::metadata(root.join(file)) {
-                max_manifest = max_manifest.max(meta.len() as usize);
-            }
-        }
-    }
-    stat(
-        label,
-        format!(
-            "files={} max_path_bytes={max_path} max_path_depth={max_depth} manifests={manifests} max_manifest_bytes={max_manifest} max_dir_entries={}",
-            files.len(),
-            dir_entries.values().copied().max().unwrap_or(0)
-        ),
-    );
-}
-
-fn copy_repo(files: &[PathBuf], source: &Path, dest: &Path) {
-    for file in files {
-        let from = source.join(file);
-        let to = dest.join(file);
-        if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent).expect("dir");
-        }
-        if from.is_file() {
-            let _ = std::fs::copy(&from, &to);
-        }
-    }
-}
-
-fn observe_limits(_c: &mut Criterion) {
-    if !stats_enabled() {
-        return;
-    }
-    let rt = runtime();
-
-    for preset in [&presets::JS_SMALL, &presets::JS_MEDIUM, &presets::JS_LARGE]
-    {
-        let js = tempfile::tempdir().expect("tempdir");
-        presets::generate(js.path(), preset).expect("generate");
-        let packages = js.path().join("packages");
-        if packages.is_dir() {
-            for entry in std::fs::read_dir(&packages).expect("packages") {
-                let entry = entry.expect("entry");
-                if entry.path().is_dir() {
-                    std::fs::write(entry.path().join("package.json"), "{}")
-                        .expect("package.json");
-                }
-            }
-        }
-        add_builtin_plugin(js.path(), "@omni/javascript");
-        let (observed, alloc) = measure(|| rt.block_on(observe(js.path())));
-        report_observed(
-            &format!("LIMITS-{}-javascript", preset.workspace_name),
-            &observed,
-            format!(
-                "allocs={} peak_bytes={}",
-                alloc.allocations, alloc.peak_bytes
-            ),
-        );
-    }
-
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let Some(files) = tracked_files(&repo) else {
-        stat("LIMITS-this_repo", "not measured: git ls-files unavailable");
-        return;
-    };
-    let copy = tempfile::tempdir().expect("tempdir");
-    copy_repo(&files, &repo, copy.path());
-    file_extremes(copy.path(), &files, "FILES-this_repo");
-    let config = copy.path().join("workspace.omni.yaml");
-    let mut text = std::fs::read_to_string(&config).expect("workspace config");
-    for key in ["generators:", "projections:"] {
-        if let Some(start) = text.find(&format!("\n{key}")) {
-            let rest = &text[start + 1..];
-            let end = rest[key.len()..]
-                .find("\n\n")
-                .map(|at| start + 1 + key.len() + at)
-                .unwrap_or(text.len());
-            text.replace_range(start..end, "");
-        }
-    }
-    std::fs::write(&config, &text).expect("workspace config");
-    for plugin in ["@omni/rust", "@omni/javascript"] {
-        std::fs::write(&config, &text).expect("workspace config");
-        add_builtin_plugin(copy.path(), plugin);
-        let (observed, alloc) = measure(|| rt.block_on(observe(copy.path())));
-        report_observed(
-            &format!("LIMITS-this_repo-{plugin}"),
-            &observed,
-            format!(
-                "allocs={} peak_bytes={}",
-                alloc.allocations, alloc.peak_bytes
-            ),
-        );
-        let second = rt.block_on(observe(copy.path()));
-        report_observed(
-            &format!("LIMITS-this_repo-{plugin}-second-pass"),
-            &second,
-            "",
-        );
-    }
-}
-
 fn criterion_config() -> Criterion {
     Criterion::default()
         .sample_size(30)
@@ -1204,7 +908,7 @@ fn criterion_config() -> Criterion {
 criterion_group!(
     name = benches_group;
     config = criterion_config();
-    targets = observe_limits, b1_b2_b4, b3, b5, b6, b7, b8, b9_b10
+    targets = b1_b2_b4, b3, b5, b6, b7, b8, b9_b10
 );
 
 fn main() {

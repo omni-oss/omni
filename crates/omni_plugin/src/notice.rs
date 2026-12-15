@@ -2,7 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::limits::{LimitId, Limits, MissingLimit};
 use crate::path::WorkspacePath;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,22 +25,8 @@ pub struct Notice {
 pub enum NoticeError {
     #[error("notice code must not be empty")]
     EmptyCode,
-    #[error("notice code is {len} bytes, over the {max}-byte limit")]
-    CodeTooLong { len: usize, max: usize },
     #[error("notice code `{code}` is not snake_case")]
     CodeNotSnakeCase { code: String },
-    #[error(
-        "notice message is {len} bytes, over the {max}-byte limit for {limit}"
-    )]
-    MessageTooLong {
-        limit: LimitId,
-        len: usize,
-        max: usize,
-    },
-    #[error("notice path violates a host limit: {0}")]
-    PathLimit(crate::limits::LimitProblem),
-    #[error("missing limit `{limit}`")]
-    MissingLimit { limit: LimitId },
 }
 
 fn valid_code(code: &str) -> bool {
@@ -66,33 +51,14 @@ fn valid_code(code: &str) -> bool {
 }
 
 impl Notice {
-    pub fn validate(&self, limits: &Limits) -> Result<(), NoticeError> {
+    pub fn validate(&self) -> Result<(), NoticeError> {
         if self.code.is_empty() {
             return Err(NoticeError::EmptyCode);
-        }
-        if self.code.len() > 64 {
-            return Err(NoticeError::CodeTooLong {
-                len: self.code.len(),
-                max: 64,
-            });
         }
         if !valid_code(&self.code) {
             return Err(NoticeError::CodeNotSnakeCase {
                 code: self.code.clone(),
             });
-        }
-        let max = limits.require(LimitId::MaxNoticeBytes).map_err(
-            |MissingLimit { limit }| NoticeError::MissingLimit { limit },
-        )?;
-        if self.message.len() as u64 > max {
-            return Err(NoticeError::MessageTooLong {
-                limit: LimitId::MaxNoticeBytes,
-                len: self.message.len(),
-                max: max as usize,
-            });
-        }
-        if let Some(path) = &self.path {
-            path.validate(limits).map_err(NoticeError::PathLimit)?;
         }
         Ok(())
     }

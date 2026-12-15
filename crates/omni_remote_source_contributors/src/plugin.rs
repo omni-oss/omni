@@ -8,9 +8,8 @@ use async_trait::async_trait;
 use omni_configurations::{PluginSourceConfiguration, SourceConfig};
 use omni_file_data_serde::{Format, ext_to_format, from_slice};
 use omni_input_view::{
-    AuthDecision, AuthError, Cancellation, InputAuthorizer, InputBudget,
-    InputError, InputLimits, InputView, InputViewOptions, List, Read,
-    SymlinkPolicy,
+    AuthDecision, AuthError, Cancellation, InputAuthorizer, InputError,
+    InputView, InputViewOptions, List, Read, SymlinkPolicy,
 };
 use omni_path_utils::WorkspacePath;
 use omni_plugin_configurations::{
@@ -27,205 +26,6 @@ use omni_remote_source::{
 };
 
 use crate::error::{PluginSourceError, PluginSourceErrorInner};
-
-/// The host-owned ceiling on enabled git plugin sources in one install pass.
-///
-/// The manager's reference-set format is an unbounded map, so the plugin
-/// subsystem applies this cap before any fetch. Builtins and local sources do
-/// not produce store references and do not count.
-pub const MAX_PLUGIN_SOURCES: usize = 256;
-
-const MANIFEST_RESERVE: u64 = 1024 * 1024;
-const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
-const MAX_MODULE_BYTES: u64 = 8 * 1024 * 1024;
-const MAX_TOTAL_MODULE_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_MODULE_FILES: usize = 16;
-
-/// Lower-only limits for one plugin-source resolution pass.
-#[derive(Debug, Clone)]
-pub struct PluginSourceLimits {
-    manifest: InputLimits,
-    module: InputLimits,
-    aggregate: InputLimits,
-    max_manifest_bytes: u64,
-    max_module_bytes: u64,
-    max_total_module_bytes: u64,
-    max_module_files: usize,
-    max_sources: usize,
-}
-
-impl Default for PluginSourceLimits {
-    fn default() -> Self {
-        // The workspace defaults always satisfy the v0 minimum.
-        Self::from_input_limits(InputLimits::default())
-            .expect("default input limits support plugin capture")
-    }
-}
-
-impl PluginSourceLimits {
-    /// Derive every view bound from the workspace's resolved `fs.read` limits.
-    ///
-    /// The minimum is the v0 sequence: list the artifact directory, read the
-    /// manifest, read the entry. A workspace that cannot afford those three
-    /// operations or two tracked inputs is rejected rather than silently
-    /// exceeding its limits.
-    pub fn from_input_limits(
-        base: InputLimits,
-    ) -> Result<Self, PluginSourceError> {
-        if base.max_tracked_inputs < 2 {
-            return Err(limits_too_small(format!(
-                "`max_tracked_inputs` is {}, but plugin capture needs at least 2",
-                base.max_tracked_inputs
-            )));
-        }
-        if base.max_operations < 3 {
-            return Err(limits_too_small(format!(
-                "`max_operations` is {}, but plugin capture needs at least 3",
-                base.max_operations
-            )));
-        }
-        if base.max_total_bytes <= MANIFEST_RESERVE {
-            return Err(limits_too_small(format!(
-                "`max_total_bytes` is {}, but plugin capture reserves {MANIFEST_RESERVE} for the manifest",
-                base.max_total_bytes
-            )));
-        }
-
-        let mut manifest = base.clone();
-        manifest.max_file_bytes = base.max_file_bytes.min(MAX_MANIFEST_BYTES);
-        manifest.max_total_bytes = base.max_total_bytes.min(MAX_MANIFEST_BYTES);
-        manifest.max_tracked_inputs = base.max_tracked_inputs.min(2);
-        manifest.max_operations = base.max_operations.min(8);
-
-        let mut module = base.clone();
-        module.max_file_bytes = base.max_file_bytes.min(MAX_MODULE_BYTES);
-        module.max_total_bytes = base
-            .max_total_bytes
-            .min(base.max_total_bytes.saturating_sub(MANIFEST_RESERVE))
-            .min(MAX_TOTAL_MODULE_BYTES);
-        module.max_tracked_inputs =
-            base.max_tracked_inputs.min(MAX_MODULE_FILES);
-        module.max_operations = base.max_operations.min(MAX_MODULE_FILES);
-
-        Ok(Self {
-            manifest,
-            module,
-            aggregate: base,
-            max_manifest_bytes: MAX_MANIFEST_BYTES,
-            max_module_bytes: MAX_MODULE_BYTES,
-            max_total_module_bytes: MAX_TOTAL_MODULE_BYTES,
-            max_module_files: MAX_MODULE_FILES,
-            max_sources: MAX_PLUGIN_SOURCES,
-        })
-    }
-
-    pub fn manifest_limits(&self) -> &InputLimits {
-        &self.manifest
-    }
-
-    pub fn module_limits(&self) -> &InputLimits {
-        &self.module
-    }
-
-    pub fn aggregate_limits(&self) -> &InputLimits {
-        &self.aggregate
-    }
-
-    pub fn max_sources(&self) -> usize {
-        self.max_sources
-    }
-
-    pub fn max_total_module_bytes(&self) -> u64 {
-        self.max_total_module_bytes
-    }
-
-    /// Lower the git-source cap. Zero and raises are rejected.
-    pub fn with_max_sources(
-        mut self,
-        max: usize,
-    ) -> Result<Self, PluginSourceError> {
-        if max == 0 || max > self.max_sources {
-            return Err(limits_too_small(format!(
-                "`max_sources` must be between 1 and {}",
-                self.max_sources
-            )));
-        }
-        self.max_sources = max;
-        Ok(self)
-    }
-
-    /// Lower the manifest byte cap. This leaves the module view and the
-    /// effective module total unchanged.
-    pub fn with_max_manifest_bytes(
-        mut self,
-        max: u64,
-    ) -> Result<Self, PluginSourceError> {
-        if max == 0 || max > self.max_manifest_bytes {
-            return Err(limits_too_small(format!(
-                "`max_manifest_bytes` must be between 1 and {}",
-                self.max_manifest_bytes
-            )));
-        }
-        self.max_manifest_bytes = max;
-        self.manifest.max_file_bytes = self.manifest.max_file_bytes.min(max);
-        self.manifest.max_total_bytes = self.manifest.max_total_bytes.min(max);
-        Ok(self)
-    }
-
-    /// Lower the per-module byte cap.
-    pub fn with_max_module_bytes(
-        mut self,
-        max: u64,
-    ) -> Result<Self, PluginSourceError> {
-        if max == 0 || max > self.max_module_bytes {
-            return Err(limits_too_small(format!(
-                "`max_module_bytes` must be between 1 and {}",
-                self.max_module_bytes
-            )));
-        }
-        self.max_module_bytes = max;
-        self.module.max_file_bytes = self.module.max_file_bytes.min(max);
-        Ok(self)
-    }
-
-    /// Lower the effective module total.
-    pub fn with_max_total_module_bytes(
-        mut self,
-        max: u64,
-    ) -> Result<Self, PluginSourceError> {
-        if max == 0 || max > self.max_total_module_bytes {
-            return Err(limits_too_small(format!(
-                "`max_total_module_bytes` must be between 1 and {}",
-                self.max_total_module_bytes
-            )));
-        }
-        self.max_total_module_bytes = max;
-        self.module.max_total_bytes = self.module.max_total_bytes.min(max);
-        Ok(self)
-    }
-
-    /// Lower the module count and the module view's tracked/operation budgets.
-    pub fn with_max_module_files(
-        mut self,
-        max: usize,
-    ) -> Result<Self, PluginSourceError> {
-        if max == 0 || max > self.max_module_files {
-            return Err(limits_too_small(format!(
-                "`max_module_files` must be between 1 and {}",
-                self.max_module_files
-            )));
-        }
-        self.max_module_files = max;
-        self.module.max_tracked_inputs =
-            self.module.max_tracked_inputs.min(max);
-        self.module.max_operations = self.module.max_operations.min(max);
-        Ok(self)
-    }
-}
-
-fn limits_too_small(message: String) -> PluginSourceError {
-    PluginSourceError::new(PluginSourceErrorInner::LimitsTooSmall { message })
-}
 
 /// One resolved enabled plugin activation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -293,7 +93,6 @@ pub struct PluginSources {
 pub struct PluginSourceResolver {
     entries: Vec<PluginSourceConfiguration>,
     workspace_root: PathBuf,
-    limits: PluginSourceLimits,
     #[cfg(test)]
     after_materialize: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -302,12 +101,10 @@ impl PluginSourceResolver {
     pub fn new(
         entries: Vec<PluginSourceConfiguration>,
         workspace_root: impl Into<PathBuf>,
-        limits: PluginSourceLimits,
     ) -> Self {
         Self {
             entries,
             workspace_root: workspace_root.into(),
-            limits,
             #[cfg(test)]
             after_materialize: None,
         }
@@ -422,9 +219,6 @@ impl PluginSourceResolver {
             )
         })?;
 
-        self.unique_git_sources(self.limits.max_sources)?;
-
-        let budget = Arc::new(InputBudget::new(self.limits.aggregate.clone()));
         let mut descriptors = Vec::new();
         let mut refs = Vec::new();
         let mut cache: Vec<(crate::StoreKey, crate::MaterializedSource)> =
@@ -574,8 +368,6 @@ impl PluginSourceResolver {
                         &locator,
                         &root,
                         prefix.as_deref(),
-                        &self.limits,
-                        Arc::clone(&budget),
                         leases,
                         cancellation.cloned(),
                     )
@@ -627,10 +419,8 @@ impl PluginSourceResolver {
         Ok(PluginSources { descriptors, refs })
     }
 
-    fn unique_git_sources(
-        &self,
-        max: usize,
-    ) -> Result<Vec<RemoteSource>, PluginSourceError> {
+    #[cfg(test)]
+    fn unique_git_sources(&self) -> Vec<RemoteSource> {
         let mut sources: Vec<RemoteSource> = Vec::new();
         let mut keys: Vec<crate::StoreKey> = Vec::new();
         for entry in &self.entries {
@@ -647,17 +437,9 @@ impl PluginSourceResolver {
             if !keys.contains(&key) {
                 keys.push(key);
                 sources.push(remote);
-                if sources.len() > max {
-                    return Err(PluginSourceError::new(
-                        PluginSourceErrorInner::TooManySources {
-                            count: sources.len(),
-                            max,
-                        },
-                    ));
-                }
             }
         }
-        Ok(sources)
+        sources
     }
 }
 
@@ -759,14 +541,9 @@ impl PluginRemoteContributor {
     pub fn new(
         entries: Vec<PluginSourceConfiguration>,
         workspace_root: impl Into<PathBuf>,
-        limits: PluginSourceLimits,
     ) -> Self {
         Self {
-            resolver: PluginSourceResolver::new(
-                entries,
-                workspace_root,
-                limits,
-            ),
+            resolver: PluginSourceResolver::new(entries, workspace_root),
         }
     }
 }
@@ -799,20 +576,17 @@ impl InputAuthorizer for InstallReadAuthorizer {
         _path: &WorkspacePath,
     ) -> Result<AuthDecision, AuthError> {
         // Source installation is host-owned and is not hook execution. This
-        // authorizer grants no plugin authority; containment and limits still
-        // apply to every read.
+        // authorizer grants no plugin authority; containment still applies to
+        // every read.
         Ok(AuthDecision::Allow)
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn capture_artifact(
     index: usize,
     locator: &str,
     root: &Path,
     prefix: Option<&str>,
-    limits: &PluginSourceLimits,
-    budget: Arc<InputBudget>,
     leases: &LeaseSet,
     cancellation: Option<Cancellation>,
 ) -> Result<(PluginManifest, CapturedArtifact), PluginSourceError> {
@@ -820,7 +594,6 @@ async fn capture_artifact(
     let prefix = prefix.map(ToOwned::to_owned);
     let activation = format!("plugins[{index}]");
     let locator = locator.to_owned();
-    let limits = limits.clone();
     let leases = leases.clone();
     tokio::task::spawn_blocking(move || {
         let _leases = leases;
@@ -829,8 +602,6 @@ async fn capture_artifact(
             &locator,
             &root,
             prefix.as_deref(),
-            &limits,
-            budget,
             cancellation,
         )
     })
@@ -842,14 +613,11 @@ async fn capture_artifact(
     })?
 }
 
-#[allow(clippy::too_many_arguments)]
 fn capture_artifact_blocking(
     activation: &str,
     locator: &str,
     root: &Path,
     prefix: Option<&str>,
-    limits: &PluginSourceLimits,
-    budget: Arc<InputBudget>,
     cancellation: Option<Cancellation>,
 ) -> Result<(PluginManifest, CapturedArtifact), PluginSourceError> {
     let cancellation = cancellation.unwrap_or_default();
@@ -861,11 +629,8 @@ fn capture_artifact_blocking(
             InputError::Cancelled,
         ));
     }
-    let manifest_view = InputView::open(
-        root,
-        view_options(limits.manifest.clone(), Arc::clone(&budget)),
-    )
-    .map_err(|source| capture_error(activation, locator, root, source))?;
+    let manifest_view = InputView::open(root, view_options())
+        .map_err(|source| capture_error(activation, locator, root, source))?;
     let prefix_path = match prefix {
         Some(prefix) => WorkspacePath::parse(prefix).map_err(|error| {
             PluginSourceError::new(
@@ -926,17 +691,6 @@ fn capture_artifact_blocking(
                     },
                 ));
             };
-            if manifest_bytes.len() as u64 > limits.max_manifest_bytes {
-                return Err(PluginSourceError::new(
-                    PluginSourceErrorInner::LimitsTooSmall {
-                        message: format!(
-                            "manifest is {} bytes, above max_manifest_bytes {}",
-                            manifest_bytes.len(),
-                            limits.max_manifest_bytes
-                        ),
-                    },
-                ));
-            }
             let format =
                 ext_to_format(Path::new(name).extension().unwrap_or_default())
                     .map_err(|source| {
@@ -991,13 +745,10 @@ fn capture_artifact_blocking(
                         },
                     )
                 })?;
-            let module_view = InputView::open(
-                root,
-                view_options(limits.module.clone(), budget),
-            )
-            .map_err(|source| {
-                capture_error(activation, locator, root, source)
-            })?;
+            let module_view =
+                InputView::open(root, view_options()).map_err(|source| {
+                    capture_error(activation, locator, root, source)
+                })?;
             let Read::Found(entry_bytes) =
                 module_view.read(&entry_path, &cancellation).map_err(
                     |source| capture_error(activation, locator, root, source),
@@ -1012,17 +763,6 @@ fn capture_artifact_blocking(
                     },
                 ));
             };
-            if entry_bytes.len() as u64 > limits.max_module_bytes {
-                return Err(PluginSourceError::new(
-                    PluginSourceErrorInner::LimitsTooSmall {
-                        message: format!(
-                            "entry is {} bytes, above max_module_bytes {}",
-                            entry_bytes.len(),
-                            limits.max_module_bytes
-                        ),
-                    },
-                ));
-            }
             let modules = BTreeMap::from([(
                 entry_relative.clone(),
                 CapturedBytes::new(entry_bytes),
@@ -1053,15 +793,10 @@ fn capture_artifact_blocking(
     }
 }
 
-fn view_options(
-    limits: InputLimits,
-    budget: Arc<InputBudget>,
-) -> InputViewOptions {
+fn view_options() -> InputViewOptions {
     InputViewOptions {
         authorizer: Arc::new(InstallReadAuthorizer),
-        limits,
         symlinks: SymlinkPolicy::Reject,
-        budget: Some(budget),
     }
 }
 
@@ -1107,13 +842,7 @@ mod tests {
 
     fn containment_supported() -> bool {
         let dir = tempfile::tempdir().unwrap();
-        let available = match InputView::open(
-            dir.path(),
-            view_options(
-                InputLimits::default(),
-                Arc::new(InputBudget::new(InputLimits::default())),
-            ),
-        ) {
+        let available = match InputView::open(dir.path(), view_options()) {
             Ok(_) => true,
             Err(InputError::ContainmentUnsupported) => false,
             Err(error) => panic!("containment probe failed: {error}"),
@@ -1132,10 +861,7 @@ mod tests {
     fn contributor(
         entries: Vec<PluginSourceConfiguration>,
     ) -> PluginRemoteContributor {
-        let limits =
-            PluginSourceLimits::from_input_limits(InputLimits::default())
-                .unwrap();
-        PluginRemoteContributor::new(entries, ".", limits)
+        PluginRemoteContributor::new(entries, ".")
     }
 
     #[test]
@@ -1168,19 +894,8 @@ mod tests {
             {"source": "git", "uri": "https://example.com/a.git", "rev": "main", "subdir": "one"},
             {"source": "git", "uri": "https://example.com/a.git", "rev": "main", "subdir": "two"}
         ]));
-        let resolver = PluginSourceResolver::new(
-            entries,
-            ".",
-            PluginSourceLimits::from_input_limits(InputLimits::default())
-                .unwrap(),
-        );
-        assert_eq!(
-            resolver
-                .unique_git_sources(MAX_PLUGIN_SOURCES)
-                .unwrap()
-                .len(),
-            1
-        );
+        let resolver = PluginSourceResolver::new(entries, ".");
+        assert_eq!(resolver.unique_git_sources().len(), 1);
     }
 
     #[test]
@@ -1189,172 +904,8 @@ mod tests {
             {"source": "git", "uri": "https://example.com/a.git", "rev": "main"},
             {"source": "git", "uri": "https://example.com/a.git/", "rev": "main"}
         ]));
-        let resolver = PluginSourceResolver::new(
-            entries,
-            ".",
-            PluginSourceLimits::default(),
-        );
-        assert_eq!(
-            resolver
-                .unique_git_sources(MAX_PLUGIN_SOURCES)
-                .unwrap()
-                .len(),
-            1
-        );
-    }
-
-    #[test]
-    fn local_and_builtin_entries_do_not_count_toward_the_git_cap() {
-        let mut list = vec![
-            serde_json::json!({"source": "builtin", "name": "@omni/javascript"}),
-            serde_json::json!({"source": "local", "path": "./plugin"}),
-        ];
-        for index in 0..=MAX_PLUGIN_SOURCES {
-            list.push(serde_json::json!({
-                "source": "git",
-                "uri": format!("https://example.com/{index}.git"),
-                "rev": "main"
-            }));
-        }
-        let entries: Vec<PluginSourceConfiguration> =
-            serde_json::from_value(serde_json::Value::Array(list)).unwrap();
-        let resolver = PluginSourceResolver::new(
-            entries,
-            ".",
-            PluginSourceLimits::default(),
-        );
-        assert_eq!(
-            resolver
-                .unique_git_sources(MAX_PLUGIN_SOURCES + 1)
-                .unwrap()
-                .len(),
-            MAX_PLUGIN_SOURCES + 1,
-            "builtins and local entries must not count toward the git cap"
-        );
-    }
-
-    #[test]
-    fn limits_never_exceed_the_workspace_base() {
-        let base = InputLimits {
-            max_tracked_inputs: 4,
-            max_operations: 8,
-            max_total_bytes: 32 * 1024 * 1024,
-            ..InputLimits::default()
-        };
-        let limits =
-            PluginSourceLimits::from_input_limits(base.clone()).unwrap();
-        for view in [limits.manifest_limits(), limits.module_limits()] {
-            assert!(view.max_tracked_inputs <= base.max_tracked_inputs);
-            assert!(view.max_operations <= base.max_operations);
-            assert!(view.max_total_bytes <= base.max_total_bytes);
-            assert!(view.max_file_bytes <= base.max_file_bytes);
-        }
-    }
-
-    #[test]
-    fn too_small_workspace_limits_fail_actionably() {
-        use omni_diagnostic::find;
-        for (base, expected) in [
-            (
-                InputLimits {
-                    max_tracked_inputs: 1,
-                    ..InputLimits::default()
-                },
-                "max_tracked_inputs",
-            ),
-            (
-                InputLimits {
-                    max_operations: 2,
-                    ..InputLimits::default()
-                },
-                "max_operations",
-            ),
-            (
-                InputLimits {
-                    max_total_bytes: 1024,
-                    max_file_bytes: 1024,
-                    ..InputLimits::default()
-                },
-                "max_total_bytes",
-            ),
-        ] {
-            let error =
-                PluginSourceLimits::from_input_limits(base).unwrap_err();
-            let message = error.to_string();
-            assert!(
-                message.contains(expected),
-                "{message} should name {expected}"
-            );
-            assert_eq!(
-                find(&eyre::Report::new(error)).unwrap().code(),
-                "plugin_source.limits_too_small"
-            );
-        }
-    }
-
-    #[test]
-    fn builders_lower_each_derived_bound_and_reject_raises_and_zero() {
-        let limits =
-            PluginSourceLimits::from_input_limits(InputLimits::default())
-                .unwrap();
-        let lowered = limits.clone().with_max_sources(1).unwrap();
-        assert_eq!(lowered.max_sources(), 1);
-        assert!(lowered.clone().with_max_sources(2).is_err());
-        assert!(limits.clone().with_max_sources(0).is_err());
-
-        let lowered = limits.clone().with_max_manifest_bytes(1).unwrap();
-        assert!(lowered.manifest_limits().max_file_bytes <= 1);
-        assert!(lowered.manifest_limits().max_total_bytes <= 1);
-        assert_eq!(
-            lowered.module_limits().max_total_bytes,
-            limits.module_limits().max_total_bytes
-        );
-        assert_eq!(
-            lowered.max_total_module_bytes(),
-            limits.max_total_module_bytes()
-        );
-        assert!(lowered.clone().with_max_manifest_bytes(2).is_err());
-        assert!(limits.clone().with_max_manifest_bytes(0).is_err());
-        assert!(
-            limits
-                .clone()
-                .with_max_manifest_bytes(MAX_MANIFEST_BYTES + 1)
-                .is_err()
-        );
-
-        let lowered = limits.clone().with_max_module_bytes(1).unwrap();
-        assert!(lowered.module_limits().max_file_bytes <= 1);
-        assert!(lowered.clone().with_max_module_bytes(2).is_err());
-        assert!(limits.clone().with_max_module_bytes(0).is_err());
-        assert!(
-            limits
-                .clone()
-                .with_max_module_bytes(MAX_MODULE_BYTES + 1)
-                .is_err()
-        );
-
-        let lowered = limits.clone().with_max_total_module_bytes(1).unwrap();
-        assert!(lowered.module_limits().max_total_bytes <= 1);
-        assert!(lowered.clone().with_max_total_module_bytes(2).is_err());
-        assert!(limits.clone().with_max_total_module_bytes(0).is_err());
-        assert!(
-            limits
-                .clone()
-                .with_max_total_module_bytes(MAX_TOTAL_MODULE_BYTES + 1)
-                .is_err()
-        );
-
-        let lowered = limits.clone().with_max_module_files(1).unwrap();
-        assert!(lowered.module_limits().max_tracked_inputs <= 1);
-        assert!(lowered.module_limits().max_operations <= 1);
-        assert!(lowered.clone().with_max_module_files(2).is_err());
-        assert!(limits.clone().with_max_module_files(0).is_err());
-        assert!(
-            limits
-                .clone()
-                .with_max_module_files(MAX_MODULE_FILES + 1)
-                .is_err()
-        );
+        let resolver = PluginSourceResolver::new(entries, ".");
+        assert_eq!(resolver.unique_git_sources().len(), 1);
     }
 
     fn write_local_plugin(
@@ -1381,11 +932,7 @@ mod tests {
         entries: Vec<PluginSourceConfiguration>,
     ) -> Result<PluginSources, PluginSourceError> {
         let manager = temp_manager(workspace).await;
-        let resolver = PluginSourceResolver::new(
-            entries,
-            workspace,
-            PluginSourceLimits::default(),
-        );
+        let resolver = PluginSourceResolver::new(entries, workspace);
         resolver
             .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
             .await
@@ -1394,7 +941,6 @@ mod tests {
     #[tokio::test]
     async fn local_manifest_infers_the_effective_id_and_captures_the_entry() {
         if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
             return;
         }
         let workspace = tempfile::tempdir().unwrap();
@@ -1430,7 +976,6 @@ mod tests {
     #[tokio::test]
     async fn explicit_id_overrides_the_manifest_name() {
         if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
             return;
         }
         let workspace = tempfile::tempdir().unwrap();
@@ -1454,7 +999,6 @@ mod tests {
     #[tokio::test]
     async fn duplicate_inferred_ids_fail() {
         if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
             return;
         }
         let workspace = tempfile::tempdir().unwrap();
@@ -1489,7 +1033,6 @@ mod tests {
     #[tokio::test]
     async fn local_manifests_parse_all_supported_formats() {
         if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
             return;
         }
         for (ext, body) in [
@@ -1528,305 +1071,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn aggregate_capture_budget_bounds_all_local_artifacts() {
-        if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
-            return;
-        }
-        let workspace = tempfile::tempdir().unwrap();
-        for dir in ["one", "two"] {
-            let plugin = workspace.path().join(dir);
-            std::fs::create_dir_all(plugin.join("dist")).unwrap();
-            std::fs::write(
-                plugin.join("plugin.omni.yaml"),
-                format!(
-                    "name: \"@acme/{dir}\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {{}}\n"
-                ),
-            )
-            .unwrap();
-            std::fs::write(
-                plugin.join("dist/plugin.wasm"),
-                vec![0u8; 2 * 1024 * 1024],
-            )
-            .unwrap();
-        }
-        let base = InputLimits {
-            max_file_bytes: 3 * 1024 * 1024,
-            max_total_bytes: 4 * 1024 * 1024,
-            ..InputLimits::default()
-        };
-        let limits = PluginSourceLimits::from_input_limits(base).unwrap();
-        let manager = temp_manager(workspace.path()).await;
-        let one = PluginSourceResolver::new(
-            entries(serde_json::json!([{"source": "local", "path": "./one"}])),
-            workspace.path(),
-            limits.clone(),
-        );
-        one.resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
-            .await
-            .expect("one artifact fits");
-        let resolver = PluginSourceResolver::new(
-            entries(serde_json::json!([
-                {"source": "local", "path": "./one"},
-                {"source": "local", "path": "./two"}
-            ])),
-            workspace.path(),
-            limits,
-        );
-        let error = resolver
-            .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
-            .await
-            .unwrap_err();
-        assert_eq!(
-            omni_diagnostic::find(&eyre::Report::new(error))
-                .unwrap()
-                .code(),
-            "input_view.command_budget_exhausted"
-        );
-    }
-
-    fn write_local_plugin_with_sizes(
-        root: &std::path::Path,
-        manifest_name: &str,
-        manifest_size: usize,
-        entry_size: usize,
-    ) {
-        std::fs::create_dir_all(root.join("dist")).unwrap();
-        std::fs::write(root.join("dist/plugin.wasm"), vec![0u8; entry_size])
-            .unwrap();
-        let body = format!(
-            "name: \"{manifest_name}\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {{}}\n"
-        );
-        let mut manifest = body.into_bytes();
-        assert!(manifest.len() <= manifest_size);
-        manifest.resize(manifest_size, b'\n');
-        std::fs::write(root.join("plugin.omni.yaml"), manifest).unwrap();
-    }
-
-    #[tokio::test]
-    async fn default_bounds_fit_one_boundary_artifact_and_reject_two() {
-        if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
-            return;
-        }
-        let workspace = tempfile::tempdir().unwrap();
-        for dir in ["one", "two"] {
-            write_local_plugin_with_sizes(
-                &workspace.path().join(dir),
-                &format!("@acme/{dir}"),
-                1024 * 1024,
-                8 * 1024 * 1024,
-            );
-        }
-        let manager = temp_manager(workspace.path()).await;
-        let one = PluginSourceResolver::new(
-            local_entries("./one"),
-            workspace.path(),
-            PluginSourceLimits::from_input_limits(InputLimits::default())
-                .unwrap(),
-        );
-        one.resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
-            .await
-            .expect("one boundary artifact fits");
-        let two = PluginSourceResolver::new(
-            entries(serde_json::json!([
-                {"source": "local", "path": "./one"},
-                {"source": "local", "path": "./two"}
-            ])),
-            workspace.path(),
-            PluginSourceLimits::from_input_limits(InputLimits::default())
-                .unwrap(),
-        );
-        let error = two
-            .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
-            .await
-            .unwrap_err();
-        assert_eq!(
-            omni_diagnostic::find(&eyre::Report::new(error))
-                .unwrap()
-                .code(),
-            "input_view.command_budget_exhausted"
-        );
-    }
-
-    #[tokio::test]
-    async fn module_total_boundary_rejects_on_the_total_not_the_file_limit() {
-        if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
-            return;
-        }
-        let workspace = tempfile::tempdir().unwrap();
-        let plugin = workspace.path().join("plugin");
-        write_local_plugin_with_sizes(
-            &plugin,
-            "@acme/boundary",
-            1024 * 1024,
-            4 * 1024 * 1024,
-        );
-        let limits =
-            PluginSourceLimits::from_input_limits(InputLimits::default())
-                .unwrap()
-                .with_max_total_module_bytes(4 * 1024 * 1024)
-                .unwrap();
-        let manager = temp_manager(workspace.path()).await;
-        let resolver = PluginSourceResolver::new(
-            local_entries("./plugin"),
-            workspace.path(),
-            limits.clone(),
-        );
-        resolver
-            .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
-            .await
-            .expect("manifest plus entry fits the total");
-
-        write_local_plugin_with_sizes(
-            &plugin,
-            "@acme/boundary",
-            1024 * 1024,
-            4 * 1024 * 1024 + 1,
-        );
-        let resolver = PluginSourceResolver::new(
-            local_entries("./plugin"),
-            workspace.path(),
-            limits,
-        );
-        let error = resolver
-            .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
-            .await
-            .unwrap_err();
-        assert_eq!(
-            omni_diagnostic::find(&eyre::Report::new(error))
-                .unwrap()
-                .code(),
-            "input_view.budget_exceeded"
-        );
-    }
-
-    #[tokio::test]
-    async fn four_mib_module_total_allows_three_artifacts_not_four() {
-        if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
-            return;
-        }
-        let workspace = tempfile::tempdir().unwrap();
-        for index in 0..4 {
-            write_local_plugin_with_sizes(
-                &workspace.path().join(format!("p{index}")),
-                &format!("@acme/p{index}"),
-                1024 * 1024,
-                4 * 1024 * 1024,
-            );
-        }
-        let limits =
-            PluginSourceLimits::from_input_limits(InputLimits::default())
-                .unwrap()
-                .with_max_total_module_bytes(4 * 1024 * 1024)
-                .unwrap();
-        let manager = temp_manager(workspace.path()).await;
-        let three = PluginSourceResolver::new(
-            entries(serde_json::json!([
-                {"source": "local", "path": "./p0"},
-                {"source": "local", "path": "./p1"},
-                {"source": "local", "path": "./p2"}
-            ])),
-            workspace.path(),
-            limits.clone(),
-        );
-        three
-            .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
-            .await
-            .expect("three boundary artifacts fit");
-        let four = PluginSourceResolver::new(
-            entries(serde_json::json!([
-                {"source": "local", "path": "./p0"},
-                {"source": "local", "path": "./p1"},
-                {"source": "local", "path": "./p2"},
-                {"source": "local", "path": "./p3"}
-            ])),
-            workspace.path(),
-            limits,
-        );
-        let error = four
-            .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
-            .await
-            .unwrap_err();
-        assert_eq!(
-            omni_diagnostic::find(&eyre::Report::new(error))
-                .unwrap()
-                .code(),
-            "input_view.command_budget_exhausted"
-        );
-    }
-
-    #[tokio::test]
-    async fn oversized_manifest_fails_before_parse() {
-        if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
-            return;
-        }
-        let workspace = tempfile::tempdir().unwrap();
-        let plugin = workspace.path().join("plugin");
-        write_local_plugin(&plugin, "@acme/company", "", "dist/plugin.wasm");
-        let limits =
-            PluginSourceLimits::from_input_limits(InputLimits::default())
-                .unwrap()
-                .with_max_manifest_bytes(16)
-                .unwrap();
-        let manager = temp_manager(workspace.path()).await;
-        let resolver = PluginSourceResolver::new(
-            local_entries("./plugin"),
-            workspace.path(),
-            limits,
-        );
-        let error = resolver
-            .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
-            .await
-            .unwrap_err();
-        assert_eq!(
-            omni_diagnostic::find(&eyre::Report::new(error))
-                .unwrap()
-                .code(),
-            "input_view.too_large"
-        );
-    }
-
-    #[tokio::test]
-    async fn oversized_entry_fails_before_capture() {
-        if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
-            return;
-        }
-        let workspace = tempfile::tempdir().unwrap();
-        let plugin = workspace.path().join("plugin");
-        write_local_plugin_with_sizes(
-            &plugin,
-            "@acme/company",
-            256,
-            8 * 1024 * 1024 + 1,
-        );
-        let manager = temp_manager(workspace.path()).await;
-        let resolver = PluginSourceResolver::new(
-            local_entries("./plugin"),
-            workspace.path(),
-            PluginSourceLimits::from_input_limits(InputLimits::default())
-                .unwrap(),
-        );
-        let error = resolver
-            .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
-            .await
-            .unwrap_err();
-        assert_eq!(
-            omni_diagnostic::find(&eyre::Report::new(error))
-                .unwrap()
-                .code(),
-            "input_view.too_large"
-        );
-    }
-
-    #[tokio::test]
     async fn json_manifest_with_trailing_data_fails() {
         if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
             return;
         }
         let workspace = tempfile::tempdir().unwrap();
@@ -1852,7 +1098,6 @@ mod tests {
     #[tokio::test]
     async fn malformed_and_unknown_manifest_fields_fail() {
         if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
             return;
         }
         for body in [
@@ -1880,7 +1125,6 @@ mod tests {
     #[tokio::test]
     async fn missing_and_non_regular_entries_fail() {
         if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
             return;
         }
         let workspace = tempfile::tempdir().unwrap();
@@ -1930,7 +1174,6 @@ mod tests {
     #[tokio::test]
     async fn explicit_inferred_and_builtin_id_collisions_fail() {
         if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
             return;
         }
         let workspace = tempfile::tempdir().unwrap();
@@ -1975,7 +1218,6 @@ mod tests {
     #[tokio::test]
     async fn a_disabled_id_reserves_nothing_and_local_parent_paths_work() {
         if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
             return;
         }
         let root = tempfile::tempdir().unwrap();
@@ -1996,41 +1238,10 @@ mod tests {
         assert_eq!(sources.descriptors[0].effective_id, "@omni/javascript");
     }
 
-    #[tokio::test]
-    async fn minimum_list_and_read_budget_succeeds() {
-        if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
-            return;
-        }
-        let workspace = tempfile::tempdir().unwrap();
-        let plugin = workspace.path().join("plugin");
-        write_local_plugin(&plugin, "@acme/company", "", "dist/plugin.wasm");
-        let base = InputLimits {
-            max_tracked_inputs: 2,
-            max_operations: 3,
-            max_total_bytes: 2 * 1024 * 1024,
-            max_file_bytes: 2 * 1024 * 1024,
-            ..InputLimits::default()
-        };
-        let limits = PluginSourceLimits::from_input_limits(base).unwrap();
-        let manager = temp_manager(workspace.path()).await;
-        let resolver = PluginSourceResolver::new(
-            local_entries("./plugin"),
-            workspace.path(),
-            limits,
-        );
-        let sources = resolver
-            .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
-            .await
-            .unwrap();
-        assert_eq!(sources.descriptors.len(), 1);
-    }
-
     #[cfg(unix)]
     #[tokio::test]
     async fn symlinked_manifest_and_entry_parent_fail_capture() {
         if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
             return;
         }
         let workspace = tempfile::tempdir().unwrap();
@@ -2095,7 +1306,6 @@ mod tests {
                     {"source": "git", "uri": "https://example.com/a.git", "rev": "main", "subdir": subdir}
                 ])),
                 workspace.path(),
-                PluginSourceLimits::default(),
             );
             let error = resolver
                 .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
@@ -2114,7 +1324,6 @@ mod tests {
                 {"id": "@omni/javascript", "source": "local", "path": "./plugin"}
             ])),
             workspace.path(),
-            PluginSourceLimits::default(),
         );
         let error = resolver
             .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())
@@ -2129,7 +1338,6 @@ mod tests {
     #[tokio::test]
     async fn manifest_entry_escape_uses_the_path_escape_code() {
         if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
             return;
         }
         let workspace = tempfile::tempdir().unwrap();
@@ -2154,7 +1362,6 @@ mod tests {
     #[tokio::test]
     async fn captured_artifact_keeps_bytes_after_the_source_changes() {
         if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
             return;
         }
         let workspace = tempfile::tempdir().unwrap();
@@ -2184,7 +1391,6 @@ mod tests {
     #[tokio::test]
     async fn missing_and_duplicate_manifests_fail() {
         if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
             return;
         }
         let workspace = tempfile::tempdir().unwrap();
@@ -2218,7 +1424,6 @@ mod tests {
     #[tokio::test]
     async fn manifest_validation_and_entry_escape_fail() {
         if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
             return;
         }
         let workspace = tempfile::tempdir().unwrap();
@@ -2238,7 +1443,6 @@ mod tests {
     #[tokio::test]
     async fn symlinked_entry_fails_capture() {
         if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
             return;
         }
         let workspace = tempfile::tempdir().unwrap();
@@ -2297,13 +1501,11 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn prune_during_capture_skips_the_leased_checkout() {
         if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
             return;
         }
         use std::sync::{Mutex, mpsc};
 
         let Some((_repo, url)) = git_plugin_repo() else {
-            eprintln!("skipping: `git` is not available on PATH");
             return;
         };
         let workspace = tempfile::tempdir().unwrap();
@@ -2319,7 +1521,6 @@ mod tests {
                 "rev": "main"
             }])),
             workspace.path(),
-            PluginSourceLimits::default(),
         )
         .with_after_materialize(Arc::new(move || {
             reached_tx.send(()).unwrap();
@@ -2424,7 +1625,6 @@ mod tests {
                 "rev": "main"
             }])),
             dir.path(),
-            PluginSourceLimits::default(),
         );
 
         let refs_path = dir.path().join(".omni/sources/refs/plugin.json");
@@ -2443,7 +1643,6 @@ mod tests {
     #[tokio::test]
     async fn installed_only_local_sources_do_not_require_refs() {
         if !containment_supported() {
-            eprintln!("skipping: containment is unsupported");
             return;
         }
         let workspace = tempfile::tempdir().unwrap();
@@ -2453,7 +1652,6 @@ mod tests {
         let resolver = PluginSourceResolver::new(
             local_entries("./plugin"),
             workspace.path(),
-            PluginSourceLimits::default(),
         );
 
         let refs_path = workspace.path().join(".omni/sources/refs/plugin.json");
@@ -2464,44 +1662,16 @@ mod tests {
         assert_eq!(sources.descriptors.len(), 1);
     }
 
-    #[tokio::test]
-    async fn too_many_git_sources_fails_before_fetching() {
-        let dir = tempfile::tempdir().unwrap();
-        let manager = temp_manager(dir.path()).await;
-        let mut list = Vec::new();
-        for index in 0..=MAX_PLUGIN_SOURCES {
-            list.push(serde_json::json!({
-                "source": "git",
-                "uri": format!("https://127.0.0.1:1/{index}.git"),
-                "rev": "main"
-            }));
-        }
-        let contributor = contributor(entries(serde_json::Value::Array(list)));
-
-        let error = contributor
-            .contribute(&manager, &InstallOptions::default(), &LeaseSet::new())
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("above the limit"), "{error}");
-        assert!(!dir.path().join(".omni/sources/store").exists());
-    }
-
     #[test]
     fn cancelled_capture_returns_before_reading() {
         let tmp = tempfile::tempdir().unwrap();
         let cancellation = Cancellation::new();
         cancellation.cancel();
-        let limits = PluginSourceLimits::default();
-        let budget =
-            Arc::new(InputBudget::new(limits.aggregate_limits().clone()));
         let error = capture_artifact_blocking(
             "plugins[0]",
             "local",
             tmp.path(),
             None,
-            &limits,
-            budget,
             Some(cancellation),
         )
         .unwrap_err();

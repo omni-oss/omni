@@ -2,7 +2,6 @@ use std::{collections::HashSet, time::Duration};
 
 use bytesize::ByteSize;
 
-use omni_configurations::WorkspaceConfiguration;
 use omni_context::{Context, ContextSys};
 use omni_remote_source::{
     InstallOptions, RemoteSourceContributor,
@@ -16,7 +15,7 @@ use omni_remote_source::{
 };
 use omni_remote_source_contributors::{
     GeneratorRemoteContributor, PackRemoteContributor, PluginRemoteContributor,
-    PluginSourceLimits, ProjectionRemoteContributor, ToolRemoteContributor,
+    ProjectionRemoteContributor, ToolRemoteContributor,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -223,29 +222,6 @@ fn prune_response(
     }
 }
 
-/// Derive plugin capture limits only when a capture can actually happen.
-///
-/// Empty, builtin-only and disabled-only lists may be written and released
-/// under any valid workspace containment settings; a low `max_tracked_inputs`
-/// or `max_operations` must not fail an install that reads no plugin source.
-fn plugin_source_limits(
-    workspace: &WorkspaceConfiguration,
-) -> eyre::Result<PluginSourceLimits> {
-    let needs_capture = workspace
-        .plugins
-        .iter()
-        .any(|entry| entry.is_enabled() && !entry.is_builtin());
-    if !needs_capture {
-        return Ok(PluginSourceLimits::default());
-    }
-    let fs = workspace.containment.fs_read_limits().map_err(|error| {
-        eyre::eyre!("invalid `containment` configuration: {error}")
-    })?;
-    Ok(PluginSourceLimits::from_input_limits(
-        omni_contained_read::input_limits(&fs),
-    )?)
-}
-
 /// Which subsystems an install pass processes. No flag set means all of them.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -351,11 +327,9 @@ where
             .push(Box::new(ToolRemoteContributor::new(ws.tools.clone())));
     }
     if select.plugins {
-        let limits = plugin_source_limits(ws)?;
         contributors.push(Box::new(PluginRemoteContributor::new(
             ws.plugins.clone(),
             workspace_root.clone(),
-            limits,
         )));
     }
     if !ws.packs.is_empty() {
@@ -432,8 +406,8 @@ where
 mod tests {
     use super::*;
     use omni_input_view::{
-        AuthDecision, AuthError, InputAuthorizer, InputBudget, InputError,
-        InputLimits, InputView, InputViewOptions, SymlinkPolicy,
+        AuthDecision, AuthError, InputAuthorizer, InputError, InputView,
+        InputViewOptions, SymlinkPolicy,
     };
     use omni_path_utils::WorkspacePath;
     use omni_remote_source::manager::PruneFailure;
@@ -455,11 +429,7 @@ mod tests {
             dir.path(),
             InputViewOptions {
                 authorizer: Arc::new(AllowAll),
-                limits: InputLimits::default(),
                 symlinks: SymlinkPolicy::Reject,
-                budget: Some(Arc::new(
-                    InputBudget::new(InputLimits::default()),
-                )),
             },
         ) {
             Ok(_) => true,
@@ -739,11 +709,7 @@ mod tests {
             "projection"
         );
         assert_eq!(
-            id_of(&PluginRemoteContributor::new(
-                Vec::new(),
-                ".",
-                PluginSourceLimits::default()
-            )),
+            id_of(&PluginRemoteContributor::new(Vec::new(), ".")),
             "plugin"
         );
     }
@@ -855,40 +821,6 @@ mod tests {
     }
 
     #[test]
-    fn plugin_capture_limits_are_only_derived_when_capture_can_happen() {
-        let low_limits = serde_json::json!({
-            "projects": "**",
-            "containment": {
-                "limits": { "fs": { "read": {
-                    "max_tracked_inputs": 1,
-                    "max_operations": 1,
-                    "max_file_bytes": 512,
-                    "max_total_bytes": 1024
-                }}}
-            },
-            "plugins": [
-                {"source": "builtin", "name": "@omni/javascript"},
-                {"source": "git", "uri": "https://example.com/a.git", "rev": "main", "enabled": false}
-            ]
-        });
-        let workspace: WorkspaceConfiguration =
-            serde_json::from_value(low_limits.clone()).unwrap();
-        assert!(plugin_source_limits(&workspace).is_ok());
-
-        let mut with_local = low_limits;
-        with_local["plugins"] = serde_json::json!([
-            {"source": "local", "path": "./plugin"}
-        ]);
-        let workspace: WorkspaceConfiguration =
-            serde_json::from_value(with_local).unwrap();
-        let error = plugin_source_limits(&workspace).unwrap_err();
-        assert_eq!(
-            omni_diagnostic::find(&error).unwrap().code(),
-            "plugin_source.limits_too_small"
-        );
-    }
-
-    #[test]
     fn an_install_request_without_fields_means_all_subsystems() {
         let req: RemoteSourcesInstallRequest =
             serde_json::from_value(serde_json::json!({})).unwrap();
@@ -907,11 +839,7 @@ mod tests {
         let manager = temp_manager(dir.path()).await;
         let response = run_contributors(
             &manager,
-            vec![Box::new(PluginRemoteContributor::new(
-                Vec::new(),
-                ".",
-                PluginSourceLimits::default(),
-            ))],
+            vec![Box::new(PluginRemoteContributor::new(Vec::new(), "."))],
             &InstallOptions::default(),
         )
         .await
@@ -955,11 +883,7 @@ mod tests {
                 id: "generator",
                 refs: vec![],
             }),
-            Box::new(PluginRemoteContributor::new(
-                entries,
-                dir.path(),
-                PluginSourceLimits::default(),
-            )),
+            Box::new(PluginRemoteContributor::new(entries, dir.path())),
         ];
         assert!(
             run_contributors(
@@ -993,11 +917,7 @@ mod tests {
                 {"source": "local", "path": "./missing"}
             ]))
             .unwrap();
-        let contributor = PluginRemoteContributor::new(
-            entries,
-            dir.path(),
-            PluginSourceLimits::default(),
-        );
+        let contributor = PluginRemoteContributor::new(entries, dir.path());
         assert!(
             run_contributors(
                 &manager,
@@ -1287,11 +1207,7 @@ mod tests {
             .unwrap();
         run_contributors(
             &manager,
-            vec![Box::new(PluginRemoteContributor::new(
-                entries,
-                dir.path(),
-                PluginSourceLimits::default(),
-            ))],
+            vec![Box::new(PluginRemoteContributor::new(entries, dir.path()))],
             &InstallOptions::default(),
         )
         .await
@@ -1302,7 +1218,6 @@ mod tests {
             vec![Box::new(PluginRemoteContributor::new(
                 Vec::new(),
                 dir.path(),
-                PluginSourceLimits::default(),
             ))],
             &InstallOptions::default(),
         )
@@ -1345,7 +1260,6 @@ mod tests {
             vec![Box::new(PluginRemoteContributor::new(
                 entries.clone(),
                 dir.path(),
-                PluginSourceLimits::default(),
             ))
                 as Box<
                     dyn RemoteSourceContributor<system_traits::impls::RealSys>,
@@ -1388,11 +1302,7 @@ mod tests {
                 {"source": "git", "uri": url, "rev": "main", "subdir": "two"}
             ]))
             .unwrap();
-        let contributor = PluginRemoteContributor::new(
-            entries,
-            dir.path(),
-            PluginSourceLimits::default(),
-        );
+        let contributor = PluginRemoteContributor::new(entries, dir.path());
         let response = run_contributors(
             &manager,
             vec![Box::new(contributor)],

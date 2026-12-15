@@ -711,48 +711,6 @@ async fn p11_task_narrowing_and_workspace_cache_inputs() {
 }
 
 #[tokio::test]
-async fn p11_notice_budget_spans_multiple_roots() {
-    let tmp = tempfile::tempdir().unwrap();
-    workspace(tmp.path(), "  - crates/*");
-    write(
-        tmp.path(),
-        "Cargo.toml",
-        "[workspace]\nmembers = [\"crates/*\"]\n",
-    );
-    write(tmp.path(), "Cargo.lock", "version = 3\n");
-    for package in 0..5 {
-        let mut dev = String::new();
-        for dep in 0..20 {
-            dev.push_str(&format!(
-                "missing-{package}-{dep} = {{ path = \"../missing-{package}-{dep}\" }}\n"
-            ));
-        }
-        write(
-            tmp.path(),
-            &format!("crates/pkg-{package}/Cargo.toml"),
-            &format!(
-                "[package]\nname = \"pkg-{package}\"\nversion = \"0.1.0\"\n\n[dev-dependencies]\n{dev}"
-            ),
-        );
-    }
-    let loaded = load(tmp.path()).await;
-    let diagnostics = loaded.discovery_diagnostics().expect("runtime");
-    let unresolved = diagnostics
-        .items
-        .iter()
-        .filter(|item| item.code == "plugin_builtins_unresolved_dependency")
-        .count();
-    assert!(unresolved < 100, "the budget must truncate: {unresolved}");
-    assert!(
-        diagnostics
-            .items
-            .iter()
-            .any(|item| item.code == "plugin_builtins_notices_truncated"),
-        "a truncation summary replaces the omitted notices: {diagnostics:?}"
-    );
-}
-
-#[tokio::test]
 async fn a_sibling_prefix_target_is_not_a_workspace_member() {
     let tmp = tempfile::tempdir().unwrap();
     workspace(

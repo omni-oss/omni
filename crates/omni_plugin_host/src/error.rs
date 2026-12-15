@@ -14,8 +14,8 @@
 //! - [`HostError`] is the outer union callers see.
 
 use omni_plugin::{
-    LimitExceededDetail, LimitId, NegotiationError, OutputError,
-    ProjectDiscoveryError, ProjectRootId, QueryError,
+    NegotiationError, OutputError, ProjectDiscoveryError, ProjectRootId,
+    QueryError,
 };
 
 use crate::activation::ActivationError;
@@ -88,42 +88,12 @@ pub enum StageError {
     },
     #[error("the stage was cancelled")]
     Cancelled,
-    #[error("batch `{batch}` exceeded its deadline")]
-    Timeout { batch: String },
     #[error("activation `{activation}` trapped in {hook}: {message}")]
     Trap {
         activation: String,
         hook: &'static str,
         message: String,
     },
-    #[error(
-        "limit `{}` was exceeded: configured {}, observed {} {:?}",
-        detail.limit,
-        detail.configured,
-        detail.observed,
-        detail.unit
-    )]
-    LimitExceeded {
-        detail: LimitExceededDetail,
-        /// Only an attributable aggregate transport overflow may split.
-        split_eligible: bool,
-        /// Present when one assigned root owns the failure.
-        root: Option<ProjectRootId>,
-    },
-    #[error("the command attempt budget is exhausted")]
-    AttemptsExhausted,
-    #[error(
-        "{scope} budget exhausted{}: configured {configured}, observed {observed}",
-        activation.as_deref().map(|id| format!(" for activation `{id}`")).unwrap_or_default()
-    )]
-    BudgetExhausted {
-        scope: &'static str,
-        activation: Option<String>,
-        configured: u64,
-        observed: u64,
-    },
-    #[error("missing limit `{limit}`")]
-    MissingLimit { limit: LimitId },
     #[error("observe must not write state")]
     ObserveStateWrite,
     #[error(
@@ -141,25 +111,6 @@ pub enum StageError {
     InvalidParticipation { message: String },
     #[error("the producer-contribution view is invalid: {message}")]
     InvalidPriorView { message: String },
-}
-
-impl StageError {
-    /// Whether §8.1 permits a deterministic batch split for this failure.
-    pub fn is_split_eligible(&self) -> bool {
-        matches!(
-            self,
-            Self::LimitExceeded {
-                split_eligible: true,
-                ..
-            }
-        )
-    }
-
-    /// A split is never allowed for cancellation, deadlines, traps or guest
-    /// errors.
-    pub fn permits_retry(&self) -> bool {
-        self.is_split_eligible()
-    }
 }
 
 /// The outer host error.

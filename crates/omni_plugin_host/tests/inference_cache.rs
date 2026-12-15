@@ -154,12 +154,6 @@ fn runtime(
         cache,
         inputs,
         scope,
-        max_candidates: 4,
-        max_body_bytes: 1 << 20,
-        max_total_bytes: 4 << 20,
-        max_command_lookup_bytes: 64 << 20,
-        max_provisional_records: 8,
-        max_provisional_bytes: 1 << 20,
     }
 }
 
@@ -287,7 +281,7 @@ async fn warm_rerun_reuses_the_record_and_mixed_batches_run_only_misses() {
 }
 
 #[tokio::test]
-async fn dropping_a_staged_host_releases_its_provisional_bytes() {
+async fn dropping_a_staged_host_discards_unpublished_records() {
     let cache = Arc::new(MemoryInferenceCache::default());
     let inputs = FakeInputs::valid();
     let scope = CacheScope::from_canonical_root(std::path::Path::new("/w"));
@@ -315,24 +309,15 @@ async fn dropping_a_staged_host_releases_its_provisional_bytes() {
         Host::start(&registry, host_config(), Arc::new(NeverCancelled))
             .expect("starts")
             .with_inference(runtime(cache, inputs, scope));
-    let budget = host.budget();
     host.run_inference_stage(&assignments(&["a", "b"]))
         .await
         .expect("cold");
-    assert!(
-        budget.lock().unwrap().retained_bytes() > 0,
-        "the records are staged"
-    );
+    assert_eq!(host.provisional_records().len(), 2);
     drop(host);
-    assert_eq!(
-        budget.lock().unwrap().retained_bytes(),
-        0,
-        "an early return that drops the host releases its staged bytes"
-    );
 }
 
 #[tokio::test]
-async fn attempted_corrupt_reads_consume_the_multi_root_lookup_allowance() {
+async fn corrupt_candidate_falls_back_to_live_execution() {
     let tmp = tempfile::tempdir().unwrap();
     let counting =
         Arc::new(CountingCache::new(DiskInferenceCache::new(tmp.path())));
@@ -381,7 +366,6 @@ async fn attempted_corrupt_reads_consume_the_multi_root_lookup_allowance() {
     for record in &records {
         publish_record(cache.as_ref(), &scope, record).await;
     }
-    let body_len = record_a.encode().unwrap().len() as u64;
     // Corrupt root a's body so the store reads and discards it while still
     // counting the attempted bytes.
     let records_dir = tmp
@@ -400,8 +384,7 @@ async fn attempted_corrupt_reads_consume_the_multi_root_lookup_allowance() {
         }
     }
 
-    let mut warm_runtime = runtime(cache, inputs, scope);
-    warm_runtime.max_command_lookup_bytes = body_len;
+    let warm_runtime = runtime(cache, inputs, scope);
     counting.lookups.store(0, Ordering::SeqCst);
     calls.store(0, Ordering::SeqCst);
     let mut warm =
@@ -413,13 +396,13 @@ async fn attempted_corrupt_reads_consume_the_multi_root_lookup_allowance() {
         .expect("stage");
     assert_eq!(
         calls.load(Ordering::SeqCst),
-        2,
-        "a's corrupt read exhausted the command allowance, so b also ran live"
+        1,
+        "only the corrupt candidate's root runs live"
     );
     assert_eq!(
         counting.lookups.load(Ordering::SeqCst),
-        1,
-        "root b's store lookup was skipped after the allowance was exhausted"
+        2,
+        "each root is queried independently"
     );
 }
 
@@ -486,7 +469,7 @@ async fn a_validated_candidate_that_fails_tracking_is_a_miss_not_a_hit() {
 }
 
 #[tokio::test]
-async fn a_hit_does_not_charge_candidates_it_never_applies() {
+async fn a_hit_does_not_run_the_hook() {
     let cache = Arc::new(MemoryInferenceCache::default());
     let inputs = FakeInputs::valid();
     let scope = CacheScope::from_canonical_root(std::path::Path::new("/w"));
@@ -513,11 +496,14 @@ async fn a_hit_does_not_charge_candidates_it_never_applies() {
         });
     let mut registry = HostRegistry::new();
     registry.register(cached_activation(handler));
-    let mut config = host_config();
-    config.budgets = omni_plugin_host::BudgetConfig::new(8, 100_000, 64, 8);
-    let mut cold = Host::start(&registry, config, Arc::new(NeverCancelled))
-        .expect("starts")
-        .with_inference(runtime(cache.clone(), inputs.clone(), scope.clone()));
+    let mut cold =
+        Host::start(&registry, host_config(), Arc::new(NeverCancelled))
+            .expect("starts")
+            .with_inference(runtime(
+                cache.clone(),
+                inputs.clone(),
+                scope.clone(),
+            ));
     cold.run_inference_stage(&assignments(&["a", "b"]))
         .await
         .expect("cold");
@@ -543,15 +529,14 @@ async fn a_hit_does_not_charge_candidates_it_never_applies() {
         publish_record(cache.as_ref(), &scope, &candidate).await;
     }
 
-    let mut config = host_config();
-    config.budgets = omni_plugin_host::BudgetConfig::new(8, 100_000, 64, 8);
     calls.store(0, Ordering::SeqCst);
-    let mut warm = Host::start(&registry, config, Arc::new(NeverCancelled))
-        .expect("starts")
-        .with_inference(runtime(cache, inputs, scope));
+    let mut warm =
+        Host::start(&registry, host_config(), Arc::new(NeverCancelled))
+            .expect("starts")
+            .with_inference(runtime(cache, inputs, scope));
     warm.run_inference_stage(&assignments(&["a", "b"]))
         .await
-        .expect("the first hit must leave budget for the next budgeted root");
+        .expect("both roots are served from cache");
     assert_eq!(
         calls.load(Ordering::SeqCst),
         0,
@@ -1039,7 +1024,7 @@ async fn no_permission_profile_disables_caching() {
 }
 
 #[tokio::test]
-async fn lookup_budget_and_cancelled_validation_keep_their_policies() {
+async fn cancelled_validation_is_fatal() {
     let cache = Arc::new(MemoryInferenceCache::default());
     let inputs = FakeInputs::valid();
     let scope = CacheScope::from_canonical_root(std::path::Path::new("/w"));
@@ -1079,19 +1064,6 @@ async fn lookup_budget_and_cancelled_validation_keep_their_policies() {
         .expect("cold");
     publish_record(cache.as_ref(), &scope, &cold.provisional_records()[0])
         .await;
-
-    // A lookup byte cap degrades to a live miss, not a failure.
-    let mut capped = runtime(cache.clone(), inputs.clone(), scope.clone());
-    capped.max_command_lookup_bytes = 0;
-    calls.store(0, Ordering::SeqCst);
-    let mut warm =
-        Host::start(&registry, host_config(), Arc::new(NeverCancelled))
-            .expect("starts")
-            .with_inference(capped);
-    warm.run_inference_stage(&assignments(&["a"]))
-        .await
-        .expect("budget miss");
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
 
     // A cancelled validation is fatal.
     inputs.cancelled.store(true, Ordering::SeqCst);
@@ -1150,12 +1122,6 @@ async fn unavailable_input_service_never_publishes_empty_evidence() {
         cache: cache.clone(),
         inputs: Arc::new(omni_plugin_host::UnavailableInferenceInputs),
         scope: CacheScope::from_canonical_root(std::path::Path::new("/w")),
-        max_candidates: 4,
-        max_body_bytes: 1 << 20,
-        max_total_bytes: 4 << 20,
-        max_command_lookup_bytes: 64 << 20,
-        max_provisional_records: 8,
-        max_provisional_bytes: 1 << 20,
     };
     let handler: Arc<InferFn> =
         Arc::new(|req: &omni_plugin::InferProjectsRequest| {

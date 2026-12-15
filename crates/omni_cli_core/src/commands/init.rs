@@ -116,7 +116,7 @@ pub async fn run(command: &InitCommand) -> eyre::Result<()> {
         .input_values(&pre_exec_values)
         .input_provider(&input_provider)
         .subscriber(&omni_messages::NoopSubscriber)
-        .contained_reads(None)
+        .contained_reads(false)
         .build();
 
     omni_generator::run(&generator, &run_config, &sys).await?;

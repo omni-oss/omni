@@ -1,20 +1,14 @@
 #![cfg(feature = "plugin")]
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use omni_plugin::{
-    Budget, BudgetError, ClaimQueries, ClaimQueryRequest, ClaimQueryResponse,
-    ErrorKind, ExistsRequest, InferProjectsHandler, InferProjectsRequest,
-    InferProjectsResponse, InferenceContext, LimitId, Limits, NeverCancelled,
-    OwnedPluginServices, ProjectDiscoveryError, ReadObservation, ReadRequest,
-    StateSnapshot, TrackedInputs,
+    ExistsRequest, InferProjectsResponse, NeverCancelled, OwnedPluginServices,
+    ProjectDiscoveryError, ReadObservation, ReadRequest, TrackedInputs,
 };
 use omni_plugin_configurations::PluginHook;
-use omni_plugin_runtime_wasm::discovery::{
-    CompiledCache, WasmProjectDiscovery,
-};
+use omni_plugin_runtime_wasm::discovery::CompiledCache;
 use omni_plugin_runtime_wasm::engine::{WasmEngine, WasmEngineConfig};
 
 fn fixture() -> Vec<u8> {
@@ -30,11 +24,7 @@ fn fixture() -> Vec<u8> {
 
 fn cache() -> CompiledCache {
     let config = WasmEngineConfig::default();
-    CompiledCache::new(
-        WasmEngine::new(config.clone()).expect("engine"),
-        4,
-        config.max_retained_component_bytes as usize,
-    )
+    CompiledCache::new(WasmEngine::new(config).expect("engine"))
 }
 
 struct Inputs;
@@ -60,85 +50,12 @@ impl TrackedInputs for Inputs {
     }
 }
 
-struct SlowInputs;
-
-#[async_trait]
-impl TrackedInputs for SlowInputs {
-    async fn read(
-        &self,
-        _request: ReadRequest,
-    ) -> Result<ReadObservation, ProjectDiscoveryError> {
-        // The guest calls read first; this future must be dropped when the
-        // attempt deadline fires.
-        tokio::time::sleep(Duration::from_secs(30)).await;
-        Ok(ReadObservation::Missing {
-            path: omni_plugin::WorkspacePath::parse("@project/package.json")
-                .expect("path"),
-        })
-    }
-
-    async fn exists(
-        &self,
-        _request: ExistsRequest,
-    ) -> Result<bool, ProjectDiscoveryError> {
-        Ok(false)
-    }
-}
-
-struct NoClaims;
-
-#[async_trait]
-impl ClaimQueries for NoClaims {
-    async fn claims(
-        &self,
-        _request: ClaimQueryRequest,
-    ) -> Result<ClaimQueryResponse, ProjectDiscoveryError> {
-        Ok(ClaimQueryResponse {
-            results: Vec::new(),
-        })
-    }
-}
-
-struct NoBudget;
-
-#[async_trait]
-impl Budget for NoBudget {
-    async fn remaining(&self, _limit: LimitId) -> Result<u64, BudgetError> {
-        Ok(u64::MAX)
-    }
-
-    async fn check(
-        &self,
-        _limit: LimitId,
-        _amount: u64,
-    ) -> Result<u64, BudgetError> {
-        Ok(u64::MAX)
-    }
-}
-
-fn services(
-    inputs: Arc<dyn TrackedInputs>,
-    limits: &Limits,
-) -> OwnedPluginServices {
+fn services(inputs: Arc<dyn TrackedInputs>) -> OwnedPluginServices {
     OwnedPluginServices {
         inputs: Some(inputs),
-        limits: Some(Arc::new(limits.clone())),
+        cancellation: Some(Arc::new(NeverCancelled)),
         ..Default::default()
     }
-}
-
-fn limits(batch_ms: u64, output_bytes: u64) -> Limits {
-    let mut limits = Limits::new();
-    limits
-        .set(LimitId::HookBatchDeadline, batch_ms)
-        .expect("batch deadline");
-    limits
-        .set(LimitId::MaxOutputBytes, output_bytes)
-        .expect("output cap");
-    limits
-        .set(LimitId::MaxReadBytes, 1 << 20)
-        .expect("read cap");
-    limits
 }
 
 fn request(root: &str, declined: bool) -> String {
@@ -153,14 +70,13 @@ fn request(root: &str, declined: bool) -> String {
 async fn fresh_and_reused_instances_and_retry_match() {
     let cache = cache();
     let plugin = cache.get_or_compile(&fixture()).expect("compile");
-    let services = services(Arc::new(Inputs), &limits(500, 1 << 20));
+    let services = services(Arc::new(Inputs));
 
     let first = plugin
         .invoke(
             PluginHook::InferProjects,
             request(".", false),
             services.clone(),
-            Duration::from_millis(500),
         )
         .await
         .expect("first");
@@ -169,7 +85,6 @@ async fn fresh_and_reused_instances_and_retry_match() {
             PluginHook::InferProjects,
             request(".", false),
             services.clone(),
-            Duration::from_millis(500),
         )
         .await
         .expect("reused");
@@ -180,19 +95,13 @@ async fn fresh_and_reused_instances_and_retry_match() {
             PluginHook::InferProjects,
             r#"{"root":".","TRAP":true}"#.into(),
             services.clone(),
-            Duration::from_millis(500),
         )
         .await
         .expect_err("trap");
     assert!(format!("{error}").contains("trap"), "{error}");
 
     let retried = plugin
-        .invoke(
-            PluginHook::InferProjects,
-            request(".", false),
-            services,
-            Duration::from_millis(500),
-        )
+        .invoke(PluginHook::InferProjects, request(".", false), services)
         .await
         .expect("engine is usable after a trap");
     assert_eq!(first, retried);
@@ -200,117 +109,16 @@ async fn fresh_and_reused_instances_and_retry_match() {
 }
 
 #[tokio::test]
-async fn output_cap_rejects_oversized_output_before_decode() {
-    let cache = cache();
-    // The fixture's accepted-project output is larger than one byte, so a
-    // one-byte transport cap proves the adapter checks the encoded response
-    // before the host decodes or commits it.
-    let limits = limits(2_000, 1);
-    let discovery = Arc::new(WasmProjectDiscovery::new(
-        Arc::new(cache),
-        Arc::from(fixture()),
-    ));
-    let inputs = Arc::new(Inputs) as Arc<dyn TrackedInputs>;
-    let owned = services(Arc::clone(&inputs), &limits);
-    let state = StateSnapshot::default();
-    let claim_queries = NoClaims;
-    let budget = NoBudget;
-    let ctx = InferenceContext {
-        inputs: inputs.as_ref(),
-        claims: &claim_queries,
-        state: &state,
-        limits: &limits,
-        cancellation: &NeverCancelled,
-        budget: &budget,
-        owned: Some(owned),
-    };
-    let request: InferProjectsRequest =
-        serde_json::from_value(serde_json::json!({
-            "envelope": {
-                "protocol": "0.1.0",
-                "module": {"name": "project_discovery", "api": "0.1.0"},
-                "hook": "infer-projects",
-                "invocation_id": "cap",
-                "options": {},
-                "negotiated_features": [],
-                "limits": {}
-            },
-            "roots": [{"root": "."}]
-        }))
-        .expect("request");
-
-    let started = Instant::now();
-    let error = discovery
-        .infer_projects(&ctx, request)
-        .await
-        .expect_err("output must be capped");
-    assert!(started.elapsed() < Duration::from_secs(2));
-    assert_eq!(error.kind, ErrorKind::LimitExceeded, "{error}");
-    let detail = error.detail.expect("limit detail");
-    assert_eq!(detail.limit, Some(LimitId::MaxOutputBytes));
-    assert_eq!(detail.configured, Some(1));
-    assert!(detail.observed.expect("observed") > 1);
-}
-
-#[tokio::test]
-async fn slow_host_read_is_dropped_near_the_deadline() {
-    let cache = cache();
-    let limits = limits(50, 1 << 20);
-    let discovery = Arc::new(WasmProjectDiscovery::new(
-        Arc::new(cache),
-        Arc::from(fixture()),
-    ));
-    let inputs = Arc::new(SlowInputs) as Arc<dyn TrackedInputs>;
-    let owned = services(Arc::clone(&inputs), &limits);
-    let state = StateSnapshot::default();
-    let claim_queries = NoClaims;
-    let budget = NoBudget;
-    let ctx = InferenceContext {
-        inputs: inputs.as_ref(),
-        claims: &claim_queries,
-        state: &state,
-        limits: &limits,
-        cancellation: &NeverCancelled,
-        budget: &budget,
-        owned: Some(owned),
-    };
-    let request: InferProjectsRequest =
-        serde_json::from_value(serde_json::json!({
-            "envelope": {
-                "protocol": "0.1.0",
-                "module": {"name": "project_discovery", "api": "0.1.0"},
-                "hook": "infer-projects",
-                "invocation_id": "slow",
-                "options": {},
-                "negotiated_features": [],
-                "limits": {}
-            },
-            "roots": [{"root": "."}]
-        }))
-        .expect("request");
-
-    let started = Instant::now();
-    let error = discovery
-        .infer_projects(&ctx, request)
-        .await
-        .expect_err("slow read must be cancelled");
-    let elapsed = started.elapsed();
-    assert!(elapsed < Duration::from_secs(2), "elapsed {elapsed:?}");
-    assert_eq!(error.kind, ErrorKind::Timeout, "{error}");
-}
-
-#[tokio::test]
 async fn guest_switches_exercise_empty_claims_read_and_exists() {
     let cache = cache();
     let plugin = cache.get_or_compile(&fixture()).expect("compile");
-    let services = services(Arc::new(Inputs), &limits(500, 1 << 20));
+    let services = services(Arc::new(Inputs));
 
     let empty = plugin
         .invoke(
             PluginHook::InferProjects,
             r#"{"root":".","EMPTY":true}"#.into(),
             services.clone(),
-            Duration::from_millis(500),
         )
         .await
         .expect("empty accepted project");
@@ -326,7 +134,6 @@ async fn guest_switches_exercise_empty_claims_read_and_exists() {
             PluginHook::InferProjects,
             r#"{"root":".","CLAIMS":true}"#.into(),
             services.clone(),
-            Duration::from_millis(500),
         )
         .await
         .expect("decline with supporting data");
@@ -338,12 +145,7 @@ async fn guest_switches_exercise_empty_claims_read_and_exists() {
     for switch in ["EXISTS", "READ_RESULT"] {
         let request = format!(r#"{{"root":".","{switch}":true}}"#);
         plugin
-            .invoke(
-                PluginHook::InferProjects,
-                request,
-                services.clone(),
-                Duration::from_millis(500),
-            )
+            .invoke(PluginHook::InferProjects, request, services.clone())
             .await
             .unwrap_or_else(|error| panic!("{switch}: {error}"));
     }

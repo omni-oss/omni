@@ -10,7 +10,6 @@ extends:
 dependencies:
   - omni_capabilities
   - omni_capability_sys
-  - omni_containment_configurations
   - omni_diagnostic
   - omni_input_view
   - omni_path_utils

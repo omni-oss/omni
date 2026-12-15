@@ -115,7 +115,6 @@ fn fixture() -> Fixture {
         bindings,
         auth,
         rows,
-        test_limits(),
     );
     Fixture { stage }
 }
@@ -291,7 +290,6 @@ fn all_without_a_type_authorized_package_system_pair_is_denied() {
             "@t/p4",
             identity_claim(core_system("npm"), "npm-pkg", "packages/app"),
         )],
-        test_limits(),
     );
     assert_eq!(
         names(&stage, identity_query(ClaimScope::All {}, None, 10))
@@ -315,7 +313,7 @@ fn malformed_and_unknown_systems_are_invalid_query() {
 }
 
 #[test]
-fn empty_success_and_page_limits_are_distinct() {
+fn empty_success_and_large_page_requests_are_valid() {
     let fixture = fixture();
     let stage = &fixture.stage;
 
@@ -330,40 +328,12 @@ fn empty_success_and_page_limits_are_distinct() {
         .unwrap();
     assert!(response.results[0].items.is_empty());
 
-    let over_limit = identity_query(ClaimScope::All {}, None, 1000);
-    assert_eq!(
+    assert!(
         stage
             .query(omni_plugin::ClaimQueryRequest {
-                queries: vec![over_limit],
+                queries: vec![identity_query(ClaimScope::All {}, None, 1000)],
             })
-            .unwrap_err()
-            .kind,
-        QueryErrorKind::InvalidQuery
-    );
-
-    let too_many = omni_plugin::ClaimQueryRequest {
-        queries: (0..17)
-            .map(|_| identity_query(ClaimScope::All {}, None, 1))
-            .collect(),
-    };
-    assert_eq!(
-        stage.query(too_many).unwrap_err().kind,
-        QueryErrorKind::LimitExceeded
-    );
-
-    let mut small = stage.clone();
-    small
-        .limits
-        .set(omni_plugin::LimitId::MaxPageBytes, 1)
-        .unwrap();
-    assert_eq!(
-        small
-            .query(omni_plugin::ClaimQueryRequest {
-                queries: vec![identity_query(ClaimScope::All {}, None, 10)],
-            })
-            .unwrap_err()
-            .kind,
-        QueryErrorKind::LimitExceeded
+            .is_ok()
     );
 }
 
@@ -401,7 +371,6 @@ fn slot_kinds_must_be_published_by_the_producer() {
         BTreeMap::from([("p".to_owned(), "@t/p5".to_owned())]),
         auth,
         Vec::new(),
-        test_limits(),
     );
     let query = ClaimQuery::WorkspaceMembership {
         scope: ClaimScope::All {},
@@ -505,7 +474,6 @@ fn snapshot_fingerprint_is_a_fixed_size_digest() {
         BTreeMap::new(),
         omni_plugin::ClaimQueryAuthorization::default(),
         Vec::new(),
-        test_limits(),
     );
     assert_ne!(digest, ClaimStage::snapshot_fingerprint(&other.rows));
 }
@@ -562,26 +530,6 @@ async fn fatal_query_errors_are_recorded_and_subject_detail_is_preserved() {
     assert!(fixture.stage.first_error().is_some());
 }
 
-#[tokio::test]
-async fn query_work_is_charged_to_the_command_ledger() {
-    use omni_plugin_host::{BudgetConfig, BudgetLedger};
-    use std::sync::{Arc, Mutex};
-    let fixture = fixture();
-    let ledger = Arc::new(Mutex::new(BudgetLedger::new(BudgetConfig::new(
-        100, 100, 8, 0,
-    ))));
-    let stage = fixture.stage.with_budget(ledger.clone());
-    stage
-        .query(omni_plugin::ClaimQueryRequest {
-            queries: vec![
-                identity_query(ClaimScope::All {}, None, 2),
-                identity_query(ClaimScope::All {}, None, 2),
-            ],
-        })
-        .expect("scan work fits");
-    assert_eq!(ledger.lock().unwrap().host_used(), 8);
-}
-
 #[test]
 fn invalid_page_shape_wins_over_cursor_validation() {
     let fixture = fixture();
@@ -604,9 +552,7 @@ fn invalid_page_shape_wins_over_cursor_validation() {
 }
 
 #[tokio::test]
-async fn large_nonmatching_snapshot_fails_scan_reservation() {
-    use omni_plugin_host::{BudgetConfig, BudgetLedger};
-    use std::sync::{Arc, Mutex};
+async fn large_nonmatching_snapshot_is_a_valid_empty_result() {
     let fixture = fixture();
     let mut stage = fixture.stage.clone();
     stage.rows = (0..100)
@@ -621,31 +567,20 @@ async fn large_nonmatching_snapshot_fails_scan_reservation() {
             )
         })
         .collect();
-    let ledger = Arc::new(Mutex::new(BudgetLedger::new(BudgetConfig::new(
-        1, 100, 8, 0,
-    ))));
-    let stage = stage.with_budget(ledger.clone());
     let mut query = identity_query(ClaimScope::All {}, None, 10);
     if let ClaimQuery::PackageIdentity { filter, .. } = &mut query {
         filter.name = Some("does-not-match".into());
     }
-    let error = stage
+    let response = stage
         .query(omni_plugin::ClaimQueryRequest {
             queries: vec![query],
         })
-        .unwrap_err();
-    assert_eq!(error.kind, QueryErrorKind::LimitExceeded);
-    let detail = error.detail.expect("budget detail");
-    assert_eq!(detail.scope, Some(omni_plugin::LimitScope::Command));
-    assert_eq!(detail.configured, Some(1));
-    assert_eq!(detail.observed, Some(100));
-    assert_eq!(ledger.lock().unwrap().host_used(), 0);
+        .unwrap();
+    assert!(response.results[0].items.is_empty());
 }
 
 #[tokio::test]
 async fn invalid_cursor_still_charges_scan_work() {
-    use omni_plugin_host::{BudgetConfig, BudgetLedger};
-    use std::sync::{Arc, Mutex};
     let fixture = fixture();
     let mut stage = fixture.stage.clone();
     stage.rows = (0..100)
@@ -660,10 +595,6 @@ async fn invalid_cursor_still_charges_scan_work() {
             )
         })
         .collect();
-    let ledger = Arc::new(Mutex::new(BudgetLedger::new(BudgetConfig::new(
-        10_000, 10_000, 8, 0,
-    ))));
-    let stage = stage.with_budget(ledger.clone());
     let mut query = identity_query(ClaimScope::All {}, None, 10);
     if let ClaimQuery::PackageIdentity { page, .. } = &mut query {
         page.cursor = Some(omni_plugin::Cursor::new(b"bad".to_vec()));
@@ -677,7 +608,6 @@ async fn invalid_cursor_still_charges_scan_work() {
             .kind,
         QueryErrorKind::InvalidCursor
     );
-    assert_eq!(ledger.lock().unwrap().host_used(), 100);
 }
 
 #[test]
@@ -718,9 +648,7 @@ fn two_queries_issue_distinct_cursors_in_one_invocation() {
 }
 
 #[tokio::test]
-async fn invalid_cursor_charges_only_the_scanned_queries() {
-    use omni_plugin_host::{BudgetConfig, BudgetLedger};
-    use std::sync::{Arc, Mutex};
+async fn invalid_cursor_stops_before_later_queries() {
     let fixture = fixture();
     let mut stage = fixture.stage.clone();
     stage.rows = (0..100)
@@ -735,10 +663,6 @@ async fn invalid_cursor_charges_only_the_scanned_queries() {
             )
         })
         .collect();
-    let ledger = Arc::new(Mutex::new(BudgetLedger::new(BudgetConfig::new(
-        10_000, 10_000, 8, 0,
-    ))));
-    let stage = stage.with_budget(ledger.clone());
     let mut bad = identity_query(ClaimScope::All {}, None, 10);
     if let ClaimQuery::PackageIdentity { page, .. } = &mut bad {
         page.cursor = Some(omni_plugin::Cursor::new(b"bad".to_vec()));
@@ -753,45 +677,4 @@ async fn invalid_cursor_charges_only_the_scanned_queries() {
             .kind,
         QueryErrorKind::InvalidCursor
     );
-    assert_eq!(ledger.lock().unwrap().host_used(), 100);
-}
-
-#[tokio::test]
-async fn failed_scan_reservation_admits_no_work() {
-    use omni_plugin_host::{BudgetConfig, BudgetLedger};
-    use std::sync::{Arc, Mutex};
-    let fixture = fixture();
-    let mut stage = fixture.stage.clone();
-    stage.rows = (0..100)
-        .map(|index| {
-            raw(
-                "@t/consumer",
-                identity_claim(
-                    core_system("cargo"),
-                    &format!("pkg-{index}"),
-                    "packages/app",
-                ),
-            )
-        })
-        .collect();
-    let ledger = Arc::new(Mutex::new(BudgetLedger::new(BudgetConfig::new(
-        1, 10_000, 8, 0,
-    ))));
-    let stage = stage.with_budget(ledger.clone());
-    let error = stage
-        .query(omni_plugin::ClaimQueryRequest {
-            queries: vec![
-                identity_query(ClaimScope::All {}, None, 10),
-                identity_query(ClaimScope::All {}, Some("cargo"), 10),
-            ],
-        })
-        .unwrap_err();
-    assert_eq!(error.kind, QueryErrorKind::LimitExceeded);
-    assert_eq!(
-        error.detail.as_ref().and_then(|detail| detail.observed),
-        Some(100)
-    );
-    let ledger = ledger.lock().unwrap();
-    assert_eq!(ledger.host_used(), 0);
-    assert_eq!(ledger.plugin_used("@t/consumer"), 0);
 }

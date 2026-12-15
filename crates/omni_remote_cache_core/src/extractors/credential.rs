@@ -64,7 +64,7 @@ mod tests {
         for value in values {
             parts.headers.append(
                 header::AUTHORIZATION,
-                HeaderValue::from_str(value).unwrap(),
+                HeaderValue::from_bytes(value.as_bytes()).unwrap(),
             );
         }
         Credential::from_request_parts(&mut parts, &()).await

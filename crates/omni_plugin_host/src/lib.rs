@@ -10,7 +10,7 @@
 //!   stage commits;
 //! - §6.1 dispositions, dependency-ordered inference and prior contributions;
 //! - claim/query authorization, filtering and cursor paging;
-//! - command and per-plugin budgets, including split recovery.
+//! - root-count batch configuration.
 //!
 //! P04.2-P04.5 lowering, apply, defaults and activation composition live here;
 //! P07/P08 provide cache storage and pass wiring.
@@ -21,7 +21,6 @@ mod build;
 
 pub mod activation;
 pub mod apply;
-pub mod budget;
 pub mod claims;
 pub mod composition;
 pub mod defaults;
@@ -46,7 +45,6 @@ pub use apply::{
     ApplyError, ApplyReport, ApplySelection, ApplySkipReason, SkippedApply,
     apply_files,
 };
-pub use budget::{BatchConfig, BudgetConfig, BudgetLedger, bounded_batches};
 pub use claims::{
     ClaimStage, add_row_subjects, build_authorization, parse_claim_query,
     parse_claim_query_request,
@@ -68,11 +66,10 @@ pub use external::{
     ExternalPluginRegistrationSource,
 };
 pub use host::{
-    AssignedRoot, Assignments, FilterStageOutcome, Host, HostConfig,
-    HostMetrics, InferenceOutcomeCounts, InferenceStageOutcome,
+    AssignedRoot, Assignments, BatchConfig, FilterStageOutcome, Host,
+    HostConfig, HostMetrics, InferenceOutcomeCounts, InferenceStageOutcome,
     ObserveStageOutcome, PublishToken, ResolutionStageOutcome,
     discovery_host_config, materialize_prior_contributions,
-    resolve_budget_config,
 };
 pub use identity::{
     ArtifactIdentity, CLAIM_COMPATIBILITY_VERSION, GrantIdentity,

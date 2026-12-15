@@ -9,8 +9,8 @@ use omni_configurations::{
     ProjectionId, ProjectionRoutes, SourceConfig, types::SingleOrMany,
 };
 use omni_input_view::{
-    AuthDecision, AuthError, InputAuthorizer, InputBudget, InputLimits,
-    InputView, InputViewOptions, SymlinkPolicy,
+    AuthDecision, AuthError, InputAuthorizer, InputView, InputViewOptions,
+    SymlinkPolicy,
 };
 use omni_path_utils::WorkspacePath;
 use omni_remote_source::{
@@ -22,9 +22,8 @@ use omni_remote_source::{
     refs::RefUpdate,
 };
 use omni_remote_source_contributors::{
-    GeneratorRemoteContributor, MAX_PLUGIN_SOURCES, PluginRemoteContributor,
-    PluginSourceLimits, PluginSourceResolver, ProjectionRemoteContributor,
-    expand_packs,
+    GeneratorRemoteContributor, PluginRemoteContributor, PluginSourceResolver,
+    ProjectionRemoteContributor, expand_packs,
 };
 use system_traits::impls::RealSys;
 use tempfile::TempDir;
@@ -119,7 +118,6 @@ fn git_source(uri: &Url) -> SourceConfig {
 #[tokio::test]
 async fn generator_contributor_materializes_git_sources() {
     if !git_available() {
-        eprintln!("skipping: `git` is not available on PATH");
         return;
     }
 
@@ -153,7 +151,6 @@ async fn generator_contributor_materializes_git_sources() {
 #[tokio::test]
 async fn generator_contributor_leases_its_checkouts_into_the_install_set() {
     if !git_available() {
-        eprintln!("skipping: `git` is not available on PATH");
         return;
     }
 
@@ -188,7 +185,6 @@ async fn generator_contributor_leases_its_checkouts_into_the_install_set() {
 #[tokio::test]
 async fn a_peer_prune_protects_a_contributors_references() {
     if !git_available() {
-        eprintln!("skipping: `git` is not available on PATH");
         return;
     }
 
@@ -230,7 +226,6 @@ async fn a_peer_prune_protects_a_contributors_references() {
 #[tokio::test]
 async fn projection_contributor_recurses_meta_bundles_to_git_children() {
     if !git_available() {
-        eprintln!("skipping: `git` is not available on PATH");
         return;
     }
 
@@ -289,7 +284,6 @@ async fn projection_contributor_recurses_meta_bundles_to_git_children() {
 #[tokio::test]
 async fn a_git_pack_and_everything_nested_in_it_is_not_local() {
     if !git_available() {
-        eprintln!("skipping: `git` is not available on PATH");
         return;
     }
 
@@ -340,7 +334,6 @@ async fn a_git_pack_and_everything_nested_in_it_is_not_local() {
 #[tokio::test]
 async fn packs_sharing_a_root_keep_their_own_locality() {
     if !git_available() {
-        eprintln!("skipping: `git` is not available on PATH");
         return;
     }
 
@@ -406,7 +399,6 @@ async fn packs_sharing_a_root_keep_their_own_locality() {
 #[tokio::test]
 async fn expanded_packs_hold_leases_on_every_git_root_they_read() {
     if !git_available() {
-        eprintln!("skipping: `git` is not available on PATH");
         return;
     }
     let (_repo, url, _) = build_repo(&[
@@ -483,9 +475,7 @@ fn containment_supported() -> bool {
         dir.path(),
         InputViewOptions {
             authorizer: Arc::new(AllowAll),
-            limits: InputLimits::default(),
             symlinks: SymlinkPolicy::Reject,
-            budget: Some(Arc::new(InputBudget::new(InputLimits::default()))),
         },
     ) {
         Ok(_) => true,
@@ -506,11 +496,9 @@ fn plugin_entries(value: serde_json::Value) -> Vec<PluginSourceConfiguration> {
 #[tokio::test]
 async fn plugin_contributor_materializes_enabled_git_sources() {
     if !containment_supported() {
-        eprintln!("skipping: containment is unsupported");
         return;
     }
     if !git_available() {
-        eprintln!("skipping: `git` is not available on PATH");
         return;
     }
 
@@ -531,7 +519,6 @@ async fn plugin_contributor_materializes_enabled_git_sources() {
             "subdir": "plugins/frontend/"
         }])),
         ".",
-        PluginSourceLimits::default(),
     );
 
     let refs = contributor
@@ -555,11 +542,9 @@ async fn plugin_contributor_materializes_enabled_git_sources() {
 #[tokio::test]
 async fn plugin_contributor_deduplicates_one_repo_across_subdirs() {
     if !containment_supported() {
-        eprintln!("skipping: containment is unsupported");
         return;
     }
     if !git_available() {
-        eprintln!("skipping: `git` is not available on PATH");
         return;
     }
 
@@ -583,7 +568,6 @@ async fn plugin_contributor_deduplicates_one_repo_across_subdirs() {
             {"source": "git", "uri": url, "rev": "main", "subdir": "two"}
         ])),
         ".",
-        PluginSourceLimits::default(),
     );
 
     let refs = contributor
@@ -591,65 +575,6 @@ async fn plugin_contributor_deduplicates_one_repo_across_subdirs() {
         .await
         .expect("contribute");
 
-    assert_eq!(refs.len(), 1);
-    assert_eq!(refs[0].pin, commit);
-}
-
-#[tokio::test]
-async fn plugin_contributor_cap_counts_only_git_sources() {
-    if !containment_supported() {
-        eprintln!("skipping: containment is unsupported");
-        return;
-    }
-    if !git_available() {
-        eprintln!("skipping: `git` is not available on PATH");
-        return;
-    }
-
-    let (_src, url, commit) = build_repo(&[
-        (
-            "plugin.omni.yaml",
-            "name: \"@acme/cap\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {}\n",
-        ),
-        ("dist/plugin.wasm", "module"),
-    ]);
-    let (_ws, sources_root) = workspace();
-    let ws = tempfile::tempdir().unwrap();
-    let local = ws.path().join("plugin");
-    std::fs::create_dir_all(local.join("dist")).unwrap();
-    std::fs::write(
-        local.join("plugin.omni.yaml"),
-        "name: \"@acme/local\"\nversion: \"1.0.0\"\nprotocol: \">=0.1.0\"\nruntime: wasm\nentry: dist/plugin.wasm\nmodules: {}\n",
-    )
-    .unwrap();
-    std::fs::write(local.join("dist/plugin.wasm"), b"module").unwrap();
-    let manager = manager(&sources_root).await;
-    let mut list = Vec::new();
-    for index in 0..MAX_PLUGIN_SOURCES {
-        list.push(serde_json::json!({
-            "source": "builtin",
-            "name": format!("@omni/plugin-{index}")
-        }));
-    }
-    list.push(serde_json::json!({
-        "source": "local",
-        "path": "./plugin"
-    }));
-    list.push(serde_json::json!({
-        "source": "git",
-        "uri": url,
-        "rev": "main"
-    }));
-    let contributor = PluginRemoteContributor::new(
-        plugin_entries(serde_json::Value::Array(list)),
-        ws.path(),
-        PluginSourceLimits::default(),
-    );
-
-    let refs = contributor
-        .contribute(&manager, &InstallOptions::default(), &LeaseSet::new())
-        .await
-        .expect("contribute");
     assert_eq!(refs.len(), 1);
     assert_eq!(refs[0].pin, commit);
 }
@@ -668,11 +593,9 @@ fn plugin_git_entry(url: &Url) -> PluginSourceConfiguration {
 #[tokio::test]
 async fn plugin_contributor_reuses_a_locked_pin_without_the_source() {
     if !containment_supported() {
-        eprintln!("skipping: containment is unsupported");
         return;
     }
     if !git_available() {
-        eprintln!("skipping: `git` is not available on PATH");
         return;
     }
 
@@ -685,11 +608,8 @@ async fn plugin_contributor_reuses_a_locked_pin_without_the_source() {
     ]);
     let (_ws, sources_root) = workspace();
     let first_manager = manager(&sources_root).await;
-    let contributor = PluginRemoteContributor::new(
-        vec![plugin_git_entry(&url)],
-        ".",
-        PluginSourceLimits::default(),
-    );
+    let contributor =
+        PluginRemoteContributor::new(vec![plugin_git_entry(&url)], ".");
     let refs = contributor
         .contribute(
             &first_manager,
@@ -703,11 +623,8 @@ async fn plugin_contributor_reuses_a_locked_pin_without_the_source() {
 
     drop(src); // the original repository is now unreachable
     let reused_manager = manager(&sources_root).await;
-    let contributor = PluginRemoteContributor::new(
-        vec![plugin_git_entry(&url)],
-        ".",
-        PluginSourceLimits::default(),
-    );
+    let contributor =
+        PluginRemoteContributor::new(vec![plugin_git_entry(&url)], ".");
     let refs = contributor
         .contribute(
             &reused_manager,
@@ -722,11 +639,9 @@ async fn plugin_contributor_reuses_a_locked_pin_without_the_source() {
 #[tokio::test]
 async fn plugin_contributor_update_advances_a_mutable_ref() {
     if !containment_supported() {
-        eprintln!("skipping: containment is unsupported");
         return;
     }
     if !git_available() {
-        eprintln!("skipping: `git` is not available on PATH");
         return;
     }
 
@@ -739,11 +654,8 @@ async fn plugin_contributor_update_advances_a_mutable_ref() {
     ]);
     let (_ws, sources_root) = workspace();
     let manager = manager(&sources_root).await;
-    let contributor = PluginRemoteContributor::new(
-        vec![plugin_git_entry(&url)],
-        ".",
-        PluginSourceLimits::default(),
-    );
+    let contributor =
+        PluginRemoteContributor::new(vec![plugin_git_entry(&url)], ".");
     let refs = contributor
         .contribute(&manager, &InstallOptions::default(), &LeaseSet::new())
         .await
@@ -755,22 +667,16 @@ async fn plugin_contributor_update_advances_a_mutable_ref() {
     git(src.path(), &["commit", "-q", "-m", "second"]);
     let second = git(src.path(), &["rev-parse", "HEAD"]);
 
-    let contributor = PluginRemoteContributor::new(
-        vec![plugin_git_entry(&url)],
-        ".",
-        PluginSourceLimits::default(),
-    );
+    let contributor =
+        PluginRemoteContributor::new(vec![plugin_git_entry(&url)], ".");
     let refs = contributor
         .contribute(&manager, &InstallOptions::default(), &LeaseSet::new())
         .await
         .unwrap();
     assert_eq!(refs[0].pin, first, "ordinary install must keep the lock");
 
-    let contributor = PluginRemoteContributor::new(
-        vec![plugin_git_entry(&url)],
-        ".",
-        PluginSourceLimits::default(),
-    );
+    let contributor =
+        PluginRemoteContributor::new(vec![plugin_git_entry(&url)], ".");
     let refs = contributor
         .contribute(
             &manager,
@@ -786,11 +692,9 @@ async fn plugin_contributor_update_advances_a_mutable_ref() {
 #[tokio::test]
 async fn plugin_contributor_rejects_a_symlinked_subdir() {
     if !containment_supported() {
-        eprintln!("skipping: containment is unsupported");
         return;
     }
     if !git_available() {
-        eprintln!("skipping: `git` is not available on PATH");
         return;
     }
 
@@ -821,7 +725,6 @@ async fn plugin_contributor_rejects_a_symlinked_subdir() {
             "subdir": "plugins/frontend"
         }])),
         ".",
-        PluginSourceLimits::default(),
     );
     let error = contributor
         .contribute(&manager, &InstallOptions::default(), &LeaseSet::new())
@@ -836,7 +739,6 @@ async fn plugin_contributor_rejects_a_symlinked_subdir() {
 #[tokio::test]
 async fn plugin_contributor_missing_source_reports_locator_and_hint() {
     if !git_available() {
-        eprintln!("skipping: `git` is not available on PATH");
         return;
     }
 
@@ -850,11 +752,8 @@ async fn plugin_contributor_missing_source_reports_locator_and_hint() {
     drop(src);
     let (_ws, sources_root) = workspace();
     let manager = manager(&sources_root).await;
-    let contributor = PluginRemoteContributor::new(
-        vec![plugin_git_entry(&url)],
-        ".",
-        PluginSourceLimits::default(),
-    );
+    let contributor =
+        PluginRemoteContributor::new(vec![plugin_git_entry(&url)], ".");
     let error = contributor
         .contribute(&manager, &InstallOptions::default(), &LeaseSet::new())
         .await
@@ -883,11 +782,9 @@ async fn plugin_contributor_missing_source_reports_locator_and_hint() {
 #[tokio::test]
 async fn two_concurrent_plugin_resolves_share_one_checkout() {
     if !containment_supported() {
-        eprintln!("skipping: containment is unsupported");
         return;
     }
     if !git_available() {
-        eprintln!("skipping: `git` is not available on PATH");
         return;
     }
 
@@ -900,13 +797,7 @@ async fn two_concurrent_plugin_resolves_share_one_checkout() {
     ]);
     let (_ws, sources_root) = workspace();
     let manager = manager(&sources_root).await;
-    let make = || {
-        PluginSourceResolver::new(
-            vec![plugin_git_entry(&url)],
-            ".",
-            PluginSourceLimits::default(),
-        )
-    };
+    let make = || PluginSourceResolver::new(vec![plugin_git_entry(&url)], ".");
     let first = make();
     let second = make();
     let options = InstallOptions::default();
@@ -947,11 +838,9 @@ async fn two_concurrent_plugin_resolves_share_one_checkout() {
 #[tokio::test]
 async fn resolved_git_subdir_is_normalized_for_identity() {
     if !containment_supported() {
-        eprintln!("skipping: containment is unsupported");
         return;
     }
     if !git_available() {
-        eprintln!("skipping: `git` is not available on PATH");
         return;
     }
 
@@ -972,7 +861,6 @@ async fn resolved_git_subdir_is_normalized_for_identity() {
             "subdir": "plugins//frontend/"
         }])),
         ".",
-        PluginSourceLimits::default(),
     );
     let sources = resolver
         .resolve(&manager, &InstallOptions::default(), &LeaseSet::new())

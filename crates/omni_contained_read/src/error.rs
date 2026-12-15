@@ -28,9 +28,6 @@ pub fn to_io_error(error: InputError) -> io::Error {
         | E::NotRegular { .. } => K::PermissionDenied,
         E::NotDirectory { .. }
         | E::InvalidPath(_)
-        | E::TooLarge { .. }
-        | E::Budget(_)
-        | E::CommandBudget(_)
         | E::SymlinkPolicyUnsupported => K::InvalidInput,
         E::ContainmentUnsupported => K::Unsupported,
         E::Io { kind, .. } => *kind,
@@ -50,9 +47,7 @@ pub fn to_io_error(error: InputError) -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use omni_input_view::{
-        BudgetKind, DenyCause, DenyReason, EntryKind, NameProblem,
-    };
+    use omni_input_view::{DenyCause, DenyReason, EntryKind, NameProblem};
     use omni_path_utils::{WorkspacePath, WorkspacePathError};
 
     use super::*;
@@ -132,25 +127,6 @@ mod tests {
                 InputError::InvalidPath(WorkspacePathError::Empty),
                 K::InvalidInput,
                 "input_view.invalid_path",
-            ),
-            (
-                InputError::TooLarge {
-                    path: wp("a/b"),
-                    len: 2,
-                    limit: 1,
-                },
-                K::InvalidInput,
-                "input_view.too_large",
-            ),
-            (
-                InputError::Budget(BudgetKind::Operations),
-                K::InvalidInput,
-                "input_view.budget_exceeded",
-            ),
-            (
-                InputError::CommandBudget(BudgetKind::Operations),
-                K::InvalidInput,
-                "input_view.command_budget_exhausted",
             ),
             (
                 InputError::SymlinkPolicyUnsupported,

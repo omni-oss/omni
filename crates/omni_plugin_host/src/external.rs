@@ -3,7 +3,6 @@
 //! The host owns the trait so a runtime crate does not depend on `omni_context`.
 
 use std::path::Path;
-use std::time::Instant;
 
 use async_trait::async_trait;
 use omni_configurations::WorkspaceConfiguration;
@@ -46,6 +45,5 @@ pub trait ExternalPluginRegistrationSource: Send + Sync {
         sources_dir: &Path,
         lockfile_path: &Path,
         cancellation: &dyn Cancellation,
-        deadline: Instant,
     ) -> Result<Vec<ExternalPluginRegistration>, ExternalPluginLoadError>;
 }

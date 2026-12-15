@@ -3,16 +3,14 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use omni_plugin::{
-    Budget, BudgetError, ClaimQueries, ClaimQueryRequest, ClaimQueryResponse,
-    ErrorKind, ExistsRequest, InferProjectsHandler, InferProjectsRequest,
-    InferenceContext, InferenceOutcome, LimitId, Limits, LocalTaskName,
-    NeverCancelled, OwnedPluginServices, ProjectDiscoveryError,
-    ReadObservation, ReadRequest, StateSnapshot, StateUpdate, TrackedInputs,
-    WorkspacePath,
+    ClaimQueries, ClaimQueryRequest, ClaimQueryResponse, ErrorKind,
+    ExistsRequest, InferProjectsHandler, InferProjectsRequest,
+    InferenceContext, InferenceOutcome, LocalTaskName, NeverCancelled,
+    OwnedPluginServices, ProjectDiscoveryError, ReadObservation, ReadRequest,
+    StateSnapshot, StateUpdate, TrackedInputs, WorkspacePath,
 };
 use omni_plugin_configurations::{PluginHook, PluginManifest};
 use omni_plugin_runtime_wasm::discovery::{
@@ -127,30 +125,10 @@ impl ClaimQueries for NoClaims {
     }
 }
 
-struct NoBudget;
-
-#[async_trait]
-impl Budget for NoBudget {
-    async fn remaining(&self, _limit: LimitId) -> Result<u64, BudgetError> {
-        Ok(u64::MAX)
-    }
-
-    async fn check(
-        &self,
-        _limit: LimitId,
-        _amount: u64,
-    ) -> Result<u64, BudgetError> {
-        Ok(u64::MAX)
-    }
-}
-
-fn services(
-    inputs: Arc<dyn TrackedInputs>,
-    limits: &Limits,
-) -> OwnedPluginServices {
+fn services(inputs: Arc<dyn TrackedInputs>) -> OwnedPluginServices {
     OwnedPluginServices {
         inputs: Some(inputs),
-        limits: Some(Arc::new(limits.clone())),
+        cancellation: Some(Arc::new(NeverCancelled)),
         ..Default::default()
     }
 }
@@ -167,29 +145,6 @@ fn verify_artifact_digest(
             "compat artifact digest mismatch: expected {expected_sha256}, got {actual}"
         ))
     }
-}
-
-fn test_limits() -> Limits {
-    let mut limits = Limits::new();
-    for (id, value) in [
-        (LimitId::HookBatchDeadline, 5_000),
-        (LimitId::MaxOutputBytes, 128 << 10),
-        (LimitId::MaxReadBytes, 16 << 20),
-        (LimitId::MaxStateBytes, 1 << 20),
-        (LimitId::MaxNoticeBytes, 4096),
-        (LimitId::MaxNoticesPerResponse, 64),
-        (LimitId::MaxClaimsPerRoot, 1024),
-        (LimitId::MaxClaimBytes, 2048),
-        (LimitId::MaxClaimsTotal, 16384),
-        (LimitId::MaxPathBytes, 1024),
-        (LimitId::MaxTaskNameBytes, 256),
-        (LimitId::MaxPackageNameBytes, 256),
-        (LimitId::MaxPackageSystemBytes, 256),
-        (LimitId::MaxVersionBytes, 128),
-    ] {
-        limits.set(id, value).expect("limit");
-    }
-    limits
 }
 
 #[tokio::test]
@@ -276,31 +231,24 @@ async fn every_supported_contract_compat_fixture_passes_transcript_and_digest()
             verify_artifact_digest(&bytes, &pinned.sha256)
                 .expect("pinned artifact digest must match");
 
-            let config = WasmEngineConfig::default();
             let cache = Arc::new(CompiledCache::new(
-                WasmEngine::new(config.clone()).expect("engine"),
-                4,
-                config.max_retained_component_bytes as usize,
+                WasmEngine::new(WasmEngineConfig::default()).expect("engine"),
             ));
             let discovery = Arc::new(WasmProjectDiscovery::new(
                 Arc::clone(&cache),
                 Arc::from(bytes.as_slice()),
             ));
-            let limits = test_limits();
             let inputs = Arc::new(StubInputs) as Arc<dyn TrackedInputs>;
             let claims = NoClaims;
-            let budget = NoBudget;
             let state = StateSnapshot::default();
 
             for case in &transcript.cases {
-                let owned = services(Arc::clone(&inputs), &limits);
+                let owned = services(Arc::clone(&inputs));
                 let ctx = InferenceContext {
                     inputs: inputs.as_ref(),
                     claims: &claims,
                     state: &state,
-                    limits: &limits,
                     cancellation: &NeverCancelled,
-                    budget: &budget,
                     owned: Some(owned),
                 };
                 let request: InferProjectsRequest =
@@ -315,7 +263,6 @@ async fn every_supported_contract_compat_fixture_passes_transcript_and_digest()
                             "invocation_id": format!("compat-{}", case.name),
                             "options": {},
                             "negotiated_features": [],
-                            "limits": {},
                         },
                         "roots": [{"root": case.root}],
                     }))
@@ -429,14 +376,9 @@ async fn every_supported_contract_compat_fixture_passes_transcript_and_digest()
 
             // Also confirm on-workspace succeeds against the pinned artifact.
             let compiled = cache.get_or_compile(&bytes).expect("compiled");
-            let ws_owned = services(Arc::clone(&inputs), &limits);
+            let ws_owned = services(Arc::clone(&inputs));
             let ws_out = compiled
-                .invoke(
-                    PluginHook::OnWorkspace,
-                    "{}".into(),
-                    ws_owned,
-                    Duration::from_secs(2),
-                )
+                .invoke(PluginHook::OnWorkspace, "{}".into(), ws_owned)
                 .await
                 .expect("on-workspace");
             assert_eq!(ws_out, "{}");

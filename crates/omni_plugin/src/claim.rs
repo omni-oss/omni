@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ErrorKind;
-use crate::limits::{LimitId, LimitProblem, Limits};
 use crate::package_system::PackageSystem;
 use crate::path::{DeclaredRelativePath, ProjectRootId, WorkspacePath};
 use omni_plugin_configurations::PackageSystemId;
@@ -124,15 +123,6 @@ pub enum DependencyResolution {
 pub enum ClaimError {
     #[error("field `{0}` must not be empty")]
     EmptyField(&'static str),
-    #[error(
-        "field `{field}` is {len} bytes, over the {max}-byte limit for {limit}"
-    )]
-    FieldTooLong {
-        field: &'static str,
-        limit: LimitId,
-        len: usize,
-        max: usize,
-    },
     #[error("a source may set at most one of rev, branch or tag")]
     MultipleGitSelectors,
     #[error("workspace resolution requires project_root")]
@@ -144,10 +134,6 @@ pub enum ClaimError {
         system: PackageSystem,
         kind: &'static str,
     },
-    #[error("path violates a host limit: {0}")]
-    PathLimit(LimitProblem),
-    #[error("missing limit `{limit}`")]
-    MissingLimit { limit: LimitId },
     #[error("conflicting package identity for {root} in {package_system}")]
     ConflictingPackageIdentity {
         root: ProjectRootId,
@@ -192,13 +178,7 @@ impl Claim {
         }
     }
 
-    pub fn validate(&self, limits: &Limits) -> Result<(), ClaimError> {
-        check_len(
-            "package_system",
-            self.package_system().as_str(),
-            LimitId::MaxPackageSystemBytes,
-            limits,
-        )?;
+    pub fn validate(&self) -> Result<(), ClaimError> {
         match self {
             Self::PackageIdentity {
                 package_system: _,
@@ -209,34 +189,18 @@ impl Claim {
                 if name.is_empty() {
                     return Err(ClaimError::EmptyField("name"));
                 }
-                check_len("name", name, LimitId::MaxPackageNameBytes, limits)?;
-                if let Some(version) = version {
-                    check_len(
-                        "version",
-                        version,
-                        LimitId::MaxVersionBytes,
-                        limits,
-                    )?;
-                }
-                project_root
-                    .validate(limits)
-                    .map_err(ClaimError::PathLimit)?;
+                let _ = (project_root, version);
             }
             Self::WorkspaceMembership {
                 workspace_root,
                 member_root,
                 ..
             } => {
-                workspace_root
-                    .validate(limits)
-                    .map_err(ClaimError::PathLimit)?;
-                member_root
-                    .validate(limits)
-                    .map_err(ClaimError::PathLimit)?;
+                let _ = (workspace_root, member_root);
             }
             Self::PackageDependency {
                 package_system: _,
-                source_root,
+                source_root: _,
                 dependency_name,
                 requested,
                 resolution,
@@ -244,50 +208,12 @@ impl Claim {
                 if dependency_name.is_empty() {
                     return Err(ClaimError::EmptyField("dependency_name"));
                 }
-                check_len(
-                    "dependency_name",
-                    dependency_name,
-                    LimitId::MaxPackageNameBytes,
-                    limits,
-                )?;
-                source_root
-                    .validate(limits)
-                    .map_err(ClaimError::PathLimit)?;
                 if let Some(source) = &requested.source {
-                    source.validate(self.package_system(), limits)?;
-                }
-                if let Some(package_name) = &requested.package_name {
-                    check_len(
-                        "package_name",
-                        package_name,
-                        LimitId::MaxPackageNameBytes,
-                        limits,
-                    )?;
-                }
-                if let Some(version) = &requested.version {
-                    check_len(
-                        "version",
-                        version,
-                        LimitId::MaxVersionBytes,
-                        limits,
-                    )?;
+                    source.validate(self.package_system())?;
                 }
                 match resolution {
-                    DependencyResolution::Workspace { project_root } => {
-                        project_root
-                            .validate(limits)
-                            .map_err(ClaimError::PathLimit)?;
-                    }
-                    DependencyResolution::Unresolved { reason } => {
-                        if let Some(reason) = reason {
-                            check_len(
-                                "reason",
-                                reason,
-                                LimitId::MaxNoticeBytes,
-                                limits,
-                            )?;
-                        }
-                    }
+                    DependencyResolution::Workspace { project_root: _ } => {}
+                    DependencyResolution::Unresolved { reason: _ } => {}
                     DependencyResolution::External {} => {}
                 }
             }
@@ -393,33 +319,8 @@ impl Claim {
     }
 }
 
-fn check_len(
-    field: &'static str,
-    value: &str,
-    limit: LimitId,
-    limits: &Limits,
-) -> Result<(), ClaimError> {
-    let max = limits
-        .require(limit)
-        .map_err(|_| ClaimError::MissingLimit { limit })?;
-    if value.len() as u64 > max {
-        Err(ClaimError::FieldTooLong {
-            field,
-            limit,
-            len: value.len(),
-            max: max as usize,
-        })
-    } else {
-        Ok(())
-    }
-}
-
 impl SourceDescriptor {
-    pub fn validate(
-        &self,
-        system: &PackageSystem,
-        limits: &Limits,
-    ) -> Result<(), ClaimError> {
+    pub fn validate(&self, system: &PackageSystem) -> Result<(), ClaimError> {
         match self {
             Self::Git {
                 url,
@@ -446,23 +347,7 @@ impl SourceDescriptor {
                     });
                 }
             }
-            Self::Path { base, path } => {
-                base.validate(limits).map_err(ClaimError::PathLimit)?;
-                let max =
-                    limits.require(LimitId::MaxPathBytes).map_err(|_| {
-                        ClaimError::MissingLimit {
-                            limit: LimitId::MaxPathBytes,
-                        }
-                    })?;
-                if path.as_str().len() as u64 > max {
-                    return Err(ClaimError::FieldTooLong {
-                        field: "path",
-                        limit: LimitId::MaxPathBytes,
-                        len: path.as_str().len(),
-                        max: max as usize,
-                    });
-                }
-            }
+            Self::Path { base: _, path: _ } => {}
             _ => {}
         }
         Ok(())
@@ -607,7 +492,7 @@ mod tests {
     }
 
     #[test]
-    fn identity_conflicts_and_limits() {
+    fn identity_conflicts() {
         let root = ProjectRootId::new(WorkspacePath::parse("p").unwrap());
         assert!(
             validate_claim_owner_set(
@@ -629,28 +514,6 @@ mod tests {
             ),
             Err(ClaimError::ConflictingPackageIdentity { .. })
         ));
-
-        let mut limits = Limits::new();
-        limits.set(LimitId::MaxPathBytes, 64).unwrap();
-        limits.set(LimitId::MaxPackageSystemBytes, 64).unwrap();
-        limits.set(LimitId::MaxPackageNameBytes, 3).unwrap();
-        limits.set(LimitId::MaxVersionBytes, 2).unwrap();
-        assert!(matches!(
-            identity("four", "p", None).validate(&limits),
-            Err(ClaimError::FieldTooLong {
-                field: "name",
-                limit: LimitId::MaxPackageNameBytes,
-                ..
-            })
-        ));
-        assert!(matches!(
-            identity("ok", "p", Some("1.2.3")).validate(&limits),
-            Err(ClaimError::FieldTooLong {
-                field: "version",
-                limit: LimitId::MaxVersionBytes,
-                ..
-            })
-        ));
     }
 
     fn system(value: &str) -> PackageSystem {
@@ -664,36 +527,6 @@ mod tests {
             project_root: WorkspacePath::parse(root).unwrap(),
             version: None,
         }
-    }
-
-    #[test]
-    fn package_system_is_bounded_at_activation_scope() {
-        let mut limits = Limits::new();
-        limits.set(LimitId::MaxPathBytes, 64).unwrap();
-        limits.set(LimitId::MaxPackageSystemBytes, 8).unwrap();
-        limits.set(LimitId::MaxPackageNameBytes, 64).unwrap();
-        let err = identity_in("@acme/abcdefghij", "pkg", "p")
-            .validate(&limits)
-            .expect_err("over-limit package system");
-        assert!(
-            matches!(
-                err,
-                ClaimError::FieldTooLong {
-                    field: "package_system",
-                    limit: LimitId::MaxPackageSystemBytes,
-                    ..
-                }
-            ),
-            "{err:?}"
-        );
-        assert_eq!(
-            LimitId::MaxPackageSystemBytes.scope(),
-            crate::limits::LimitScope::Activation
-        );
-        assert_eq!(
-            LimitId::MaxPackageSystemBytes.unit(),
-            crate::limits::LimitUnit::Bytes
-        );
     }
 
     #[test]

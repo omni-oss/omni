@@ -82,12 +82,10 @@ pub struct RunConfig<'a, S: GeneratorEventSubscriber = NoopSubscriber> {
     /// [`WorkspaceConfiguration::enable_experimental`].
     #[builder(default)]
     pub enable_experimental: bool,
-    /// The contained-reads setting with its resolved limits, `Some` when
-    /// `enable_experimental.contained_reads` is on. Required (no default) so
-    /// every caller states it; only takes effect with enforcement.
-    #[builder(required)]
-    pub contained_reads:
-        Option<omni_containment_configurations::ContainedReads>,
+    /// The contained-reads setting (`enable_experimental.contained_reads`).
+    /// Required (no default) so every caller states it; only takes effect with
+    /// enforcement.
+    pub contained_reads: bool,
     pub input_provider: &'a dyn InputProvider<Generator>,
     pub subscriber: &'a S,
     /// Maximum `run-generator` nesting depth before a run is aborted. Use
@@ -780,7 +778,7 @@ mod nesting_tests {
             .workspace_capabilities(workspace_caps)
             .input_provider(&provider)
             .subscriber(&NoopSubscriber)
-            .contained_reads(None)
+            .contained_reads(false)
             .build();
 
         let mock = MockJsScriptRunner::default();
@@ -891,7 +889,7 @@ mod nesting_tests {
             .workspace_capabilities(&workspace_caps)
             .input_provider(&provider)
             .subscriber(sink)
-            .contained_reads(None)
+            .contained_reads(false)
             .build();
 
         let mock = MockJsScriptRunner::default();
@@ -1292,7 +1290,7 @@ mod nesting_tests {
             .workspace_strictness(workspace_strictness)
             .input_provider(&provider)
             .subscriber(&NoopSubscriber)
-            .contained_reads(None)
+            .contained_reads(false)
             .build();
 
         let mock = MockJsScriptRunner::default();

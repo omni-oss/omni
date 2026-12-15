@@ -16,9 +16,7 @@ use omni_capability_sys::{
 };
 use omni_contained_read::{
     ContainedReader, PlainReadThrough, ReadThrough, RealRead, SharedAuthorizer,
-    input_limits,
 };
-use omni_containment_configurations::FsReadLimits;
 use omni_test_capabilities::Capability;
 use system_traits::{BaseFsReadAsync, impls::RealSys};
 
@@ -153,7 +151,7 @@ struct Harness {
     reader: ContainedReader<BrokerHandle, Seam>,
 }
 
-fn harness_with(json: &str, limits: FsReadLimits, with_root: bool) -> Harness {
+fn harness_with(json: &str, with_root: bool) -> Harness {
     let fx = Fixture::new();
     let overlay = Overlay::new(&fx.root);
     let broker = Arc::new(Broker::default());
@@ -162,7 +160,6 @@ fn harness_with(json: &str, limits: FsReadLimits, with_root: bool) -> Harness {
         Seam(overlay.clone()),
         authorizer(&fx.root, json),
         with_root.then(|| fx.root.clone()),
-        input_limits(&limits),
     );
     Harness {
         fx,
@@ -173,7 +170,7 @@ fn harness_with(json: &str, limits: FsReadLimits, with_root: bool) -> Harness {
 }
 
 fn harness() -> Harness {
-    harness_with(ALLOW_WORKSPACE, FsReadLimits::DEFAULT, true)
+    harness_with(ALLOW_WORKSPACE, true)
 }
 
 /// Where the platform cannot contain (macOS by design, a Linux sandbox that
@@ -241,7 +238,7 @@ async fn an_in_root_read_returns_the_bytes_and_a_missing_file_is_not_found() {
 
 #[tokio::test]
 async fn a_denied_path_is_refused_before_the_seam_or_the_disk() {
-    let h = harness_with(DENY_SECRET, FsReadLimits::DEFAULT, true);
+    let h = harness_with(DENY_SECRET, true);
     let before = h.overlay.consulted.load(Ordering::SeqCst);
     let error = h
         .reader
@@ -259,7 +256,7 @@ async fn a_denied_path_is_refused_before_the_seam_or_the_disk() {
 
 #[tokio::test]
 async fn a_denied_path_with_an_overlay_entry_is_still_denied() {
-    let h = harness_with(DENY_SECRET, FsReadLimits::DEFAULT, true);
+    let h = harness_with(DENY_SECRET, true);
     let path = at(&h.fx.root, "secret/key");
     h.overlay.put(path.clone(), b"from the overlay");
     let error = h.reader.base_fs_read_async(&path).await.unwrap_err();
@@ -331,27 +328,6 @@ async fn a_missing_file_is_a_plain_not_found_without_a_host_path() {
 }
 
 #[tokio::test]
-async fn path_depth_is_limited() {
-    let limits = FsReadLimits {
-        max_path_depth: 2,
-        ..FsReadLimits::DEFAULT
-    };
-    let h = harness_with(ALLOW_WORKSPACE, limits, true);
-    // `a/b/file` is three segments deep.
-    let error = h
-        .reader
-        .base_fs_read_async(&at(&h.fx.root, "a/b/file"))
-        .await
-        .unwrap_err();
-    if error.kind() == io::ErrorKind::Unsupported {
-        let _ = supported(&h).await;
-        return;
-    }
-    assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
-    assert!(error.to_string().starts_with("input_view."), "{error}");
-}
-
-#[tokio::test]
 async fn a_relative_path_is_resolved_by_the_seam_before_routing() {
     let h = harness();
     if !supported(&h).await {
@@ -383,7 +359,7 @@ async fn a_path_wholly_outside_the_root_is_delegated_cleaned() {
 
 #[tokio::test]
 async fn without_a_workspace_root_every_read_fails_closed() {
-    let h = harness_with(ALLOW_WORKSPACE, FsReadLimits::DEFAULT, false);
+    let h = harness_with(ALLOW_WORKSPACE, false);
     let error = h
         .reader
         .base_fs_read_async(&at(&h.fx.root, "a/other"))
@@ -400,33 +376,8 @@ async fn without_a_workspace_root_every_read_fails_closed() {
 }
 
 #[tokio::test]
-async fn an_oversized_file_is_refused_before_it_is_allocated() {
-    let limits = FsReadLimits {
-        max_file_bytes: 4,
-        max_total_bytes: 4,
-        ..FsReadLimits::DEFAULT
-    };
-    let h = harness_with(ALLOW_WORKSPACE, limits, true);
-    // `inside` is 6 bytes.
-    let error = h
-        .reader
-        .base_fs_read_async(&at(&h.fx.root, "a/b/file"))
-        .await
-        .unwrap_err();
-    if error.kind() == io::ErrorKind::Unsupported {
-        let _ = supported(&h).await;
-        return;
-    }
-    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-    assert!(
-        error.to_string().starts_with("input_view.too_large"),
-        "{error}"
-    );
-}
-
-#[tokio::test]
 async fn errors_never_show_the_absolute_root() {
-    let h = harness_with(DENY_SECRET, FsReadLimits::DEFAULT, true);
+    let h = harness_with(DENY_SECRET, true);
     let root = h.fx.root.to_string_lossy().to_string();
     for path in [
         at(&h.fx.root, "secret/key"),
@@ -614,7 +565,6 @@ mod symlinks {
             Seam(overlay),
             swap,
             Some(fx.root.clone()),
-            input_limits(&FsReadLimits::DEFAULT),
         );
         match reader.base_fs_read_async(&victim).await {
             Ok(bytes) => panic!("the swapped file was read: {bytes:?}"),

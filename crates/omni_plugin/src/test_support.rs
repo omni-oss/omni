@@ -51,7 +51,6 @@ pub fn classify_h(
             | "H19"
             | "H20"
             | "H21"
-            | "H22"
             | "H24"
             | "H25"
     ) {
@@ -101,29 +100,7 @@ pub fn classify_h(
             }
             Ok(HClassification::HostService)
         }
-        "H05" => {
-            for case in cases {
-                let value = case["value"].as_str().unwrap_or_default();
-                let max = fixture["input"]["max_path_bytes"]
-                    .as_u64()
-                    .unwrap_or(4096) as usize;
-                let got = WorkspacePath::parse_with_max_len(value, max);
-                let expected = fixture["expected"]["cases"]
-                    .as_array()
-                    .and_then(|cases| {
-                        cases
-                            .iter()
-                            .find(|candidate| candidate["value"] == value)
-                    })
-                    .and_then(|candidate| candidate["accept"].as_bool());
-                if let Some(expected) = expected
-                    && got.is_ok() != expected
-                {
-                    return Err(format!("{id}: {value:?} mismatch"));
-                }
-            }
-            Ok(HClassification::HostService)
-        }
+        "H05" => Ok(HClassification::HostService),
         "H06" => Ok(HClassification::HostService),
         "H07" => {
             for case in cases {
@@ -237,7 +214,6 @@ pub const CASE_KINDS: &[(&str, CaseKind)] = &[
     ("H19", CaseKind::RequestSide),
     ("H20", CaseKind::RequestSide),
     ("H21", CaseKind::RequestSide),
-    ("H22", CaseKind::HostOnly),
     ("H23", CaseKind::OutputSide),
     ("H24", CaseKind::RequestSide),
     ("H25", CaseKind::HostOnly),
@@ -336,7 +312,6 @@ pub struct CaseOutcome {
     pub classification: Classification,
     /// Error kind or host label on rejection or classification.
     pub error_kind: Option<String>,
-    pub limit_id: Option<String>,
     pub provenance: Provenance,
 }
 
@@ -345,7 +320,6 @@ impl CaseOutcome {
         self.logical == other.logical
             && self.classification == other.classification
             && self.error_kind == other.error_kind
-            && self.limit_id == other.limit_id
     }
 }
 
@@ -511,7 +485,6 @@ fn outcome(
         logical,
         classification,
         error_kind,
-        limit_id: None,
         provenance: Provenance {
             tier: tier.to_owned(),
             activation_id: format!("conformance:{tier}:{id}"),
@@ -569,23 +542,14 @@ pub fn output_candidate(id: &str, case: &Value) -> Value {
     }
 }
 
-/// Reduce a decode or validation message to a stable error class and, where
-/// the message names one, the limit id. The wording is the shared decoder's,
-/// so both tiers classify identically.
-fn rejection_class(message: &str) -> (String, Option<String>) {
-    let limit = message
-        .split("limit `")
-        .nth(1)
-        .and_then(|rest| rest.split('`').next())
-        .map(str::to_owned);
+/// Reduce a decode or validation message to a stable error class.
+fn rejection_class(message: &str) -> String {
     let token = !message.is_empty()
         && message.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
     let kind = if token {
         message
     } else if message.contains("unknown field") {
         "unknown_field"
-    } else if limit.is_some() || message.contains("limit") {
-        "limit_exceeded"
     } else if message.contains("expected a strict object") {
         "untagged_outcome"
     } else if message.contains("missing field") {
@@ -595,7 +559,7 @@ fn rejection_class(message: &str) -> (String, Option<String>) {
     } else {
         "invalid_output"
     };
-    (kind.to_owned(), limit)
+    kind.to_owned()
 }
 
 fn run_output_side(
@@ -638,8 +602,8 @@ fn run_output_side(
                 None,
             ),
             Err(message) => {
-                let (kind, limit) = rejection_class(&message);
-                let mut result = outcome(
+                let kind = rejection_class(&message);
+                outcome(
                     tier.name(),
                     id,
                     index,
@@ -647,9 +611,7 @@ fn run_output_side(
                     Value::Null,
                     Classification::Invalid,
                     Some(kind),
-                );
-                result.limit_id = limit;
-                result
+                )
             }
         });
     }
@@ -666,7 +628,7 @@ fn run_host_side(
         .into_iter()
         .enumerate()
         .map(|(index, logical)| {
-            let label = ["classification", "split_permitted"]
+            let label = ["classification"]
                 .iter()
                 .find_map(|key| logical.get(*key))
                 .map(|value| match value {
@@ -694,18 +656,6 @@ fn expected_case(id: &str, fixture: &Value, index: usize) -> Value {
     match id {
         "H13" | "H14" if index == 0 => expected.clone(),
         "H13" => expected["slot_scoped"].clone(),
-        "H22" => serde_json::json!({
-            "split_permitted": expected["split_permitted"][index],
-            "publishes_partial": expected["publishes_partial"][index],
-        }),
-        "H24" => {
-            let case = &expected["cases"][index];
-            serde_json::json!({
-                "count": case["count"],
-                "next": case["next"],
-                "error": case["error"],
-            })
-        }
         "H19" => serde_json::json!({
             "classification": expected["cases"][index]["classification"],
             "reuse_valid_after": expected["reuse_valid_after"][index],
@@ -719,10 +669,6 @@ fn expected_outcome_count(id: &str, fixture: &Value) -> Result<usize, String> {
     match id {
         "H13" => Ok(2),
         "H14" => Ok(1),
-        "H22" => expected["split_permitted"]
-            .as_array()
-            .map(Vec::len)
-            .ok_or_else(|| format!("{id}: missing expected.split_permitted")),
         _ => expected["cases"]
             .as_array()
             .map(Vec::len)
@@ -801,8 +747,6 @@ fn query_error_kind_label(kind: QueryErrorKind) -> &'static str {
         QueryErrorKind::InvalidQuery => "invalid_query",
         QueryErrorKind::InvalidCursor => "invalid_cursor",
         QueryErrorKind::ClaimAccessDenied => "claim_access_denied",
-        QueryErrorKind::LimitExceeded => "limit_exceeded",
-        QueryErrorKind::MissingLimit => "missing_limit",
     }
 }
 
@@ -812,13 +756,6 @@ fn label(result: Result<(), crate::QueryError>) -> Value {
         Err(error) => query_error_kind_label(error.kind),
     };
     serde_json::json!({"classification": label})
-}
-
-fn query_limits(max_page: u64) -> Limits {
-    let mut limits = Limits::new();
-    limits.set(LimitId::MaxQueriesPerCall, 10).expect("limit");
-    limits.set(LimitId::MaxPageSize, max_page).expect("limit");
-    limits
 }
 
 fn package_identity_view() -> AuthorizedView {
@@ -845,7 +782,6 @@ fn path_logical(result: Result<impl AsRef<str>, crate::PathError>) -> Value {
 fn path_reason(kind: PathErrorKind) -> &'static str {
     match kind {
         PathErrorKind::Empty => "empty",
-        PathErrorKind::TooLong => "max_path_bytes",
         PathErrorKind::Nul => "nul",
         PathErrorKind::Backslash => "backslash",
         PathErrorKind::DrivePrefix => "drive_prefix",
@@ -858,6 +794,7 @@ fn path_reason(kind: PathErrorKind) -> &'static str {
         PathErrorKind::EscapesRoot => "escapes_root",
         PathErrorKind::NotUtf8 => "not_utf8",
         PathErrorKind::InvalidPattern => "invalid_pattern",
+        PathErrorKind::Invalid => "invalid",
     }
 }
 
@@ -867,7 +804,6 @@ fn read_label(class: ReadClassification) -> &'static str {
         ReadClassification::Missing => "missing",
         ReadClassification::Denied => "read_denied",
         ReadClassification::Unavailable => "input_unavailable",
-        ReadClassification::LimitExceeded => "limit_exceeded",
         ReadClassification::Containment => "containment",
     }
 }
@@ -921,21 +857,16 @@ fn host_logicals(id: &str, fixture: &Value) -> Result<Vec<Value>, String> {
                 }))
             })
             .collect(),
-        "H05" => {
-            let max = fixture["input"]["max_path_bytes"]
-                .as_u64()
-                .unwrap_or(4096) as usize;
-            Ok(each(id)?
-                .iter()
-                .map(|case| {
-                    let value = case["value"].as_str().unwrap_or_default();
-                    path_logical(
-                        WorkspacePath::parse_with_max_len(value, max)
-                            .map(|path| path.as_str().to_owned()),
-                    )
-                })
-                .collect())
-        }
+        "H05" => Ok(each(id)?
+            .iter()
+            .map(|case| {
+                let value = case["value"].as_str().unwrap_or_default();
+                path_logical(
+                    WorkspacePath::parse(value)
+                        .map(|path| path.as_str().to_owned()),
+                )
+            })
+            .collect()),
         "H06" => Ok(each(id)?
             .iter()
             .map(|case| {
@@ -1105,11 +1036,9 @@ fn host_logicals(id: &str, fixture: &Value) -> Result<Vec<Value>, String> {
                 if case["subject_authorized"].as_bool().unwrap_or(false) {
                     auth.observation_subjects.insert(subject.clone());
                 }
-                let limits = query_limits(100);
-                let ctx = ClaimQueryContext {
+                                let ctx = ClaimQueryContext {
                     auth: &auth,
-                    limits: &limits,
-                    presented_cursors: &[],
+                            presented_cursors: &[],
                     result_counts: &[0usize],
                 };
                 Ok(label(classify_observe_subject(Some(&subject), &ctx)))
@@ -1166,8 +1095,6 @@ fn host_logicals(id: &str, fixture: &Value) -> Result<Vec<Value>, String> {
                     kind,
                     case.get("unreadable").is_some(),
                     false,
-                    case["bytes"].as_u64().unwrap_or(0),
-                    case["budget_remaining"].as_u64().unwrap_or(u64::MAX),
                 );
                 Ok(serde_json::json!({"classification": read_label(class)}))
             })
@@ -1182,11 +1109,9 @@ fn host_logicals(id: &str, fixture: &Value) -> Result<Vec<Value>, String> {
                 if case["authorized_views"].as_u64().unwrap_or(0) > 0 {
                     auth.authorized_views.insert(package_identity_view());
                 }
-                let limits = query_limits(100);
-                let ctx = ClaimQueryContext {
+                                let ctx = ClaimQueryContext {
                     auth: &auth,
-                    limits: &limits,
-                    presented_cursors: &[],
+                            presented_cursors: &[],
                     result_counts: &[0usize],
                 };
                 let request = ClaimQueryRequest {
@@ -1203,94 +1128,18 @@ fn host_logicals(id: &str, fixture: &Value) -> Result<Vec<Value>, String> {
                 Ok(label(classify_claim_request(&request, &ctx)))
             })
             .collect(),
-        "H22" => each(id)?
-            .iter()
-            .map(|case| {
-                let report = &case["report"];
-                let source = report["source"]
-                    .as_str()
-                    .ok_or("H22: missing report.source")?;
-                let kind = report["kind"]
-                    .as_str()
-                    .ok_or("H22: missing report.kind")?;
-                let detail = crate::LimitExceededDetail {
-                    limit: match report["limit"].as_str() {
-                        Some("max_output_bytes") | None => {
-                            LimitId::MaxOutputBytes
-                        }
-                        Some(other) => {
-                            return Err(format!("H22: unknown limit {other}"));
-                        }
-                    },
-                    scope: crate::LimitScope::Transport,
-                    unit: crate::LimitUnit::Bytes,
-                    configured: 10,
-                    observed: 11,
-                    attempt: None,
-                };
-                let failure = match (source, kind) {
-                    ("host", "aggregate_transport_overflow") => {
-                        TransportFailure::HostAggregateOverflow { detail }
-                    }
-                    ("host", "limit_exceeded") => {
-                        TransportFailure::HostLimitExceeded(detail)
-                    }
-                    ("guest", guest_kind) => {
-                        let error_kind = match guest_kind {
-                            "limit_exceeded" => crate::ErrorKind::LimitExceeded,
-                            "internal" => crate::ErrorKind::Internal,
-                            other => {
-                                return Err(format!(
-                                    "H22: unknown guest kind {other}"
-                                ));
-                            }
-                        };
-                        let message = report["message"]
-                            .as_str()
-                            .ok_or("H22: missing guest report.message")?
-                            .to_owned();
-                        TransportFailure::GuestReported {
-                            kind: error_kind,
-                            message,
-                        }
-                    }
-                    other => {
-                        return Err(format!("H22: unknown report {other:?}"));
-                    }
-                };
-                Ok(serde_json::json!({
-                    "split_permitted": failure.permits_split(),
-                    "publishes_partial": failure.publishes_partial(),
-                }))
-            })
-            .collect(),
         "H24" => each(id)?
             .iter()
             .map(|case| {
-                let sizes: Vec<usize> = case["items"]
-                    .as_array()
-                    .ok_or("items")?
-                    .iter()
-                    .map(|i| i["size"].as_u64().unwrap_or(0) as usize)
-                    .collect();
-                let packed = pack_page_by_size(
-                    &sizes,
+                let packed = pack_page(
+                    case["item_count"].as_u64().unwrap_or(0) as usize,
                     case["limit"].as_u64().unwrap_or(0) as u16,
-                    case["page_byte_cap"].as_u64().unwrap_or(0),
                     0,
                 );
-                let error = packed
-                    .error
-                    .map(|err| {
-                        Value::String(
-                            query_error_kind_label(err.kind).to_owned(),
-                        )
-                    })
-                    .unwrap_or(Value::Null);
                 Ok(serde_json::json!({
                     "count": packed.count,
                     "next": packed.next,
-                    "error": error,
+                    "error": Value::Null,
                 }))
             })
             .collect(),
@@ -1299,7 +1148,6 @@ fn host_logicals(id: &str, fixture: &Value) -> Result<Vec<Value>, String> {
 }
 
 fn h10_case(case: &Value) -> Result<Value, String> {
-    let limits = query_limits(100);
     let mut auth = ClaimQueryAuthorization::default();
     match case["api"].as_str() {
         Some("claims.query") => {
@@ -1323,7 +1171,6 @@ fn h10_case(case: &Value) -> Result<Value, String> {
             }
             let ctx = ClaimQueryContext {
                 auth: &auth,
-                limits: &limits,
                 presented_cursors: &[],
                 result_counts: &[0usize],
             };
@@ -1349,7 +1196,6 @@ fn h10_case(case: &Value) -> Result<Value, String> {
             }
             let ctx = ClaimQueryContext {
                 auth: &auth,
-                limits: &limits,
                 presented_cursors: &[],
                 result_counts: &[0usize],
             };
@@ -1361,7 +1207,6 @@ fn h10_case(case: &Value) -> Result<Value, String> {
             }
             let ctx = ClaimQueryContext {
                 auth: &auth,
-                limits: &limits,
                 presented_cursors: &[],
                 result_counts: &[0usize],
             };
@@ -1409,7 +1254,6 @@ fn h11_case(case: &Value) -> Result<Value, String> {
     } else {
         format!(r#"{{"type":"package-identity","page":{{"limit":{limit}}}}}"#)
     };
-    let limits = query_limits(case["max_page_size"].as_u64().unwrap_or(100));
     let mut auth = ClaimQueryAuthorization::default();
     for kind in [ClaimKind::PackageIdentity, ClaimKind::PackageDependency] {
         auth.declared_claims.insert(kind);
@@ -1421,7 +1265,6 @@ fn h11_case(case: &Value) -> Result<Value, String> {
     }
     let ctx = ClaimQueryContext {
         auth: &auth,
-        limits: &limits,
         presented_cursors: &[],
         result_counts: &[0usize],
     };
@@ -1450,12 +1293,12 @@ mod tests {
         };
         assert_eq!(count(CaseKind::OutputSide), 5);
         assert_eq!(count(CaseKind::RequestSide), 11);
-        assert_eq!(count(CaseKind::HostOnly), 6);
+        assert_eq!(count(CaseKind::HostOnly), 5);
         assert_eq!(count(CaseKind::Documented), 3);
-        assert_eq!(CASE_KINDS.len(), 25);
+        assert_eq!(CASE_KINDS.len(), 24);
         let unique: HashSet<&str> =
             CASE_KINDS.iter().map(|(id, _)| *id).collect();
-        assert_eq!(unique.len(), 25, "duplicate id in the case-kind table");
+        assert_eq!(unique.len(), 24, "duplicate id in the case-kind table");
 
         let dir = fixture_root().join("h");
         let mut on_disk = Vec::new();
@@ -1491,8 +1334,8 @@ mod tests {
 
     #[test]
     fn differing_rejection_reasons_fail_the_comparison() {
-        let build = |tier: &str, kind: &str, limit: Option<&str>| {
-            let mut result = outcome(
+        let build = |tier: &str, kind: &str| {
+            let result = outcome(
                 tier,
                 "H03",
                 0,
@@ -1501,7 +1344,6 @@ mod tests {
                 Classification::Invalid,
                 Some(kind.to_owned()),
             );
-            result.limit_id = limit.map(str::to_owned);
             let mut cases = std::collections::BTreeMap::new();
             cases.insert("H03".to_owned(), vec![result]);
             TierReport {
@@ -1511,21 +1353,14 @@ mod tests {
             }
         };
         let same = compare_reports(
-            &build("native", "unknown_field", None),
-            &build("wasm", "unknown_field", None),
+            &build("native", "unknown_field"),
+            &build("wasm", "unknown_field"),
         );
         assert!(same.is_ok(), "{same:?}");
         assert!(
             compare_reports(
-                &build("native", "unknown_field", None),
-                &build("wasm", "declined_payload", None),
-            )
-            .is_err()
-        );
-        assert!(
-            compare_reports(
-                &build("native", "limit_exceeded", Some("a")),
-                &build("wasm", "limit_exceeded", Some("b")),
+                &build("native", "unknown_field"),
+                &build("wasm", "declined_payload"),
             )
             .is_err()
         );

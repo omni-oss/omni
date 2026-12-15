@@ -13,7 +13,7 @@ declare_generic_pipeline!(
     module: missing_bounds,
     generics: [T],
     target: T,
-    bounds: {},
+    bounds: { T: Serialize },
     stages: [Stage],
 );
 

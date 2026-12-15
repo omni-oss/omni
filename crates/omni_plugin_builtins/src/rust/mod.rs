@@ -10,9 +10,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use omni_plugin::{
-    InferProjectsHandler, InferProjectsRequest, InferProjectsResponse, LimitId,
-    Notice, NoticeSeverity, OnWorkspaceHandler, OnWorkspaceRequest,
-    OnWorkspaceResult, ProjectDiscoveryError, ProjectDiscoveryHandlers,
+    InferProjectsHandler, InferProjectsRequest, InferProjectsResponse,
+    OnWorkspaceHandler, OnWorkspaceRequest, OnWorkspaceResult,
+    ProjectDiscoveryError, ProjectDiscoveryHandlers,
 };
 
 pub(crate) fn handlers() -> ProjectDiscoveryHandlers {
@@ -48,14 +48,6 @@ impl InferProjectsHandler for Infer {
         req: InferProjectsRequest,
     ) -> Result<InferProjectsResponse, ProjectDiscoveryError> {
         let options = options::parse(&req.envelope.options)?;
-        let max = req
-            .envelope
-            .limits
-            .get(LimitId::MaxNoticesPerResponse)
-            .unwrap_or(64) as usize;
-        let budget = max.saturating_sub(1);
-        let mut used = 0usize;
-        let mut truncated = 0usize;
         let mut results = Vec::with_capacity(req.roots.len());
         for root in &req.roots {
             let cargo = manifest::inspect(ctx, &root.root).await?;
@@ -97,13 +89,6 @@ impl InferProjectsHandler for Infer {
                 },
                 ..Default::default()
             };
-            let mut notices = claims.notices;
-            let available = budget.saturating_sub(used);
-            if notices.len() > available {
-                truncated += notices.len() - available;
-                notices.truncate(available);
-            }
-            used += notices.len();
             results.push(omni_plugin::InferProjectsResult {
                 root: root.root.clone(),
                 outcome: omni_plugin::InferenceOutcome::Accepted {
@@ -111,20 +96,7 @@ impl InferProjectsHandler for Infer {
                 },
                 state,
                 claims: claims.claims,
-                notices,
-            });
-        }
-        if truncated > 0
-            && max > 0
-            && let Some(last) = results.last_mut()
-        {
-            last.notices.push(Notice {
-                code: "plugin_builtins_notices_truncated".to_owned(),
-                severity: NoticeSeverity::Warning,
-                message: format!(
-                    "{truncated} discovery notices were omitted to stay within the response limit"
-                ),
-                path: None,
+                notices: claims.notices,
             });
         }
         Ok(InferProjectsResponse { results })

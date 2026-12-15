@@ -65,10 +65,8 @@ guest:
 - **Do not rely on in-memory guest state across calls.** Static variables or
   caches inside Wasm linear memory are not preserved across invocations.
 - **Use the host-owned state partition.** Return a state update JSON payload
-  `{"replace":{"version":1,"bytes":"<base64>"}}` (`StateUpdate::Replace`,
-  `<= max_state_bytes`; see
-  `docs/rfc/0024-tiered-project-discovery-plugins/contract/budgets.md`) when a
-  hook needs to pass derived state to later stages of the same session.
+  `{"replace":{"version":1,"bytes":"<base64>"}}` (`StateUpdate::Replace`)
+  when a hook needs to pass derived state to later stages of the same session.
 - **Do not assume batch size or root ordering.** `infer-projects` and
   `resolve-dependencies` must produce identical normalized outputs regardless
   of how the host partitions or orders roots.

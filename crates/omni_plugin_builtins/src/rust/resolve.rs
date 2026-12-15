@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use async_trait::async_trait;
 use omni_plugin::{
     Claim, ClaimQuery, ClaimQueryRequest, ClaimScope, Cursor,
-    DependencyResolution, LimitId, Notice, NoticeSeverity,
-    PackageDependencySelector, Page, ProjectDiscoveryError, ProjectRootId,
-    ResolutionContext, ResolveDependenciesHandler, ResolveDependenciesRequest,
+    DependencyResolution, Notice, NoticeSeverity, PackageDependencySelector,
+    Page, ProjectDiscoveryError, ProjectRootId, ResolutionContext,
+    ResolveDependenciesHandler, ResolveDependenciesRequest,
     ResolveDependenciesResponse, ResolveDependenciesResult, RootRef,
     StateSnapshot,
 };
@@ -27,14 +27,6 @@ impl ResolveDependenciesHandler for Resolve {
         let options = options::parse(&req.envelope.options)?;
         let page = max_page(&req);
         let mut catalog: Option<BTreeSet<ProjectRootId>> = None;
-        let max_notices = req
-            .envelope
-            .limits
-            .get(LimitId::MaxNoticesPerResponse)
-            .unwrap_or(64) as usize;
-        let notice_budget = max_notices.saturating_sub(1);
-        let mut notice_count = 0usize;
-        let mut truncated = 0usize;
         let mut results = Vec::with_capacity(req.roots.len());
         let all_claims = if options.infer_project_edges.unwrap_or(true) {
             all_dependency_claims(ctx, page.clone()).await?
@@ -95,21 +87,15 @@ impl ResolveDependenciesHandler for Resolve {
                             });
                         }
                     } else if noticed.insert(project_root.clone()) {
-                        if notice_count < notice_budget {
-                            notices.push(Notice {
-                                code: "plugin_builtins_partial_workspace"
-                                    .to_owned(),
-                                severity: NoticeSeverity::Warning,
-                                message: format!(
-                                    "dependency `{dependency_name}` resolves to `{}`, which is not a selected project",
-                                    project_root.as_str()
-                                ),
-                                path: Some(root.root.path().clone()),
-                            });
-                            notice_count += 1;
-                        } else {
-                            truncated += 1;
-                        }
+                        notices.push(Notice {
+                            code: "plugin_builtins_partial_workspace".to_owned(),
+                            severity: NoticeSeverity::Warning,
+                            message: format!(
+                                "dependency `{dependency_name}` resolves to `{}`, which is not a selected project",
+                                project_root.as_str()
+                            ),
+                            path: Some(root.root.path().clone()),
+                        });
                     }
                 }
             }
@@ -118,19 +104,6 @@ impl ResolveDependenciesHandler for Resolve {
                 dependencies,
                 state: omni_plugin::StateUpdate::Keep {},
                 notices,
-            });
-        }
-        if truncated > 0
-            && max_notices > 0
-            && let Some(last) = results.last_mut()
-        {
-            last.notices.push(Notice {
-                code: "plugin_builtins_notices_truncated".to_owned(),
-                severity: NoticeSeverity::Warning,
-                message: format!(
-                    "{truncated} partial-workspace notices were omitted to stay within the response limit"
-                ),
-                path: None,
             });
         }
         Ok(ResolveDependenciesResponse { results })
@@ -155,14 +128,9 @@ fn categories(
         .collect())
 }
 
-fn max_page(req: &ResolveDependenciesRequest) -> Page {
+fn max_page(_req: &ResolveDependenciesRequest) -> Page {
     Page {
-        limit: req
-            .envelope
-            .limits
-            .get(LimitId::MaxPageSize)
-            .unwrap_or(50)
-            .min(u64::from(u16::MAX)) as u16,
+        limit: 50,
         cursor: None,
     }
 }

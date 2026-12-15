@@ -8,8 +8,7 @@
  * a platform that cannot contain the read fails it. Without the key nothing
  * changes.
  *
- * Pinned to `crates/omni_contained_read`, `crates/omni_containment_configurations`
- * and `crates/omni_generator/src/script_runner.rs`. Requires a JS runtime
+ * Pinned to `crates/omni_contained_read` and `crates/omni_generator/src/script_runner.rs`. Requires a JS runtime
  * (node/bun/deno) on PATH.
  */
 
@@ -55,7 +54,6 @@ interface Options {
     /** Path (relative to the output dir) the script reads. */
     read: string;
     experimental: unknown;
-    containment?: Record<string, unknown>;
 }
 
 function spec(opts: Options): WorkspaceSpec {
@@ -64,7 +62,6 @@ function spec(opts: Options): WorkspaceSpec {
             projects: ["**"],
             generators: [{ source: "local", path: "generators/**" }],
             enable_experimental: opts.experimental,
-            ...(opts.containment ? { containment: opts.containment } : {}),
         },
         projects: {
             "generators/capgen/generator.omni.yaml": {
@@ -175,55 +172,10 @@ describe.skipIf(!HAS_RUNTIME)(
             expect(result.err).toContain("`contained_reads` is enabled");
         });
 
-        it("enforces the configured file limit", async () => {
-            const ws = makeWorkspace(
-                spec({
-                    read: "../real.txt",
-                    experimental: ON,
-                    containment: {
-                        limits: {
-                            fs: {
-                                read: { max_file_bytes: 4, max_total_bytes: 4 },
-                            },
-                        },
-                    },
-                }),
-            );
-
-            const result = await run(ws);
-
-            expect(result).toHaveFailed();
-            expect(result.err).toContain(
-                CONTAINMENT_SUPPORTED
-                    ? "input_view.too_large"
-                    : "input_view.containment_unsupported",
-            );
-        });
-
-        it("rejects a limit of zero or above the host ceiling when the workspace loads", async () => {
-            for (const value of [0, 999_999_999_999]) {
-                const ws = makeWorkspace(
-                    spec({
-                        read: "../real.txt",
-                        experimental: ON,
-                        containment: {
-                            limits: { fs: { read: { max_file_bytes: value } } },
-                        },
-                    }),
-                );
-
-                const result = await run(ws);
-
-                expect(result).toHaveFailed();
-                expect(result.err).toContain("max_file_bytes");
-            }
-        });
-
         it("registers the new codes", async () => {
             for (const code of [
                 "capabilities.contained_reads_ignored",
                 "input_view.symlink",
-                "input_view.too_large",
                 "input_view.containment_unsupported",
             ]) {
                 const result = await runOmni(["code", "explain", code]);

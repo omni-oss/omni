@@ -24,9 +24,8 @@ pub use pack::{
     PackRemoteContributor, expand_packs,
 };
 pub use plugin::{
-    MAX_PLUGIN_SOURCES, PluginArtifactSource, PluginDescriptor,
-    PluginDescriptorKind, PluginRemoteContributor, PluginSourceLimits,
-    PluginSourceResolver, PluginSources,
+    PluginArtifactSource, PluginDescriptor, PluginDescriptorKind,
+    PluginRemoteContributor, PluginSourceResolver, PluginSources,
 };
 pub use projection::ProjectionRemoteContributor;
 pub use tool::ToolRemoteContributor;

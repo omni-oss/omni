@@ -21,21 +21,9 @@ fn fixture() -> Vec<u8> {
     })
 }
 
-fn engine() -> WasmEngine {
-    WasmEngine::new(WasmEngineConfig::default()).expect("engine")
-}
-
-fn cache(entries: usize, bytes: usize) -> CompiledCache {
-    CompiledCache::new(engine(), entries, bytes)
-}
-
 fn canonical_cache() -> CompiledCache {
     let config = WasmEngineConfig::default();
-    CompiledCache::new(
-        WasmEngine::new(config.clone()).expect("engine"),
-        config.pool_size as usize,
-        config.max_retained_component_bytes as usize,
-    )
+    CompiledCache::new(WasmEngine::new(config).expect("engine"))
 }
 
 /// Append a valid empty-payload custom section so the bytes (and therefore the
@@ -63,6 +51,22 @@ fn two_activations_share_one_digest() {
     assert!(Arc::ptr_eq(&first, &second));
     assert_eq!(first.digest(), second.digest());
     assert_eq!(cache.len(), 1);
+}
+
+#[test]
+fn distinct_components_remain_cached() {
+    let cache = canonical_cache();
+    let source = fixture();
+    let first_bytes = with_custom_section(&source, "first");
+    let second_bytes = with_custom_section(&source, "second");
+
+    let first = cache.get_or_compile(&first_bytes).expect("first");
+    let second = cache.get_or_compile(&second_bytes).expect("second");
+    let first_again = cache.get_or_compile(&first_bytes).expect("cached first");
+
+    assert_eq!(cache.len(), 2);
+    assert!(!Arc::ptr_eq(&first, &second));
+    assert!(Arc::ptr_eq(&first, &first_again));
 }
 
 #[test]
@@ -115,68 +119,8 @@ fn cache_key_changes_for_digest_engine_fingerprint_and_wit() {
 
     let config = WasmEngineConfig::default();
     let mut changed = config.clone();
-    changed.max_memory_bytes += 1;
-    let other_engine = CompiledCache::new(
-        WasmEngine::new(changed).expect("engine"),
-        8,
-        config.max_retained_component_bytes as usize,
-    );
+    changed.pool_size += 1;
+    let other_engine =
+        CompiledCache::new(WasmEngine::new(changed).expect("engine"));
     assert_ne!(other_engine.key_for(&source), base);
-}
-
-#[test]
-fn many_registrations_evict_within_cache_bound() {
-    let source = fixture();
-    let cache = cache(
-        1,
-        WasmEngineConfig::default().max_retained_component_bytes as usize,
-    );
-    let first_bytes = with_custom_section(&source, "first");
-    let second_bytes = with_custom_section(&source, "second");
-    let first_key = cache.key_for(&first_bytes);
-    let second_key = cache.key_for(&second_bytes);
-
-    let first = cache.get_or_compile(&first_bytes).expect("first");
-    let second = cache.get_or_compile(&second_bytes).expect("second");
-
-    assert_eq!(cache.len(), 1);
-    assert!(!cache.contains(&first_key));
-    assert!(cache.contains(&second_key));
-    assert!(!Arc::ptr_eq(&first, &second));
-    assert_eq!(cache.retained_bytes(), second.retained_bytes());
-}
-
-#[test]
-fn invoke_after_eviction_recompiles() {
-    let source = fixture();
-    let cache = cache(
-        1,
-        WasmEngineConfig::default().max_retained_component_bytes as usize,
-    );
-    let first_bytes = with_custom_section(&source, "first");
-    let second_bytes = with_custom_section(&source, "second");
-
-    let first = cache.get_or_compile(&first_bytes).expect("first");
-    let _second = cache.get_or_compile(&second_bytes).expect("second");
-    let recompiled = cache.get_or_compile(&first_bytes).expect("recompile");
-
-    assert!(!Arc::ptr_eq(&first, &recompiled));
-    assert_eq!(first.digest(), recompiled.digest());
-    assert_eq!(cache.len(), 1);
-}
-
-#[test]
-fn retained_bytes_bounded_by_the_byte_cap() {
-    let source = fixture();
-    let bound = source.len() + 64;
-    let cache = cache(2, bound);
-    let first = with_custom_section(&source, "first");
-    let second = with_custom_section(&source, "second");
-
-    cache.get_or_compile(&first).expect("first");
-    cache.get_or_compile(&second).expect("second");
-
-    assert_eq!(cache.len(), 1);
-    assert!(cache.retained_bytes() <= bound);
-    assert_eq!(cache.retained_bytes(), second.len());
 }

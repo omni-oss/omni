@@ -30,7 +30,6 @@ use omni_capability_enforcement::{
     NativeOsSandbox, NodePermissions, ScriptShimBroker, ShimPolicy,
     SpawnPolicy, UnenforceablePolicy, build_plan_layered,
 };
-use omni_containment_configurations::ContainedReads;
 use omni_messages::{NoticeEvent, notice_event};
 
 use crate::notices::{
@@ -74,12 +73,10 @@ pub struct EffectivePolicy<P: CapabilityFloors> {
     /// pass-through broker. The levels/roots/context are still carried so the
     /// policy retains its provenance and can be enforced simply by flipping this.
     pub enforce: bool,
-    /// The contained-reads setting (`enable_experimental.contained_reads`):
-    /// `Some` with the resolved file-read limits whenever the feature is on,
-    /// `None` otherwise. It only takes effect together with `enforce`; a run
-    /// with `Some` and `enforce == false` is unconfined and raises
-    /// `ContainedReadsIgnored`.
-    pub contained_reads: Option<ContainedReads>,
+    /// The contained-reads setting (`enable_experimental.contained_reads`).
+    /// It only takes effect together with `enforce`; a run with `true` and
+    /// `enforce == false` is unconfined and raises `ContainedReadsIgnored`.
+    pub contained_reads: bool,
 }
 
 // Manual `Clone`/`Debug`: the derived impls would require `P: Clone`/`Debug`

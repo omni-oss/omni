@@ -24,8 +24,8 @@ use omni_plugin::{
 };
 use omni_plugin_configurations::PluginManifest;
 use omni_plugin_host::{
-    ActivationRegistration, ArtifactIdentity, BatchConfig, BudgetConfig,
-    HostConfig, HostIdentityInputs,
+    ActivationRegistration, ArtifactIdentity, BatchConfig, HostConfig,
+    HostIdentityInputs,
 };
 use omni_task_executor::{
     Call, ExecutionConfigBuilder, Force, OnFailure, TaskExecutionResult,
@@ -122,32 +122,6 @@ fn registrations(counter: &Path) -> Vec<ActivationRegistration> {
 }
 
 fn host_config() -> HostConfig {
-    let mut limits = omni_plugin::Limits::new();
-    for (limit, value) in [
-        (omni_plugin::LimitId::MaxPathBytes, 1024),
-        (omni_plugin::LimitId::MaxTaskNameBytes, 256),
-        (omni_plugin::LimitId::MaxStateBytes, 4096),
-        (omni_plugin::LimitId::MaxNoticeBytes, 4096),
-        (omni_plugin::LimitId::MaxNoticesPerResponse, 16),
-        (omni_plugin::LimitId::MaxClaimsPerRoot, 16),
-        (omni_plugin::LimitId::MaxClaimBytes, 8192),
-        (omni_plugin::LimitId::MaxClaimsTotal, 128),
-        (omni_plugin::LimitId::MaxPackageNameBytes, 256),
-        (omni_plugin::LimitId::MaxPackageSystemBytes, 256),
-        (omni_plugin::LimitId::MaxVersionBytes, 128),
-        (omni_plugin::LimitId::MaxQueriesPerCall, 16),
-        (omni_plugin::LimitId::MaxPageSize, 50),
-        (omni_plugin::LimitId::MaxPageBytes, 1 << 20),
-        (omni_plugin::LimitId::MaxPriorContributionsPerRoot, 8),
-        (omni_plugin::LimitId::MaxPriorContributionBytes, 1 << 16),
-        (omni_plugin::LimitId::MaxInspectionEntries, 16),
-        (omni_plugin::LimitId::MaxInspectionBytes, 4096),
-        (omni_plugin::LimitId::MaxIndexEntries, 64),
-        (omni_plugin::LimitId::MaxIndexDepth, 8),
-        (omni_plugin::LimitId::MaxOutputBytes, 1 << 20),
-    ] {
-        limits.set(limit, value).expect("limit");
-    }
     HostConfig {
         support: HostSupport {
             envelopes: vec![EnvelopeSupport {
@@ -160,16 +134,12 @@ fn host_config() -> HostConfig {
                 vec![Version::new(0, 1, 0)],
             )]),
         },
-        limits,
-        budgets: BudgetConfig::new(100_000, 100_000, 64, 8),
         batches: BatchConfig {
             max_roots: 8,
-            max_bytes: 1 << 20,
             max_concurrency: 2,
         },
         identity: HostIdentityInputs {
             permission_profile: Some("e2e".into()),
-            input_limits: "e2e".into(),
         },
     }
 }

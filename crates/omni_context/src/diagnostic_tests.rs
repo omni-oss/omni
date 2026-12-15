@@ -153,7 +153,6 @@ fn codes_are_registered_in_the_catalog() {
         "workspace.invalid_sources_directory",
         "workspace.config_load_failed",
         "workspace.worktree_config_load_failed",
-        "workspace.invalid_containment",
         "workspace.validation_failed",
         "workspace.duplicate_project_name",
         "workspace.dangling_task_dependency",
@@ -253,35 +252,6 @@ mod end_to_end {
             .collect::<Vec<_>>()
             .join(" | ");
         assert!(!chain.contains("hunter2"), "{chain}");
-    }
-
-    #[test]
-    fn an_out_of_bounds_containment_limit_names_the_key_and_the_ceiling() {
-        let sys = real_sys();
-        let tmp = tmp();
-        let root = tmp.path();
-        sys.fs_write(
-            root.join("workspace.omni.yaml"),
-            "projects: [\"**\"]\ncontainment:\n  limits:\n    fs:\n      read:\n        max_file_bytes: 999999999999\n",
-        )
-        .unwrap();
-
-        let err =
-            context(root).expect_err("an out-of-bounds limit must not load");
-        let r = eyre::Report::new(err);
-        let d = find(&r).expect("diagnostic");
-        assert_eq!(d.code(), "workspace.invalid_containment");
-        // The bound is named once, by the source of the configuration error.
-        let chain = r
-            .chain()
-            .map(|e| e.to_string())
-            .collect::<Vec<_>>()
-            .join(" | ");
-        assert!(
-            chain.contains("containment.limits.fs.read.max_file_bytes"),
-            "{chain}"
-        );
-        assert!(chain.contains("67108864"), "{chain}");
     }
 
     #[test]
@@ -388,13 +358,11 @@ fn plugin_discovery_cancellation_and_restart_exhaustion_have_codes() {
     );
     let error = ContextError::from(ContextErrorInner::InputsChanged {
         changes: Vec::new(),
-        remainder: 0,
         attempts: 3,
     });
     assert!(format!("{error}").contains("after 3 attempt(s)"), "{error}");
     let r = report(ContextErrorInner::InputsChanged {
         changes: Vec::new(),
-        remainder: 0,
         attempts: 3,
     });
     let d = find(&r).expect("diagnostic");
@@ -470,12 +438,6 @@ fn input_view_failures_keep_their_codes_through_the_context_error() {
         (
             omni_input_view::InputError::Symlink { path: path.clone() },
             "input_view.symlink",
-        ),
-        (
-            omni_input_view::InputError::CommandBudget(
-                omni_input_view::BudgetKind::Operations,
-            ),
-            "input_view.command_budget_exhausted",
         ),
     ];
     for (error, code) in cases {

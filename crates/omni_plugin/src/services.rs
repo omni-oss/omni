@@ -13,7 +13,6 @@ use serde_json::Value;
 
 use crate::command::Command;
 use crate::error::{ErrorKind, ProjectDiscoveryError};
-use crate::limits::{LimitId, LimitViolation, Limits};
 use crate::path::{
     FinalTaskKey, InputPath, PathPattern, ProjectRootId, WorkspacePath,
 };
@@ -144,7 +143,6 @@ pub enum ReadClassification {
     Missing,
     Denied,
     Unavailable,
-    LimitExceeded,
     Containment,
 }
 
@@ -156,7 +154,6 @@ impl ReadClassification {
             Self::Unavailable | Self::Containment => {
                 Some(ErrorKind::InputUnavailable)
             }
-            Self::LimitExceeded => Some(ErrorKind::LimitExceeded),
         }
     }
 }
@@ -167,8 +164,6 @@ pub fn classify_read(
     kind: Option<ReadKind>,
     unreadable: bool,
     containment_escape: bool,
-    bytes: u64,
-    budget_remaining: u64,
 ) -> ReadClassification {
     if !authorized {
         return ReadClassification::Denied;
@@ -191,9 +186,6 @@ pub fn classify_read(
     }
     if unreadable {
         return ReadClassification::Unavailable;
-    }
-    if bytes > budget_remaining {
-        return ReadClassification::LimitExceeded;
     }
     ReadClassification::Found
 }
@@ -851,26 +843,7 @@ impl Cancellation for NeverCancelled {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum BudgetError {
-    #[error("missing limit `{0}`")]
-    MissingLimit(LimitId),
-    #[error("limit {0} was exceeded")]
-    Exceeded(LimitViolation),
-}
-
-#[async_trait]
-pub trait Budget: Send + Sync {
-    async fn remaining(&self, limit: LimitId) -> Result<u64, BudgetError>;
-    async fn check(
-        &self,
-        limit: LimitId,
-        amount: u64,
-    ) -> Result<u64, BudgetError>;
-}
-
 pub struct WorkspaceContext<'a> {
-    pub limits: &'a Limits,
     pub cancellation: &'a dyn Cancellation,
     pub state: &'a StateSnapshot,
     /// Owned handles for runtimes that need to keep an invocation across a
@@ -881,8 +854,6 @@ pub struct WorkspaceContext<'a> {
 pub struct CandidateContext<'a> {
     pub index: &'a dyn IndexView,
     pub state: &'a StateSnapshot,
-    pub budget: &'a dyn Budget,
-    pub limits: &'a Limits,
     pub cancellation: &'a dyn Cancellation,
     pub owned: Option<OwnedPluginServices>,
 }
@@ -891,9 +862,7 @@ pub struct InferenceContext<'a> {
     pub inputs: &'a dyn TrackedInputs,
     pub claims: &'a dyn ClaimQueries,
     pub state: &'a StateSnapshot,
-    pub limits: &'a Limits,
     pub cancellation: &'a dyn Cancellation,
-    pub budget: &'a dyn Budget,
     pub owned: Option<OwnedPluginServices>,
 }
 
@@ -901,9 +870,7 @@ pub struct ResolutionContext<'a> {
     pub claims: &'a dyn ClaimQueries,
     pub catalog: &'a dyn CatalogQueries,
     pub state: &'a StateSnapshot,
-    pub limits: &'a Limits,
     pub cancellation: &'a dyn Cancellation,
-    pub budget: &'a dyn Budget,
     pub owned: Option<OwnedPluginServices>,
 }
 
@@ -912,9 +879,7 @@ pub struct ObservationContext<'a> {
     pub catalog: &'a dyn CatalogQueries,
     pub final_projects: &'a dyn FinalProjectQueries,
     pub state: &'a StateSnapshot,
-    pub limits: &'a Limits,
     pub cancellation: &'a dyn Cancellation,
-    pub budget: &'a dyn Budget,
     pub owned: Option<OwnedPluginServices>,
 }
 
@@ -929,10 +894,8 @@ pub struct OwnedPluginServices {
     pub claims: Option<Arc<dyn ClaimQueries>>,
     pub catalog: Option<Arc<dyn CatalogQueries>>,
     pub final_projects: Option<Arc<dyn FinalProjectQueries>>,
-    pub budget: Option<Arc<dyn Budget>>,
     pub cancellation: Option<Arc<dyn Cancellation>>,
     pub state: Option<Arc<StateSnapshot>>,
-    pub limits: Option<Arc<Limits>>,
 }
 
 #[cfg(test)]

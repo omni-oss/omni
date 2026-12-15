@@ -32,11 +32,9 @@ pub struct ToolEnforcement {
     pub workspace_strictness: CapabilitiesStrictness,
     /// Whether to enforce (the experimental `capabilities` feature is on).
     pub enforce: bool,
-    /// The contained-reads setting with its resolved limits, `Some` when
-    /// `enable_experimental.contained_reads` is on. Only takes effect together
-    /// with `enforce`.
-    pub contained_reads:
-        Option<omni_containment_configurations::ContainedReads>,
+    /// The contained-reads setting (`enable_experimental.contained_reads`). Only
+    /// takes effect together with `enforce`.
+    pub contained_reads: bool,
 }
 
 /// The `{ path, cwd, inputs }` payload sent to the `/exec-tool` service.
@@ -192,7 +190,7 @@ mod tests {
             roots: PathRoots::new(),
             workspace_strictness: CapabilitiesStrictness::Warn,
             enforce: false,
-            contained_reads: None,
+            contained_reads: false,
         }
     }
 

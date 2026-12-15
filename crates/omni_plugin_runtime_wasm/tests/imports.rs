@@ -108,12 +108,7 @@ fn authorized_exports_are_accepted_and_manifest_subset_registers() {
     let bytes = read_fixture("rust-guest/plugin.wasm");
     compiled(&bytes).expect("production guest is accepted");
 
-    let config = WasmEngineConfig::default();
-    let cache = Arc::new(CompiledCache::new(
-        engine(),
-        4,
-        config.max_retained_component_bytes as usize,
-    ));
+    let cache = Arc::new(CompiledCache::new(engine()));
     let plugin = Arc::new(WasmProjectDiscovery::new(
         Arc::clone(&cache),
         Arc::from(bytes),

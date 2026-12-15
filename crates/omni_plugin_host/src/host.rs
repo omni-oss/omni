@@ -1,13 +1,13 @@
 //! The host scheduler and stage engine.
 //!
 //! A [`Host`] owns the static graph, the negotiated session, committed state and
-//! the command budget. Stages freeze a stage-start snapshot, validate every
+//! the pass state. Stages freeze a stage-start snapshot, validate every
 //! invocation, and commit atomically. No stage sees another stage's pending
 //! writes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use futures::StreamExt;
 use futures::future::Either;
@@ -15,18 +15,16 @@ use omni_plugin::{
     Cancellation, CandidateContext, CandidateDisposition, CandidateRoot, Claim,
     ClaimQueryAuthorization, Envelope, EnvelopeSupport, FeatureSet,
     HostSupport, InferProjectsRequest, InferProjectsResult, InferenceContext,
-    InferenceOutcome, InferenceRoot, InputPath, InputScope, LimitId, Limits,
-    ModuleId, ObservationContext, ObserveRequest, OnWorkspaceRequest,
-    OnWorkspaceResult, OutputError, OwnedPluginServices, ProjectContribution,
-    ProjectRootId, QueryStage, ResolutionContext, ResolveDependenciesRequest,
+    InferenceOutcome, InferenceRoot, InputPath, InputScope, ModuleId,
+    ObservationContext, ObserveRequest, OnWorkspaceRequest, OnWorkspaceResult,
+    OutputError, OwnedPluginServices, ProjectContribution, ProjectRootId,
+    QueryStage, ResolutionContext, ResolveDependenciesRequest,
     WorkspaceContext, WorkspacePath, validate_claim_owner_set,
     validate_claim_package_system, validate_root_coverage,
 };
 use omni_plugin_configurations::PluginHook;
-use serde::Serialize;
 
 use crate::activation::{Activation, ActivationGraph};
-use crate::budget::{BatchConfig, BudgetConfig, BudgetLedger, bounded_batches};
 use crate::claims::{ClaimStage, add_row_subjects, build_authorization};
 use crate::dispositions::Dispositions;
 use crate::error::{HostError, StageError};
@@ -38,23 +36,21 @@ use crate::inference_cache::{
 use crate::negotiation::{negotiate_graph, validate_hook_sets};
 use crate::registry::HostRegistry;
 use crate::services::{
-    EmptyIndex, NarrowedCatalog, NarrowedFinalProjects, StageBudget,
-    StaticCatalog, StaticFinalProjects, UnavailableInputs,
+    EmptyIndex, NarrowedCatalog, NarrowedFinalProjects, StaticCatalog,
+    StaticFinalProjects, UnavailableInputs,
 };
 use crate::snapshot::{
     CommittedGraph, PendingCommit, StoredClaim, StoredNotice, validate_claim,
-    validate_notice_count, validate_notices, validate_state_update,
+    validate_notices,
 };
 
 /// Static host configuration supplied by the composition root.
 #[derive(Debug, Clone)]
 pub struct HostConfig {
     pub support: omni_plugin::HostSupport,
-    pub limits: Limits,
-    pub budgets: BudgetConfig,
     pub batches: BatchConfig,
     /// Identity inputs supplied by the composition root (permissions, input
-    /// limits and service snapshots). Absent permissions disable caching.
+    /// policy and service snapshots). Absent permissions disable caching.
     pub identity: crate::identity::HostIdentityInputs,
 }
 
@@ -66,24 +62,14 @@ impl Default for HostConfig {
                 feature_sets: Vec::new(),
                 modules: BTreeMap::new(),
             },
-            limits: Limits::new(),
-            budgets: BudgetConfig::default(),
             batches: BatchConfig::default(),
             identity: crate::identity::HostIdentityInputs::default(),
         }
     }
 }
 
-/// The provisional protocol-wide host configuration.
-///
-/// This is the neutral baseline shared by the native builtins and the external
-/// Wasm runtime. P15 recalibrates these values; they are finite and host-owned,
-/// and plugins cannot raise them.
+/// The protocol-wide host configuration.
 pub fn discovery_host_config() -> HostConfig {
-    let mut limits = Limits::new();
-    for (limit, value) in DISCOVERY_LIMITS {
-        limits.set(*limit, *value).expect("provisional limit");
-    }
     HostConfig {
         support: HostSupport {
             envelopes: vec![EnvelopeSupport {
@@ -98,46 +84,36 @@ pub fn discovery_host_config() -> HostConfig {
                 vec![omni_plugin::contract::module_api_version()],
             )]),
         },
-        limits,
-        budgets: BudgetConfig::default(),
         batches: BatchConfig::default(),
         identity: crate::identity::HostIdentityInputs::default(),
     }
 }
 
-pub(crate) const DISCOVERY_LIMITS: &[(LimitId, u64)] = &[
-    (LimitId::MaxPathBytes, 1024),
-    (LimitId::MaxTaskNameBytes, 256),
-    (LimitId::MaxStateBytes, 1 << 20),
-    (LimitId::MaxNoticeBytes, 4096),
-    (LimitId::MaxNoticesPerResponse, 64),
-    (LimitId::MaxClaimsPerRoot, 1024),
-    (LimitId::MaxClaimBytes, 2048),
-    (LimitId::MaxClaimsTotal, 16384),
-    (LimitId::MaxPackageNameBytes, 256),
-    (LimitId::MaxPackageSystemBytes, 256),
-    (LimitId::MaxManifestBytes, 128 << 10),
-    (LimitId::MaxVersionBytes, 128),
-    (LimitId::MaxQueriesPerCall, 16),
-    (LimitId::MaxPageSize, 128),
-    (LimitId::MaxPageBytes, 1 << 20),
-    (LimitId::MaxPriorContributionsPerRoot, 16),
-    (LimitId::MaxPriorContributionBytes, 1 << 20),
-    (LimitId::MaxIndexEntries, 4096),
-    (LimitId::MaxIndexDepth, 16),
-    (LimitId::MaxObserveProjects, 4096),
-    (LimitId::MaxObserveTasks, 8192),
-    (LimitId::MaxInspectionEntries, 64),
-    (LimitId::MaxInspectionBytes, 4096),
-    (LimitId::MaxOutputBytes, 128 << 10),
-    (LimitId::MaxReadBytes, 16 << 20),
-    (LimitId::MaxRuntimeMemoryBytes, 64 << 20),
-    (LimitId::HookBatchDeadline, 1_000),
-    (LimitId::InferenceCommandDeadline, 30_000),
-    (LimitId::MaxHookAttempts, 32),
-    (LimitId::MaxSplitDepth, 8),
-    (LimitId::MaxRestartsPerCommand, 0),
-];
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchConfig {
+    pub max_roots: usize,
+    pub max_concurrency: usize,
+}
+
+impl Default for BatchConfig {
+    fn default() -> Self {
+        Self {
+            max_roots: 64,
+            max_concurrency: 4,
+        }
+    }
+}
+
+fn bounded_batches(
+    roots: Vec<ProjectRootId>,
+    config: &BatchConfig,
+) -> Vec<Vec<ProjectRootId>> {
+    let max_roots = config.max_roots.max(1);
+    roots
+        .chunks(max_roots)
+        .map(<[ProjectRootId]>::to_vec)
+        .collect()
+}
 
 /// A root assigned to one activation in one stage.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -228,7 +204,6 @@ pub struct Host {
     config: HostConfig,
     committed: CommittedGraph,
     dispositions: Dispositions,
-    budget: Arc<Mutex<BudgetLedger>>,
     cancellation: Arc<dyn Cancellation>,
     metrics: HostMetrics,
     catalog: StaticCatalog,
@@ -243,9 +218,7 @@ pub struct Host {
     tracked_inputs: Option<Arc<dyn omni_plugin::TrackedInputs>>,
     filter_extra_inputs: BTreeMap<(String, ProjectRootId), Vec<InputPath>>,
     provisional: Vec<crate::inference_cache::InferenceRecord>,
-    provisional_bytes: u64,
     cache_warnings: Vec<crate::inference_cache::CacheWarning>,
-    cache_lookup_bytes: u64,
     publish_generation: u64,
     pass_accepted: bool,
     host_id: u64,
@@ -260,19 +233,6 @@ impl Drop for Host {
     }
 }
 
-/// The effective budget for a pass. The contract limits are authoritative when
-/// configured; the `BudgetConfig` values are the composition-root fallback.
-pub fn resolve_budget_config(config: &HostConfig) -> BudgetConfig {
-    let mut budgets = config.budgets.clone();
-    if let Some(value) = config.limits.get(LimitId::MaxHookAttempts) {
-        budgets.max_attempts = value;
-    }
-    if let Some(value) = config.limits.get(LimitId::MaxSplitDepth) {
-        budgets.max_split_depth = value as u32;
-    }
-    budgets
-}
-
 impl Host {
     /// Start a pass.
     ///
@@ -283,28 +243,12 @@ impl Host {
         config: HostConfig,
         cancellation: Arc<dyn Cancellation>,
     ) -> Result<Self, HostError> {
-        let budget = Arc::new(Mutex::new(BudgetLedger::new(
-            resolve_budget_config(&config),
-        )));
-        Self::start_with_budget(registry, config, cancellation, budget)
-    }
-
-    /// Start a pass that charges `budget`, a ledger the caller may share
-    /// across attempts of one command so work already spent is not refunded.
-    pub fn start_with_budget(
-        registry: &HostRegistry,
-        mut config: HostConfig,
-        cancellation: Arc<dyn Cancellation>,
-        budget: Arc<Mutex<BudgetLedger>>,
-    ) -> Result<Self, HostError> {
         let mut metrics = HostMetrics::default();
-        config.budgets = resolve_budget_config(&config);
         let Some(graph) = registry.build_graph()? else {
             return Ok(Self {
                 graph: ActivationGraph::empty(),
                 negotiated: None,
                 scheduled: BTreeSet::new(),
-                budget,
                 config,
                 committed: CommittedGraph::default(),
                 dispositions: Dispositions::default(),
@@ -321,9 +265,7 @@ impl Host {
                 tracked_inputs: None,
                 filter_extra_inputs: BTreeMap::new(),
                 provisional: Vec::new(),
-                provisional_bytes: 0,
                 cache_warnings: Vec::new(),
-                cache_lookup_bytes: 0,
                 publish_generation: 0,
                 pass_accepted: false,
                 host_id: next_host_id(),
@@ -342,7 +284,6 @@ impl Host {
             config,
             committed: CommittedGraph::default(),
             dispositions: Dispositions::default(),
-            budget,
             cancellation,
             metrics,
             catalog: StaticCatalog::default(),
@@ -356,9 +297,7 @@ impl Host {
             tracked_inputs: None,
             filter_extra_inputs: BTreeMap::new(),
             provisional: Vec::new(),
-            provisional_bytes: 0,
             cache_warnings: Vec::new(),
-            cache_lookup_bytes: 0,
             publish_generation: 0,
             pass_accepted: false,
             host_id: next_host_id(),
@@ -383,10 +322,6 @@ impl Host {
 
     pub fn dispositions(&self) -> &Dispositions {
         &self.dispositions
-    }
-
-    pub fn budget(&self) -> Arc<Mutex<BudgetLedger>> {
-        self.budget.clone()
     }
 
     pub fn set_catalog(&mut self, catalog: StaticCatalog) {
@@ -448,8 +383,8 @@ impl Host {
         }
     }
 
-    /// Publish provisional records. Best-effort: failures become bounded
-    /// warnings and never fail an accepted discovery result.
+    /// Publish provisional records. Failures become warnings and never fail an
+    /// accepted discovery result.
     pub async fn publish_inference_cache(
         &mut self,
         token: PublishToken,
@@ -462,11 +397,6 @@ impl Host {
                 message: "stale or rejected pass publication token".into(),
             });
         }
-        let released = std::mem::take(&mut self.provisional_bytes);
-        self.budget
-            .lock()
-            .expect("budget ledger poisoned")
-            .release_bytes(released);
         let Some(runtime) = self.inference.clone() else {
             return Ok(());
         };
@@ -522,20 +452,12 @@ impl Host {
         Ok(())
     }
 
-    /// Drop every provisional record. Called on rejection or restart.
+    /// Drop every provisional record. Called on rejection or abandoned passes.
     pub fn discard_inference_cache(&mut self) {
         self.provisional.clear();
         self.cache_warnings.clear();
         self.pass_accepted = false;
         self.publish_generation = self.publish_generation.wrapping_add(1);
-        let released = std::mem::take(&mut self.provisional_bytes);
-        if released == 0 {
-            return;
-        }
-        self.budget
-            .lock()
-            .expect("budget ledger poisoned")
-            .release_bytes(released);
     }
 
     /// Supply the captured input service used by inference handlers.
@@ -586,17 +508,8 @@ impl Host {
 
     fn push_cache_warning(
         &mut self,
-        mut warning: crate::inference_cache::CacheWarning,
+        warning: crate::inference_cache::CacheWarning,
     ) {
-        if self.cache_warnings.len()
-            >= crate::inference_cache::MAX_CACHE_WARNINGS
-        {
-            return;
-        }
-        if warning.message.chars().count() > 256 {
-            warning.message =
-                warning.message.chars().take(256).collect::<String>() + "…";
-        }
         self.cache_warnings.push(warning);
     }
 
@@ -732,31 +645,8 @@ impl Host {
             ),
             options: activation.options.clone(),
             negotiated_features: features,
-            limits: self.config.limits.clone(),
             workspace_state,
         }
-    }
-
-    fn charge_host_work(&self, units: u64) -> Result<(), StageError> {
-        self.budget
-            .lock()
-            .expect("budget ledger poisoned")
-            .charge_host_work(units)
-    }
-
-    fn charge_attempt(
-        &self,
-        activation: &str,
-        units: u64,
-    ) -> Result<(), StageError> {
-        self.budget
-            .lock()
-            .expect("budget ledger poisoned")
-            .charge_attempt(activation, units)
-    }
-
-    fn limit_map(&self) -> BTreeMap<LimitId, u64> {
-        self.config.limits.iter().collect()
     }
 
     fn check_assignments(
@@ -890,8 +780,6 @@ impl Host {
                         .as_ref()
                         .map(|session| session.features.as_slice())
                         .unwrap_or(&[]),
-                    limits: &self.config.limits,
-                    budget: &self.config.budgets,
                     identity: &self.config.identity,
                     grants: &grant_identity(&self.graph, &activation),
                     authorization: "",
@@ -957,14 +845,6 @@ impl Host {
                         Err(InputValidationError::Cancelled) => {
                             return Err(StageError::Cancelled);
                         }
-                        Err(InputValidationError::Budget(_)) => {
-                            return Err(StageError::BudgetExhausted {
-                                scope: "host",
-                                activation: None,
-                                configured: 0,
-                                observed: 0,
-                            });
-                        }
                         Err(_) => {
                             self.metrics.inference_misses += 1;
                         }
@@ -973,7 +853,6 @@ impl Host {
             }
         }
 
-        self.charge_attempt(&activation.effective_id, 1)?;
         let envelope = self.envelope(
             &activation,
             PluginHook::OnWorkspace,
@@ -985,7 +864,6 @@ impl Host {
             markers,
         };
         let state_snapshot = stage.state.snapshot(&activation.effective_id);
-        let limits = self.config.limits.clone();
         let cancellation = self.cancellation.clone();
         let handler = activation
             .handlers
@@ -994,13 +872,11 @@ impl Host {
             .expect("declared hook has a handler");
         let result = {
             let context = WorkspaceContext {
-                limits: &limits,
                 cancellation: cancellation.as_ref(),
                 state: &state_snapshot,
                 owned: Some(OwnedPluginServices {
                     cancellation: Some(Arc::clone(&cancellation)),
                     state: Some(Arc::new(state_snapshot.clone())),
-                    limits: Some(Arc::new(limits.clone())),
                     ..Default::default()
                 }),
             };
@@ -1015,22 +891,11 @@ impl Host {
                 source: error,
             })?
         };
-        validate_output_bytes(&result, &self.config.limits)?;
         let OnWorkspaceResult {
             workspace_state,
             notices: response_notices,
         } = result;
-        validate_state_update(&workspace_state, &self.config.limits)?;
-        validate_notice_count(
-            &activation.effective_id,
-            response_notices.len(),
-            &self.config.limits,
-        )?;
-        validate_notices(
-            &activation.effective_id,
-            &response_notices,
-            &self.config.limits,
-        )?;
+        validate_notices(&activation.effective_id, &response_notices)?;
         let notices = response_notices.len();
         let evidence = runtime.as_ref().map(|runtime| {
             runtime.inputs.evidence_for(
@@ -1078,13 +943,7 @@ impl Host {
         activation: &str,
         result: &OnWorkspaceResult,
     ) -> Result<(), StageError> {
-        validate_state_update(&result.workspace_state, &self.config.limits)?;
-        validate_notice_count(
-            activation,
-            result.notices.len(),
-            &self.config.limits,
-        )?;
-        validate_notices(activation, &result.notices, &self.config.limits)?;
+        validate_notices(activation, &result.notices)?;
         let mut pending = PendingCommit {
             workspace_state: Some(result.workspace_state.clone()),
             ..PendingCommit::default()
@@ -1173,9 +1032,7 @@ impl Host {
                                     .as_ref()
                                     .map(|session| session.features.as_slice())
                                     .unwrap_or(&[]),
-                                limits: &self.config.limits,
-                                budget: &self.config.budgets,
-                                identity: &self.config.identity,
+                                                        identity: &self.config.identity,
                                 grants: &grant_identity,
                                 authorization: "",
                                 claim_view: "",
@@ -1228,11 +1085,7 @@ impl Host {
                         let result =
                             filter_result_from_record(&root.root, &record);
                         if trial
-                            .apply_result(
-                                &activation.effective_id,
-                                result,
-                                &self.config.limits,
-                            )
+                            .apply_result(&activation.effective_id, result)
                             .is_ok()
                         {
                             match runtime
@@ -1259,14 +1112,6 @@ impl Host {
                                 Err(InputValidationError::Cancelled) => {
                                     return Err(StageError::Cancelled);
                                 }
-                                Err(InputValidationError::Budget(_)) => {
-                                    return Err(StageError::BudgetExhausted {
-                                        scope: "host",
-                                        activation: None,
-                                        configured: 0,
-                                        observed: 0,
-                                    });
-                                }
                                 Err(_) => {
                                     self.metrics.inference_misses += 1;
                                     self.note_inference_outcome(
@@ -1288,19 +1133,7 @@ impl Host {
             }
 
             let batches = bounded_batches(
-                live_roots
-                    .iter()
-                    .map(|root| {
-                        (
-                            root.root.clone(),
-                            estimated_root_bytes(
-                                root,
-                                &stage,
-                                &activation.effective_id,
-                            ),
-                        )
-                    })
-                    .collect(),
+                live_roots.iter().map(|root| root.root.clone()).collect(),
                 &self.config.batches,
             );
             let by_root: BTreeMap<ProjectRootId, AssignedRoot> = live_roots
@@ -1335,20 +1168,11 @@ impl Host {
                 requests.push((batch, request));
             }
             let activation_id = activation.effective_id.clone();
-            let limits = self.config.limits.clone();
-            let staging = self.inference.as_ref().map(|runtime| {
-                (
-                    runtime.max_provisional_records,
-                    runtime.max_provisional_bytes,
-                )
-            });
             let mut live_records = Vec::new();
-            let mut staged_bytes = 0u64;
             let mut validate =
                 |batch: Vec<ProjectRootId>,
                  response: omni_plugin::FilterCandidatesResponse|
                  -> Result<(), StageError> {
-                    validate_output_bytes(&response, &limits)?;
                     let reported: Vec<ProjectRootId> = response
                         .results
                         .iter()
@@ -1360,15 +1184,6 @@ impl Host {
                             hook: "filter-candidates",
                             source,
                         },
-                    )?;
-                    validate_notice_count(
-                        &activation_id,
-                        response
-                            .results
-                            .iter()
-                            .map(|result| result.notices.len())
-                            .sum(),
-                        &limits,
                     )?;
                     for result in response.results {
                         let root = result.root.clone();
@@ -1399,21 +1214,9 @@ impl Host {
                                 extra_inputs: result.extra_inputs.clone(),
                                 evidence,
                             });
-                        state.apply_result(&activation_id, result, &limits)?;
-                        if let Some(record) = record
-                            && let Some((max_records, max_bytes)) = staging
-                        {
-                            let size = serde_json::to_vec(&record)
-                                .map(|bytes| bytes.len() as u64)
-                                .unwrap_or(u64::MAX);
-                            if live_records.len() < max_records
-                                && staged_bytes.saturating_add(size)
-                                    <= max_bytes
-                            {
-                                staged_bytes =
-                                    staged_bytes.saturating_add(size);
-                                live_records.push(record);
-                            }
+                        state.apply_result(&activation_id, result)?;
+                        if let Some(record) = record {
+                            live_records.push(record);
                         }
                     }
                     Ok(())
@@ -1431,11 +1234,8 @@ impl Host {
                 handler,
                 requests,
                 state_snapshot,
-                self.config.limits.clone(),
                 self.cancellation.clone(),
-                self.budget.clone(),
                 activation.effective_id.clone(),
-                self.limit_map(),
                 self.config.batches.max_concurrency,
                 &mut validate,
             )
@@ -1475,10 +1275,7 @@ impl Host {
         }
         self.inference_ran = true;
         let stage = self.committed.snapshot();
-        let mut state = InferenceStageState::new(
-            stage.claims.len(),
-            self.dispositions.clone(),
-        );
+        let mut state = InferenceStageState::new(self.dispositions.clone());
         let mut identities = BTreeMap::new();
         let runtime = self.inference.clone();
 
@@ -1552,7 +1349,7 @@ impl Host {
                 .clone()
                 .expect("declared hook has a handler");
 
-            // One frozen producer-claim view for every batch and retry of this
+            // One frozen producer-claim view for every batch of this
             // activation.
             let mut raw_rows: Vec<omni_plugin::RawClaimRow> =
                 stage.claims.iter().map(map_stored_claim).collect();
@@ -1602,9 +1399,7 @@ impl Host {
                 bindings,
                 auth,
                 raw_rows,
-                self.config.limits.clone(),
-            )
-            .with_budget(self.budget.clone());
+            );
             let authorization = claims_stage.authorization_digest();
             let grant_identity = grant_identity(&self.graph, activation);
             let input_scopes = activation_input_scopes(activation).ok();
@@ -1626,7 +1421,6 @@ impl Host {
                         &root.root,
                         &state.accepted,
                         &state.declined_outputs,
-                        &self.config.limits,
                     )?
                 } else {
                     Vec::new()
@@ -1660,9 +1454,7 @@ impl Host {
                                 .as_ref()
                                 .map(|session| session.features.as_slice())
                                 .unwrap_or(&[]),
-                            limits: &self.config.limits,
-                            budget: &self.config.budgets,
-                            identity: &self.config.identity,
+                                            identity: &self.config.identity,
                             grants: &grant_identity,
                             authorization: &authorization,
                             claim_view: &claims_stage.snapshot_id,
@@ -1717,14 +1509,7 @@ impl Host {
                         let mut trial = state.clone();
                         let result =
                             infer_result_from_record(&root.root, &record);
-                        if trial
-                            .apply_result(
-                                activation,
-                                result,
-                                &self.config.limits,
-                            )
-                            .is_ok()
-                        {
+                        if trial.apply_result(activation, result).is_ok() {
                             match runtime
                                 .inputs
                                 .track_validated(
@@ -1749,14 +1534,6 @@ impl Host {
                                 Err(InputValidationError::Cancelled) => {
                                     return Err(StageError::Cancelled);
                                 }
-                                Err(InputValidationError::Budget(_)) => {
-                                    return Err(StageError::BudgetExhausted {
-                                        scope: "host",
-                                        activation: None,
-                                        configured: 0,
-                                        observed: 0,
-                                    });
-                                }
                                 Err(_) => {
                                     self.metrics.inference_misses += 1;
                                     self.note_inference_outcome(
@@ -1779,28 +1556,7 @@ impl Host {
             }
 
             let batches = bounded_batches(
-                live_roots
-                    .iter()
-                    .map(|root| {
-                        let prior_bytes = prior_by_root
-                            .get(&root.root)
-                            .map(|prior| {
-                                serde_json::to_vec(prior)
-                                    .map(|bytes| bytes.len())
-                                    .unwrap_or(usize::MAX)
-                            })
-                            .unwrap_or(0);
-                        (
-                            root.root.clone(),
-                            estimated_root_bytes(
-                                root,
-                                &stage,
-                                &activation.effective_id,
-                            )
-                            .saturating_add(prior_bytes),
-                        )
-                    })
-                    .collect(),
+                live_roots.iter().map(|root| root.root.clone()).collect(),
                 &self.config.batches,
             );
             let by_root: BTreeMap<ProjectRootId, AssignedRoot> = live_roots
@@ -1808,15 +1564,7 @@ impl Host {
                 .map(|root| (root.root.clone(), root))
                 .collect();
 
-            let mut queue: std::collections::VecDeque<(
-                Vec<ProjectRootId>,
-                u32,
-            )> = batches.into_iter().map(|batch| (batch, 0)).collect();
-            while let Some((batch, depth)) = queue.pop_front() {
-                self.charge_attempt(
-                    &activation.effective_id,
-                    batch.len() as u64,
-                )?;
+            for batch in batches {
                 if let Some(inputs) = self.input_attribution() {
                     inputs.begin_batch(
                         &activation.effective_id,
@@ -1860,13 +1608,7 @@ impl Host {
                     dependency_handles: handles.clone(),
                     producer_contributions: contributions,
                 };
-                let limits = self.config.limits.clone();
                 let cancellation = self.cancellation.clone();
-                let budget = Arc::new(StageBudget::from_shared(
-                    self.budget.clone(),
-                    &activation.effective_id,
-                    self.limit_map(),
-                ));
                 let invocation_claims =
                     Arc::new(claims_stage.fresh_invocation());
                 let response = {
@@ -1878,16 +1620,12 @@ impl Host {
                         inputs: inputs.as_ref(),
                         claims: invocation_claims.as_ref(),
                         state: &state_snapshot,
-                        limits: &limits,
                         cancellation: cancellation.as_ref(),
-                        budget: budget.as_ref(),
                         owned: Some(OwnedPluginServices {
                             inputs: Some(Arc::clone(&inputs)),
                             claims: Some(invocation_claims.clone()),
-                            budget: Some(budget.clone()),
                             cancellation: Some(Arc::clone(&cancellation)),
                             state: Some(Arc::new(state_snapshot.clone())),
-                            limits: Some(Arc::new(limits.clone())),
                             ..Default::default()
                         }),
                     };
@@ -1913,41 +1651,6 @@ impl Host {
                         });
                     }
                 };
-                let max_transport = self
-                    .config
-                    .limits
-                    .require(LimitId::MaxOutputBytes)
-                    .map_err(|_| StageError::MissingLimit {
-                        limit: LimitId::MaxOutputBytes,
-                    })?;
-                let output_bytes = serde_json::to_vec(&response)
-                    .map(|bytes| bytes.len() as u64)
-                    .unwrap_or(u64::MAX);
-                if output_bytes > max_transport {
-                    let detail = omni_plugin::LimitExceededDetail {
-                        limit: LimitId::MaxOutputBytes,
-                        scope: omni_plugin::LimitScope::Transport,
-                        unit: omni_plugin::LimitUnit::Bytes,
-                        configured: max_transport,
-                        observed: output_bytes,
-                        attempt: None,
-                    };
-                    if batch.len() > 1
-                        && depth < self.config.budgets.max_split_depth
-                    {
-                        let mid = batch.len() / 2;
-                        let mut first = batch;
-                        let second = first.split_off(mid);
-                        queue.push_back((first, depth + 1));
-                        queue.push_back((second, depth + 1));
-                        continue;
-                    }
-                    return Err(StageError::LimitExceeded {
-                        detail,
-                        split_eligible: false,
-                        root: (batch.len() == 1).then(|| batch[0].clone()),
-                    });
-                }
                 let reported: Vec<ProjectRootId> = response
                     .results
                     .iter()
@@ -1959,15 +1662,6 @@ impl Host {
                         hook: "infer-projects",
                         source,
                     },
-                )?;
-                validate_notice_count(
-                    &activation.effective_id,
-                    response
-                        .results
-                        .iter()
-                        .map(|result| result.notices.len())
-                        .sum(),
-                    &limits,
                 )?;
                 let response_results = response.results;
                 for result in response_results {
@@ -1998,7 +1692,7 @@ impl Host {
                             extra_inputs: Vec::new(),
                             evidence,
                         });
-                    state.apply_result(activation, result, &limits)?;
+                    state.apply_result(activation, result)?;
                     if let Some(record) = record {
                         self.cache_record(record)?;
                     }
@@ -2062,21 +1756,6 @@ impl Host {
             return Ok(Vec::new());
         }
         runtime.inputs.begin_invocation(activation, hook, root);
-        let remaining = runtime
-            .max_command_lookup_bytes
-            .saturating_sub(self.cache_lookup_bytes);
-        if remaining == 0 {
-            self.cache_warn_at(
-                "plugin_host.inference_cache_lookup_budget_exhausted",
-                "the command inference-cache lookup byte cap was reached",
-                activation,
-                hook,
-                root,
-            );
-            return Ok(Vec::new());
-        }
-        let attempted_bytes =
-            std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let candidates = match runtime
             .cache
             .lookup(omni_cache::inference::LookupRequest {
@@ -2084,19 +1763,15 @@ impl Host {
                 format: crate::identity::INFERENCE_CACHE_FORMAT_VERSION,
                 host_impl: &crate::identity::host_build_id(),
                 lookup_hash: identity,
-                max_candidates: runtime.max_candidates,
-                max_body_bytes: runtime.max_body_bytes,
-                max_total_bytes: runtime.max_total_bytes.min(remaining),
-                attempted_bytes: std::sync::Arc::clone(&attempted_bytes),
+                max_candidates: usize::MAX,
+                max_body_bytes: u64::MAX,
+                max_total_bytes: u64::MAX,
+                attempted_bytes: Default::default(),
             })
             .await
         {
             Ok(candidates) => candidates,
             Err(error) => {
-                let attempted =
-                    attempted_bytes.load(std::sync::atomic::Ordering::Relaxed);
-                self.cache_lookup_bytes =
-                    self.cache_lookup_bytes.saturating_add(attempted);
                 self.cache_warn_at(
                     "plugin_host.inference_cache_lookup_failed",
                     format!("inference cache lookup failed: {error}"),
@@ -2110,27 +1785,6 @@ impl Host {
         if self.cancellation.is_cancelled() {
             return Err(StageError::Cancelled);
         }
-        let returned: u64 = candidates
-            .iter()
-            .map(|candidate| candidate.body.len() as u64 + 256)
-            .sum();
-        let attempted =
-            attempted_bytes.load(std::sync::atomic::Ordering::Relaxed);
-        // Stores report bodies they attempted to read (including corrupt or
-        // rejected ones); fall back to returned bytes for other stores.
-        let bytes = attempted.max(returned);
-        self.cache_lookup_bytes = self.cache_lookup_bytes.saturating_add(bytes);
-        if self.cache_lookup_bytes > runtime.max_command_lookup_bytes {
-            self.cache_warn_at(
-                "plugin_host.inference_cache_lookup_budget_exhausted",
-                "the command inference-cache lookup byte cap was reached",
-                activation,
-                hook,
-                root,
-            );
-            return Ok(Vec::new());
-        }
-        self.charge_host_work(bytes / 4096 + 1)?;
         let mut records = Vec::new();
         for candidate in candidates {
             let Ok(record) = InferenceRecord::decode(&candidate.body) else {
@@ -2165,7 +1819,6 @@ impl Host {
         root: Option<&ProjectRootId>,
         record: &InferenceRecord,
     ) -> Result<bool, StageError> {
-        self.charge_host_work(1 + record.evidence.paths.len() as u64)?;
         match runtime
             .inputs
             .validate_evidence(activation, hook, root, &record.evidence)
@@ -2183,14 +1836,6 @@ impl Host {
                 Ok(false)
             }
             Err(InputValidationError::Cancelled) => Err(StageError::Cancelled),
-            Err(InputValidationError::Budget(_)) => {
-                Err(StageError::BudgetExhausted {
-                    scope: "host",
-                    activation: None,
-                    configured: 0,
-                    observed: 0,
-                })
-            }
             Err(_) => {
                 self.metrics.inference_misses += 1;
                 self.note_inference_outcome(activation, root, false);
@@ -2211,35 +1856,6 @@ impl Host {
         {
             return Ok(());
         }
-        let size = serde_json::to_vec(&record)
-            .map(|bytes| bytes.len() as u64)
-            .unwrap_or(u64::MAX);
-        if self.provisional.len() >= runtime.max_provisional_records
-            || self.provisional_bytes.saturating_add(size)
-                > runtime.max_provisional_bytes
-        {
-            return Ok(());
-        }
-        if self
-            .budget
-            .lock()
-            .expect("budget ledger poisoned")
-            .retain_bytes(size)
-            .is_err()
-        {
-            // Staging is optional: a result that no longer fits the memory
-            // budget is still valid and must not turn the committed stage
-            // into an error.
-            self.cache_warn_at(
-                "plugin_host.inference_cache_staging_skipped",
-                "an inference record was not staged: the memory budget is exhausted",
-                &record.activation,
-                record.hook,
-                record.root.as_ref(),
-            );
-            return Ok(());
-        }
-        self.provisional_bytes = self.provisional_bytes.saturating_add(size);
         self.provisional.push(record);
         Ok(())
     }
@@ -2336,9 +1952,7 @@ impl Host {
                 bindings,
                 auth,
                 raw_rows,
-                self.config.limits.clone(),
-            )
-            .with_budget(self.budget.clone());
+            );
             let authorization = claims_stage.authorization_digest();
             let grant_identity = grant_identity(&self.graph, activation);
             let input_scopes = activation_input_scopes(activation).ok();
@@ -2375,9 +1989,7 @@ impl Host {
                                             session.features.as_slice()
                                         })
                                         .unwrap_or(&[]),
-                                    limits: &self.config.limits,
-                                    budget: &self.config.budgets,
-                                    identity: &self.config.identity,
+                                                                    identity: &self.config.identity,
                                     grants: &grant_identity,
                                     authorization: &authorization,
                                     claim_view: &claims_stage.snapshot_id,
@@ -2430,11 +2042,7 @@ impl Host {
                         let result =
                             resolve_result_from_record(&root.root, &record);
                         if trial
-                            .apply_result(
-                                &activation.effective_id,
-                                result,
-                                &self.config.limits,
-                            )
+                            .apply_result(&activation.effective_id, result)
                             .is_ok()
                         {
                             match runtime
@@ -2461,14 +2069,6 @@ impl Host {
                                 Err(InputValidationError::Cancelled) => {
                                     return Err(StageError::Cancelled);
                                 }
-                                Err(InputValidationError::Budget(_)) => {
-                                    return Err(StageError::BudgetExhausted {
-                                        scope: "host",
-                                        activation: None,
-                                        configured: 0,
-                                        observed: 0,
-                                    });
-                                }
                                 Err(_) => {
                                     self.metrics.inference_misses += 1;
                                     self.note_inference_outcome(
@@ -2489,41 +2089,18 @@ impl Host {
                 continue;
             }
             let batches = bounded_batches(
-                live_roots
-                    .iter()
-                    .map(|root| {
-                        (
-                            root.root.clone(),
-                            estimated_root_bytes(
-                                root,
-                                &stage,
-                                &activation.effective_id,
-                            ),
-                        )
-                    })
-                    .collect(),
+                live_roots.iter().map(|root| root.root.clone()).collect(),
                 &self.config.batches,
             );
             let by_root: BTreeMap<ProjectRootId, AssignedRoot> = live_roots
                 .into_iter()
                 .map(|root| (root.root.clone(), root))
                 .collect();
-            let staging = self.inference.as_ref().map(|runtime| {
-                (
-                    runtime.max_provisional_records,
-                    runtime.max_provisional_bytes,
-                )
-            });
             let mut live_records = Vec::new();
-            let mut staged_bytes = 0u64;
             let catalog = Arc::new(StaticCatalog {
                 roots: self.catalog.roots.clone(),
             });
             for batch in batches {
-                self.charge_attempt(
-                    &activation.effective_id,
-                    batch.len() as u64,
-                )?;
                 if let Some(inputs) = self.input_attribution() {
                     inputs.begin_batch(
                         &activation.effective_id,
@@ -2553,13 +2130,7 @@ impl Host {
                     ),
                     roots: request_roots,
                 };
-                let limits = self.config.limits.clone();
                 let cancellation = self.cancellation.clone();
-                let budget = Arc::new(StageBudget::from_shared(
-                    self.budget.clone(),
-                    &activation.effective_id,
-                    self.limit_map(),
-                ));
                 let invocation_claims =
                     Arc::new(claims_stage.fresh_invocation());
                 let catalog = Arc::clone(&catalog);
@@ -2568,16 +2139,12 @@ impl Host {
                         claims: invocation_claims.as_ref(),
                         catalog: catalog.as_ref(),
                         state: &state_snapshot,
-                        limits: &limits,
                         cancellation: cancellation.as_ref(),
-                        budget: budget.as_ref(),
                         owned: Some(OwnedPluginServices {
                             claims: Some(invocation_claims.clone()),
                             catalog: Some(catalog.clone()),
-                            budget: Some(budget.clone()),
                             cancellation: Some(Arc::clone(&cancellation)),
                             state: Some(Arc::new(state_snapshot.clone())),
-                            limits: Some(Arc::new(limits.clone())),
                             ..Default::default()
                         }),
                     };
@@ -2605,22 +2172,12 @@ impl Host {
                     .iter()
                     .map(|result| result.root.clone())
                     .collect();
-                validate_output_bytes(&response, &limits)?;
                 validate_root_coverage(&batch, &reported).map_err(
                     |source| StageError::Output {
                         activation: activation.effective_id.clone(),
                         hook: "resolve-dependencies",
                         source,
                     },
-                )?;
-                validate_notice_count(
-                    &activation.effective_id,
-                    response
-                        .results
-                        .iter()
-                        .map(|result| result.notices.len())
-                        .sum(),
-                    &limits,
                 )?;
                 for result in response.results {
                     let root = result.root.clone();
@@ -2649,23 +2206,9 @@ impl Host {
                             extra_inputs: Vec::new(),
                             evidence,
                         });
-                    state.apply_result(
-                        &activation.effective_id,
-                        result,
-                        &limits,
-                    )?;
-                    if let Some(record) = record
-                        && let Some((max_records, max_bytes)) = staging
-                    {
-                        let size = serde_json::to_vec(&record)
-                            .map(|bytes| bytes.len() as u64)
-                            .unwrap_or(u64::MAX);
-                        if live_records.len() < max_records
-                            && staged_bytes.saturating_add(size) <= max_bytes
-                        {
-                            staged_bytes = staged_bytes.saturating_add(size);
-                            live_records.push(record);
-                        }
+                    state.apply_result(&activation.effective_id, result)?;
+                    if let Some(record) = record {
+                        live_records.push(record);
                     }
                 }
             }
@@ -2781,9 +2324,7 @@ impl Host {
                 bindings,
                 auth,
                 raw_rows,
-                self.config.limits.clone(),
-            )
-            .with_budget(self.budget.clone());
+            );
             let request = ObserveRequest {
                 envelope: self.envelope(
                     activation,
@@ -2791,14 +2332,7 @@ impl Host {
                     stage.state.workspace.clone(),
                 ),
             };
-            let limits = self.config.limits.clone();
             let cancellation = self.cancellation.clone();
-            let budget = Arc::new(StageBudget::from_shared(
-                self.budget.clone(),
-                &activation.effective_id,
-                self.limit_map(),
-            ));
-            self.charge_attempt(&activation.effective_id, 1)?;
             let catalog = Arc::new(NarrowedCatalog {
                 inner: Arc::clone(&catalog_snapshot),
                 allowed: activation_subjects.clone(),
@@ -2814,17 +2348,13 @@ impl Host {
                     catalog: catalog.as_ref(),
                     final_projects: final_projects.as_ref(),
                     state: &state_snapshot,
-                    limits: &limits,
                     cancellation: cancellation.as_ref(),
-                    budget: budget.as_ref(),
                     owned: Some(OwnedPluginServices {
                         claims: Some(invocation_claims.clone()),
                         catalog: Some(catalog.clone()),
                         final_projects: Some(final_projects.clone()),
-                        budget: Some(budget.clone()),
                         cancellation: Some(Arc::clone(&cancellation)),
                         state: Some(Arc::new(state_snapshot.clone())),
-                        limits: Some(Arc::new(limits.clone())),
                         ..Default::default()
                     }),
                 };
@@ -2845,17 +2375,7 @@ impl Host {
                     source: error,
                 });
             }
-            validate_output_bytes(&response, &limits)?;
-            validate_notice_count(
-                &activation.effective_id,
-                response.notices.len(),
-                &limits,
-            )?;
-            validate_notices(
-                &activation.effective_id,
-                &response.notices,
-                &limits,
-            )?;
+            validate_notices(&activation.effective_id, &response.notices)?;
             notice_count += response.notices.len();
             notices.extend(response.notices.into_iter().map(|notice| {
                 StoredNotice {
@@ -2868,7 +2388,6 @@ impl Host {
                 &activation.effective_id,
                 &response.inspection,
                 &activation_subjects,
-                &limits,
             )?;
             inspection_count += response.inspection.len();
         }
@@ -2896,13 +2415,12 @@ struct InferenceStageState {
     producer_claims: BTreeMap<String, Vec<StoredClaim>>,
     identity_claims:
         BTreeMap<(String, String, String), (String, Option<String>)>,
-    base_claims: usize,
     notice_count: usize,
     claim_count: usize,
 }
 
 impl InferenceStageState {
-    fn new(base_claims: usize, dispositions: Dispositions) -> Self {
+    fn new(dispositions: Dispositions) -> Self {
         Self {
             pending: PendingCommit::default(),
             dispositions,
@@ -2910,7 +2428,6 @@ impl InferenceStageState {
             declined_outputs: BTreeMap::new(),
             producer_claims: BTreeMap::new(),
             identity_claims: BTreeMap::new(),
-            base_claims,
             notice_count: 0,
             claim_count: 0,
         }
@@ -2920,15 +2437,8 @@ impl InferenceStageState {
         &mut self,
         activation: &Activation,
         result: InferProjectsResult,
-        limits: &Limits,
     ) -> Result<(), StageError> {
-        validate_state_update(&result.state, limits)?;
-        validate_notice_count(
-            &activation.effective_id,
-            result.notices.len(),
-            limits,
-        )?;
-        validate_notices(&activation.effective_id, &result.notices, limits)?;
+        validate_notices(&activation.effective_id, &result.notices)?;
         self.notice_count += result.notices.len();
         self.pending.record_root_state(
             &activation.effective_id,
@@ -2948,8 +2458,6 @@ impl InferenceStageState {
             activation,
             &result.root,
             &result.claims,
-            limits,
-            self.base_claims + self.pending.claims.len(),
         )?;
         for claim in &published {
             if let Claim::PackageIdentity {
@@ -3036,11 +2544,8 @@ impl ResolutionStageState {
         &mut self,
         activation: &str,
         result: omni_plugin::ResolveDependenciesResult,
-        limits: &Limits,
     ) -> Result<(), StageError> {
-        validate_state_update(&result.state, limits)?;
-        validate_notice_count(activation, result.notices.len(), limits)?;
-        validate_notices(activation, &result.notices, limits)?;
+        validate_notices(activation, &result.notices)?;
         self.notice_count += result.notices.len();
         self.pending.record_root_state(
             activation,
@@ -3103,11 +2608,8 @@ impl FilterStageState {
         &mut self,
         activation: &str,
         result: omni_plugin::FilterCandidatesResult,
-        limits: &Limits,
     ) -> Result<(), StageError> {
-        validate_state_update(&result.state, limits)?;
-        validate_notice_count(activation, result.notices.len(), limits)?;
-        validate_notices(activation, &result.notices, limits)?;
+        validate_notices(activation, &result.notices)?;
         self.notice_count += result.notices.len();
         self.pending.record_root_state(
             activation,
@@ -3317,24 +2819,6 @@ fn assignment_roots(
         .collect()
 }
 
-fn estimated_root_bytes(
-    root: &AssignedRoot,
-    stage: &crate::snapshot::StageSnapshot,
-    activation: &str,
-) -> usize {
-    let markers: usize = root
-        .markers
-        .iter()
-        .map(|marker| marker.as_str().len())
-        .sum();
-    let state = stage
-        .state
-        .root_state(activation, &root.root)
-        .map(|state| state.bytes.len())
-        .unwrap_or(0);
-    root.root.as_str().len() + markers + state + 32
-}
-
 fn map_stored_claim(claim: &StoredClaim) -> omni_plugin::RawClaimRow {
     omni_plugin::RawClaimRow {
         publisher_activation: claim.activation.clone(),
@@ -3348,11 +2832,8 @@ async fn dispatch_filter_batches<F>(
     handler: Arc<dyn omni_plugin::FilterCandidatesHandler>,
     requests: Vec<(Vec<ProjectRootId>, omni_plugin::FilterCandidatesRequest)>,
     state: omni_plugin::StateSnapshot,
-    limits: Limits,
     cancellation: Arc<dyn Cancellation>,
-    ledger: Arc<Mutex<BudgetLedger>>,
     activation: String,
-    limit_map: BTreeMap<LimitId, u64>,
     concurrency: usize,
     validate: &mut F,
 ) -> Result<(), StageError>
@@ -3365,37 +2846,18 @@ where
     let futures = requests.into_iter().map(|(batch, request)| {
         let handler = handler.clone();
         let state = state.clone();
-        let limits = limits.clone();
         let cancellation = cancellation.clone();
-        let ledger = ledger.clone();
         let activation = activation.clone();
-        let limit_map = limit_map.clone();
         async move {
-            let charge = ledger
-                .lock()
-                .expect("budget ledger poisoned")
-                .charge_attempt(&activation, batch.len() as u64);
-            if let Err(error) = charge {
-                return (batch, Err(error));
-            }
-            let budget = Arc::new(StageBudget::from_shared(
-                ledger,
-                activation.clone(),
-                limit_map,
-            ));
             let index = Arc::new(EmptyIndex);
             let context = CandidateContext {
                 index: index.as_ref(),
                 state: &state,
-                budget: budget.as_ref(),
-                limits: &limits,
                 cancellation: cancellation.as_ref(),
                 owned: Some(OwnedPluginServices {
                     index: Some(index.clone()),
-                    budget: Some(budget.clone()),
                     cancellation: Some(Arc::clone(&cancellation)),
                     state: Some(Arc::new(state.clone())),
-                    limits: Some(Arc::new(limits.clone())),
                     ..Default::default()
                 }),
             };
@@ -3444,81 +2906,12 @@ where
     }
 }
 
-fn validate_output_bytes<T: Serialize>(
-    response: &T,
-    limits: &Limits,
-) -> Result<(), StageError> {
-    let max = limits.require(LimitId::MaxOutputBytes).map_err(|_| {
-        StageError::MissingLimit {
-            limit: LimitId::MaxOutputBytes,
-        }
-    })?;
-    let observed = serde_json::to_vec(response)
-        .map(|bytes| bytes.len() as u64)
-        .unwrap_or(u64::MAX);
-    if observed > max {
-        return Err(StageError::LimitExceeded {
-            detail: omni_plugin::LimitExceededDetail {
-                limit: LimitId::MaxOutputBytes,
-                scope: omni_plugin::LimitScope::Transport,
-                unit: omni_plugin::LimitUnit::Bytes,
-                configured: max,
-                observed,
-                attempt: None,
-            },
-            split_eligible: false,
-            root: None,
-        });
-    }
-    Ok(())
-}
-
 fn validate_inference_claims(
     activation_id: &str,
     activation: &Activation,
     root: &ProjectRootId,
     claims: &[Claim],
-    limits: &Limits,
-    aggregate_before: usize,
 ) -> Result<Vec<Claim>, StageError> {
-    let max_per_root =
-        limits.require(LimitId::MaxClaimsPerRoot).map_err(|_| {
-            StageError::MissingLimit {
-                limit: LimitId::MaxClaimsPerRoot,
-            }
-        })?;
-    let max_claim_bytes =
-        limits.require(LimitId::MaxClaimBytes).map_err(|_| {
-            StageError::MissingLimit {
-                limit: LimitId::MaxClaimBytes,
-            }
-        })?;
-    let max_total = limits.require(LimitId::MaxClaimsTotal).map_err(|_| {
-        StageError::MissingLimit {
-            limit: LimitId::MaxClaimsTotal,
-        }
-    })?;
-    if claims.len() as u64 > max_per_root {
-        return Err(StageError::Output {
-            activation: activation_id.to_owned(),
-            hook: "infer-projects",
-            source: OutputError::ClaimCountTooLarge {
-                observed: claims.len() as u64,
-                configured: max_per_root,
-            },
-        });
-    }
-    let aggregate = aggregate_before as u64 + claims.len() as u64;
-    if aggregate > max_total {
-        return Err(StageError::Output {
-            activation: activation_id.to_owned(),
-            hook: "infer-projects",
-            source: OutputError::ClaimsTotalTooLarge {
-                observed: aggregate,
-                configured: max_total,
-            },
-        });
-    }
     let mut validated = Vec::with_capacity(claims.len());
     for claim in claims {
         let kind = output_claim_kind(claim);
@@ -3532,20 +2925,7 @@ fn validate_inference_claims(
                 ),
             });
         }
-        validate_claim(activation_id, claim, limits)?;
-        let bytes = serde_json::to_vec(claim)
-            .map(|bytes| bytes.len() as u64)
-            .unwrap_or(u64::MAX);
-        if bytes > max_claim_bytes {
-            return Err(StageError::Output {
-                activation: activation_id.to_owned(),
-                hook: "infer-projects",
-                source: OutputError::ClaimTooLarge {
-                    observed: bytes,
-                    configured: max_claim_bytes,
-                },
-            });
-        }
+        validate_claim(activation_id, claim)?;
         validate_claim_package_system(
             claim,
             &activation.module.package_systems.publishes,
@@ -3586,26 +2966,13 @@ fn output_claim_kind(claim: &Claim) -> omni_plugin::ClaimKind {
 ///
 /// Only direct bound slots with `read.contributions` participate. A producer
 /// that declined the root contributes nothing (an empty vector for that root).
-/// Both limits are enforced as `invalid_prior_contribution`, never by silently
-/// omitting producer output.
 pub fn materialize_prior_contributions(
     graph: &ActivationGraph,
     consumer: &Activation,
     root: &ProjectRootId,
     accepted: &BTreeMap<String, BTreeMap<ProjectRootId, ProjectContribution>>,
     declined: &BTreeMap<String, BTreeSet<ProjectRootId>>,
-    limits: &Limits,
 ) -> Result<Vec<omni_plugin::ProducerContribution>, StageError> {
-    let max_count = limits
-        .require(LimitId::MaxPriorContributionsPerRoot)
-        .map_err(|_| StageError::MissingLimit {
-            limit: LimitId::MaxPriorContributionsPerRoot,
-        })?;
-    let max_bytes = limits
-        .require(LimitId::MaxPriorContributionBytes)
-        .map_err(|_| StageError::MissingLimit {
-            limit: LimitId::MaxPriorContributionBytes,
-        })?;
     let mut out = Vec::new();
     let mut bindings: Vec<_> = consumer
         .bindings
@@ -3638,34 +3005,11 @@ pub fn materialize_prior_contributions(
                 message: error.to_string(),
             }
         })?;
-        let bytes = serde_json::to_vec(contribution)
-            .map(|bytes| bytes.len() as u64)
-            .unwrap_or(u64::MAX);
-        if bytes > max_bytes {
-            return Err(StageError::InvalidPriorContribution {
-                slot: binding.slot.clone(),
-                producer: binding.producer.clone(),
-                root: root.clone(),
-                message: format!(
-                    "contribution is {bytes} bytes, over the {max_bytes}-byte limit"
-                ),
-            });
-        }
         out.push(omni_plugin::ProducerContribution {
             slot: binding.slot.clone(),
             activation: binding.producer.clone(),
             project: contribution.clone(),
         });
-        if out.len() as u64 > max_count {
-            return Err(StageError::InvalidPriorContribution {
-                slot: binding.slot.clone(),
-                producer: binding.producer.clone(),
-                root: root.clone(),
-                message: format!(
-                    "prior view has more than {max_count} contributions"
-                ),
-            });
-        }
     }
     Ok(out)
 }
@@ -3674,30 +3018,7 @@ fn validate_inspection(
     activation: &str,
     entries: &[omni_plugin::InspectionEntry],
     subjects: &BTreeSet<ProjectRootId>,
-    limits: &Limits,
 ) -> Result<(), StageError> {
-    let max_entries =
-        limits.require(LimitId::MaxInspectionEntries).map_err(|_| {
-            StageError::MissingLimit {
-                limit: LimitId::MaxInspectionEntries,
-            }
-        })?;
-    let max_bytes =
-        limits.require(LimitId::MaxInspectionBytes).map_err(|_| {
-            StageError::MissingLimit {
-                limit: LimitId::MaxInspectionBytes,
-            }
-        })?;
-    if entries.len() as u64 > max_entries {
-        return Err(StageError::Output {
-            activation: activation.to_owned(),
-            hook: "observe",
-            source: OutputError::TooManyInspectionEntries {
-                count: entries.len(),
-                max: max_entries,
-            },
-        });
-    }
     for entry in entries {
         if entry.key.is_empty() {
             return Err(StageError::Output {
@@ -3714,19 +3035,6 @@ fn validate_inspection(
                 hook: "observe",
                 source: OutputError::UnauthorizedInspectionRoot {
                     root: root.clone(),
-                },
-            });
-        }
-        let bytes = serde_json::to_vec(&entry.value)
-            .map(|bytes| bytes.len() as u64)
-            .unwrap_or(u64::MAX);
-        if bytes > max_bytes {
-            return Err(StageError::Output {
-                activation: activation.to_owned(),
-                hook: "observe",
-                source: OutputError::InspectionValueTooLarge {
-                    len: bytes,
-                    max: max_bytes,
                 },
             });
         }
@@ -3885,12 +3193,6 @@ mod identity_gate_tests {
             cache: cache.clone(),
             inputs: Arc::new(Inputs),
             scope: CacheScope::from_canonical_root(std::path::Path::new("/w")),
-            max_candidates: 4,
-            max_body_bytes: 1 << 20,
-            max_total_bytes: 4 << 20,
-            max_command_lookup_bytes: 64 << 20,
-            max_provisional_records: 8,
-            max_provisional_bytes: 1 << 20,
         };
         let mut host = Host::start(
             &HostRegistry::new(),
@@ -3934,38 +3236,6 @@ mod identity_gate_tests {
         assert_eq!(cache.publishes.load(Ordering::SeqCst), 0);
     }
 
-    #[test]
-    fn discovery_limits_has_one_entry_per_limit_id() {
-        use strum::EnumCount;
-        assert_eq!(super::DISCOVERY_LIMITS.len(), LimitId::COUNT);
-    }
-
-    #[test]
-    fn contract_limits_cap_the_shared_ledger_like_a_fresh_start() {
-        let mut config = HostConfig {
-            budgets: BudgetConfig::new(1000, 1000, 64, 8),
-            ..HostConfig::default()
-        };
-        config.limits.set(LimitId::MaxHookAttempts, 3).unwrap();
-        let registry = HostRegistry::new();
-        let resolved = resolve_budget_config(&config);
-        assert_eq!(resolved.max_attempts, 3);
-        let fresh =
-            Host::start(&registry, config.clone(), Arc::new(NeverCancelled))
-                .expect("starts");
-        assert_eq!(fresh.budget().lock().unwrap().config(), &resolved);
-        let shared = Arc::new(Mutex::new(BudgetLedger::new(resolved)));
-        let host = Host::start_with_budget(
-            &registry,
-            config,
-            Arc::new(NeverCancelled),
-            shared.clone(),
-        )
-        .expect("starts");
-        assert!(Arc::ptr_eq(&host.budget(), &shared));
-        assert_eq!(shared.lock().unwrap().config().max_attempts, 3);
-    }
-
     #[tokio::test]
     async fn unavailable_identity_skips_lookup_staging_and_publication() {
         crate::identity::set_test_identity_available(Some(false));
@@ -3974,12 +3244,6 @@ mod identity_gate_tests {
             cache: cache.clone(),
             inputs: Arc::new(Inputs),
             scope: CacheScope::from_canonical_root(std::path::Path::new("/w")),
-            max_candidates: 4,
-            max_body_bytes: 1 << 20,
-            max_total_bytes: 4 << 20,
-            max_command_lookup_bytes: 64 << 20,
-            max_provisional_records: 8,
-            max_provisional_bytes: 1 << 20,
         };
         let mut host = Host::start(
             &HostRegistry::new(),

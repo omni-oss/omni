@@ -6,7 +6,6 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::limits::{LimitId, LimitProblem, LimitViolation, Limits};
 use crate::path::ProjectRootId;
 
 pub mod base64_bytes {
@@ -35,24 +34,6 @@ pub struct StateValue {
     pub version: u32,
     #[serde(with = "base64_bytes")]
     pub bytes: Vec<u8>,
-}
-
-impl StateValue {
-    pub fn validate(&self, limits: &Limits) -> Result<(), LimitProblem> {
-        let max = limits
-            .require(LimitId::MaxStateBytes)
-            .map_err(LimitProblem::from)?;
-        let len = self.bytes.len() as u64;
-        if len > max {
-            Err(LimitProblem::Exceeded(LimitViolation {
-                limit: LimitId::MaxStateBytes,
-                configured: max,
-                observed: len,
-            }))
-        } else {
-            Ok(())
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

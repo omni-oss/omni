@@ -39,21 +39,18 @@ pub struct Change {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Revalidation {
     Unchanged,
-    /// `changes` holds at most `max_reported_changes`, in path order;
-    /// `remainder` counts the changes that were detected but not listed.
+    /// `changes` contains the detected changes in path order.
     Changed {
         changes: Vec<Change>,
-        remainder: u64,
     },
 }
 
 /// The default consumer policy: any change rejects the pass. There is no
 /// retry or restart here.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("inputs changed during the pass ({} listed, {remainder} more)", changes.len())]
+#[error("inputs changed during the pass ({} changes)", changes.len())]
 pub struct InputsChanged {
     pub changes: Vec<Change>,
-    pub remainder: u64,
 }
 
 impl Revalidation {
@@ -64,18 +61,14 @@ impl Revalidation {
     pub fn reject_on_change(self) -> Result<(), InputsChanged> {
         match self {
             Self::Unchanged => Ok(()),
-            Self::Changed { changes, remainder } => {
-                Err(InputsChanged { changes, remainder })
-            }
+            Self::Changed { changes } => Err(InputsChanged { changes }),
         }
     }
 }
 
 impl InputView {
     /// Re-observes everything tracked, in path order. A denial, containment
-    /// violation, I/O failure or budget exhaustion is an error, never a
-    /// `Change`. The pass has its own operation, byte and directory-entry
-    /// counters, so it is not starved by the reads that were tracked.
+    /// violation or I/O failure is an error, never a `Change`.
     pub fn revalidate(
         &self,
         cx: &Cancellation,
@@ -84,14 +77,12 @@ impl InputView {
             return Err(InputError::Cancelled);
         }
         let tracked = self.lock().evidence.clone();
-        let meter = Mutex::new(Meter::default());
         let mut changes = Vec::new();
-        let mut detected = 0u64;
         for (path, entry) in &tracked.paths {
             if cx.is_cancelled() {
                 return Err(InputError::Cancelled);
             }
-            let found = self.revalidate_path(&meter, path, entry, cx)?;
+            let found = self.revalidate_path(path, entry, cx)?;
             // A pass cancelled during its last observation must not be
             // reported as a clean result.
             if cx.is_cancelled() {
@@ -100,22 +91,18 @@ impl InputView {
             let Some(kind) = found else {
                 continue;
             };
-            detected += 1;
-            if changes.len() < self.limits.max_reported_changes {
-                changes.push(Change {
-                    path: path.clone(),
-                    kind,
-                });
-            }
+            changes.push(Change {
+                path: path.clone(),
+                kind,
+            });
         }
         if cx.is_cancelled() {
             return Err(InputError::Cancelled);
         }
-        if detected == 0 {
+        if changes.is_empty() {
             return Ok(Revalidation::Unchanged);
         }
-        let remainder = detected - changes.len() as u64;
-        Ok(Revalidation::Changed { changes, remainder })
+        Ok(Revalidation::Changed { changes })
     }
 
     /// Validate externally persisted evidence against the current filesystem,
@@ -129,38 +116,31 @@ impl InputView {
         if cx.is_cancelled() {
             return Err(InputError::Cancelled);
         }
-        let meter = Mutex::new(Meter::default());
         let mut changes = Vec::new();
-        let mut detected = 0u64;
         for (path, entry) in &evidence.paths {
             if cx.is_cancelled() {
                 return Err(InputError::Cancelled);
             }
-            let found = self.revalidate_path(&meter, path, entry, cx)?;
+            let found = self.revalidate_path(path, entry, cx)?;
             if cx.is_cancelled() {
                 return Err(InputError::Cancelled);
             }
             let Some(kind) = found else {
                 continue;
             };
-            detected += 1;
-            if changes.len() < self.limits.max_reported_changes {
-                changes.push(Change {
-                    path: path.clone(),
-                    kind,
-                });
-            }
+            changes.push(Change {
+                path: path.clone(),
+                kind,
+            });
         }
-        if detected == 0 {
+        if changes.is_empty() {
             return Ok(Revalidation::Unchanged);
         }
-        let remainder = detected - changes.len() as u64;
-        Ok(Revalidation::Changed { changes, remainder })
+        Ok(Revalidation::Changed { changes })
     }
 
     fn revalidate_path(
         &self,
-        meter: &Mutex<Meter>,
         path: &WorkspacePath,
         entry: &PathEvidence,
         cx: &Cancellation,
@@ -173,8 +153,8 @@ impl InputView {
         let Some(baseline) = baseline(entry) else {
             return Ok(None);
         };
-        self.begin(meter, path, cx)?;
-        let result = self.compare(meter, path, baseline, cx);
+        self.begin(path, cx)?;
+        let result = self.compare(path, baseline, cx);
         match result {
             // The exact spelling is not what is on disk (D8). A tracked name
             // that existed is gone (`Deleted`); one tracked as absent now has a
@@ -193,7 +173,6 @@ impl InputView {
 
     fn compare(
         &self,
-        meter: &Mutex<Meter>,
         path: &WorkspacePath,
         baseline: &Observation,
         cx: &Cancellation,
@@ -208,7 +187,7 @@ impl InputView {
                 Some(_) => None,
             },
             Observation::File { len, digest, .. } => {
-                match self.capture_file(meter, path, cx, &mut || {})? {
+                match self.capture_file(path, cx, &mut || {})? {
                     FileOutcome::Missing => Some(ChangeKind::Deleted),
                     FileOutcome::NotFile(_) => Some(ChangeKind::KindChanged),
                     FileOutcome::File(now) => {
@@ -223,7 +202,7 @@ impl InputView {
             Observation::Dir {
                 membership_digest: before,
                 ..
-            } => match self.capture_dir(meter, path, cx)? {
+            } => match self.capture_dir(path, cx)? {
                 DirOutcome::Missing => Some(ChangeKind::Deleted),
                 DirOutcome::NotDir(_) => Some(ChangeKind::KindChanged),
                 DirOutcome::Dir(now) => (membership_digest(&now.entries)

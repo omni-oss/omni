@@ -32,7 +32,6 @@ logical values without serialization.
 - [Per-root disposition and admission timing](#per-root-disposition-and-admission-timing)
 - [Resolution-only participation](#resolution-only-participation)
 - [Producer/view negotiation](#producerview-negotiation)
-- [Limits](#limits)
 - [Paths](#paths)
 - [Conformance cases](#conformance-cases)
 - [Deferred and not decided here](#deferred-and-not-decided-here)
@@ -69,7 +68,6 @@ Host-built; a plugin never chooses these values.
 | `invocation_id`       | opaque string                                                 | yes      | Tracing only                                                              |
 | `options`             | map                                                           | yes      | Activation options, schema-validated by the host; `{}` when none          |
 | `negotiated_features` | list of strings                                               | yes      | Empty when none negotiated                                                |
-| `limits`              | finite limits record ([Limits](#limits))                      | yes      | Effective limits for this invocation                                      |
 | `workspace_state`     | `StateValue?`                                                 | no       | Absent initially; read-only after `on-workspace`                          |
 
 Response union:
@@ -90,8 +88,7 @@ permission, and none has a fixed v0 enum:
 | `dependency_bindings[*]` (slot) | The plugin manifest's module `dependencies` ([§5.1](../005.00-activation-identity-and-delivery.md#51-declared-dependencies-and-consumer-bindings)) | A slot is an author-defined map key, not an enum entry; the host never derives a slot from a claim type or a plugin name. Each binding value names an enabled effective activation id from the workspace |
 | `negotiated_features` | The negotiated module/API contract (§14.2)                                              | v0 declares no feature strings, so the list is empty for `project_discovery` v0. An unknown *required* feature fails negotiation; an unknown optional feature is simply absent |
 
-`options` is data, never authority: values cannot widen scopes, budgets or
-permissions. A dependency binding selects the producer; it is not by itself the
+`options` is data, never authority: values cannot widen scopes or permissions. A dependency binding selects the producer; it is not by itself the
 read grant. The slot's resolved `read.claims` decides claim queries and
 `read.contributions` decides the prior-contribution view, so a slot that is
 declared but not bound, or bound without the relevant grant, reads nothing.
@@ -304,10 +301,8 @@ Rules:
   does not mediate extension-system semantics. A consumer cannot pin the
   producer version in its own manifest.
 - `PackageSystem` loses `Copy`, keeps `Clone`; ordering is by `as_str()` in UTF-8
-  bytes. `package_system` values are bounded by `max_package_system_bytes`; an
-  over-limit value is `limit_exceeded` with that limit id at the `activation`
-  scope at both the claim and query boundaries. The `publishes`/`consumes` list length is bounded by the
-  `max_manifest_bytes`; v0 adds no separate count limit.
+  bytes. A `package_system` value is validated by its grammar at both the claim and
+  query boundaries; an invalid value is rejected, never truncated or repaired.
 
 ## Hook requests and results
 
@@ -335,7 +330,7 @@ Field detail:
 | root entry                | `markers`        | `[WorkspacePath]`         | filter/infer | This activation's own selected marker hits at that root                 |
 | root entry                | `state`          | `StateValue?`             | no       | Committed stage-start root state                                            |
 | root result               | `state`          | `StateUpdate?`            | no       | Defaults `keep`; only for an assigned root                                  |
-| root result               | `notices`        | `[Notice]?`               | no       | Defaults to `[]`; ≤ `max_notices_per_response`                              |
+| root result               | `notices`        | `[Notice]?`               | no       | Defaults to `[]`                                                            |
 | `on-workspace` result     | `workspace_state`| `StateUpdate?`            | no       | Seed for the workspace partition; later hooks read it only                  |
 | `filter-candidates` result| `disposition`    | `kept \| declined`        | yes      | One tagged value; no boolean-plus-fields form                                |
 | `filter-candidates` result| `extra_inputs`   | `[InputPath]`             | no       | Narrows/selects declared scopes; never widens them or creates an untracked read |
@@ -369,9 +364,7 @@ activations. It is inspection, not consumption: the consumer must not modify,
 replace, remove or copy a task. Tasks keep the producer's local names until the
 host qualifies them after every contribution is settled. The no-copy rule is a
 plugin-author rule; the host cannot detect a copied task. Order within a root is
-resolved activation order, then slot. The view is bounded by
-`max_prior_contributions_per_root` and `max_prior_contribution_bytes`, charged to
-the invocation/transport budget, and its content is part of the consumer's
+resolved activation order, then slot. order. Its content is part of the consumer's
 inference cache identity. A contribution-granted producer that declined the root
 contributes an empty vector for that root; that means no contribution, not
 acceptance of an empty project. An invalid stored producer contribution fails the
@@ -388,8 +381,8 @@ It exposes no file contents and no producer inference data.
 | `root`  | `ProjectRootId`       | yes      | Within this invocation's assigned roots                       |
 | `prefix`| `WorkspacePath?`      | no       | Directory to enumerate; default is `root`                     |
 | `kinds` | `file \| dir` list    | yes      | Categories requested; other kinds are never returned          |
-| `depth` | u8                    | yes      | `1..=max_index_depth`; depth 1 is one level                    |
-| `limit` | u16                   | yes      | `1..=max_index_entries`                                        |
+| `depth` | u8                    | yes      | `>= 1`; depth 1 is one level                                   |
+| `limit` | u16                   | yes      | `>= 1`                                                         |
 | `cursor`| `Cursor?`             | no       | Bound to this handle's activation, root, query and snapshot   |
 
 Result: `{entries: [{path: WorkspacePath, kind: file|dir}], next?: Cursor}`.
@@ -407,9 +400,9 @@ activation's accepted roots that survive as final runnable projects.
 
 | Field          | Type                              | Required | Bounds                                          |
 | -------------- | --------------------------------- | -------- | ----------------------------------------------- |
-| `queries`      | `[{root?, page: {limit, cursor?}}]`| yes     | `1..=max_queries_per_call`                       |
+| `queries`      | `[{root?, page: {limit, cursor?}}]`| yes     | `>= 1` entries                                   |
 | `root`         | `ProjectRootId?`                  | no       | Omitted enumerates the authorized subjects; an explicit unauthorized subject is denied |
-| `page.limit`   | u16                               | yes      | `1..=max_page_size`                              |
+| `page.limit`   | u16                               | yes      | `>= 1`                                           |
 
 Result: `{results: [{items: [FinalProject], next?: Cursor}]}` in request order. A
 query that omits `root` enumerates the authorized subjects; an explicit subject
@@ -485,9 +478,7 @@ plugin's private state, and it is read-only: observing a field cannot change it.
 | `value` | `InspectionValue`  | yes      | Bounded scalar; no nesting                                     |
 
 `InspectionValue` is exactly `bool | int | float | string | null`. Arrays, objects,
-byte strings and nested records are rejected (`invalid_output`). An entry over
-`max_inspection_bytes`, or a result over `max_inspection_entries`, is
-`limit_exceeded`.
+byte strings and nested records are rejected (`invalid_output`).
 
 ## State, notices and tracked reads
 
@@ -496,7 +487,7 @@ byte strings and nested records are rejected (`invalid_output`). An entry over
 | Variant                | Meaning                                                       |
 | ---------------------- | ------------------------------------------------------------- |
 | `{keep: {}}` (default) | Leave the partition unchanged                                 |
-| `{replace: StateValue}`| Replace the partition with `{version: u32, bytes}` ≤ `max_state_bytes` |
+| `{replace: StateValue}`| Replace the partition with `{version: u32, bytes}` |
 | `{clear: {}}`          | Remove the partition                                          |
 
 Omission means `keep`; decoding never confuses omitted state with `clear`. Two
@@ -510,10 +501,10 @@ workspace state read-only.
 | ---------- | --------------------------- | -------- | ----------------------------------- |
 | `code`     | snake_case string           | yes      | ≤ 64 bytes                          |
 | `severity` | `info \| warning`           | yes      | —                                   |
-| `message`  | string                      | yes      | ≤ `max_notice_bytes`                |
+| `message`  | string                      | yes      | —                                   |
 | `path`     | `WorkspacePath?`            | no       | Normalized identity                 |
 
-At most `max_notices_per_response`. Notices are sanitized and redacted by the host.
+Notices are sanitized and redacted by the host.
 Failures are errors, not notices.
 
 ### Tracked reads (`infer-projects` only)
@@ -534,7 +525,6 @@ result:
 | Policy denial                                 | host `read_denied`          |
 | Non-regular kind (FIFO, device, directory)    | host `input_unavailable`    |
 | Unreadable / other I/O failure                | host `input_unavailable`    |
-| Over a byte or read budget                    | host `limit_exceeded`       |
 
 Authorize the concrete address before reporting existence. Record positive and
 negative observations in the owning root's evidence, even when storage is shared.
@@ -730,9 +720,7 @@ records the publisher `(activation, assigned root)` and the tracked inputs it re
 plugins cannot set or forge them. Described roots need not be candidate roots and
 are never proof of a runnable project or a valid dependency target. Exact duplicates
 from one publisher coalesce; distinct payloads with the same key stay distinct
-unless a conflict rule says otherwise. Publishing is bounded by
-`max_claims_per_root`, `max_claim_bytes` and the aggregate claim count, before
-coalescing and again after.
+unless a conflict rule says otherwise.
 
 ### `Claim` union
 
@@ -760,10 +748,10 @@ every `items[].claim` in a claim query use exactly this union.
 
 | Field            | Type             | Required | Bounds                                    |
 | ---------------- | ---------------- | -------- | ----------------------------------------- |
-| `package_system` | `PackageSystem`  | yes      | Core `npm`/`cargo` or a namespaced extension; bounded by `max_package_system_bytes` |
-| `name`           | string           | yes      | ≤ `max_package_name_bytes`; ecosystem name |
+| `package_system` | `PackageSystem`  | yes      | Core `npm`/`cargo` or a namespaced extension |
+| `name`           | string           | yes      | Ecosystem name |
 | `project_root`   | `WorkspacePath`  | yes      | Described root                             |
-| `version`        | string           | no       | Only if known from tracked inputs; ≤ `max_version_bytes` |
+| `version`        | string           | no       | Only if known from tracked inputs |
 
 Conflict: one publisher cannot publish two `package-identity` claims with the same
 `(package_system, project_root)` and a different `name` or `version`. The same
@@ -803,7 +791,7 @@ requested:
 resolution:
     - { kind: workspace, project_root: WorkspacePath }
     - { kind: external }
-    - { kind: unresolved, reason?: string }   # reason ≤ max_notice_bytes
+    - { kind: unresolved, reason?: string }   # reason
 ```
 
 `SourceDescriptor` variants: `{kind: registry, registry?: string}`,
@@ -851,7 +839,7 @@ claims.query: # bulk: up to max_queries_per_call
         - type: package-identity
           scope: { kind: slot, slot: javascript }   # or {kind: self}, {kind: all}
           where: { name: "@company/shared" }        # exact-match selectors only
-          page: { limit: <=max_page_size, cursor?: Cursor }
+          page: { limit: >=1, cursor?: Cursor }
 result:
     results: # same order as queries
         - items:
@@ -943,15 +931,11 @@ participation or proves final runnability.
 
 ### Paging
 
-- Each page has `1 <= limit <= max_page_size`; zero is `invalid_query`.
-- The host may pack fewer than `limit` whole items to fit the page-byte cap, but a
-  non-final page must make progress and return `next`.
-- One item that cannot fit is a typed size-limit error (`limit_exceeded`), never an
-  endless empty page or a partial claim.
+- Each page has `limit >= 1`; zero is `invalid_query`.
+- The host returns at most `limit` items; a non-final page must make progress and
+  return `next`.
 - Return `next` iff further authorized results remain — never a silent prefix and
   never a total count over denied data.
-- Exhausting aggregate query-work or returned-byte budgets is an error, not
-  successful truncation.
 - Cursor validation binds activation, stage, negotiated API/mapping, frozen
   snapshot identity, effective grant set, normalized type/scope/selectors, page
   limit and next position. A stale or foreign cursor, changed query or changed limit
@@ -976,16 +960,12 @@ envelope with activation, hook and root provenance.
 | `input_unavailable`                                      | host   | Unreadable/non-regular input or other I/O failure; never an expected miss  |
 | `invalid_query`                                          | host   | Malformed type/scope/selectors, unsupported vocabulary or page arguments   |
 | `invalid_prior_contribution`                             | host   | A bound producer's stored contribution is invalid for this consumer's view |
-| `limit_exceeded`                                         | host   | A finite budget was exhausted (reports which limit)                        |
 | `invalid_output`                                         | host   | The response violated this schema, coverage or ownership rules             |
 | `timeout`, `cancelled`                                   | host   | Deadline or cancellation                                                   |
 
-A host limit failure carries a machine-readable limit id, scope, unit and
-configured/observed values with checked counters; the host owns those facts. Only an
-attributable host **aggregate transport-size overflow** may trigger §8.1's
-deterministic split. A guest-provided kind or message cannot request a retry, widen
-budgets or forge host provenance. Failures abort the attempt/stage and never become
-empty success; failed attempts publish nothing.
+A guest-provided kind or message cannot request a retry or forge host provenance.
+Failures abort the attempt/stage and never become empty success; failed attempts
+publish nothing.
 
 ### Error record and detail
 
@@ -995,20 +975,8 @@ empty success; failed attempts publish nothing.
 | `message` | string                                | yes      | both   | Bounded and redacted by the shared diagnostic envelope; a plugin message is informational only |
 | `root`    | `ProjectRootId?`                      | no       | plugin | Must be an assigned root when the error is attributable to one                             |
 | `path`    | `WorkspacePath?`                      | no       | plugin | Normalized identity; never an absolute or native path                                      |
-| `detail`  | kind-specific record                  | no       | host   | Guest-supplied detail is discarded; the host attaches its own facts                        |
 | `format`  | string?                               | no       | plugin | Informational only, permitted on a plugin-origin `malformed_input`/`unsupported_input`; never a classification |
 | `version` | string?                               | no       | plugin | Informational only, same rule; the host may echo it and never trusts it                    |
-
-`limit_exceeded` detail is host-owned and never guest input:
-
-| Field        | Type                                              | Required | Meaning                                        |
-| ------------ | ------------------------------------------------- | -------- | ---------------------------------------------- |
-| `limit`      | string                                            | yes      | The named limit id from [Limits](#limits), e.g. `max_read_bytes` |
-| `scope`      | `root` \| `transport` \| `activation` \| `command` | yes      | What the limit bounds                          |
-| `unit`       | `bytes` \| `count` \| `duration` \| `units`        | yes      | The counter unit                               |
-| `configured` | u64                                               | yes      | The effective ceiling                          |
-| `observed`   | u64                                               | yes      | The checked value at failure                   |
-| `attempt`    | u8?                                               | no       | Physical attempt index when the limit is per-attempt |
 
 Other host-owned kinds carry no guest-settable counters: `invalid_query` and
 `invalid_cursor` may name the failing `query_index` or cursor position;
@@ -1017,8 +985,7 @@ names the `path` and the I/O class; `timeout` and `cancelled` name the deadline 
 fired. A plugin-origin error may set only the top-level `format`/`version`
 informational fields (for `malformed_input`/`unsupported_input`) or nothing at all;
 it never populates `detail`. The host validates a plugin's `kind` against its own
-observation and never lets a plugin set `limit`, counters, `scope`, provenance or a
-split classification.
+observation and never lets a plugin set `scope`, provenance or a classification.
 
 ## Per-root disposition and admission timing
 
@@ -1129,61 +1096,13 @@ candidates = {
 Within a negotiated version, unknown hooks and invalid payload fields stay strict
 errors; new features are negotiated, not smuggled through permissive parsing.
 
-## Limits
-
-Every limit below is host-owned, finite and not raisable by a plugin. P15
-calibrated the defaults: the selected values, the evidence and every deviation from
-§8.4 are in [Budgets](budgets.md#calibrated-values-p15). The names, units and scopes
-are fixed here. A host must not read an unset limit as unlimited or as zero, and every
-limit has a calibrated finite value. Some limits keep their pre-calibration value
-because the headroom rule would raise them; these are recorded as owner decisions
-in [Budgets](budgets.md#owner-decisions-recorded). Restarts stay off unless
-enabled: `max_restarts_per_command` defaults to `0` (§8.1, P01.5).
-
-| Limit                           | Unit        | Scope                          | Source                       |
-| ------------------------------- | ----------- | ------------------------------ | ---------------------------- |
-| `max_path_bytes`                | bytes       | `WorkspacePath` value          | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
-| `max_manifest_bytes`            | bytes       | one plugin manifest            | P09 shape                    |
-| `max_task_name_bytes`           | bytes       | `LocalTaskName`                | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
-| `max_state_bytes`               | bytes       | one `StateValue`               | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
-| `max_notice_bytes`              | bytes       | one `Notice.message`           | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
-| `max_notices_per_response`      | count       | one hook response              | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
-| `max_claims_per_root`           | count       | published claims per root      | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
-| `max_claim_bytes`               | bytes       | one claim payload              | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
-| `max_claims_total`              | count       | aggregate accepted claims      | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) (aggregate claim count) |
-| `max_package_name_bytes`        | bytes       | `package-identity.name`        | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
-| `max_package_system_bytes`      | bytes       | one `package_system` value     | [Package systems](#package-systems) |
-| `max_version_bytes`             | bytes       | `package-identity.version`     | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
-| `max_queries_per_call`          | count       | one bulk query call            | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
-| `max_page_size`                 | count       | one page                       | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) |
-| `max_page_bytes`                | bytes       | one page's returned items      | [§6.4](../006.04-hook-and-claim-schemas.md#64-hook-claim-and-query-schemas-project_discovery-v0) (page-byte cap) |
-| `max_prior_contributions_per_root` | count    | one root's prior-contribution view | R11 shape |
-| `max_prior_contribution_bytes`  | bytes       | one prior producer contribution | R11 shape |
-| `max_index_entries`             | count       | one index page                 | P01 shape                    |
-| `max_index_depth`               | segments    | one index query                | P01 shape                    |
-| `max_observe_projects`          | count       | one observe query              | P01 shape                    |
-| `max_observe_tasks`             | count       | one observed project           | P01 shape                    |
-| `max_inspection_entries`        | count       | one observe result             | P01 shape                    |
-| `max_inspection_bytes`          | bytes       | one inspection value           | P01 shape                    |
-| `max_output_bytes`              | bytes       | one batch's hook output        | [§8.4](../008.03-tier-specific-enforcement.md#84-tier-specific-enforcement) (P01 id) |
-| `max_read_bytes`                | bytes       | one batch's host-read bytes    | [§8.4](../008.03-tier-specific-enforcement.md#84-tier-specific-enforcement) (P01 id) |
-| `max_runtime_memory_bytes`      | bytes       | resident runtime-managed memory| [§8.4](../008.03-tier-specific-enforcement.md#84-tier-specific-enforcement) (P01 id) |
-| `hook_batch_deadline`           | duration    | one physical attempt           | [§8.4](../008.03-tier-specific-enforcement.md#84-tier-specific-enforcement) (P01 id) |
-| `inference_command_deadline`    | duration    | one command's inference        | [§8.4](../008.03-tier-specific-enforcement.md#84-tier-specific-enforcement) (P01 id) |
-| `max_hook_attempts`             | count       | one command, across batches, splits and restarts | [§8.1](../008.00-performance-and-shared-safeguards.md#81-shared-safeguards) (P01 id) |
-| `max_split_depth`               | levels      | one batch's split tree         | [§8.1](../008.00-performance-and-shared-safeguards.md#81-shared-safeguards) (P01 id) |
-| `max_restarts_per_command`      | count       | whole pass, only if enabled    | [§8.1](../008.00-performance-and-shared-safeguards.md#81-shared-safeguards), [P01.5](../implementation/plugins/P01.5-budget-accounting.md) |
-
-The host enforces each before admitting work, buffering or decoding data, or
-committing accepted counts. Resource exhaustion is fatal, not a cache miss.
-
 ## Paths
 
 Three distinct validated types, never interchangeable:
 
 | Type                    | Grammar                                                                                       |
 | ----------------------- | --------------------------------------------------------------------------------------------- |
-| `WorkspacePath`         | Normalized, `/`-separated, workspace-relative; `.` is the root; no leading `/`, no drive/scheme, no empty/`.`/`..` segment, no trailing `/`, no NUL, no `\`; bounded by `max_path_bytes`; compared byte-for-byte |
+| `WorkspacePath`         | Normalized, `/`-separated, workspace-relative; `.` is the root; no leading `/`, no drive/scheme, no empty/`.`/`..` segment, no trailing `/`, no NUL, no `\`; compared byte-for-byte |
 | `DeclaredRelativePath`  | Relative metadata against an explicit declaration base; redundant separators and `.` segments removed, `..` retained without cancellation; no drive/prefix, leading `/`, NUL or `\` |
 | `PathPattern`           | Rooted include/exclude glob; syntax and escaping preserved; never canonicalized as a path and never expanded during decoding |
 
@@ -1201,13 +1120,13 @@ separate access-time obligation ([Permissions](permissions.md)).
 
 ## Conformance cases
 
-The §6.4 cases H01-H25 are conformance fixtures under [`fixtures/h/`](fixtures/h/).
+The §6.4 cases H01-H25 (retired: H22) are conformance fixtures under [`fixtures/h/`](fixtures/h/).
 Each fixture names one `check` kind; the harness computes the mechanical ones and
 records the rest as exact classified expectations:
 
 | Mechanically executed (`executable: true`) | Documented only (`executable: false`) |
 | ------------------------------------------ | ------------------------------------ |
-| H01, H02, H03 (outcome tags); H04 (root coverage); H05, H06 (paths); H07 (declaration-relative); H08, H23 (closed records and duplicates); H09 (self-view isolation); H10, H11, H12, H18, H21 (query/cursor classification); H13, H14 (ownership, duplicates, ordering); H19, H20 (tracked reads); H22 (split classification); H24 (paging arithmetic); H25 (package-system grammar) | H15, H16, H17 (admission/filter timing) |
+| H01, H02, H03 (outcome tags); H04 (root coverage); H05, H06 (paths); H07 (declaration-relative); H08, H23 (closed records and duplicates); H09 (self-view isolation); H10, H11, H12, H18, H21 (query/cursor classification); H13, H14 (ownership, duplicates, ordering); H19, H20 (tracked reads); H24 (paging); H25 (package-system grammar) | H15, H16, H17 (admission/filter timing) |
 
 H15-H17 stay documented because executing them would mean implementing the host's
 admission and filter timing; their fixtures state the exact expected classification
@@ -1219,10 +1138,9 @@ checklist item, not a validator rule.
 | Item                                        | Owner | Why it is not closed here                                             |
 | ------------------------------------------- | ----- | --------------------------------------------------------------------- |
 | WIT package spelling of these shapes        | P13.1 | The external binding is an implementation artifact ([§10](../010.00-implementation-and-rollout.md#10-implementation-and-rollout), [§14.3](../014.00-versioning-compatibility-and-migrations.md#143-external-protocol-versus-rust-sdk)) |
-| Owner decisions on limits P15 left unchanged | Owner | Listed in [Budgets](budgets.md#owner-decisions-recorded); calibrated defaults are published there |
 | `expr` operand binding prototype and golden tests | §6.3 | The wire spelling is fixed here (`{kind: argv\|shell}`, `{literal}\|{expr}`); the binding implementation is not |
 
-Everything else §6.4 listed as remaining — field tables, limits, error taxonomy,
+Everything else §6.4 listed as remaining — field tables, error taxonomy,
 per-root disposition, resolution-only spelling, producer/view negotiation, claim
 ownership/duplicates, bounded paging, per-system source kinds, the index and
 final-project payloads, and the canonical plugin shapes — is specified above.

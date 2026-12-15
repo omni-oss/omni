@@ -85,7 +85,6 @@ pub struct PluginInspectionView {
     pub activations: Vec<PluginActivationView>,
     pub roots: Vec<PluginRootView>,
     pub claims: ClaimSummaryView,
-    pub limits: PluginLimitsView,
     pub omitted: PluginInspectionOmittedView,
 }
 
@@ -243,27 +242,6 @@ pub struct ClaimGroupView {
     pub kind: String,
     pub count: u64,
     pub sample_roots: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct PluginLimitsView {
-    pub effective: std::collections::BTreeMap<String, u64>,
-    pub input: InputLimitsView,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct InputLimitsView {
-    pub max_path_bytes: usize,
-    pub max_path_depth: usize,
-    pub max_file_bytes: u64,
-    pub max_total_bytes: u64,
-    pub max_tracked_inputs: usize,
-    pub max_dir_entries: usize,
-    pub max_total_dir_entries: usize,
-    pub max_dir_scan_entries: usize,
-    pub max_operations: usize,
-    pub max_reported_changes: usize,
-    pub max_observations_per_path: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -447,37 +425,6 @@ impl From<&omni_context::plugin_inspection::PluginInspection>
                     .collect(),
                 omitted_groups: inspection.claims.omitted_groups,
                 omitted_samples: inspection.claims.omitted_samples,
-            },
-            limits: PluginLimitsView {
-                effective: inspection.limits.effective.clone(),
-                input: InputLimitsView {
-                    max_path_bytes: inspection.limits.input.max_path_bytes,
-                    max_path_depth: inspection.limits.input.max_path_depth,
-                    max_file_bytes: inspection.limits.input.max_file_bytes,
-                    max_total_bytes: inspection.limits.input.max_total_bytes,
-                    max_tracked_inputs: inspection
-                        .limits
-                        .input
-                        .max_tracked_inputs,
-                    max_dir_entries: inspection.limits.input.max_dir_entries,
-                    max_total_dir_entries: inspection
-                        .limits
-                        .input
-                        .max_total_dir_entries,
-                    max_dir_scan_entries: inspection
-                        .limits
-                        .input
-                        .max_dir_scan_entries,
-                    max_operations: inspection.limits.input.max_operations,
-                    max_reported_changes: inspection
-                        .limits
-                        .input
-                        .max_reported_changes,
-                    max_observations_per_path: inspection
-                        .limits
-                        .input
-                        .max_observations_per_path,
-                },
             },
             omitted: PluginInspectionOmittedView {
                 activations: inspection.omitted.activations,
@@ -2274,52 +2221,6 @@ mod tests {
             .unwrap();
         let plugins = inspected.plugins.expect("plugin report");
         assert_eq!(plugins.availability, PluginAvailability::Available);
-    }
-
-    #[tokio::test]
-    async fn repeated_inspection_loads_use_a_fresh_input_budget() {
-        let tmp = tempfile::tempdir().unwrap();
-        write(
-            tmp.path(),
-            "workspace.omni.yaml",
-            "projects:\n  - packages/*\nplugins:\n  - source: builtin\n    name: \"@omni/javascript\"\n",
-        );
-        write(
-            tmp.path(),
-            "package.json",
-            r#"{"workspaces":["packages/*"],"packageManager":"pnpm@9.1.0"}"#,
-        );
-        write(tmp.path(), "packages/app/package.json", r#"{"name":"app"}"#);
-        let registrations = omni_plugin_builtins::registrations().unwrap();
-        let ctx = Context::new(
-            system_traits::impls::RealSys,
-            "dev",
-            tmp.path(),
-            false,
-            "workspace.omni.yaml",
-            None,
-            &TracingConfig::disabled(),
-        )
-        .unwrap()
-        .with_plugin_discovery(
-            registrations,
-            omni_plugin_builtins::host_config(),
-            omni_context::plugin_discovery::DiscoveryOptions {
-                enable_inference_cache: true,
-                input_limits: Some(omni_input_view::InputLimits {
-                    max_operations: 50,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let api =
-            crate::OmniApi::new_with_sys(ctx, omni_messages::NoopSubscriber);
-        for _ in 0..3 {
-            let response = api.plugin_list().await.unwrap();
-            assert_eq!(response.availability, PluginAvailability::Available);
-        }
     }
 
     #[tokio::test]

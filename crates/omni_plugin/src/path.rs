@@ -9,8 +9,6 @@ use std::path::Path;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::limits::{LimitProblem, Limits};
-
 #[derive(
     Debug,
     Clone,
@@ -24,8 +22,6 @@ use crate::limits::{LimitProblem, Limits};
 enum PathErrorInner {
     #[error("path is empty")]
     Empty,
-    #[error("path is too long")]
-    TooLong,
     #[error("path contains a NUL byte")]
     Nul,
     #[error("path contains a backslash")]
@@ -50,6 +46,8 @@ enum PathErrorInner {
     NotUtf8,
     #[error("path pattern is invalid")]
     InvalidPattern,
+    #[error("path is invalid")]
+    Invalid,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -64,7 +62,6 @@ impl PathError {
     fn new(kind: PathErrorKind) -> Self {
         let inner = match kind {
             PathErrorKind::Empty => PathErrorInner::Empty,
-            PathErrorKind::TooLong => PathErrorInner::TooLong,
             PathErrorKind::Nul => PathErrorInner::Nul,
             PathErrorKind::Backslash => PathErrorInner::Backslash,
             PathErrorKind::DrivePrefix => PathErrorInner::DrivePrefix,
@@ -79,6 +76,7 @@ impl PathError {
             PathErrorKind::EscapesRoot => PathErrorInner::EscapesRoot,
             PathErrorKind::NotUtf8 => PathErrorInner::NotUtf8,
             PathErrorKind::InvalidPattern => PathErrorInner::InvalidPattern,
+            PathErrorKind::Invalid => PathErrorInner::Invalid,
         };
         Self { kind, inner }
     }
@@ -124,7 +122,7 @@ fn map_utils_workspace_path(
     use omni_path_utils::WorkspacePathError as E;
     let kind = match err {
         E::Empty => PathErrorKind::Empty,
-        E::TooLong { .. } => PathErrorKind::TooLong,
+        E::TooLong { .. } => PathErrorKind::Invalid,
         E::Nul => PathErrorKind::Nul,
         E::Backslash(_) => PathErrorKind::Backslash,
         E::DrivePrefix(_) => PathErrorKind::DrivePrefix,
@@ -144,16 +142,6 @@ pub struct WorkspacePath(omni_path_utils::WorkspacePath);
 
 impl WorkspacePath {
     pub fn parse(value: &str) -> Result<Self, PathError> {
-        Self::parse_with_max_len(
-            value,
-            omni_path_utils::DEFAULT_MAX_WORKSPACE_PATH_LEN,
-        )
-    }
-
-    pub fn parse_with_max_len(
-        value: &str,
-        max_len: usize,
-    ) -> Result<Self, PathError> {
         if value.is_empty() {
             return Err(PathError::new(PathErrorKind::Empty));
         }
@@ -161,20 +149,14 @@ impl WorkspacePath {
             return Err(PathError::new(PathErrorKind::TrailingSeparator));
         }
         check_forbidden_prefix(value)?;
-        omni_path_utils::WorkspacePath::parse_with_max_len(value, max_len)
+        omni_path_utils::WorkspacePath::parse_with_max_len(value, usize::MAX)
             .map(Self)
             .map_err(map_utils_workspace_path)
     }
 
-    /// Parses the path grammar without applying a host byte budget.
-    ///
-    /// Wire decoding cannot know the host's configured `max_path_bytes`, and the
-    /// shared grammar's 4096-byte default is not the plugin contract's limit.
-    /// Decoded values are bounded afterwards by [`Self::validate`] and the
-    /// envelope validators, so a value admitted by a larger host limit can
-    /// round-trip through serde.
+    /// Parses the normalized wire path without a parser-side size cap.
     fn parse_wire(value: &str) -> Result<Self, PathError> {
-        Self::parse_with_max_len(value, usize::MAX)
+        Self::parse(value)
     }
 
     pub fn from_os_path(root: &Path, path: &Path) -> Result<Self, PathError> {
@@ -219,24 +201,6 @@ impl WorkspacePath {
 
     pub fn into_utils_workspace_path(self) -> omni_path_utils::WorkspacePath {
         self.0
-    }
-
-    pub fn validate(&self, limits: &Limits) -> Result<(), LimitProblem> {
-        let max = limits
-            .require(crate::limits::LimitId::MaxPathBytes)
-            .map_err(|_| LimitProblem::Missing {
-                limit: crate::limits::LimitId::MaxPathBytes,
-            })?;
-        let len = self.as_str().len() as u64;
-        if len > max {
-            Err(LimitProblem::Exceeded(crate::limits::LimitViolation {
-                limit: crate::limits::LimitId::MaxPathBytes,
-                configured: max,
-                observed: len,
-            }))
-        } else {
-            Ok(())
-        }
     }
 }
 
@@ -475,10 +439,6 @@ impl InputPath {
     pub fn suffix(&self) -> &WorkspacePath {
         &self.suffix
     }
-
-    pub fn validate(&self, limits: &Limits) -> Result<(), LimitProblem> {
-        self.suffix.validate(limits)
-    }
 }
 
 impl TryFrom<String> for InputPath {
@@ -580,24 +540,6 @@ impl LocalTaskName {
 
     pub fn as_str(&self) -> &str {
         &self.0
-    }
-
-    pub fn validate(&self, limits: &Limits) -> Result<(), LimitProblem> {
-        let max = limits
-            .require(crate::limits::LimitId::MaxTaskNameBytes)
-            .map_err(|_| LimitProblem::Missing {
-                limit: crate::limits::LimitId::MaxTaskNameBytes,
-            })?;
-        let len = self.0.len() as u64;
-        if len > max {
-            Err(LimitProblem::Exceeded(crate::limits::LimitViolation {
-                limit: crate::limits::LimitId::MaxTaskNameBytes,
-                configured: max,
-                observed: len,
-            }))
-        } else {
-            Ok(())
-        }
     }
 }
 
@@ -717,7 +659,7 @@ mod tests {
     #[test]
     fn long_path_round_trips_through_serde() {
         let long = "a".repeat(4097);
-        let path = WorkspacePath::parse_with_max_len(&long, 8192).unwrap();
+        let path = WorkspacePath::parse(&long).unwrap();
         let json = serde_json::to_string(&path).unwrap();
         let back: WorkspacePath = serde_json::from_str(&json).unwrap();
         assert_eq!(back, path);

@@ -14,8 +14,7 @@ reviewers auditing a fixture against the RFC.
 
 | File                                              | What it is                                                                 |
 | ------------------------------------------------- | -------------------------------------------------------------------------- |
-| [`project-discovery-v0.md`](project-discovery-v0.md) | Normative logical contract: envelope, hooks, state, tracked reads, contributions, claims, queries, errors, disposition, participation, negotiation, limits, paths |
-| [`budgets.md`](budgets.md)                        | Counter owners/units, §8.4 candidate values, cache-hit/split/restart accounting |
+| [`project-discovery-v0.md`](project-discovery-v0.md) | Normative logical contract: envelope, hooks, state, tracked reads, contributions, claims, queries, errors, disposition, participation, negotiation, paths |
 | [`permissions.md`](permissions.md)                | Read-only discovery permission profile and containment-at-access mapping    |
 | [`adapters/javascript.md`](adapters/javascript.md) | `@omni/javascript` manifest/lockfile/ownership/script/task policy          |
 | [`adapters/cargo.md`](adapters/cargo.md)          | `@omni/rust` workspace/dependency/task policy                              |
@@ -34,7 +33,7 @@ Every statement in this tree is one of four things; the words are used literally
 | **(P01 shape)**               | A concrete shape this tree supplies because §6.4 lists it as remaining schema work. It is constrained by the cited rules; it does not add a decision. |
 | `candidate; P15 calibrates`   | A numeric value stated by §8.4, not a measurement. P15 replaces it.                            |
 | `candidate; parser tests decide` | An external format/version set the RFC does not establish. The adapter ships only what its parser tests prove. |
-| Deferred table in the contract | Work owned by another package (WIT spelling, limit values, `expr` binding prototype). Not closed here. |
+| Deferred table in the contract | Work owned by another package (WIT spelling, `expr` binding prototype). Not closed here. |
 
 Nothing here is a passing implementation test. The fixtures are conformance inputs
 and expected classifications, exactly like §7.5's `C01`-`C26`.
@@ -63,9 +62,8 @@ Every fixture is one JSON object:
 - `expected.cases` is what the harness compares. Other `expected` keys describe the
   documented consequence unless the fixture's `check` consumes them:
   `slot_scoped` and `local_edge_inferred` (`claim_ownership`), `reuse_valid_after`
-  (`tracked_read`), `split_permitted` and `publishes_partial`
-  (`split_classification`), and `read_granted` (`declared_relative_path`).
-- Ids are stable: `H01`-`H25`, `JS01`-`JS12`, `CG01`-`CG10`. Do not renumber; add a new
+  (`tracked_read`) and `read_granted` (`declared_relative_path`).
+- Ids are stable: `H01`-`H25` (H22 is retired), `JS01`-`JS12`, `CG01`-`CG10`. Do not renumber; add a new
   family member and extend `FAMILIES` in the validator.
 - Windows portability: `/` separators in identities, no OS-specific absolute paths in
   new fixtures (an `os_constructor` case may name a native form because that is the
@@ -90,9 +88,8 @@ simulation.
 | `claim_view_isolation`    | A `self` inference view exposes only stage-start committed data               | [§6.1 Snapshot access](../006.01-claims-and-queries.md#snapshot-access-not-whole-workspace-copies) |
 | `query_classification`    | `invalid_query` / `invalid_cursor` / `claim_access_denied` / `ok` precedence  | [§6.4 Claim and catalog queries](../006.04-hook-and-claim-schemas.md#claim-and-catalog-queries) |
 | `claim_ownership`         | Exact-duplicate coalescing, one row per owner, slot rendering, tuple ordering, conflict detection | [§6.4 Claim and catalog queries](../006.04-hook-and-claim-schemas.md#claim-and-catalog-queries) |
-| `paging`                  | Whole-item page packing, progress rule, oversized single item                 | [§6.4 Claim and catalog queries](../006.04-hook-and-claim-schemas.md#claim-and-catalog-queries) |
-| `tracked_read`            | `found`/`missing`/`read_denied`/`input_unavailable`/`limit_exceeded`, revalidation | [§6.4 Tracked reads](../006.04-hook-and-claim-schemas.md#tracked-reads-and-expected-absence) |
-| `split_classification`    | Only a trusted host aggregate-overflow permits a split                        | [§6.4 Errors](../006.04-hook-and-claim-schemas.md#errors) |
+| `paging`                  | Page limit, progress rule, `next` only with remaining results                 | [§6.4 Claim and catalog queries](../006.04-hook-and-claim-schemas.md#claim-and-catalog-queries) |
+| `tracked_read`            | `found`/`missing`/`read_denied`/`input_unavailable`, revalidation | [§6.4 Tracked reads](../006.04-hook-and-claim-schemas.md#tracked-reads-and-expected-absence) |
 | `manager_precedence`      | Explicit option → `packageManager` → one lockfile → npm, ambiguity fails       | [§4.3](../004.01-native-ecosystem-adapters.md#43-initial-native-ecosystem-plugins) |
 | `dependency_kind_policy`  | Category → edge/claim/notice for npm and Cargo                                | [§4.3](../004.01-native-ecosystem-adapters.md#43-initial-native-ecosystem-plugins) |
 | `partial_workspace`       | Edge only to a selected project, else retained claim plus notice              | [§4.3 partial workspaces](../004.01-native-ecosystem-adapters.md#43-initial-native-ecosystem-plugins) |
@@ -104,10 +101,6 @@ Some checks compute a classification from the fixture's own data; others compare
 fixture's expected value against a restated rule and assert it. That distinction is
 deliberate and worth stating so the label is not over-read:
 
-- `split_classification` restates "only a trusted host aggregate overflow permits a
-  split" and compares the expected split decision per case. It **asserts** the
-  invariant "no attempt publishes partial data" as `false` for every case rather than
-  deriving it from host state.
 - `claim_view_isolation` applies the stated self-view rule (`visible` = authorized
   stage-start committed data) to a declared set. It does not run a stage scheduler or
   model batch ordering.
@@ -143,7 +136,7 @@ Edited §18.3 rows carry machine-readable markers:
 
 ```markdown
 <!-- p01-fixtures: H01,H02,H03 (executable); H15,H16 (documented) -->
-<!-- p01-artifacts: contract/project-discovery-v0.md; contract/budgets.md -->
+<!-- p01-artifacts: contract/project-discovery-v0.md -->
 ```
 
 - `p01-fixtures:` lists ids with their mechanical status. The validator resolves each
@@ -188,8 +181,6 @@ network access and needs no third-party packages.
 
 - No Rust, no Cargo change, no plugin runtime. This tree is specification and
   fixtures only.
-- Budget numbers stay candidates until P15; the RFC's named limits without a value
-  stay unset.
 - The WIT spelling is P13.1's artifact; the `expr` binding prototype and golden tests
   are §6.3's. The `Command` wire spelling is fixed in the contract.
 - Adapter specs are policy, not a compatibility promise: every external version set

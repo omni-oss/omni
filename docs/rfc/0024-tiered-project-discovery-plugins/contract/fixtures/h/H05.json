@@ -7,7 +7,6 @@
   "rationale": "Wire, native and cache boundaries reject non-normalized concrete identities instead of repairing them.",
   "input": {
     "kind": "workspace_path",
-    "max_path_bytes": 4096,
     "cases": [
       {
         "value": "p/q",

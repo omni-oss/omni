@@ -4,9 +4,8 @@ use std::collections::BTreeMap;
 
 use config_utils::Presence;
 use omni_plugin::{
-    CacheContribution, CacheKeyContribution, Command, Globs, LimitId, Limits,
-    LocalTaskName, Notice, NoticeSeverity, Operand, PathPattern,
-    TaskContribution,
+    CacheContribution, CacheKeyContribution, Command, Globs, LocalTaskName,
+    Notice, NoticeSeverity, Operand, PathPattern, TaskContribution,
 };
 
 use super::manager::Manager;
@@ -17,11 +16,9 @@ pub(crate) fn build(
     manager: Manager,
     package: &PackageJson,
     options: &JsOptions,
-    limits: &Limits,
 ) -> (BTreeMap<LocalTaskName, TaskContribution>, Vec<Notice>) {
     let mut tasks = BTreeMap::new();
     let mut notices = Vec::new();
-    let max_name = limits.get(LimitId::MaxTaskNameBytes).unwrap_or(256);
     let include = options
         .scripts
         .as_ref()
@@ -51,13 +48,6 @@ pub(crate) fn build(
             notices.push(invalid_script(
                 name,
                 "the script name must be non-empty without NUL",
-            ));
-            continue;
-        }
-        if name.len() as u64 > max_name {
-            notices.push(invalid_script(
-                name,
-                "the script name exceeds `max_task_name_bytes`",
             ));
             continue;
         }
@@ -163,7 +153,6 @@ mod tests {
                 "broken": 42
             })),
             &JsOptions::default(),
-            &Limits::new(),
         );
         assert_eq!(notices.len(), 1);
         assert_eq!(tasks.len(), 8);
@@ -193,7 +182,6 @@ mod tests {
             Manager::Npm,
             &package(json!({"build": "x"})),
             &JsOptions::default(),
-            &Limits::new(),
         );
         let task = &tasks[&LocalTaskName::parse("build").unwrap()];
         let value = serde_json::to_value(task).unwrap();
@@ -210,12 +198,7 @@ mod tests {
     #[test]
     fn option_looking_names_use_the_separator_and_pnpm_rejects_them() {
         let scripts = package(json!({"--watch": "node watch.js"}));
-        let (yarn, _) = build(
-            Manager::Yarn,
-            &scripts,
-            &JsOptions::default(),
-            &Limits::new(),
-        );
+        let (yarn, _) = build(Manager::Yarn, &scripts, &JsOptions::default());
         let Presence::Value(Some(Command::Argv { argv })) =
             &yarn[&LocalTaskName::parse("--watch").unwrap()].exec
         else {
@@ -228,8 +211,7 @@ mod tests {
             }
         );
         for manager in [Manager::Npm, Manager::Bun] {
-            let (tasks, _) =
-                build(manager, &scripts, &JsOptions::default(), &Limits::new());
+            let (tasks, _) = build(manager, &scripts, &JsOptions::default());
             let Presence::Value(Some(Command::Argv { argv })) =
                 &tasks[&LocalTaskName::parse("--watch").unwrap()].exec
             else {
@@ -253,31 +235,24 @@ mod tests {
                 ]
             );
         }
-        let (pnpm, notices) = build(
-            Manager::Pnpm,
-            &scripts,
-            &JsOptions::default(),
-            &Limits::new(),
-        );
+        let (pnpm, notices) =
+            build(Manager::Pnpm, &scripts, &JsOptions::default());
         assert!(pnpm.is_empty());
         assert_eq!(notices[0].code, "plugin_builtins_unsupported_script");
     }
 
     #[test]
-    fn empty_nul_and_over_limit_script_names_are_diagnosed() {
-        let long = "a".repeat(300);
+    fn empty_and_nul_script_names_are_diagnosed() {
         let mut scripts = serde_json::Map::new();
         scripts.insert(String::new(), json!("x"));
         scripts.insert("nul\u{0}name".to_owned(), json!("x"));
-        scripts.insert(long, json!("x"));
         let (tasks, notices) = build(
             Manager::Npm,
             &package(serde_json::Value::Object(scripts)),
             &JsOptions::default(),
-            &Limits::new(),
         );
         assert!(tasks.is_empty());
-        assert_eq!(notices.len(), 3);
+        assert_eq!(notices.len(), 2);
     }
 
     #[test]
@@ -297,7 +272,6 @@ mod tests {
                 }),
                 ..Default::default()
             },
-            &Limits::new(),
         );
         assert_eq!(tasks.len(), 1);
         assert!(tasks.contains_key(&LocalTaskName::parse("build").unwrap()));

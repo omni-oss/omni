@@ -5,8 +5,6 @@
 //! - ordering invariance: `scheduling.rs` (`shuffled_*_scheduling_is_identical`);
 //! - denied claim query: `claims.rs`
 //!   (`fatal_query_errors_are_recorded_and_subject_detail_is_preserved`);
-//! - output cap: `budget_observe.rs`
-//!   (`every_hook_response_is_measured_against_max_output_bytes`);
 //! - denied input read, with the real input service: `omni_context`
 //!   `plugin_discovery::tests::a_denied_plugin_read_is_a_structured_cause`;
 //! - the build identity as a fingerprint input:
@@ -14,7 +12,7 @@
 //! - negotiation (required and optional): `omni_plugin/tests/negotiation.rs`
 //!   (`missing_required_feature_fails`, `optional_module_is_skipped`,
 //!   `disjoint_required_ranges_fail`);
-//! - observation immutability: `budget_observe.rs`
+//! - observation immutability: `observe.rs`
 //!   (`observe_is_read_only_over_frozen_views`).
 //!
 //! The `ReadDenied` row only proves a handler error fails the stage; real
@@ -78,7 +76,6 @@ fn batches(max_roots: usize, max_concurrency: usize) -> HostConfig {
     let mut config = host_config();
     config.batches = BatchConfig {
         max_roots,
-        max_bytes: 1 << 20,
         max_concurrency,
     };
     config
@@ -324,12 +321,6 @@ fn runtime(
         cache,
         inputs,
         scope,
-        max_candidates: 4,
-        max_body_bytes: 1 << 20,
-        max_total_bytes: 4 << 20,
-        max_command_lookup_bytes: 64 << 20,
-        max_provisional_records: 8,
-        max_provisional_bytes: 1 << 20,
     }
 }
 

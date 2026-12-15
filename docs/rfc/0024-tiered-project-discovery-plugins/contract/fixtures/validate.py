@@ -9,7 +9,7 @@ What this checks
 ----------------
 1. Envelope: every fixture is a JSON object with `id`, `title`, `input`,
    `expected`, `rfc_excerpt`, `rationale`, `check`, `executable`.
-2. Coverage: the H fixtures are exactly H01..H25, the JavaScript fixtures are
+2. Coverage: the H fixtures are exactly H01..H25 minus the retired H22, the JavaScript fixtures are
    exactly JS01..JS12, the Cargo fixtures are exactly CG01..CG10; ids are unique
    and match their directory.
 3. Mechanical invariants: each `check` kind in `MECHANICAL` is *computed* from
@@ -47,7 +47,7 @@ FAMILIES = {
     "h": {
         "dir": FIXTURES / "h",
         "prefix": "H",
-        "ids": [f"H{i:02d}" for i in range(1, 26)],
+        "ids": [f"H{i:02d}" for i in range(1, 26) if i != 22],
     },
     "javascript": {
         "dir": FIXTURES / "javascript",
@@ -103,8 +103,6 @@ class Rejected(Exception):
         super().__init__(classification + (f":{reason}" if reason else ""))
 
 
-MAX_PATH_BYTES_DEFAULT = 4096
-
 # A relative path may not begin with a drive letter (`C:`) or a URI scheme
 # (`file:`, `node:`, `https:`) — §6.4 "Paths".
 PREFIX_DRIVE = re.compile(r"^[A-Za-z]:")
@@ -119,7 +117,7 @@ def reject_forbidden_prefix(value: str) -> None:
         raise Rejected("invalid_output", "scheme_prefix")
 
 
-def is_normalized_workspace_path(value: str, max_path_bytes: int) -> None:
+def is_normalized_workspace_path(value: str) -> None:
     """`WorkspacePath` grammar from §6.4 "Path normalization". Raises Rejected."""
     if not isinstance(value, str):
         raise Rejected("invalid_output", "not_a_string")
@@ -129,8 +127,6 @@ def is_normalized_workspace_path(value: str, max_path_bytes: int) -> None:
         raise Rejected("invalid_output", "nul")
     if "\\" in value:
         raise Rejected("invalid_output", "backslash")
-    if len(value.encode("utf-8")) > max_path_bytes:
-        raise Rejected("invalid_output", "max_path_bytes")
     if value == ".":
         return
     reject_forbidden_prefix(value)
@@ -180,7 +176,7 @@ def lexical_relative(native: str, workspace_root: str) -> str:
     if not native_norm.startswith(prefix):
         raise Rejected("invalid_output", "escapes_root")
     suffix = native_norm[len(prefix) :]
-    is_normalized_workspace_path(suffix, MAX_PATH_BYTES_DEFAULT)
+    is_normalized_workspace_path(suffix)
     return suffix
 
 
@@ -190,12 +186,11 @@ def lexical_relative(native: str, workspace_root: str) -> str:
 def check_workspace_path(fixture: dict) -> None:
     data = fixture["input"]
     expected = fixture["expected"]
-    max_bytes = data.get("max_path_bytes", MAX_PATH_BYTES_DEFAULT)
     got = []
     for case in data["cases"]:
         if case.get("kind", "workspace_path") == "workspace_path":
             try:
-                is_normalized_workspace_path(case["value"], max_bytes)
+                is_normalized_workspace_path(case["value"])
                 result = {"accept": True, "normalized": case["value"]}
             except Rejected as rej:
                 result = {"accept": False, "reason": rej.reason}
@@ -347,14 +342,13 @@ def check_claim_view_isolation(fixture: dict) -> None:
         raise CheckError(f"claim view isolation mismatch\n  got  {got}\n  want {want}")
 
 
-QUERY_PAGE_LIMIT_MAX = 100  # fixture-local limit; production value is a candidate
 PACKAGE_MANAGER_DECLARATION = re.compile(r"^(npm|yarn|pnpm|bun)@[^\s]+$")
 
 
 def classify_query(case: dict) -> str:
     """Query/cursor classification from §6.4 "Claim and catalog queries"."""
     limit = case.get("page_limit")
-    if limit is not None and (limit < 1 or limit > case.get("max_page_size", QUERY_PAGE_LIMIT_MAX)):
+    if limit is not None and limit < 1:
         return "invalid_query"
     if case.get("unknown_selector") or case.get("unknown_selector_kind"):
         return "invalid_query"
@@ -504,45 +498,14 @@ def check_claim_ownership(fixture: dict) -> None:
 def check_paging(fixture: dict) -> None:
     got = []
     for case in fixture["input"]["cases"]:
-        cap = case["page_byte_cap"]
-        limit = case["limit"]
-        used = 0
-        count = 0
-        remaining = list(case["items"])
-        while remaining and count < limit:
-            size = remaining[0]["size"]
-            if used + size > cap:
-                break
-            used += size
-            count += 1
-            remaining.pop(0)
-        if count == 0 and remaining:
-            got.append({"count": 0, "next": False, "error": "limit_exceeded"})
-        else:
-            got.append({"count": count, "next": bool(remaining), "error": None})
+        count = min(case["limit"], case["item_count"])
+        got.append({"count": count, "next": case["item_count"] > count, "error": None})
     want = fixture["expected"]["cases"]
     if got != want:
         raise CheckError(f"paging arithmetic mismatch\n  got  {got}\n  want {want}")
     for page in got:
         if page["next"] and page["count"] < 1:
             raise CheckError("a non-final page must make progress")
-
-
-def check_split_classification(fixture: dict) -> None:
-    got_split = []
-    got_partial = []
-    for case in fixture["input"]["cases"]:
-        report = case["report"]
-        got_split.append(
-            report.get("source") == "host"
-            and report.get("kind") == "aggregate_transport_overflow"
-        )
-        # No attempt publishes partial data, split or not (§6.4 Errors).
-        got_partial.append(False)
-    if got_split != fixture["expected"]["split_permitted"]:
-        raise CheckError(f"split classification {got_split} != {fixture['expected']['split_permitted']}")
-    if got_partial != fixture["expected"]["publishes_partial"]:
-        raise CheckError("no attempt may publish partial data")
 
 
 PACKAGE_SYSTEM_EXTENSION = re.compile(
@@ -584,9 +547,6 @@ def classify_tracked_read(case: dict) -> str:
         return "input_unavailable"
     if case.get("unreadable"):
         return "input_unavailable"
-    budget = case.get("budget_remaining")
-    if budget is not None and case.get("bytes", 0) > budget:
-        return "limit_exceeded"
     if not case.get("exists", True):
         return "missing"
     return "found"
@@ -617,7 +577,6 @@ MECHANICAL = {
     "query_classification": check_query_classification,
     "claim_ownership": check_claim_ownership,
     "paging": check_paging,
-    "split_classification": check_split_classification,
     "tracked_read": check_tracked_read,
     "package_system": check_package_system,
     "manager_precedence": None,  # filled in below

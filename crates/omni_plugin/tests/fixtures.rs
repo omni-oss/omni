@@ -68,12 +68,11 @@ fn h04_root_coverage() {
 #[test]
 fn h05_h06_workspace_paths() {
     let f = h("H05");
-    let max = f["input"]["max_path_bytes"].as_u64().unwrap() as usize;
     for (index, case) in
         f["input"]["cases"].as_array().unwrap().iter().enumerate()
     {
         let value = case["value"].as_str().unwrap();
-        let got = WorkspacePath::parse_with_max_len(value, max);
+        let got = WorkspacePath::parse(value);
         let expected = &f["expected"]["cases"][index];
         assert_eq!(
             got.is_ok(),
@@ -215,7 +214,6 @@ fn h08_h23_closed_records() {
 fn path_reason(kind: PathErrorKind) -> &'static str {
     match kind {
         PathErrorKind::Empty => "empty",
-        PathErrorKind::TooLong => "max_path_bytes",
         PathErrorKind::Nul => "nul",
         PathErrorKind::Backslash => "backslash",
         PathErrorKind::DrivePrefix => "drive_prefix",
@@ -228,6 +226,7 @@ fn path_reason(kind: PathErrorKind) -> &'static str {
         PathErrorKind::EscapesRoot => "escapes_root",
         PathErrorKind::NotUtf8 => "not_utf8",
         PathErrorKind::InvalidPattern => "invalid_pattern",
+        PathErrorKind::Invalid => "invalid",
     }
 }
 
@@ -252,12 +251,6 @@ fn auth() -> ClaimQueryAuthorization {
 
 #[test]
 fn h10_h21_query_access() {
-    let limits = {
-        let mut l = Limits::new();
-        l.set(LimitId::MaxQueriesPerCall, 10).unwrap();
-        l.set(LimitId::MaxPageSize, 100).unwrap();
-        l
-    };
     let empty = [];
     let counts = [0usize];
 
@@ -279,7 +272,6 @@ fn h10_h21_query_access() {
         }
         let ctx = ClaimQueryContext {
             auth: &auth,
-            limits: &limits,
             presented_cursors: &empty,
             result_counts: &counts,
         };
@@ -305,12 +297,6 @@ fn h10_h21_query_access() {
 
 #[test]
 fn h11_query_shape() {
-    let limits = {
-        let mut l = Limits::new();
-        l.set(LimitId::MaxQueriesPerCall, 10).unwrap();
-        l.set(LimitId::MaxPageSize, 100).unwrap();
-        l
-    };
     let mut a = ClaimQueryAuthorization::default();
     a.declared_claims.insert(ClaimKind::PackageIdentity);
     a.authorized_views.insert(AuthorizedView {
@@ -322,7 +308,6 @@ fn h11_query_shape() {
     let counts = [0usize];
     let ctx = ClaimQueryContext {
         auth: &a,
-        limits: &limits,
         presented_cursors: &empty,
         result_counts: &counts,
     };
@@ -339,10 +324,7 @@ fn h11_query_shape() {
             101,
         )],
     };
-    assert_eq!(
-        classify_claim_request(&over, &ctx).unwrap_err().kind,
-        QueryErrorKind::InvalidQuery
-    );
+    assert!(classify_claim_request(&over, &ctx).is_ok());
     assert!(serde_json::from_str::<ClaimQuery>(
         r#"{"type":"package-identity","where":{"unknown":true},"page":{"limit":10}}"#
     )
@@ -519,76 +501,25 @@ fn h19_h20_tracked_reads() {
     assert_eq!(f["expected"]["reuse_valid_after"][2], true);
 
     assert_eq!(
-        classify_read(false, true, Some(ReadKind::File), false, false, 0, 0),
+        classify_read(false, true, Some(ReadKind::File), false, false),
         ReadClassification::Denied
     );
     assert_eq!(
-        classify_read(true, true, Some(ReadKind::File), true, false, 0, 0),
+        classify_read(true, true, Some(ReadKind::File), true, false),
         ReadClassification::Unavailable
     );
     assert_eq!(
-        classify_read(true, true, Some(ReadKind::Fifo), false, false, 0, 0),
+        classify_read(true, true, Some(ReadKind::Fifo), false, false),
         ReadClassification::Unavailable
     );
     assert_eq!(
-        classify_read(true, true, Some(ReadKind::Device), false, false, 0, 0),
+        classify_read(true, true, Some(ReadKind::Device), false, false),
         ReadClassification::Unavailable
     );
     assert_eq!(
-        classify_read(
-            true,
-            true,
-            Some(ReadKind::File),
-            false,
-            false,
-            4096,
-            1024
-        ),
-        ReadClassification::LimitExceeded
-    );
-    assert_eq!(
-        classify_read(
-            true,
-            true,
-            Some(ReadKind::File),
-            false,
-            false,
-            1024,
-            1024
-        ),
+        classify_read(true, true, Some(ReadKind::File), false, false),
         ReadClassification::Found
     );
-}
-
-#[test]
-fn h22_split_classification() {
-    let f = h("H22");
-    let detail = LimitExceededDetail {
-        limit: LimitId::MaxOutputBytes,
-        scope: LimitScope::Transport,
-        unit: LimitUnit::Bytes,
-        configured: 10,
-        observed: 11,
-        attempt: None,
-    };
-    let reports = [
-        TransportFailure::HostAggregateOverflow { detail },
-        TransportFailure::GuestReported {
-            kind: ErrorKind::LimitExceeded,
-            message: "x".into(),
-        },
-        TransportFailure::GuestReported {
-            kind: ErrorKind::Internal,
-            message: "x".into(),
-        },
-        TransportFailure::HostLimitExceeded(detail),
-    ];
-    let expected = f["expected"]["split_permitted"].as_array().unwrap();
-    assert_eq!(reports.len(), expected.len());
-    for (report, expected) in reports.iter().zip(expected) {
-        assert_eq!(report.permits_split(), expected.as_bool().unwrap());
-        assert!(!report.publishes_partial());
-    }
 }
 
 #[test]
@@ -597,34 +528,15 @@ fn h24_paging() {
     for (index, case) in
         f["input"]["cases"].as_array().unwrap().iter().enumerate()
     {
-        let sizes: Vec<usize> = case["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|i| i["size"].as_u64().unwrap() as usize)
-            .collect();
-        let packed = pack_page_by_size(
-            &sizes,
+        let packed = pack_page(
+            case["item_count"].as_u64().unwrap() as usize,
             case["limit"].as_u64().unwrap() as u16,
-            case["page_byte_cap"].as_u64().unwrap(),
             0,
         );
         let expected = &f["expected"]["cases"][index];
-        assert_eq!(
-            packed.count,
-            expected["count"].as_u64().unwrap() as usize,
-            "H24 {index}"
-        );
-        assert_eq!(
-            packed.next,
-            expected["next"].as_bool().unwrap(),
-            "H24 {index}"
-        );
-        assert_eq!(
-            packed.error.is_some(),
-            expected["error"].is_string(),
-            "H24 {index}"
-        );
+        assert_eq!(packed.count, expected["count"].as_u64().unwrap() as usize);
+        assert_eq!(packed.next, expected["next"].as_bool().unwrap());
+        assert!(expected["error"].is_null());
     }
 }
 
@@ -705,12 +617,6 @@ fn h18_observe_subject() {
     let counts = [0usize];
     let ctx = ClaimQueryContext {
         auth: &auth,
-        limits: &{
-            let mut l = Limits::new();
-            l.set(LimitId::MaxQueriesPerCall, 10).unwrap();
-            l.set(LimitId::MaxPageSize, 100).unwrap();
-            l
-        },
         presented_cursors: &empty,
         result_counts: &counts,
     };
@@ -764,14 +670,6 @@ fn h11_all_cases() {
                 r#"{{"type":"package-identity","page":{{"limit":{limit}}}}}"#
             )
         };
-        let mut limits = Limits::new();
-        limits.set(LimitId::MaxQueriesPerCall, 10).unwrap();
-        limits
-            .set(
-                LimitId::MaxPageSize,
-                case["max_page_size"].as_u64().unwrap_or(100),
-            )
-            .unwrap();
         let mut auth = ClaimQueryAuthorization::default();
         auth.declared_claims.insert(ClaimKind::PackageIdentity);
         auth.declared_claims.insert(ClaimKind::PackageDependency);
@@ -787,7 +685,6 @@ fn h11_all_cases() {
         });
         let ctx = ClaimQueryContext {
             auth: &auth,
-            limits: &limits,
             presented_cursors: &empty,
             result_counts: &counts,
         };
@@ -836,7 +733,6 @@ fn h19_h20_fixture_cases() {
         let expected = match expected["classification"].as_str().unwrap() {
             "read_denied" => ReadClassification::Denied,
             "input_unavailable" => ReadClassification::Unavailable,
-            "limit_exceeded" => ReadClassification::LimitExceeded,
             "found" => ReadClassification::Found,
             other => panic!("unexpected H20 classification {other}"),
         };
@@ -852,8 +748,6 @@ fn h19_h20_fixture_cases() {
             kind,
             case.get("unreadable").is_some(),
             false,
-            case["bytes"].as_u64().unwrap_or(0),
-            case["budget_remaining"].as_u64().unwrap_or(u64::MAX),
         );
         assert_eq!(got, expected);
     }
@@ -896,7 +790,7 @@ fn shared_classifier_matches_the_native_fixtures() {
     }
 }
 
-/// Who owns each of the 47 contract fixtures. Every id has exactly one
+/// Who owns each of the 46 contract fixtures. Every id has exactly one
 /// owner; H ids are owned by the conformance driver (with a case kind from
 /// `test_support::CASE_KINDS`), JS05/CG04 by the native literal-argv
 /// validator, and the remaining JS/CG ids by the adapter conformance test in
@@ -934,7 +828,7 @@ fn fixture_ownership_guard() {
             }
         }
     }
-    assert_eq!(ids.len(), 47);
+    assert_eq!(ids.len(), 46);
     let unique: std::collections::HashSet<&str> =
         ids.iter().map(String::as_str).collect();
     assert_eq!(unique.len(), ids.len(), "duplicate fixture ids: {ids:?}");
@@ -946,7 +840,7 @@ fn fixture_ownership_guard() {
             .filter(|id| fixture_owner(id) == Some(owner))
             .count()
     };
-    assert_eq!(by_owner("conformance-driver"), 25);
+    assert_eq!(by_owner("conformance-driver"), 24);
     assert_eq!(by_owner("native-literal-argv"), 2);
     assert_eq!(by_owner("adapter-conformance"), 20);
 }
@@ -1000,12 +894,6 @@ fn native_tier_runs_every_h_case() {
 
 #[test]
 fn h10_real_cases() {
-    let limits = {
-        let mut l = Limits::new();
-        l.set(LimitId::MaxQueriesPerCall, 10).unwrap();
-        l.set(LimitId::MaxPageSize, 100).unwrap();
-        l
-    };
     let empty = [];
     let counts = [0usize];
     let mut auth = ClaimQueryAuthorization::default();
@@ -1017,7 +905,6 @@ fn h10_real_cases() {
     });
     let ctx = ClaimQueryContext {
         auth: &auth,
-        limits: &limits,
         presented_cursors: &empty,
         result_counts: &counts,
     };
@@ -1030,7 +917,6 @@ fn h10_real_cases() {
     });
     let ctx_undeclared = ClaimQueryContext {
         auth: &undeclared,
-        limits: &limits,
         presented_cursors: &empty,
         result_counts: &counts,
     };
@@ -1062,7 +948,6 @@ fn h10_real_cases() {
     // H10 case 3: catalog with an authorized view is ok.
     let mut catalog_ctx = ClaimQueryContext {
         auth: &auth,
-        limits: &limits,
         presented_cursors: &empty,
         result_counts: &counts,
     };
@@ -1082,12 +967,6 @@ fn h10_real_cases() {
 
 #[test]
 fn h11_real_classification() {
-    let limits = {
-        let mut l = Limits::new();
-        l.set(LimitId::MaxQueriesPerCall, 10).unwrap();
-        l.set(LimitId::MaxPageSize, 100).unwrap();
-        l
-    };
     let empty = [];
     let counts = [0usize];
     let mut auth = ClaimQueryAuthorization::default();
@@ -1099,7 +978,6 @@ fn h11_real_classification() {
     });
     let ctx = ClaimQueryContext {
         auth: &auth,
-        limits: &limits,
         presented_cursors: &empty,
         result_counts: &counts,
     };

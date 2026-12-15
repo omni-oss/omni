@@ -40,18 +40,6 @@ pub enum NameProblem {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BudgetKind {
-    PathDepth,
-    TotalBytes,
-    Inputs,
-    DirEntries,
-    TotalDirEntries,
-    DirScan,
-    Observations,
-    Operations,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryKind {
     File,
     Dir,
@@ -162,31 +150,6 @@ pub enum InputError {
         kind: EntryKind,
     },
 
-    #[error("`{path}` is {len} bytes, the limit is {limit}")]
-    #[diagnostic(
-        code = "input_view.too_large",
-        hint = "the limit is set by the host; a file this large is not read"
-    )]
-    TooLarge {
-        path: WorkspacePath,
-        len: u64,
-        limit: u64,
-    },
-
-    #[error("input limit exceeded ({0:?})")]
-    #[diagnostic(
-        code = "input_view.budget_exceeded",
-        hint = "this pass read more than the host allows; the limits are host-owned"
-    )]
-    Budget(BudgetKind),
-
-    #[error("command input budget exhausted ({0:?})")]
-    #[diagnostic(
-        code = "input_view.command_budget_exhausted",
-        hint = "this command read more than its input budget allows across all of its passes; the limits are host-owned"
-    )]
-    CommandBudget(BudgetKind),
-
     #[error("i/o error on `{path}`: {kind}")]
     #[diagnostic(
         code = "input_view.io",
@@ -270,13 +233,6 @@ mod tests {
                 path: wp(PATH),
                 kind: EntryKind::File,
             },
-            InputError::TooLarge {
-                path: wp(PATH),
-                len: 2,
-                limit: 1,
-            },
-            InputError::Budget(BudgetKind::Operations),
-            InputError::CommandBudget(BudgetKind::Operations),
             InputError::Io {
                 path: wp(PATH),
                 kind: io::ErrorKind::PermissionDenied,
@@ -298,8 +254,6 @@ mod tests {
                     | InputError::PolicyUnavailable
                     | InputError::ContainmentUnsupported
                     | InputError::SymlinkPolicyUnsupported
-                    | InputError::Budget(_)
-                    | InputError::CommandBudget(_)
             );
             if about_a_path {
                 assert!(error.to_string().contains(PATH), "{error}");

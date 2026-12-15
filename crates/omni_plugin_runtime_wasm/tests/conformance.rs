@@ -5,7 +5,6 @@
 //! moves candidates across the Wasm boundary.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use omni_plugin::test_support::{
@@ -13,7 +12,7 @@ use omni_plugin::test_support::{
     expected_guest_policy, run_tier,
 };
 use omni_plugin::{
-    ExistsRequest, LimitId, Limits, OwnedPluginServices, ProjectDiscoveryError,
+    ExistsRequest, NeverCancelled, OwnedPluginServices, ProjectDiscoveryError,
     ReadObservation, ReadRequest, TrackedInputs,
 };
 use omni_plugin_configurations::PluginHook;
@@ -40,11 +39,7 @@ fn read(path: &str) -> Vec<u8> {
 
 fn cache() -> CompiledCache {
     let config = WasmEngineConfig::default();
-    CompiledCache::new(
-        WasmEngine::new(config.clone()).expect("engine"),
-        4,
-        config.max_retained_component_bytes as usize,
-    )
+    CompiledCache::new(WasmEngine::new(config).expect("engine"))
 }
 
 struct Inputs;
@@ -71,19 +66,9 @@ impl TrackedInputs for Inputs {
 }
 
 fn services() -> OwnedPluginServices {
-    let mut limits = Limits::new();
-    limits
-        .set(LimitId::HookBatchDeadline, 500)
-        .expect("deadline");
-    limits
-        .set(LimitId::MaxOutputBytes, 1 << 20)
-        .expect("output cap");
-    limits
-        .set(LimitId::MaxReadBytes, 1 << 20)
-        .expect("read cap");
     OwnedPluginServices {
         inputs: Some(Arc::new(Inputs)),
-        limits: Some(Arc::new(limits)),
+        cancellation: Some(Arc::new(NeverCancelled)),
         ..Default::default()
     }
 }
@@ -112,13 +97,20 @@ impl WasmTier {
         let conformance_bytes =
             read("tests/fixtures/conformance-guest/conformance.wasm");
         let conformance_key = CacheKey::for_bytes(&engine, &conformance_bytes);
-        let component = engine
-            .compile(&conformance_bytes)
-            .expect("conformance component");
-        let linker = wasmtime::component::Linker::<()>::new(engine.engine());
-        let mut store = wasmtime::Store::new(engine.engine(), ());
-        store.set_fuel(u64::MAX / 2).expect("fuel");
-        store.set_epoch_deadline(1_000_000);
+        let mut config = wasmtime::Config::new();
+        config
+            .wasm_component_model(true)
+            .wasm_component_model_async(true);
+        let conformance_engine =
+            wasmtime::Engine::new(&config).expect("conformance engine");
+        let component = wasmtime::component::Component::new(
+            &conformance_engine,
+            &conformance_bytes,
+        )
+        .expect("conformance component");
+        let linker =
+            wasmtime::component::Linker::<()>::new(&conformance_engine);
+        let mut store = wasmtime::Store::new(&conformance_engine, ());
         let instance = runtime
             .block_on(linker.instantiate_async(&mut store, &component))
             .expect("instantiate conformance guest");
@@ -182,7 +174,6 @@ impl ConformanceTier for WasmTier {
                 PluginHook::InferProjects,
                 request,
                 services(),
-                Duration::from_millis(500),
             ))
             .map_err(|error| error.to_string())?;
         serde_json::from_str(&output).map_err(|error| error.to_string())
