@@ -966,71 +966,97 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
         fallback_indices.retain(|&index| index < prefix_len);
 
         if !fallback_indices.is_empty() {
-            const MAX_CONCURRENCY: usize = 16;
-            let remaining_budget =
-                std::sync::Arc::new(std::sync::atomic::AtomicU64::new(
-                    request.max_batch_bytes.saturating_sub(retained_bytes),
-                ));
-            let mut set = tokio::task::JoinSet::new();
-            let mut next = 0usize;
-            let scope = request.scope.clone();
-            let host_impl = std::sync::Arc::<str>::from(request.host_impl);
-
-            while next < fallback_indices.len() || !set.is_empty() {
-                while next < fallback_indices.len()
-                    && set.len() < MAX_CONCURRENCY
-                {
-                    let index = fallback_indices[next];
-                    next += 1;
-                    if index >= prefix_len {
-                        break;
-                    }
-                    let hash = request.lookup_hashes[index].clone();
-                    let store = self.clone();
-                    let scope = scope.clone();
-                    let host_impl = std::sync::Arc::clone(&host_impl);
-                    let budget = if index == 0 {
-                        None
-                    } else {
-                        Some(std::sync::Arc::clone(&remaining_budget))
-                    };
-                    set.spawn(async move {
-                        let task_bounds = LookupBounds {
-                            format: bounds.format,
-                            host_impl: &host_impl,
-                            max_candidates: bounds.max_candidates,
-                            max_body_bytes: bounds.max_body_bytes,
-                            max_total_bytes: bounds.max_total_bytes,
-                        };
-                        let outcome = store
-                            .lookup_without_scope_checks_budgeted(
-                                &scope,
-                                &hash,
-                                &task_bounds,
-                                None,
-                                budget.as_deref(),
-                            )
-                            .await;
-                        (index, outcome)
-                    });
+            // Account for index 0 first when it is a fallback key so its bytes
+            // are deducted from the shared budget before later keys reserve
+            // from it (while still guaranteeing at least one key makes progress).
+            let mut start_pos = 0usize;
+            if fallback_indices[0] == 0 {
+                start_pos = 1;
+                let out = self
+                    .lookup_without_scope_checks(
+                        request.scope,
+                        &request.lookup_hashes[0],
+                        &bounds,
+                        None,
+                    )
+                    .await;
+                if !out.is_empty() {
+                    any_hit = true;
                 }
-                if let Some(joined) = set.join_next().await {
-                    match joined {
-                        Ok((index, Some(out))) => {
-                            if !out.is_empty() {
-                                any_hit = true;
-                            }
-                            if index < results.len() {
-                                results[index] = Ok(out);
-                            }
+                let bytes: u64 = out.iter().map(|c| c.body.len() as u64).sum();
+                retained_bytes = retained_bytes.saturating_add(bytes);
+                results[0] = Ok(out);
+                if retained_bytes >= request.max_batch_bytes
+                    && fallback_indices.len() > 1
+                {
+                    prefix_len = prefix_len.min(fallback_indices[1]);
+                }
+            }
+
+            let remaining_fallbacks = &fallback_indices[start_pos..];
+            if !remaining_fallbacks.is_empty() && prefix_len > 1 {
+                const MAX_CONCURRENCY: usize = 16;
+                let remaining_budget =
+                    std::sync::Arc::new(std::sync::atomic::AtomicU64::new(
+                        request.max_batch_bytes.saturating_sub(retained_bytes),
+                    ));
+                let mut set = tokio::task::JoinSet::new();
+                let mut next = 0usize;
+                let scope = request.scope.clone();
+                let host_impl = std::sync::Arc::<str>::from(request.host_impl);
+
+                while next < remaining_fallbacks.len() || !set.is_empty() {
+                    while next < remaining_fallbacks.len()
+                        && set.len() < MAX_CONCURRENCY
+                    {
+                        let index = remaining_fallbacks[next];
+                        next += 1;
+                        if index >= prefix_len {
+                            break;
                         }
-                        Ok((index, None)) => {
-                            prefix_len = prefix_len.min(index);
-                        }
-                        Err(error) => {
-                            tracing::debug!(
-                                "inference cache fallback lookup task failed: {error}"
-                            );
+                        let hash = request.lookup_hashes[index].clone();
+                        let store = self.clone();
+                        let scope = scope.clone();
+                        let host_impl = std::sync::Arc::clone(&host_impl);
+                        let budget = std::sync::Arc::clone(&remaining_budget);
+                        set.spawn(async move {
+                            let task_bounds = LookupBounds {
+                                format: bounds.format,
+                                host_impl: &host_impl,
+                                max_candidates: bounds.max_candidates,
+                                max_body_bytes: bounds.max_body_bytes,
+                                max_total_bytes: bounds.max_total_bytes,
+                            };
+                            let outcome = store
+                                .lookup_without_scope_checks_budgeted(
+                                    &scope,
+                                    &hash,
+                                    &task_bounds,
+                                    None,
+                                    Some(budget.as_ref()),
+                                )
+                                .await;
+                            (index, outcome)
+                        });
+                    }
+                    if let Some(joined) = set.join_next().await {
+                        match joined {
+                            Ok((index, Some(out))) => {
+                                if !out.is_empty() {
+                                    any_hit = true;
+                                }
+                                if index < results.len() {
+                                    results[index] = Ok(out);
+                                }
+                            }
+                            Ok((index, None)) => {
+                                prefix_len = prefix_len.min(index);
+                            }
+                            Err(error) => {
+                                tracing::debug!(
+                                    "inference cache fallback lookup task failed: {error}"
+                                );
+                            }
                         }
                     }
                 }
@@ -3978,17 +4004,24 @@ mod tests {
                 })
                 .await;
             assert!(!chunk.is_empty(), "every chunk must make progress");
+            let chunk_len = chunk.len();
+            let mut chunk_bytes = 0u64;
+            for item in chunk {
+                let body = item.unwrap().pop().unwrap().body;
+                chunk_bytes += body.len() as u64;
+                collected.push(body);
+            }
             assert!(
-                chunk.len() < hashes.len(),
-                "shared byte limit must bound retained fallback records per chunk"
+                chunk_bytes <= 1500,
+                "chunk retained {chunk_bytes} bytes, exceeding 1500-byte cap"
             );
             chunks += 1;
-            offset += chunk.len();
-            for item in chunk {
-                collected.push(item.unwrap().pop().unwrap().body);
-            }
+            offset += chunk_len;
         }
-        assert!(chunks >= 2, "must split across multiple bounded chunks");
+        assert_eq!(
+            chunks, 4,
+            "each 1 KiB record requires its own bounded chunk"
+        );
         assert_eq!(collected, bodies);
     }
 }
