@@ -311,7 +311,8 @@ fn unselected_markers<TSys: ContextSys>(
         if already_selected {
             continue;
         }
-        match sys.fs_symlink_metadata(dir.join(name)) {
+        let path = dir.join(name);
+        match sys.fs_symlink_metadata(&path) {
             Ok(_) => {
                 unselected.insert(name.to_owned());
             }
@@ -319,7 +320,7 @@ fn unselected_markers<TSys: ContextSys>(
             Err(error) => {
                 return Err(ContextErrorInner::Internal(format!(
                     "could not stat `{}` for marker membership: {error}",
-                    dir.join(name).display()
+                    path.display()
                 ))
                 .into());
             }

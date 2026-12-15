@@ -9,6 +9,7 @@
 //!
 //! ```text
 //! <scope>/
+//!   pack.bin                         (optional atomic bulk pack from publish_batch)
 //!   lookup/<aa>/<lookup-hash>/index.json
 //!   records/<aa>/<record-id>/header.json
 //!   records/<aa>/<record-id>/record.json
@@ -349,6 +350,15 @@ struct PackRecord {
     body: Vec<u8>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct LookupBounds<'a> {
+    format: u32,
+    host_impl: &'a str,
+    max_candidates: usize,
+    max_body_bytes: u64,
+    max_total_bytes: u64,
+}
+
 /// Minimum interval between automatic `.last-used` atomic rewrites for a scope
 /// within one `DiskInferenceCache` instance. Explicit [`InferenceCache::touch`]
 /// always writes immediately; `stale_scope_age` is measured in days (30d
@@ -489,8 +499,78 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
             let _ = self.touch_scope(scope).await;
         }
     }
+
     fn pack_path(&self, scope: &CacheScope) -> PathBuf {
         self.scope_dir(scope).join(PACK_FILE)
+    }
+
+    fn header_matches(
+        &self,
+        header: &CacheHeader,
+        lookup_hash: &str,
+        bounds: &LookupBounds<'_>,
+    ) -> bool {
+        header.format == bounds.format
+            && header.host_impl == bounds.host_impl
+            && header.lookup_hash == lookup_hash
+            && header.body_len <= bounds.max_body_bytes
+            && header.body_len <= self.config.max_record_bytes
+    }
+
+    fn validate_publish_request(
+        &self,
+        request: &PublishRequest<'_>,
+    ) -> Result<(Vec<u8>, String), CacheIoError> {
+        if !is_hash(request.lookup_hash) {
+            return Err(CacheIoError::InvalidRequest(
+                "lookup hash must be a full 64-character hex digest".into(),
+            ));
+        }
+        let body_len = request.body.len() as u64;
+        if body_len > self.config.max_record_bytes {
+            return Err(CacheIoError::InvalidRequest(format!(
+                "record body is {body_len} bytes, over the {}-byte cap",
+                self.config.max_record_bytes
+            )));
+        }
+        if request.header.body_len != body_len {
+            return Err(CacheIoError::InvalidRequest(
+                "header body length does not match the body".into(),
+            ));
+        }
+        if request.header.body_hash != digest_hex(request.body) {
+            return Err(CacheIoError::InvalidRequest(
+                "header body hash does not match the body".into(),
+            ));
+        }
+        if request.header.lookup_hash != request.lookup_hash {
+            return Err(CacheIoError::InvalidRequest(
+                "header lookup hash does not match the request".into(),
+            ));
+        }
+        let header_bytes = serde_json::to_vec(request.header)
+            .map_err(|error| CacheIoError::InvalidRequest(error.to_string()))?;
+        if header_bytes.len() as u64 > self.config.max_header_bytes {
+            return Err(CacheIoError::InvalidRequest(
+                "record header is over its size cap".into(),
+            ));
+        }
+        let id = record_id(&header_bytes, request.body);
+        Ok((header_bytes, id))
+    }
+
+    async fn finish_publish(&self, scope: &CacheScope) {
+        let _ = self.touch_scope(scope).await;
+        self.add_scope_index(scope.as_str()).await;
+        let publishes = self
+            .publishes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .saturating_add(1);
+        if publishes % 64 == 0 {
+            // Bounded maintenance for both this scope and the global caps.
+            let _ = self.prune_scope_unlocked(scope).await;
+            let _ = self.prune(None).await;
+        }
     }
 
     async fn read_pack(&self, scope: &CacheScope) -> Option<ScopePack> {
@@ -534,34 +614,28 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
         Ok(out)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn lookup_from_pack(
         &self,
         pack: &ScopePack,
-        format: u32,
-        host_impl: &str,
         lookup_hash: &str,
-        max_candidates: usize,
-        max_body_bytes: u64,
-        max_total_bytes: u64,
+        bounds: &LookupBounds<'_>,
     ) -> Option<Vec<CacheCandidate>> {
         let records = pack.entries.get(lookup_hash)?;
-        let limit = max_candidates
+        let limit = bounds
+            .max_candidates
             .min(self.config.max_candidates)
             .min(records.len());
         let mut out = Vec::new();
         let mut total = 0u64;
         for record in records.iter().take(limit) {
-            if record.header.format != format
-                || record.header.host_impl != host_impl
-                || record.header.lookup_hash != lookup_hash
-                || record.header.body_len > max_body_bytes
-                || record.header.body_len > self.config.max_record_bytes
+            if !self.header_matches(&record.header, lookup_hash, bounds)
                 || record.body.len() as u64 != record.header.body_len
             {
                 continue;
             }
-            if total.saturating_add(record.header.body_len) > max_total_bytes {
+            if total.saturating_add(record.header.body_len)
+                > bounds.max_total_bytes
+            {
                 break;
             }
             total = total.saturating_add(record.header.body_len);
@@ -573,16 +647,11 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
         Some(out)
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn lookup_without_scope_checks(
         &self,
         scope: &CacheScope,
-        format: u32,
-        host_impl: &str,
         lookup_hash: &str,
-        max_candidates: usize,
-        max_body_bytes: u64,
-        max_total_bytes: u64,
+        bounds: &LookupBounds<'_>,
         attempted_bytes: Option<&std::sync::atomic::AtomicU64>,
     ) -> Vec<CacheCandidate> {
         if !is_hash(lookup_hash) {
@@ -603,7 +672,8 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
             Ok(index) => index,
             Err(_) => return Vec::new(),
         };
-        let max_candidates = max_candidates
+        let max_candidates = bounds
+            .max_candidates
             .min(self.config.max_candidates)
             .min(index.candidates.len());
         let mut out = Vec::new();
@@ -630,15 +700,10 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
                     Ok(header) => header,
                     Err(_) => continue,
                 };
-            if header.format != format
-                || header.host_impl != host_impl
-                || header.lookup_hash != lookup_hash
-                || header.body_len > max_body_bytes
-                || header.body_len > self.config.max_record_bytes
-            {
+            if !self.header_matches(&header, lookup_hash, bounds) {
                 continue;
             }
-            if total.saturating_add(header.body_len) > max_total_bytes {
+            if total.saturating_add(header.body_len) > bounds.max_total_bytes {
                 break;
             }
             if let Some(attempted) = attempted_bytes {
@@ -688,16 +753,16 @@ impl<S: InferenceSys> InferenceCache for DiskInferenceCache<S> {
         {
             return Ok(Vec::new());
         }
+        let bounds = LookupBounds {
+            format: request.format,
+            host_impl: request.host_impl,
+            max_candidates: request.max_candidates,
+            max_body_bytes: request.max_body_bytes,
+            max_total_bytes: request.max_total_bytes,
+        };
         let out = if let Some(pack) = self.read_pack(request.scope).await
-            && let Some(out) = self.lookup_from_pack(
-                &pack,
-                request.format,
-                request.host_impl,
-                request.lookup_hash,
-                request.max_candidates,
-                request.max_body_bytes,
-                request.max_total_bytes,
-            )
+            && let Some(out) =
+                self.lookup_from_pack(&pack, request.lookup_hash, &bounds)
             && !out.is_empty()
         {
             let bytes: u64 = out.iter().map(|c| c.header.body_len).sum();
@@ -708,12 +773,8 @@ impl<S: InferenceSys> InferenceCache for DiskInferenceCache<S> {
         } else {
             self.lookup_without_scope_checks(
                 request.scope,
-                request.format,
-                request.host_impl,
                 request.lookup_hash,
-                request.max_candidates,
-                request.max_body_bytes,
-                request.max_total_bytes,
+                &bounds,
                 Some(request.attempted_bytes.as_ref()),
             )
             .await
@@ -738,6 +799,13 @@ impl<S: InferenceSys> InferenceCache for DiskInferenceCache<S> {
         {
             return Ok(vec![Vec::new(); count]);
         }
+        let bounds = LookupBounds {
+            format: request.format,
+            host_impl: request.host_impl,
+            max_candidates: request.max_candidates,
+            max_body_bytes: request.max_body_bytes,
+            max_total_bytes: request.max_total_bytes,
+        };
         let mut results = vec![Vec::new(); count];
         let mut any_hit = false;
         let mut fallback_indices = Vec::new();
@@ -747,15 +815,8 @@ impl<S: InferenceSys> InferenceCache for DiskInferenceCache<S> {
                 if !is_hash(hash) {
                     continue;
                 }
-                if let Some(out) = self.lookup_from_pack(
-                    &pack,
-                    request.format,
-                    request.host_impl,
-                    hash,
-                    request.max_candidates,
-                    request.max_body_bytes,
-                    request.max_total_bytes,
-                ) && !out.is_empty()
+                if let Some(out) = self.lookup_from_pack(&pack, hash, &bounds)
+                    && !out.is_empty()
                 {
                     any_hit = true;
                     results[index] = out;
@@ -773,10 +834,6 @@ impl<S: InferenceSys> InferenceCache for DiskInferenceCache<S> {
             let mut next = 0usize;
             let scope = request.scope.clone();
             let host_impl = std::sync::Arc::<str>::from(request.host_impl);
-            let format = request.format;
-            let max_candidates = request.max_candidates;
-            let max_body_bytes = request.max_body_bytes;
-            let max_total_bytes = request.max_total_bytes;
 
             while next < fallback_indices.len() || !set.is_empty() {
                 while next < fallback_indices.len()
@@ -789,15 +846,18 @@ impl<S: InferenceSys> InferenceCache for DiskInferenceCache<S> {
                     let scope = scope.clone();
                     let host_impl = std::sync::Arc::clone(&host_impl);
                     set.spawn(async move {
+                        let task_bounds = LookupBounds {
+                            format: bounds.format,
+                            host_impl: &host_impl,
+                            max_candidates: bounds.max_candidates,
+                            max_body_bytes: bounds.max_body_bytes,
+                            max_total_bytes: bounds.max_total_bytes,
+                        };
                         let out = store
                             .lookup_without_scope_checks(
                                 &scope,
-                                format,
-                                &host_impl,
                                 &hash,
-                                max_candidates,
-                                max_body_bytes,
-                                max_total_bytes,
+                                &task_bounds,
                                 None,
                             )
                             .await;
@@ -825,42 +885,8 @@ impl<S: InferenceSys> InferenceCache for DiskInferenceCache<S> {
         &self,
         request: PublishRequest<'_>,
     ) -> Result<(), CacheIoError> {
-        if !is_hash(request.lookup_hash) {
-            return Err(CacheIoError::InvalidRequest(
-                "lookup hash must be a full 64-character hex digest".into(),
-            ));
-        }
-        let body_len = request.body.len() as u64;
-        if body_len > self.config.max_record_bytes {
-            return Err(CacheIoError::InvalidRequest(format!(
-                "record body is {body_len} bytes, over the {}-byte cap",
-                self.config.max_record_bytes
-            )));
-        }
-        if request.header.body_len != body_len {
-            return Err(CacheIoError::InvalidRequest(
-                "header body length does not match the body".into(),
-            ));
-        }
-        if request.header.body_hash != digest_hex(request.body) {
-            return Err(CacheIoError::InvalidRequest(
-                "header body hash does not match the body".into(),
-            ));
-        }
-        if request.header.lookup_hash != request.lookup_hash {
-            return Err(CacheIoError::InvalidRequest(
-                "header lookup hash does not match the request".into(),
-            ));
-        }
-        let header_bytes = serde_json::to_vec(request.header)
-            .map_err(|error| CacheIoError::InvalidRequest(error.to_string()))?;
-        if header_bytes.len() as u64 > self.config.max_header_bytes {
-            return Err(CacheIoError::InvalidRequest(
-                "record header is over its size cap".into(),
-            ));
-        }
-
-        let record_id = record_id(&header_bytes, request.body);
+        let (header_bytes, record_id) =
+            self.validate_publish_request(&request)?;
         let scope_dir = self.scope_dir(request.scope);
         if self.is_symlink(&scope_dir).await {
             return Err(CacheIoError::InvalidRequest(
@@ -976,17 +1002,7 @@ impl<S: InferenceSys> InferenceCache for DiskInferenceCache<S> {
             .sys
             .fs_remove_file_async(self.pack_path(request.scope))
             .await;
-        let _ = self.touch_scope(request.scope).await;
-        self.add_scope_index(request.scope.as_str()).await;
-        let publishes = self
-            .publishes
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            .saturating_add(1);
-        if publishes % 64 == 0 {
-            // Bounded maintenance for both this scope and the global caps.
-            let _ = self.prune_scope_unlocked(request.scope).await;
-            let _ = self.prune(None).await;
-        }
+        self.finish_publish(request.scope).await;
         Ok(())
     }
 
@@ -1004,43 +1020,7 @@ impl<S: InferenceSys> InferenceCache for DiskInferenceCache<S> {
         }
         let mut prepared = Vec::with_capacity(requests.len());
         for request in requests {
-            if !is_hash(request.lookup_hash) {
-                return Err(CacheIoError::InvalidRequest(
-                    "lookup hash must be a full 64-character hex digest".into(),
-                ));
-            }
-            let body_len = request.body.len() as u64;
-            if body_len > self.config.max_record_bytes {
-                return Err(CacheIoError::InvalidRequest(format!(
-                    "record body is {body_len} bytes, over the {}-byte cap",
-                    self.config.max_record_bytes
-                )));
-            }
-            if request.header.body_len != body_len {
-                return Err(CacheIoError::InvalidRequest(
-                    "header body length does not match the body".into(),
-                ));
-            }
-            if request.header.body_hash != digest_hex(request.body) {
-                return Err(CacheIoError::InvalidRequest(
-                    "header body hash does not match the body".into(),
-                ));
-            }
-            if request.header.lookup_hash != request.lookup_hash {
-                return Err(CacheIoError::InvalidRequest(
-                    "header lookup hash does not match the request".into(),
-                ));
-            }
-            let header_bytes =
-                serde_json::to_vec(request.header).map_err(|error| {
-                    CacheIoError::InvalidRequest(error.to_string())
-                })?;
-            if header_bytes.len() as u64 > self.config.max_header_bytes {
-                return Err(CacheIoError::InvalidRequest(
-                    "record header is over its size cap".into(),
-                ));
-            }
-            let id = record_id(&header_bytes, request.body);
+            let (_, id) = self.validate_publish_request(request)?;
             prepared.push((
                 request.lookup_hash.to_owned(),
                 PackRecord {
@@ -1100,16 +1080,7 @@ impl<S: InferenceSys> InferenceCache for DiskInferenceCache<S> {
             )));
         }
         write_atomic(&self.sys, &pack_path, &encoded).await?;
-        let _ = self.touch_scope(scope).await;
-        self.add_scope_index(scope.as_str()).await;
-        let publishes = self
-            .publishes
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            .saturating_add(1);
-        if publishes % 64 == 0 {
-            let _ = self.prune_scope_unlocked(scope).await;
-            let _ = self.prune(None).await;
-        }
+        self.finish_publish(scope).await;
         Ok(())
     }
 
@@ -3289,17 +3260,32 @@ mod tests {
         assert_eq!(store.published_keys(), vec!["2".repeat(64)]);
     }
 
+    fn publish_req<'a>(
+        scope: &'a CacheScope,
+        lookup_hash: &'a str,
+        header: &'a CacheHeader,
+        body: &'a [u8],
+    ) -> PublishRequest<'a> {
+        PublishRequest {
+            scope,
+            lookup_hash,
+            header,
+            body,
+            evidence_paths: &[],
+        }
+    }
+
     #[tokio::test]
     async fn publish_batch_and_lookup_batch_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let store = DiskInferenceCache::new(dir.path());
         let scope = CacheScope::from_canonical_root(Path::new("/pack-ws"));
-        let h1 = "1".repeat(64);
-        let h2 = "2".repeat(64);
-        let h3 = "3".repeat(64);
-        let b1 = br#"{"root":"a"}"#;
-        let b2 = br#"{"root":"b"}"#;
-        let b3 = br#"{"root":"c"}"#;
+        let (h1, h2, h3) = ("1".repeat(64), "2".repeat(64), "3".repeat(64));
+        let (b1, b2, b3) = (
+            br#"{"root":"a"}"#.as_slice(),
+            br#"{"root":"b"}"#,
+            br#"{"root":"c"}"#,
+        );
         let hd1 = header(1, "host-1", &h1, b1);
         let hd2 = header(1, "host-1", &h2, b2);
         let hd3 = header(1, "host-1", &h3, b3);
@@ -3308,20 +3294,8 @@ mod tests {
             .publish_batch(
                 &scope,
                 &[
-                    PublishRequest {
-                        scope: &scope,
-                        lookup_hash: &h1,
-                        header: &hd1,
-                        body: b1,
-                        evidence_paths: &[],
-                    },
-                    PublishRequest {
-                        scope: &scope,
-                        lookup_hash: &h2,
-                        header: &hd2,
-                        body: b2,
-                        evidence_paths: &[],
-                    },
+                    publish_req(&scope, &h1, &hd1, b1),
+                    publish_req(&scope, &h2, &hd2, b2),
                 ],
             )
             .await
@@ -3329,16 +3303,7 @@ mod tests {
 
         // Incremental batch merges with existing pack entries.
         store
-            .publish_batch(
-                &scope,
-                &[PublishRequest {
-                    scope: &scope,
-                    lookup_hash: &h3,
-                    header: &hd3,
-                    body: b3,
-                    evidence_paths: &[],
-                }],
-            )
+            .publish_batch(&scope, &[publish_req(&scope, &h3, &hd3, b3)])
             .await
             .unwrap();
 
@@ -3370,34 +3335,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = DiskInferenceCache::new(dir.path());
         let scope = CacheScope::from_canonical_root(Path::new("/pack-corrupt"));
-        let h1 = "a".repeat(64);
-        let h2 = "b".repeat(64);
-        let b1 = br#"{"per_record":true}"#;
-        let b2 = br#"{"packed":true}"#;
+        let (h1, h2) = ("a".repeat(64), "b".repeat(64));
+        let (b1, b2) =
+            (br#"{"per_record":true}"#.as_slice(), br#"{"packed":true}"#);
         let hd1 = header(1, "host-1", &h1, b1);
         let hd2 = header(1, "host-1", &h2, b2);
 
         store
-            .publish(PublishRequest {
-                scope: &scope,
-                lookup_hash: &h1,
-                header: &hd1,
-                body: b1,
-                evidence_paths: &[],
-            })
+            .publish(publish_req(&scope, &h1, &hd1, b1))
             .await
             .unwrap();
         store
-            .publish_batch(
-                &scope,
-                &[PublishRequest {
-                    scope: &scope,
-                    lookup_hash: &h2,
-                    header: &hd2,
-                    body: b2,
-                    evidence_paths: &[],
-                }],
-            )
+            .publish_batch(&scope, &[publish_req(&scope, &h2, &hd2, b2)])
             .await
             .unwrap();
 
@@ -3428,34 +3377,21 @@ mod tests {
         let store = DiskInferenceCache::new(dir.path());
         let scope = CacheScope::from_canonical_root(Path::new("/pack-inval"));
         let h1 = "c".repeat(64);
-        let old_body = br#"{"v":1}"#;
-        let new_body = br#"{"v":2}"#;
+        let (old_body, new_body) = (br#"{"v":1}"#.as_slice(), br#"{"v":2}"#);
         let hd_old = header(1, "host-1", &h1, old_body);
         let hd_new = header(1, "host-1", &h1, new_body);
 
         store
             .publish_batch(
                 &scope,
-                &[PublishRequest {
-                    scope: &scope,
-                    lookup_hash: &h1,
-                    header: &hd_old,
-                    body: old_body,
-                    evidence_paths: &[],
-                }],
+                &[publish_req(&scope, &h1, &hd_old, old_body)],
             )
             .await
             .unwrap();
         assert!(store.pack_path(&scope).exists());
 
         store
-            .publish(PublishRequest {
-                scope: &scope,
-                lookup_hash: &h1,
-                header: &hd_new,
-                body: new_body,
-                evidence_paths: &[],
-            })
+            .publish(publish_req(&scope, &h1, &hd_new, new_body))
             .await
             .unwrap();
         assert!(!store.pack_path(&scope).exists());
@@ -3479,16 +3415,7 @@ mod tests {
         let body = br#"{"v":1}"#;
         let hd = header(1, "host-1", &h1, body);
         store
-            .publish_batch(
-                &scope,
-                &[PublishRequest {
-                    scope: &scope,
-                    lookup_hash: &h1,
-                    header: &hd,
-                    body,
-                    evidence_paths: &[],
-                }],
-            )
+            .publish_batch(&scope, &[publish_req(&scope, &h1, &hd, body)])
             .await
             .unwrap();
         let pack_path = store.pack_path(&scope);

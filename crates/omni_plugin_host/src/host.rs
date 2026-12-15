@@ -1893,27 +1893,8 @@ impl Host {
             indices.iter().zip(hashes.iter()).zip(batch_candidates)
         {
             let root = Some(&roots[index].root);
-            let mut records = Vec::new();
-            for candidate in candidates {
-                let Ok(record) = InferenceRecord::decode(&candidate.body)
-                else {
-                    self.cache_warn_at(
-                        "plugin_host.inference_cache_record_corrupt",
-                        "an inference cache record could not be decoded",
-                        activation,
-                        hook,
-                        root,
-                    );
-                    continue;
-                };
-                if record
-                    .validate_target(hook, activation, root, hash)
-                    .is_err()
-                {
-                    continue;
-                }
-                records.push(record);
-            }
+            let records = self
+                .decode_candidates(candidates, hook, activation, root, hash);
             if records.is_empty() {
                 self.metrics.inference_misses += 1;
                 self.note_inference_outcome(activation, root, false);
@@ -1921,6 +1902,37 @@ impl Host {
             out[index] = records;
         }
         Ok(out)
+    }
+
+    fn decode_candidates(
+        &mut self,
+        candidates: Vec<omni_cache::inference::CacheCandidate>,
+        hook: CachedHook,
+        activation: &str,
+        root: Option<&ProjectRootId>,
+        identity: &str,
+    ) -> Vec<InferenceRecord> {
+        let mut records = Vec::with_capacity(candidates.len());
+        for candidate in candidates {
+            let Ok(record) = InferenceRecord::decode(&candidate.body) else {
+                self.cache_warn_at(
+                    "plugin_host.inference_cache_record_corrupt",
+                    "an inference cache record could not be decoded",
+                    activation,
+                    hook,
+                    root,
+                );
+                continue;
+            };
+            if record
+                .validate_target(hook, activation, root, identity)
+                .is_err()
+            {
+                continue;
+            }
+            records.push(record);
+        }
+        records
     }
 
     async fn lookup_records(
@@ -1969,27 +1981,11 @@ impl Host {
         if self.cancellation.is_cancelled() {
             return Err(StageError::Cancelled);
         }
-        let mut records = Vec::new();
-        for candidate in candidates {
-            let Ok(record) = InferenceRecord::decode(&candidate.body) else {
-                self.cache_warn_at(
-                    "plugin_host.inference_cache_record_corrupt",
-                    "an inference cache record could not be decoded",
-                    activation,
-                    hook,
-                    root,
-                );
-                continue;
-            };
-            if record
-                .validate_target(hook, activation, root, identity)
-                .is_err()
-            {
-                continue;
-            }
-            records.push(record);
-        }
-        Ok(records)
+        Ok(
+            self.decode_candidates(
+                candidates, hook, activation, root, identity,
+            ),
+        )
     }
 
     /// Charge and validate one candidate immediately before the stage applies
@@ -2602,15 +2598,13 @@ impl Host {
     }
 }
 
-#[derive(Clone)]
 struct InferenceStageState {
     pending: PendingCommit,
     dispositions: Dispositions,
     accepted: BTreeMap<String, BTreeMap<ProjectRootId, ProjectContribution>>,
     declined_outputs: BTreeMap<String, BTreeSet<ProjectRootId>>,
     producer_claims: BTreeMap<String, Vec<StoredClaim>>,
-    identity_claims:
-        BTreeMap<(String, String, String), (String, Option<String>)>,
+    identity_claims: BTreeMap<IdentityClaimKey, IdentityClaimValue>,
     notice_count: usize,
     claim_count: usize,
 }
@@ -2663,8 +2657,8 @@ impl InferenceStageState {
             &result.claims,
         )?;
         let mut staged_identities: BTreeMap<
-            (String, String, String),
-            (String, Option<String>),
+            IdentityClaimKey,
+            IdentityClaimValue,
         > = BTreeMap::new();
         for claim in &published {
             if let Claim::PackageIdentity {
@@ -2725,11 +2719,13 @@ impl InferenceStageState {
         validated: ValidatedInferenceResult,
     ) {
         self.notice_count += validated.notices.len();
-        let _ = self.pending.record_root_state(
-            &activation.effective_id,
-            validated.root.clone(),
-            validated.state,
-        );
+        self.pending
+            .record_root_state(
+                &activation.effective_id,
+                validated.root.clone(),
+                validated.state,
+            )
+            .expect("validated root state is unique");
         self.pending
             .notices
             .extend(validated.notices.into_iter().map(|notice| StoredNotice {
@@ -2788,7 +2784,7 @@ impl InferenceStageState {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct ResolutionStageState {
     pending: PendingCommit,
     notice_count: usize,
@@ -2840,11 +2836,13 @@ impl ResolutionStageState {
         validated: ValidatedResolutionResult,
     ) {
         self.notice_count += validated.notices.len();
-        let _ = self.pending.record_root_state(
-            activation,
-            validated.root.clone(),
-            validated.state,
-        );
+        self.pending
+            .record_root_state(
+                activation,
+                validated.root.clone(),
+                validated.state,
+            )
+            .expect("validated root state is unique");
         self.pending
             .notices
             .extend(validated.notices.into_iter().map(|notice| StoredNotice {
@@ -2889,7 +2887,7 @@ fn resolve_result_from_record(
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct FilterStageState {
     pending: PendingCommit,
     declined: BTreeMap<String, BTreeSet<ProjectRootId>>,
@@ -2919,11 +2917,9 @@ impl FilterStageState {
         result: omni_plugin::FilterCandidatesResult,
     ) {
         self.notice_count += result.notices.len();
-        let _ = self.pending.record_root_state(
-            activation,
-            result.root.clone(),
-            result.state,
-        );
+        self.pending
+            .record_root_state(activation, result.root.clone(), result.state)
+            .expect("validated root state is unique");
         self.pending
             .notices
             .extend(result.notices.into_iter().map(|notice| StoredNotice {

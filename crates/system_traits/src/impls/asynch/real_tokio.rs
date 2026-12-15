@@ -78,8 +78,7 @@ impl BaseFsReadAtAsync for RealSys {
             if offset > 0 {
                 file.seek(std::io::SeekFrom::Start(offset))?;
             }
-            let cap = max_len.min(64 * 1024) as usize;
-            let mut bytes = Vec::with_capacity(cap.min(4096));
+            let mut bytes = Vec::with_capacity(max_len.min(4096) as usize);
             file.take(max_len.saturating_add(1))
                 .read_to_end(&mut bytes)?;
             Ok(bytes)
