@@ -4,9 +4,9 @@
 
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicUsize, Ordering},
 };
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use omni_plugin::{
@@ -59,29 +59,28 @@ impl TrackedInputs for Inputs {
     }
 }
 
-#[derive(Default)]
-struct TestCancellation {
-    cancelled: AtomicBool,
-    notify: tokio::sync::Notify,
+struct EpochCancellation {
+    checks: AtomicUsize,
+    cancel_after: usize,
 }
 
-impl TestCancellation {
-    fn cancel(&self) {
-        self.cancelled.store(true, Ordering::SeqCst);
-        self.notify.notify_one();
+impl EpochCancellation {
+    fn new(cancel_after: usize) -> Self {
+        Self {
+            checks: AtomicUsize::new(0),
+            cancel_after,
+        }
     }
 }
 
 #[async_trait]
-impl Cancellation for TestCancellation {
+impl Cancellation for EpochCancellation {
     fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::SeqCst)
+        self.checks.fetch_add(1, Ordering::SeqCst) >= self.cancel_after
     }
 
     async fn cancelled(&self) {
-        if !self.is_cancelled() {
-            self.notify.notified().await;
-        }
+        std::future::pending::<()>().await
     }
 }
 
@@ -118,7 +117,7 @@ async fn assert_usable(plugin: &CompiledPlugin) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancellation_interrupts_an_infinite_guest_and_engine_recovers() {
     let plugin = Arc::new(plugin());
-    let cancellation = Arc::new(TestCancellation::default());
+    let cancellation = Arc::new(EpochCancellation::new(4));
     let invoke_plugin = Arc::clone(&plugin);
     let invoke_cancellation = Arc::clone(&cancellation);
     let invocation = tokio::spawn(async move {
@@ -130,15 +129,13 @@ async fn cancellation_interrupts_an_infinite_guest_and_engine_recovers() {
         .await
     });
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    let started = Instant::now();
-    cancellation.cancel();
-    let error = invocation
+    let error = tokio::time::timeout(Duration::from_secs(3), invocation)
         .await
+        .expect("epoch cancellation must stop the guest")
         .expect("invocation task")
         .expect_err("cancelled guest must stop");
-    assert!(started.elapsed() < Duration::from_secs(3));
     assert!(error.to_lowercase().contains("cancel"), "{error}");
+    assert!(cancellation.checks.load(Ordering::SeqCst) > 4);
     assert_usable(&plugin).await;
 }
 

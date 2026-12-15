@@ -325,7 +325,7 @@ impl CompiledPlugin {
             if epoch_cancellation.is_cancelled() {
                 Err(wasmtime::Error::msg("guest cancelled"))
             } else {
-                Ok(wasmtime::UpdateDeadline::Continue(1))
+                Ok(wasmtime::UpdateDeadline::Yield(1))
             }
         });
         store.set_epoch_deadline(1);
