@@ -1238,10 +1238,15 @@ impl<TSys: ContextSys> Context<TSys> {
         #[cfg(feature = "plugin-host")]
         if let (Some(runtime), Some(bootstrap)) =
             (capture_runtime, capture_bootstrap)
+            && !enabled_activations.is_empty()
+            && raw.has_any_markers()
         {
+            let explicit_only = std::sync::Arc::new(raw.explicit_only_files());
             loader = loader.with_capture(std::sync::Arc::new(
                 move |path: &std::path::Path, bytes: &[u8]| {
-                    runtime.capture_loaded_file(&bootstrap, path, bytes);
+                    if !explicit_only.contains(path) {
+                        runtime.capture_loaded_file(&bootstrap, path, bytes);
+                    }
                 },
             ));
         }
@@ -1300,6 +1305,8 @@ impl<TSys: ContextSys> Context<TSys> {
         #[cfg(feature = "plugin-host")]
         let mut prepared = None;
         #[cfg(feature = "plugin-host")]
+        let mut had_inferred_projects = false;
+        #[cfg(feature = "plugin-host")]
         if let (Some(runtime), Some(bootstrap)) =
             (&self.plugin_discovery, &bootstrap)
         {
@@ -1351,6 +1358,7 @@ impl<TSys: ContextSys> Context<TSys> {
                 )
                 .await?;
             let discovered_projects = discovered.take_projects();
+            had_inferred_projects = !discovered_projects.is_empty();
             prepared = Some(discovered);
             for project in discovered_projects {
                 if project.file.is_none() {
@@ -1381,7 +1389,7 @@ impl<TSys: ContextSys> Context<TSys> {
         }
 
         #[cfg(feature = "plugin-host")]
-        if plugin_active {
+        if plugin_active && had_inferred_projects {
             let discovered_locations =
                 crate::project_config_entry::DiscoveredLocations::new(
                     discovered_paths.clone(),
@@ -1858,8 +1866,8 @@ fn reject_authored_root_prefix(
     >,
     root_dir: &Path,
 ) -> Result<(), ContextError> {
-    for project in projects {
-        let root = project
+    let project_root = |project: &FinalizedProject| {
+        project
             .dir
             .path()
             .ok()
@@ -1867,11 +1875,13 @@ fn reject_authored_root_prefix(
                 omni_path_utils::WorkspacePath::from_os_path(root_dir, path)
                     .ok()
             })
-            .map(|path| path.as_str().to_owned());
+            .map(|path| path.as_str().to_owned())
+    };
+    for project in projects {
         if project.config.name.starts_with("@root/") {
             return Err(crate::context::ContextErrorInner::PluginComposition {
                 activation: None,
-                root: root.clone(),
+                root: project_root(project),
                 message: format!(
                     "project name `{}` uses the reserved `@root/` prefix",
                     project.config.name
@@ -1879,11 +1889,12 @@ fn reject_authored_root_prefix(
             }
             .into());
         }
-        for dependency in project.config.dependencies.to_vec_inner() {
+        for dependency in project.config.dependencies.as_vec() {
+            let dependency = dependency.as_str();
             if dependency.starts_with("@root/") {
                 return Err(crate::context::ContextErrorInner::PluginComposition {
                     activation: None,
-                    root: root.clone(),
+                    root: project_root(project),
                     message: format!(
                         "project `{}` declares the reserved root reference `{dependency}`",
                         project.config.name
@@ -1898,7 +1909,8 @@ fn reject_authored_root_prefix(
             if let config_utils::Presence::Value(dependencies) =
                 &layer.layer().dependencies
             {
-                for dependency in dependencies.to_vec_inner() {
+                for dependency in dependencies.as_vec() {
+                    let dependency = dependency.as_str();
                     if dependency.starts_with("@root/") {
                         return Err(
                             crate::context::ContextErrorInner::PluginComposition {

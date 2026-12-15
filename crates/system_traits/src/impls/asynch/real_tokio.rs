@@ -70,17 +70,22 @@ impl BaseFsReadAtAsync for RealSys {
         offset: u64,
         max_len: u64,
     ) -> io::Result<Vec<u8>> {
-        use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+        let path = path.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            use std::io::{Read as _, Seek as _};
 
-        let mut file = tokio::fs::File::open(path).await?;
-        if offset > 0 {
-            file.seek(std::io::SeekFrom::Start(offset)).await?;
-        }
-        let mut bytes = Vec::new();
-        file.take(max_len.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .await?;
-        Ok(bytes)
+            let mut file = std::fs::File::open(&path)?;
+            if offset > 0 {
+                file.seek(std::io::SeekFrom::Start(offset))?;
+            }
+            let cap = max_len.min(64 * 1024) as usize;
+            let mut bytes = Vec::with_capacity(cap.min(4096));
+            file.take(max_len.saturating_add(1))
+                .read_to_end(&mut bytes)?;
+            Ok(bytes)
+        })
+        .await
+        .map_err(io::Error::other)?
     }
 }
 

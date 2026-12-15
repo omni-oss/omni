@@ -405,6 +405,7 @@ impl Host {
         {
             return Ok(());
         }
+        let mut encoded = Vec::with_capacity(token.records.len());
         for record in token.records {
             if self.cancellation.is_cancelled() {
                 return Err(StageError::Cancelled);
@@ -429,24 +430,66 @@ impl Host {
                 .iter()
                 .map(|path| path.path.clone())
                 .collect();
-            if let Err(error) = runtime
-                .cache
-                .publish(omni_cache::inference::PublishRequest {
-                    scope: &runtime.scope,
-                    lookup_hash: &record.identity,
-                    header: &header,
-                    body: &body,
-                    evidence_paths: &evidence_paths,
-                })
-                .await
+            encoded.push((record, header, body, evidence_paths));
+        }
+        if encoded.is_empty() {
+            return Ok(());
+        }
+        if runtime.cache.supports_batch_publish() {
+            let requests: Vec<omni_cache::inference::PublishRequest<'_>> =
+                encoded
+                    .iter()
+                    .map(|(record, header, body, evidence_paths)| {
+                        omni_cache::inference::PublishRequest {
+                            scope: &runtime.scope,
+                            lookup_hash: &record.identity,
+                            header,
+                            body,
+                            evidence_paths,
+                        }
+                    })
+                    .collect();
+            if let Err(error) =
+                runtime.cache.publish_batch(&runtime.scope, &requests).await
             {
-                self.cache_warn_at(
-                    "plugin_host.inference_cache_write_failed",
-                    format!("inference cache write failed: {error}"),
-                    &record.activation,
-                    record.hook,
-                    record.root.as_ref(),
-                );
+                let message = format!("inference cache write failed: {error}");
+                for (record, _, _, _) in &encoded {
+                    self.cache_warn_at(
+                        "plugin_host.inference_cache_write_failed",
+                        message.clone(),
+                        &record.activation,
+                        record.hook,
+                        record.root.as_ref(),
+                    );
+                }
+            }
+            if self.cancellation.is_cancelled() {
+                return Err(StageError::Cancelled);
+            }
+        } else {
+            for (record, header, body, evidence_paths) in &encoded {
+                if self.cancellation.is_cancelled() {
+                    return Err(StageError::Cancelled);
+                }
+                if let Err(error) = runtime
+                    .cache
+                    .publish(omni_cache::inference::PublishRequest {
+                        scope: &runtime.scope,
+                        lookup_hash: &record.identity,
+                        header,
+                        body,
+                        evidence_paths,
+                    })
+                    .await
+                {
+                    self.cache_warn_at(
+                        "plugin_host.inference_cache_write_failed",
+                        format!("inference cache write failed: {error}"),
+                        &record.activation,
+                        record.hook,
+                        record.root.as_ref(),
+                    );
+                }
             }
         }
         Ok(())
@@ -1001,8 +1044,9 @@ impl Host {
                 .expect("declared hook has a handler");
             let grant_identity = grant_identity(&self.graph, activation);
             let input_scopes = activation_input_scopes(activation).ok();
-            let mut live_roots = Vec::new();
-            for root in roots {
+            let mut root_identities: Vec<Option<String>> =
+                Vec::with_capacity(roots.len());
+            for root in &roots {
                 let identity = match (
                     &activation.artifact_identity,
                     &input_scopes,
@@ -1032,7 +1076,7 @@ impl Host {
                                     .as_ref()
                                     .map(|session| session.features.as_slice())
                                     .unwrap_or(&[]),
-                                                        identity: &self.config.identity,
+                                identity: &self.config.identity,
                                 grants: &grant_identity,
                                 authorization: "",
                                 claim_view: "",
@@ -1057,18 +1101,28 @@ impl Host {
                         identity.clone(),
                     );
                 }
+                root_identities.push(identity);
+            }
+            let mut batched_records = if let Some(runtime) = &runtime {
+                self.cached_records_batch(
+                    runtime,
+                    &root_identities,
+                    CachedHook::FilterCandidates,
+                    &activation.effective_id,
+                    &roots,
+                )
+                .await?
+            } else {
+                vec![Vec::new(); roots.len()]
+            };
+            let mut live_roots = Vec::new();
+            for (root, (identity, records)) in roots
+                .into_iter()
+                .zip(root_identities.iter().zip(batched_records.drain(..)))
+            {
                 let mut hit = false;
-                if let (Some(runtime), Some(identity)) = (&runtime, &identity) {
-                    for record in self
-                        .cached_records(
-                            runtime,
-                            identity,
-                            CachedHook::FilterCandidates,
-                            &activation.effective_id,
-                            Some(&root.root),
-                        )
-                        .await?
-                    {
+                if let (Some(runtime), Some(_identity)) = (&runtime, identity) {
+                    for record in records {
                         if !self
                             .validate_candidate(
                                 runtime,
@@ -1081,12 +1135,10 @@ impl Host {
                         {
                             continue;
                         }
-                        let mut trial = state.clone();
                         let result =
                             filter_result_from_record(&root.root, &record);
-                        if trial
-                            .apply_result(&activation.effective_id, result)
-                            .is_ok()
+                        if let Ok(validated) = state
+                            .validate_result(&activation.effective_id, result)
                         {
                             match runtime
                                 .inputs
@@ -1099,7 +1151,10 @@ impl Host {
                                 .await
                             {
                                 Ok(()) => {
-                                    state = trial;
+                                    state.commit_validated(
+                                        &activation.effective_id,
+                                        validated,
+                                    );
                                     self.metrics.inference_hits += 1;
                                     self.note_inference_outcome(
                                         &activation.effective_id,
@@ -1412,7 +1467,8 @@ impl Host {
                 .bindings
                 .values()
                 .any(|binding| binding.read_contributions);
-            let mut live_roots = Vec::new();
+            let mut root_identities: Vec<Option<String>> =
+                Vec::with_capacity(roots.len());
             for root in &roots {
                 let prior = if has_contributions {
                     materialize_prior_contributions(
@@ -1454,7 +1510,7 @@ impl Host {
                                 .as_ref()
                                 .map(|session| session.features.as_slice())
                                 .unwrap_or(&[]),
-                                            identity: &self.config.identity,
+                            identity: &self.config.identity,
                             grants: &grant_identity,
                             authorization: &authorization,
                             claim_view: &claims_stage.snapshot_id,
@@ -1481,19 +1537,30 @@ impl Host {
                         identity.clone(),
                     );
                 }
+                root_identities.push(identity);
+            }
 
+            let mut batched_records = if let Some(runtime) = &runtime {
+                self.cached_records_batch(
+                    runtime,
+                    &root_identities,
+                    CachedHook::InferProjects,
+                    &activation.effective_id,
+                    &roots,
+                )
+                .await?
+            } else {
+                vec![Vec::new(); roots.len()]
+            };
+
+            let mut live_roots = Vec::new();
+            for (root, (identity, records)) in roots
+                .iter()
+                .zip(root_identities.iter().zip(batched_records.drain(..)))
+            {
                 let mut hit = None;
-                if let (Some(runtime), Some(identity)) = (&runtime, &identity) {
-                    for record in self
-                        .cached_records(
-                            runtime,
-                            identity,
-                            CachedHook::InferProjects,
-                            &activation.effective_id,
-                            Some(&root.root),
-                        )
-                        .await?
-                    {
+                if let (Some(runtime), Some(_identity)) = (&runtime, identity) {
+                    for record in records {
                         if !self
                             .validate_candidate(
                                 runtime,
@@ -1506,10 +1573,11 @@ impl Host {
                         {
                             continue;
                         }
-                        let mut trial = state.clone();
                         let result =
                             infer_result_from_record(&root.root, &record);
-                        if trial.apply_result(activation, result).is_ok() {
+                        if let Ok(validated) =
+                            state.validate_result(activation, result)
+                        {
                             match runtime
                                 .inputs
                                 .track_validated(
@@ -1521,7 +1589,9 @@ impl Host {
                                 .await
                             {
                                 Ok(()) => {
-                                    state = trial;
+                                    state.commit_validated(
+                                        activation, validated,
+                                    );
                                     self.metrics.inference_hits += 1;
                                     self.note_inference_outcome(
                                         &activation.effective_id,
@@ -1739,6 +1809,120 @@ impl Host {
         Ok(records)
     }
 
+    async fn cached_records_batch(
+        &mut self,
+        runtime: &crate::inference_cache::InferenceRuntime,
+        identities: &[Option<String>],
+        hook: CachedHook,
+        activation: &str,
+        roots: &[AssignedRoot],
+    ) -> Result<Vec<Vec<InferenceRecord>>, StageError> {
+        let mut out = vec![Vec::new(); roots.len()];
+        let mut indices = Vec::new();
+        let mut hashes = Vec::new();
+        for (index, identity) in identities.iter().enumerate() {
+            if let Some(identity) = identity {
+                self.metrics.inference_lookups += 1;
+                indices.push(index);
+                hashes.push(identity.clone());
+            }
+        }
+        if hashes.is_empty() {
+            return Ok(out);
+        }
+        if self.cancellation.is_cancelled() {
+            return Err(StageError::Cancelled);
+        }
+        if !runtime.inputs.is_available()
+            || !crate::identity::host_build_identity_available()
+        {
+            for &index in &indices {
+                self.metrics.inference_misses += 1;
+                self.note_inference_outcome(
+                    activation,
+                    Some(&roots[index].root),
+                    false,
+                );
+            }
+            return Ok(out);
+        }
+        for &index in &indices {
+            runtime.inputs.begin_invocation(
+                activation,
+                hook,
+                Some(&roots[index].root),
+            );
+        }
+        let batch_candidates = match runtime
+            .cache
+            .lookup_batch(omni_cache::inference::BatchLookupRequest {
+                scope: &runtime.scope,
+                format: crate::identity::INFERENCE_CACHE_FORMAT_VERSION,
+                host_impl: crate::identity::host_build_id_str(),
+                lookup_hashes: &hashes,
+                max_candidates: usize::MAX,
+                max_body_bytes: u64::MAX,
+                max_total_bytes: u64::MAX,
+            })
+            .await
+        {
+            Ok(candidates) => candidates,
+            Err(error) => {
+                for &index in &indices {
+                    self.cache_warn_at(
+                        "plugin_host.inference_cache_lookup_failed",
+                        format!("inference cache lookup failed: {error}"),
+                        activation,
+                        hook,
+                        Some(&roots[index].root),
+                    );
+                    self.metrics.inference_misses += 1;
+                    self.note_inference_outcome(
+                        activation,
+                        Some(&roots[index].root),
+                        false,
+                    );
+                }
+                return Ok(out);
+            }
+        };
+        if self.cancellation.is_cancelled() {
+            return Err(StageError::Cancelled);
+        }
+        for ((&index, hash), candidates) in
+            indices.iter().zip(hashes.iter()).zip(batch_candidates)
+        {
+            let root = Some(&roots[index].root);
+            let mut records = Vec::new();
+            for candidate in candidates {
+                let Ok(record) = InferenceRecord::decode(&candidate.body)
+                else {
+                    self.cache_warn_at(
+                        "plugin_host.inference_cache_record_corrupt",
+                        "an inference cache record could not be decoded",
+                        activation,
+                        hook,
+                        root,
+                    );
+                    continue;
+                };
+                if record
+                    .validate_target(hook, activation, root, hash)
+                    .is_err()
+                {
+                    continue;
+                }
+                records.push(record);
+            }
+            if records.is_empty() {
+                self.metrics.inference_misses += 1;
+                self.note_inference_outcome(activation, root, false);
+            }
+            out[index] = records;
+        }
+        Ok(out)
+    }
+
     async fn lookup_records(
         &mut self,
         runtime: &crate::inference_cache::InferenceRuntime,
@@ -1761,7 +1945,7 @@ impl Host {
             .lookup(omni_cache::inference::LookupRequest {
                 scope: &runtime.scope,
                 format: crate::identity::INFERENCE_CACHE_FORMAT_VERSION,
-                host_impl: &crate::identity::host_build_id(),
+                host_impl: crate::identity::host_build_id_str(),
                 lookup_hash: identity,
                 max_candidates: usize::MAX,
                 max_body_bytes: u64::MAX,
@@ -1957,8 +2141,9 @@ impl Host {
             let grant_identity = grant_identity(&self.graph, activation);
             let input_scopes = activation_input_scopes(activation).ok();
             let catalog_fingerprint = self.catalog.fingerprint();
-            let mut live_roots = Vec::new();
-            for root in roots {
+            let mut root_identities: Vec<Option<String>> =
+                Vec::with_capacity(roots.len());
+            for root in &roots {
                 let identity =
                     match (&activation.artifact_identity, &input_scopes) {
                         (Some(artifact), Some(scopes))
@@ -1989,7 +2174,7 @@ impl Host {
                                             session.features.as_slice()
                                         })
                                         .unwrap_or(&[]),
-                                                                    identity: &self.config.identity,
+                                    identity: &self.config.identity,
                                     grants: &grant_identity,
                                     authorization: &authorization,
                                     claim_view: &claims_stage.snapshot_id,
@@ -2014,18 +2199,28 @@ impl Host {
                         identity.clone(),
                     );
                 }
+                root_identities.push(identity);
+            }
+            let mut batched_records = if let Some(runtime) = &runtime {
+                self.cached_records_batch(
+                    runtime,
+                    &root_identities,
+                    CachedHook::ResolveDependencies,
+                    &activation.effective_id,
+                    &roots,
+                )
+                .await?
+            } else {
+                vec![Vec::new(); roots.len()]
+            };
+            let mut live_roots = Vec::new();
+            for (root, (identity, records)) in roots
+                .into_iter()
+                .zip(root_identities.iter().zip(batched_records.drain(..)))
+            {
                 let mut hit = false;
-                if let (Some(runtime), Some(identity)) = (&runtime, &identity) {
-                    for record in self
-                        .cached_records(
-                            runtime,
-                            identity,
-                            CachedHook::ResolveDependencies,
-                            &activation.effective_id,
-                            Some(&root.root),
-                        )
-                        .await?
-                    {
+                if let (Some(runtime), Some(_identity)) = (&runtime, identity) {
+                    for record in records {
                         if !self
                             .validate_candidate(
                                 runtime,
@@ -2038,12 +2233,10 @@ impl Host {
                         {
                             continue;
                         }
-                        let mut trial = state.clone();
                         let result =
                             resolve_result_from_record(&root.root, &record);
-                        if trial
-                            .apply_result(&activation.effective_id, result)
-                            .is_ok()
+                        if let Ok(validated) = state
+                            .validate_result(&activation.effective_id, result)
                         {
                             match runtime
                                 .inputs
@@ -2056,7 +2249,10 @@ impl Host {
                                 .await
                             {
                                 Ok(()) => {
-                                    state = trial;
+                                    state.commit_validated(
+                                        &activation.effective_id,
+                                        validated,
+                                    );
                                     self.metrics.inference_hits += 1;
                                     self.note_inference_outcome(
                                         &activation.effective_id,
@@ -2419,6 +2615,18 @@ struct InferenceStageState {
     claim_count: usize,
 }
 
+type IdentityClaimKey = (String, String, String);
+type IdentityClaimValue = (String, Option<String>);
+
+struct ValidatedInferenceResult {
+    root: ProjectRootId,
+    state: omni_plugin::StateUpdate,
+    notices: Vec<omni_plugin::Notice>,
+    published_claims: Vec<Claim>,
+    new_identities: Vec<(IdentityClaimKey, IdentityClaimValue)>,
+    outcome: InferenceOutcome,
+}
+
 impl InferenceStageState {
     fn new(dispositions: Dispositions) -> Self {
         Self {
@@ -2433,32 +2641,31 @@ impl InferenceStageState {
         }
     }
 
-    fn apply_result(
-        &mut self,
+    fn validate_result(
+        &self,
         activation: &Activation,
         result: InferProjectsResult,
-    ) -> Result<(), StageError> {
+    ) -> Result<ValidatedInferenceResult, StageError> {
         validate_notices(&activation.effective_id, &result.notices)?;
-        self.notice_count += result.notices.len();
-        self.pending.record_root_state(
-            &activation.effective_id,
-            result.root.clone(),
-            result.state,
-        )?;
-        self.pending
-            .notices
-            .extend(result.notices.into_iter().map(|notice| StoredNotice {
+        if self
+            .pending
+            .has_root_state(&activation.effective_id, &result.root)
+        {
+            return Err(StageError::DuplicateAssignment {
                 activation: activation.effective_id.clone(),
-                stage: "infer-projects".into(),
-                notice,
-            }));
-
+                root: result.root,
+            });
+        }
         let published = validate_inference_claims(
             &activation.effective_id,
             activation,
             &result.root,
             &result.claims,
         )?;
+        let mut staged_identities: BTreeMap<
+            (String, String, String),
+            (String, Option<String>),
+        > = BTreeMap::new();
         for claim in &published {
             if let Claim::PackageIdentity {
                 package_system,
@@ -2473,7 +2680,11 @@ impl InferenceStageState {
                     project_root.as_str().to_owned(),
                 );
                 let value = (name.clone(), version.clone());
-                if let Some(existing) = self.identity_claims.get(&key) {
+                if let Some(existing) = self
+                    .identity_claims
+                    .get(&key)
+                    .or_else(|| staged_identities.get(&key))
+                {
                     if existing != &value {
                         return Err(StageError::InvalidOutput {
                             activation: activation.effective_id.clone(),
@@ -2486,49 +2697,93 @@ impl InferenceStageState {
                         });
                     }
                 } else {
-                    self.identity_claims.insert(key, value);
+                    staged_identities.insert(key, value);
                 }
             }
         }
-        self.claim_count += published.len();
-        let stored: Vec<StoredClaim> = published
-            .into_iter()
-            .map(|claim| StoredClaim {
-                activation: activation.effective_id.clone(),
-                root: result.root.clone(),
-                claim,
-            })
-            .collect();
-        self.pending.claims.extend(stored.clone());
-        self.producer_claims
-            .entry(activation.effective_id.clone())
-            .or_default()
-            .extend(stored);
+        if let InferenceOutcome::Accepted { project } = &result.outcome {
+            project.validate().map_err(|error| {
+                StageError::InvalidContribution {
+                    activation: activation.effective_id.clone(),
+                    message: error.to_string(),
+                }
+            })?;
+        }
+        Ok(ValidatedInferenceResult {
+            root: result.root,
+            state: result.state,
+            notices: result.notices,
+            published_claims: published,
+            new_identities: staged_identities.into_iter().collect(),
+            outcome: result.outcome,
+        })
+    }
 
-        match result.outcome {
+    fn commit_validated(
+        &mut self,
+        activation: &Activation,
+        validated: ValidatedInferenceResult,
+    ) {
+        self.notice_count += validated.notices.len();
+        let _ = self.pending.record_root_state(
+            &activation.effective_id,
+            validated.root.clone(),
+            validated.state,
+        );
+        self.pending
+            .notices
+            .extend(validated.notices.into_iter().map(|notice| StoredNotice {
+                activation: activation.effective_id.clone(),
+                stage: "infer-projects".into(),
+                notice,
+            }));
+        for (key, value) in validated.new_identities {
+            self.identity_claims.insert(key, value);
+        }
+        self.claim_count += validated.published_claims.len();
+        if !validated.published_claims.is_empty() {
+            let stored: Vec<StoredClaim> = validated
+                .published_claims
+                .into_iter()
+                .map(|claim| StoredClaim {
+                    activation: activation.effective_id.clone(),
+                    root: validated.root.clone(),
+                    claim,
+                })
+                .collect();
+            self.pending.claims.extend(stored.clone());
+            self.producer_claims
+                .entry(activation.effective_id.clone())
+                .or_default()
+                .extend(stored);
+        }
+        match validated.outcome {
             InferenceOutcome::Accepted { project } => {
-                project.validate().map_err(|error| {
-                    StageError::InvalidContribution {
-                        activation: activation.effective_id.clone(),
-                        message: error.to_string(),
-                    }
-                })?;
                 self.accepted
                     .entry(activation.effective_id.clone())
                     .or_default()
-                    .insert(result.root.clone(), *project);
+                    .insert(validated.root.clone(), *project);
                 self.dispositions
-                    .mark_accepted(&activation.effective_id, result.root);
+                    .mark_accepted(&activation.effective_id, validated.root);
             }
             InferenceOutcome::Declined {} => {
                 self.declined_outputs
                     .entry(activation.effective_id.clone())
                     .or_default()
-                    .insert(result.root.clone());
+                    .insert(validated.root.clone());
                 self.dispositions
-                    .mark_declined(&activation.effective_id, result.root);
+                    .mark_declined(&activation.effective_id, validated.root);
             }
         }
+    }
+
+    fn apply_result(
+        &mut self,
+        activation: &Activation,
+        result: InferProjectsResult,
+    ) -> Result<(), StageError> {
+        let validated = self.validate_result(activation, result)?;
+        self.commit_validated(activation, validated);
         Ok(())
     }
 }
@@ -2539,26 +2794,27 @@ struct ResolutionStageState {
     notice_count: usize,
 }
 
+struct ValidatedResolutionResult {
+    root: ProjectRootId,
+    state: omni_plugin::StateUpdate,
+    notices: Vec<omni_plugin::Notice>,
+    targets: Vec<ProjectRootId>,
+}
+
 impl ResolutionStageState {
-    fn apply_result(
-        &mut self,
+    fn validate_result(
+        &self,
         activation: &str,
         result: omni_plugin::ResolveDependenciesResult,
-    ) -> Result<(), StageError> {
+    ) -> Result<ValidatedResolutionResult, StageError> {
         validate_notices(activation, &result.notices)?;
-        self.notice_count += result.notices.len();
-        self.pending.record_root_state(
-            activation,
-            result.root.clone(),
-            result.state,
-        )?;
-        self.pending
-            .notices
-            .extend(result.notices.into_iter().map(|notice| StoredNotice {
+        if self.pending.has_root_state(activation, &result.root) {
+            return Err(StageError::DuplicateAssignment {
                 activation: activation.to_owned(),
-                stage: "resolve-dependencies".into(),
-                notice,
-            }));
+                root: result.root,
+            });
+        }
+        let mut targets = Vec::with_capacity(result.dependencies.len());
         for dependency in result.dependencies {
             let target = ProjectRootId::try_from(
                 dependency.project_root.as_str().to_owned(),
@@ -2568,17 +2824,55 @@ impl ResolutionStageState {
                 hook: "resolve-dependencies",
                 source: OutputError::InvalidProjectRoot { source: error },
             })?;
+            targets.push(target);
+        }
+        Ok(ValidatedResolutionResult {
+            root: result.root,
+            state: result.state,
+            notices: result.notices,
+            targets,
+        })
+    }
+
+    fn commit_validated(
+        &mut self,
+        activation: &str,
+        validated: ValidatedResolutionResult,
+    ) {
+        self.notice_count += validated.notices.len();
+        let _ = self.pending.record_root_state(
+            activation,
+            validated.root.clone(),
+            validated.state,
+        );
+        self.pending
+            .notices
+            .extend(validated.notices.into_iter().map(|notice| StoredNotice {
+                activation: activation.to_owned(),
+                stage: "resolve-dependencies".into(),
+                notice,
+            }));
+        for target in validated.targets {
             self.pending
                 .edges
-                .entry(result.root.clone())
+                .entry(validated.root.clone())
                 .or_default()
                 .insert(target.clone());
             self.pending
                 .edges_by_activation
-                .entry((result.root.clone(), activation.to_owned()))
+                .entry((validated.root.clone(), activation.to_owned()))
                 .or_default()
                 .insert(target);
         }
+    }
+
+    fn apply_result(
+        &mut self,
+        activation: &str,
+        result: omni_plugin::ResolveDependenciesResult,
+    ) -> Result<(), StageError> {
+        let validated = self.validate_result(activation, result)?;
+        self.commit_validated(activation, validated);
         Ok(())
     }
 }
@@ -2604,18 +2898,32 @@ struct FilterStageState {
 }
 
 impl FilterStageState {
-    fn apply_result(
+    fn validate_result(
+        &self,
+        activation: &str,
+        result: omni_plugin::FilterCandidatesResult,
+    ) -> Result<omni_plugin::FilterCandidatesResult, StageError> {
+        validate_notices(activation, &result.notices)?;
+        if self.pending.has_root_state(activation, &result.root) {
+            return Err(StageError::DuplicateAssignment {
+                activation: activation.to_owned(),
+                root: result.root,
+            });
+        }
+        Ok(result)
+    }
+
+    fn commit_validated(
         &mut self,
         activation: &str,
         result: omni_plugin::FilterCandidatesResult,
-    ) -> Result<(), StageError> {
-        validate_notices(activation, &result.notices)?;
+    ) {
         self.notice_count += result.notices.len();
-        self.pending.record_root_state(
+        let _ = self.pending.record_root_state(
             activation,
             result.root.clone(),
             result.state,
-        )?;
+        );
         self.pending
             .notices
             .extend(result.notices.into_iter().map(|notice| StoredNotice {
@@ -2635,6 +2943,15 @@ impl FilterStageState {
                 .or_default()
                 .insert(result.root);
         }
+    }
+
+    fn apply_result(
+        &mut self,
+        activation: &str,
+        result: omni_plugin::FilterCandidatesResult,
+    ) -> Result<(), StageError> {
+        let validated = self.validate_result(activation, result)?;
+        self.commit_validated(activation, validated);
         Ok(())
     }
 }

@@ -659,6 +659,13 @@ impl InferenceInputs for InputViewEvidence {
         root: Option<&ProjectRootId>,
         evidence: &EvidenceRecord,
     ) -> Result<EvidenceValidation, InputValidationError> {
+        if evidence.paths.is_empty() {
+            return if self.cancellation.is_cancelled() {
+                Err(InputValidationError::Cancelled)
+            } else {
+                Ok(EvidenceValidation::Unchanged)
+            };
+        }
         if !self.authorized_evidence(activation, root, evidence) {
             return Err(InputValidationError::Denied(
                 "cached evidence is outside the activation's input scopes"
@@ -690,6 +697,9 @@ impl InferenceInputs for InputViewEvidence {
         root: Option<&ProjectRootId>,
         evidence: &EvidenceRecord,
     ) -> Result<(), InputValidationError> {
+        if evidence.paths.is_empty() {
+            return Ok(());
+        }
         if !self.authorized_evidence(activation, root, evidence) {
             return Err(InputValidationError::Denied(
                 "cached evidence is outside the activation's input scopes"

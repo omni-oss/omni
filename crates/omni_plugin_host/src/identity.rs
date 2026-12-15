@@ -228,12 +228,19 @@ pub(crate) fn set_test_identity_available(value: Option<bool>) {
 /// dirty trees: a dependency-only rebuild can change the binary without
 /// rerunning this crate's build script, so `GIT_CLEAN` and the commit are not
 /// enough to distinguish two builds.
+pub fn host_build_id_str() -> &'static str {
+    static BUILD_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BUILD_ID.get_or_init(|| {
+        build_id(
+            crate::build::PKG_VERSION,
+            crate::build::COMMIT_HASH,
+            build_discriminator(),
+        )
+    })
+}
+
 pub fn host_build_id() -> String {
-    build_id(
-        crate::build::PKG_VERSION,
-        crate::build::COMMIT_HASH,
-        build_discriminator(),
-    )
+    host_build_id_str().to_owned()
 }
 
 fn build_id(version: &str, commit: &str, discriminator: &str) -> String {

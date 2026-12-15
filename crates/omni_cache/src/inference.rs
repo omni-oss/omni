@@ -154,6 +154,17 @@ pub struct LookupRequest<'a> {
 }
 
 #[derive(Debug, Clone)]
+pub struct BatchLookupRequest<'a> {
+    pub scope: &'a CacheScope,
+    pub format: u32,
+    pub host_impl: &'a str,
+    pub lookup_hashes: &'a [String],
+    pub max_candidates: usize,
+    pub max_body_bytes: u64,
+    pub max_total_bytes: u64,
+}
+
+#[derive(Debug, Clone)]
 pub struct PublishRequest<'a> {
     pub scope: &'a CacheScope,
     pub lookup_hash: &'a str,
@@ -222,12 +233,56 @@ pub trait InferenceCache: Send + Sync {
         request: LookupRequest<'_>,
     ) -> Result<Vec<CacheCandidate>, CacheIoError>;
 
+    /// Look up a batch of hashes in `request.scope`, returning candidate lists
+    /// in the same order as `request.lookup_hashes`.
+    async fn lookup_batch(
+        &self,
+        request: BatchLookupRequest<'_>,
+    ) -> Result<Vec<Vec<CacheCandidate>>, CacheIoError> {
+        let mut results = Vec::with_capacity(request.lookup_hashes.len());
+        for lookup_hash in request.lookup_hashes {
+            let candidates = self
+                .lookup(LookupRequest {
+                    scope: request.scope,
+                    format: request.format,
+                    host_impl: request.host_impl,
+                    lookup_hash,
+                    max_candidates: request.max_candidates,
+                    max_body_bytes: request.max_body_bytes,
+                    max_total_bytes: request.max_total_bytes,
+                    attempted_bytes: Default::default(),
+                })
+                .await?;
+            results.push(candidates);
+        }
+        Ok(results)
+    }
+
     /// Publish one complete record. A failure never exposes an incomplete
     /// record or index entry.
     async fn publish(
         &self,
         request: PublishRequest<'_>,
     ) -> Result<(), CacheIoError>;
+
+    /// Whether [`Self::publish_batch`] writes records in a single bulk
+    /// operation instead of looping over [`Self::publish`].
+    fn supports_batch_publish(&self) -> bool {
+        false
+    }
+
+    /// Publish a batch of records for one scope. Implementations may persist
+    /// them in bulk physical storage (RFC 0024 P07).
+    async fn publish_batch(
+        &self,
+        _scope: &CacheScope,
+        requests: &[PublishRequest<'_>],
+    ) -> Result<(), CacheIoError> {
+        for request in requests {
+            self.publish(request.clone()).await?;
+        }
+        Ok(())
+    }
 
     /// Prune one scope, or every scope when `scope` is `None`.
     async fn prune(
@@ -238,12 +293,80 @@ pub trait InferenceCache: Send + Sync {
     async fn touch(&self, scope: &CacheScope) -> Result<(), CacheIoError>;
 }
 
+/// Magic prefix for the scope-level bulk pack file (`<scope>/pack.bin`).
+const PACK_MAGIC: &[u8; 8] = b"OMNIPK01";
+const PACK_FILE: &str = "pack.bin";
+
+mod raw_bytes {
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        bytes: &[u8],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(bytes)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<u8>, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = Vec<u8>;
+            fn expecting(
+                &self,
+                formatter: &mut std::fmt::Formatter<'_>,
+            ) -> std::fmt::Result {
+                formatter.write_str("a byte buffer")
+            }
+            fn visit_bytes<E: serde::de::Error>(
+                self,
+                v: &[u8],
+            ) -> Result<Self::Value, E> {
+                Ok(v.to_vec())
+            }
+            fn visit_byte_buf<E: serde::de::Error>(
+                self,
+                v: Vec<u8>,
+            ) -> Result<Self::Value, E> {
+                Ok(v)
+            }
+        }
+        deserializer.deserialize_byte_buf(Visitor)
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct ScopePack {
+    entries: BTreeMap<String, Vec<PackRecord>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PackRecord {
+    record_id: String,
+    header: CacheHeader,
+    #[serde(with = "raw_bytes")]
+    body: Vec<u8>,
+}
+
+/// Minimum interval between automatic `.last-used` atomic rewrites for a scope
+/// within one `DiskInferenceCache` instance. Explicit [`InferenceCache::touch`]
+/// always writes immediately; `stale_scope_age` is measured in days (30d
+/// default), so a 60s throttle eliminates redundant per-lookup temp-file writes
+/// without affecting staleness accounting.
+const TOUCH_THROTTLE: Duration = Duration::from_secs(60);
+
 #[derive(Debug, Clone)]
 pub struct DiskInferenceCache<S = RealSys> {
     root: PathBuf,
     config: InferenceCacheConfig,
     sys: S,
     publishes: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    touched_scopes: std::sync::Arc<
+        std::sync::Mutex<
+            std::collections::HashMap<CacheScope, std::time::Instant>,
+        >,
+    >,
 }
 
 impl DiskInferenceCache<RealSys> {
@@ -296,6 +419,9 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
             publishes: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(
                 0,
             )),
+            touched_scopes: std::sync::Arc::new(std::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
         }
     }
 
@@ -342,24 +468,127 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
             &dir.join(".last-used"),
             &now_nanos().to_le_bytes(),
         )
-        .await
-    }
-}
-
-#[async_trait]
-impl<S: InferenceSys> InferenceCache for DiskInferenceCache<S> {
-    async fn lookup(
-        &self,
-        request: LookupRequest<'_>,
-    ) -> Result<Vec<CacheCandidate>, CacheIoError> {
-        if request.max_candidates == 0
-            || request.max_body_bytes == 0
-            || !is_hash(request.lookup_hash)
-            || self.is_symlink(&self.scope_dir(request.scope)).await
-        {
-            return Ok(Vec::new());
+        .await?;
+        if let Ok(mut touched) = self.touched_scopes.lock() {
+            touched.insert(scope.clone(), std::time::Instant::now());
         }
-        let index_path = self.index_path(request.scope, request.lookup_hash);
+        Ok(())
+    }
+
+    async fn touch_scope_throttled(&self, scope: &CacheScope) {
+        let needs_touch = self
+            .touched_scopes
+            .lock()
+            .map(|touched| {
+                touched
+                    .get(scope)
+                    .is_none_or(|last| last.elapsed() >= TOUCH_THROTTLE)
+            })
+            .unwrap_or(true);
+        if needs_touch {
+            let _ = self.touch_scope(scope).await;
+        }
+    }
+    fn pack_path(&self, scope: &CacheScope) -> PathBuf {
+        self.scope_dir(scope).join(PACK_FILE)
+    }
+
+    async fn read_pack(&self, scope: &CacheScope) -> Option<ScopePack> {
+        let path = self.pack_path(scope);
+        let is_regular = self
+            .sys
+            .fs_symlink_metadata_async(&path)
+            .await
+            .map(|meta| !meta.file_type().is_symlink())
+            .unwrap_or(false);
+        if !is_regular {
+            return None;
+        }
+        let bytes = read_bounded(&self.sys, &path, self.config.max_scope_bytes)
+            .await
+            .ok()?;
+        if bytes.len() < PACK_MAGIC.len() + 32
+            || &bytes[..PACK_MAGIC.len()] != PACK_MAGIC
+        {
+            return None;
+        }
+        let digest_start = PACK_MAGIC.len();
+        let payload_start = digest_start + 32;
+        let expected = &bytes[digest_start..payload_start];
+        let payload = &bytes[payload_start..];
+        if blake3::hash(payload).as_bytes() != expected {
+            return None;
+        }
+        rmp_serde::from_slice(payload).ok()
+    }
+
+    fn encode_pack(pack: &ScopePack) -> Result<Vec<u8>, CacheIoError> {
+        let payload = rmp_serde::to_vec(pack).map_err(|error| {
+            CacheIoError::Io(io::Error::other(error.to_string()))
+        })?;
+        let digest = blake3::hash(&payload);
+        let mut out = Vec::with_capacity(PACK_MAGIC.len() + 32 + payload.len());
+        out.extend_from_slice(PACK_MAGIC);
+        out.extend_from_slice(digest.as_bytes());
+        out.extend_from_slice(&payload);
+        Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lookup_from_pack(
+        &self,
+        pack: &ScopePack,
+        format: u32,
+        host_impl: &str,
+        lookup_hash: &str,
+        max_candidates: usize,
+        max_body_bytes: u64,
+        max_total_bytes: u64,
+    ) -> Option<Vec<CacheCandidate>> {
+        let records = pack.entries.get(lookup_hash)?;
+        let limit = max_candidates
+            .min(self.config.max_candidates)
+            .min(records.len());
+        let mut out = Vec::new();
+        let mut total = 0u64;
+        for record in records.iter().take(limit) {
+            if record.header.format != format
+                || record.header.host_impl != host_impl
+                || record.header.lookup_hash != lookup_hash
+                || record.header.body_len > max_body_bytes
+                || record.header.body_len > self.config.max_record_bytes
+                || record.body.len() as u64 != record.header.body_len
+            {
+                continue;
+            }
+            if total.saturating_add(record.header.body_len) > max_total_bytes {
+                break;
+            }
+            total = total.saturating_add(record.header.body_len);
+            out.push(CacheCandidate {
+                header: record.header.clone(),
+                body: record.body.clone(),
+            });
+        }
+        Some(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn lookup_without_scope_checks(
+        &self,
+        scope: &CacheScope,
+        format: u32,
+        host_impl: &str,
+        lookup_hash: &str,
+        max_candidates: usize,
+        max_body_bytes: u64,
+        max_total_bytes: u64,
+        attempted_bytes: Option<&std::sync::atomic::AtomicU64>,
+    ) -> Vec<CacheCandidate> {
+        if !is_hash(lookup_hash) {
+            return Vec::new();
+        }
+        let index_path = self.index_path(scope, lookup_hash);
         let index_bytes = match read_bounded(
             &self.sys,
             &index_path,
@@ -368,14 +597,13 @@ impl<S: InferenceSys> InferenceCache for DiskInferenceCache<S> {
         .await
         {
             Ok(bytes) => bytes,
-            Err(_) => return Ok(Vec::new()),
+            Err(_) => return Vec::new(),
         };
         let index: IndexRecord = match serde_json::from_slice(&index_bytes) {
             Ok(index) => index,
-            Err(_) => return Ok(Vec::new()),
+            Err(_) => return Vec::new(),
         };
-        let max_candidates = request
-            .max_candidates
+        let max_candidates = max_candidates
             .min(self.config.max_candidates)
             .min(index.candidates.len());
         let mut out = Vec::new();
@@ -386,7 +614,7 @@ impl<S: InferenceSys> InferenceCache for DiskInferenceCache<S> {
             if !is_hash(&record_id_from_index) {
                 continue;
             }
-            let dir = self.record_dir(request.scope, &record_id_from_index);
+            let dir = self.record_dir(scope, &record_id_from_index);
             let header_bytes = match read_bounded(
                 &self.sys,
                 &dir.join("header.json"),
@@ -402,21 +630,23 @@ impl<S: InferenceSys> InferenceCache for DiskInferenceCache<S> {
                     Ok(header) => header,
                     Err(_) => continue,
                 };
-            if header.format != request.format
-                || header.host_impl != request.host_impl
-                || header.lookup_hash != request.lookup_hash
-                || header.body_len > request.max_body_bytes
+            if header.format != format
+                || header.host_impl != host_impl
+                || header.lookup_hash != lookup_hash
+                || header.body_len > max_body_bytes
                 || header.body_len > self.config.max_record_bytes
             {
                 continue;
             }
-            if total.saturating_add(header.body_len) > request.max_total_bytes {
+            if total.saturating_add(header.body_len) > max_total_bytes {
                 break;
             }
-            request.attempted_bytes.fetch_add(
-                header.body_len,
-                std::sync::atomic::Ordering::Relaxed,
-            );
+            if let Some(attempted) = attempted_bytes {
+                attempted.fetch_add(
+                    header.body_len,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            }
             let body = match read_bounded(
                 &self.sys,
                 &dir.join("record.json"),
@@ -441,10 +671,154 @@ impl<S: InferenceSys> InferenceCache for DiskInferenceCache<S> {
             }
             out.push(CacheCandidate { header, body });
         }
+        out
+    }
+}
+
+#[async_trait]
+impl<S: InferenceSys> InferenceCache for DiskInferenceCache<S> {
+    async fn lookup(
+        &self,
+        request: LookupRequest<'_>,
+    ) -> Result<Vec<CacheCandidate>, CacheIoError> {
+        if request.max_candidates == 0
+            || request.max_body_bytes == 0
+            || !is_hash(request.lookup_hash)
+            || self.is_symlink(&self.scope_dir(request.scope)).await
+        {
+            return Ok(Vec::new());
+        }
+        let out = if let Some(pack) = self.read_pack(request.scope).await
+            && let Some(out) = self.lookup_from_pack(
+                &pack,
+                request.format,
+                request.host_impl,
+                request.lookup_hash,
+                request.max_candidates,
+                request.max_body_bytes,
+                request.max_total_bytes,
+            )
+            && !out.is_empty()
+        {
+            let bytes: u64 = out.iter().map(|c| c.header.body_len).sum();
+            request
+                .attempted_bytes
+                .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+            out
+        } else {
+            self.lookup_without_scope_checks(
+                request.scope,
+                request.format,
+                request.host_impl,
+                request.lookup_hash,
+                request.max_candidates,
+                request.max_body_bytes,
+                request.max_total_bytes,
+                Some(request.attempted_bytes.as_ref()),
+            )
+            .await
+        };
         if !out.is_empty() {
-            let _ = self.touch_scope(request.scope).await;
+            self.touch_scope_throttled(request.scope).await;
         }
         Ok(out)
+    }
+
+    async fn lookup_batch(
+        &self,
+        request: BatchLookupRequest<'_>,
+    ) -> Result<Vec<Vec<CacheCandidate>>, CacheIoError> {
+        let count = request.lookup_hashes.len();
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        if request.max_candidates == 0
+            || request.max_body_bytes == 0
+            || self.is_symlink(&self.scope_dir(request.scope)).await
+        {
+            return Ok(vec![Vec::new(); count]);
+        }
+        let mut results = vec![Vec::new(); count];
+        let mut any_hit = false;
+        let mut fallback_indices = Vec::new();
+
+        if let Some(pack) = self.read_pack(request.scope).await {
+            for (index, hash) in request.lookup_hashes.iter().enumerate() {
+                if !is_hash(hash) {
+                    continue;
+                }
+                if let Some(out) = self.lookup_from_pack(
+                    &pack,
+                    request.format,
+                    request.host_impl,
+                    hash,
+                    request.max_candidates,
+                    request.max_body_bytes,
+                    request.max_total_bytes,
+                ) && !out.is_empty()
+                {
+                    any_hit = true;
+                    results[index] = out;
+                    continue;
+                }
+                fallback_indices.push(index);
+            }
+        } else {
+            fallback_indices.extend(0..count);
+        }
+
+        if !fallback_indices.is_empty() {
+            const MAX_CONCURRENCY: usize = 16;
+            let mut set = tokio::task::JoinSet::new();
+            let mut next = 0usize;
+            let scope = request.scope.clone();
+            let host_impl = std::sync::Arc::<str>::from(request.host_impl);
+            let format = request.format;
+            let max_candidates = request.max_candidates;
+            let max_body_bytes = request.max_body_bytes;
+            let max_total_bytes = request.max_total_bytes;
+
+            while next < fallback_indices.len() || !set.is_empty() {
+                while next < fallback_indices.len()
+                    && set.len() < MAX_CONCURRENCY
+                {
+                    let index = fallback_indices[next];
+                    next += 1;
+                    let hash = request.lookup_hashes[index].clone();
+                    let store = self.clone();
+                    let scope = scope.clone();
+                    let host_impl = std::sync::Arc::clone(&host_impl);
+                    set.spawn(async move {
+                        let out = store
+                            .lookup_without_scope_checks(
+                                &scope,
+                                format,
+                                &host_impl,
+                                &hash,
+                                max_candidates,
+                                max_body_bytes,
+                                max_total_bytes,
+                                None,
+                            )
+                            .await;
+                        (index, out)
+                    });
+                }
+                if let Some(joined) = set.join_next().await {
+                    let (index, out) = joined.map_err(|error| {
+                        CacheIoError::Io(io::Error::other(error))
+                    })?;
+                    if !out.is_empty() {
+                        any_hit = true;
+                    }
+                    results[index] = out;
+                }
+            }
+        }
+        if any_hit {
+            self.touch_scope_throttled(request.scope).await;
+        }
+        Ok(results)
     }
 
     async fn publish(
@@ -596,6 +970,12 @@ impl<S: InferenceSys> InferenceCache for DiskInferenceCache<S> {
         {
             let _ = write_atomic(&sys, &refs.join("deps.json"), &bytes).await;
         }
+        // Single-record publish writes per-record files; drop any older bulk
+        // pack so the newly published record is never shadowed.
+        let _ = self
+            .sys
+            .fs_remove_file_async(self.pack_path(request.scope))
+            .await;
         let _ = self.touch_scope(request.scope).await;
         self.add_scope_index(request.scope.as_str()).await;
         let publishes = self
@@ -605,6 +985,129 @@ impl<S: InferenceSys> InferenceCache for DiskInferenceCache<S> {
         if publishes % 64 == 0 {
             // Bounded maintenance for both this scope and the global caps.
             let _ = self.prune_scope_unlocked(request.scope).await;
+            let _ = self.prune(None).await;
+        }
+        Ok(())
+    }
+
+    fn supports_batch_publish(&self) -> bool {
+        true
+    }
+
+    async fn publish_batch(
+        &self,
+        scope: &CacheScope,
+        requests: &[PublishRequest<'_>],
+    ) -> Result<(), CacheIoError> {
+        if requests.is_empty() {
+            return Ok(());
+        }
+        let mut prepared = Vec::with_capacity(requests.len());
+        for request in requests {
+            if !is_hash(request.lookup_hash) {
+                return Err(CacheIoError::InvalidRequest(
+                    "lookup hash must be a full 64-character hex digest".into(),
+                ));
+            }
+            let body_len = request.body.len() as u64;
+            if body_len > self.config.max_record_bytes {
+                return Err(CacheIoError::InvalidRequest(format!(
+                    "record body is {body_len} bytes, over the {}-byte cap",
+                    self.config.max_record_bytes
+                )));
+            }
+            if request.header.body_len != body_len {
+                return Err(CacheIoError::InvalidRequest(
+                    "header body length does not match the body".into(),
+                ));
+            }
+            if request.header.body_hash != digest_hex(request.body) {
+                return Err(CacheIoError::InvalidRequest(
+                    "header body hash does not match the body".into(),
+                ));
+            }
+            if request.header.lookup_hash != request.lookup_hash {
+                return Err(CacheIoError::InvalidRequest(
+                    "header lookup hash does not match the request".into(),
+                ));
+            }
+            let header_bytes =
+                serde_json::to_vec(request.header).map_err(|error| {
+                    CacheIoError::InvalidRequest(error.to_string())
+                })?;
+            if header_bytes.len() as u64 > self.config.max_header_bytes {
+                return Err(CacheIoError::InvalidRequest(
+                    "record header is over its size cap".into(),
+                ));
+            }
+            let id = record_id(&header_bytes, request.body);
+            prepared.push((
+                request.lookup_hash.to_owned(),
+                PackRecord {
+                    record_id: id,
+                    header: request.header.clone(),
+                    body: request.body.to_vec(),
+                },
+            ));
+        }
+
+        let scope_dir = self.scope_dir(scope);
+        let lock_dir = scope_dir.join(".locks");
+        let pack_path = self.pack_path(scope);
+        if self.is_symlink(&scope_dir).await
+            || self.is_symlink(&lock_dir).await
+            || self.is_symlink(&pack_path).await
+        {
+            return Err(CacheIoError::InvalidRequest(
+                "inference pack path is a symlink".into(),
+            ));
+        }
+        self.sys.fs_create_dir_all_async(&lock_dir).await?;
+        let _pack_guard = self
+            .sys
+            .acquire_exclusive(lock_dir.join("pack.lock"))
+            .await?;
+
+        let mut pack = self.read_pack(scope).await.unwrap_or_default();
+        for (lookup_hash, record) in prepared {
+            let candidates = pack.entries.entry(lookup_hash).or_default();
+            candidates
+                .retain(|existing| existing.record_id != record.record_id);
+            candidates.insert(0, record);
+            candidates.truncate(self.config.max_candidates);
+        }
+
+        let total_records: usize = pack.entries.values().map(Vec::len).sum();
+        if total_records > self.config.max_records {
+            let mut excess = total_records - self.config.max_records;
+            while excess > 0 {
+                let Some(first_key) = pack.entries.keys().next().cloned()
+                else {
+                    break;
+                };
+                if let Some(removed) = pack.entries.remove(&first_key) {
+                    excess = excess.saturating_sub(removed.len());
+                }
+            }
+        }
+
+        let encoded = Self::encode_pack(&pack)?;
+        if encoded.len() as u64 > self.config.max_scope_bytes {
+            return Err(CacheIoError::InvalidRequest(format!(
+                "inference scope pack is {} bytes, over the {}-byte cap",
+                encoded.len(),
+                self.config.max_scope_bytes
+            )));
+        }
+        write_atomic(&self.sys, &pack_path, &encoded).await?;
+        let _ = self.touch_scope(scope).await;
+        self.add_scope_index(scope.as_str()).await;
+        let publishes = self
+            .publishes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .saturating_add(1);
+        if publishes % 64 == 0 {
+            let _ = self.prune_scope_unlocked(scope).await;
             let _ = self.prune(None).await;
         }
         Ok(())
@@ -901,6 +1404,31 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
         let mut report = PruneReport::default();
         if self.is_symlink(&scope_dir).await {
             return Ok(report);
+        }
+        let pack_path = self.pack_path(scope);
+        let remove_pack_len = sys
+            .fs_symlink_metadata_async(&pack_path)
+            .await
+            .ok()
+            .and_then(|meta| {
+                if meta.file_type().is_symlink() {
+                    return None;
+                }
+                let stale = meta
+                    .modified()
+                    .ok()
+                    .and_then(|modified| {
+                        SystemTime::now().duration_since(modified).ok()
+                    })
+                    .is_some_and(|age| age >= self.config.max_record_age);
+                let len = meta.len();
+                (stale || len > self.config.max_scope_bytes).then_some(len)
+            });
+        if let Some(len) = remove_pack_len
+            && sys.fs_remove_file_async(&pack_path).await.is_ok()
+        {
+            report.records_removed += 1;
+            report.bytes_removed = report.bytes_removed.saturating_add(len);
         }
         let records_dir = scope_dir.join("records");
         let mut records = Vec::new();
@@ -2759,6 +3287,221 @@ mod tests {
             1
         );
         assert_eq!(store.published_keys(), vec!["2".repeat(64)]);
+    }
+
+    #[tokio::test]
+    async fn publish_batch_and_lookup_batch_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(dir.path());
+        let scope = CacheScope::from_canonical_root(Path::new("/pack-ws"));
+        let h1 = "1".repeat(64);
+        let h2 = "2".repeat(64);
+        let h3 = "3".repeat(64);
+        let b1 = br#"{"root":"a"}"#;
+        let b2 = br#"{"root":"b"}"#;
+        let b3 = br#"{"root":"c"}"#;
+        let hd1 = header(1, "host-1", &h1, b1);
+        let hd2 = header(1, "host-1", &h2, b2);
+        let hd3 = header(1, "host-1", &h3, b3);
+
+        store
+            .publish_batch(
+                &scope,
+                &[
+                    PublishRequest {
+                        scope: &scope,
+                        lookup_hash: &h1,
+                        header: &hd1,
+                        body: b1,
+                        evidence_paths: &[],
+                    },
+                    PublishRequest {
+                        scope: &scope,
+                        lookup_hash: &h2,
+                        header: &hd2,
+                        body: b2,
+                        evidence_paths: &[],
+                    },
+                ],
+            )
+            .await
+            .unwrap();
+
+        // Incremental batch merges with existing pack entries.
+        store
+            .publish_batch(
+                &scope,
+                &[PublishRequest {
+                    scope: &scope,
+                    lookup_hash: &h3,
+                    header: &hd3,
+                    body: b3,
+                    evidence_paths: &[],
+                }],
+            )
+            .await
+            .unwrap();
+
+        let found = store
+            .lookup_batch(BatchLookupRequest {
+                scope: &scope,
+                format: 1,
+                host_impl: "host-1",
+                lookup_hashes: &[h1.clone(), h2.clone(), h3.clone()],
+                max_candidates: 4,
+                max_body_bytes: 1 << 20,
+                max_total_bytes: 4 << 20,
+            })
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 3);
+        assert_eq!(found[0][0].body, b1);
+        assert_eq!(found[1][0].body, b2);
+        assert_eq!(found[2][0].body, b3);
+
+        // Single lookup also reads from the pack.
+        let single = store.lookup(lookup(&scope, &h2)).await.unwrap();
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].body, b2);
+    }
+
+    #[tokio::test]
+    async fn corrupt_pack_is_ignored_and_falls_back_to_per_record_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(dir.path());
+        let scope = CacheScope::from_canonical_root(Path::new("/pack-corrupt"));
+        let h1 = "a".repeat(64);
+        let h2 = "b".repeat(64);
+        let b1 = br#"{"per_record":true}"#;
+        let b2 = br#"{"packed":true}"#;
+        let hd1 = header(1, "host-1", &h1, b1);
+        let hd2 = header(1, "host-1", &h2, b2);
+
+        store
+            .publish(PublishRequest {
+                scope: &scope,
+                lookup_hash: &h1,
+                header: &hd1,
+                body: b1,
+                evidence_paths: &[],
+            })
+            .await
+            .unwrap();
+        store
+            .publish_batch(
+                &scope,
+                &[PublishRequest {
+                    scope: &scope,
+                    lookup_hash: &h2,
+                    header: &hd2,
+                    body: b2,
+                    evidence_paths: &[],
+                }],
+            )
+            .await
+            .unwrap();
+
+        // Corrupt pack.bin: h2 (pack-only) becomes a miss, h1 still falls back
+        // cleanly to its per-record files.
+        std::fs::write(store.pack_path(&scope), b"OMNIPK01corrupt").unwrap();
+
+        let found = store
+            .lookup_batch(BatchLookupRequest {
+                scope: &scope,
+                format: 1,
+                host_impl: "host-1",
+                lookup_hashes: &[h1.clone(), h2.clone()],
+                max_candidates: 4,
+                max_body_bytes: 1 << 20,
+                max_total_bytes: 4 << 20,
+            })
+            .await
+            .unwrap();
+        assert_eq!(found[0].len(), 1);
+        assert_eq!(found[0][0].body, b1);
+        assert!(found[1].is_empty());
+    }
+
+    #[tokio::test]
+    async fn single_publish_invalidates_stale_pack() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(dir.path());
+        let scope = CacheScope::from_canonical_root(Path::new("/pack-inval"));
+        let h1 = "c".repeat(64);
+        let old_body = br#"{"v":1}"#;
+        let new_body = br#"{"v":2}"#;
+        let hd_old = header(1, "host-1", &h1, old_body);
+        let hd_new = header(1, "host-1", &h1, new_body);
+
+        store
+            .publish_batch(
+                &scope,
+                &[PublishRequest {
+                    scope: &scope,
+                    lookup_hash: &h1,
+                    header: &hd_old,
+                    body: old_body,
+                    evidence_paths: &[],
+                }],
+            )
+            .await
+            .unwrap();
+        assert!(store.pack_path(&scope).exists());
+
+        store
+            .publish(PublishRequest {
+                scope: &scope,
+                lookup_hash: &h1,
+                header: &hd_new,
+                body: new_body,
+                evidence_paths: &[],
+            })
+            .await
+            .unwrap();
+        assert!(!store.pack_path(&scope).exists());
+        let found = store.lookup(lookup(&scope, &h1)).await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].body, new_body);
+    }
+
+    #[tokio::test]
+    async fn prune_removes_stale_pack() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::with_config(
+            dir.path(),
+            InferenceCacheConfig {
+                max_record_age: Duration::from_secs(60),
+                ..InferenceCacheConfig::default()
+            },
+        );
+        let scope = CacheScope::from_canonical_root(Path::new("/pack-prune"));
+        let h1 = "d".repeat(64);
+        let body = br#"{"v":1}"#;
+        let hd = header(1, "host-1", &h1, body);
+        store
+            .publish_batch(
+                &scope,
+                &[PublishRequest {
+                    scope: &scope,
+                    lookup_hash: &h1,
+                    header: &hd,
+                    body,
+                    evidence_paths: &[],
+                }],
+            )
+            .await
+            .unwrap();
+        let pack_path = store.pack_path(&scope);
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&pack_path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(old))
+            .unwrap();
+        let report = store.prune(Some(&scope)).await.unwrap();
+        assert!(report.records_removed >= 1);
+        assert!(!pack_path.exists());
     }
 }
 

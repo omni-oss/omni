@@ -116,6 +116,15 @@ pub struct PendingCommit {
 }
 
 impl PendingCommit {
+    pub fn has_root_state(
+        &self,
+        activation: &str,
+        root: &ProjectRootId,
+    ) -> bool {
+        self.root_state
+            .contains_key(&(activation.to_owned(), root.clone()))
+    }
+
     /// Stage-local uniqueness: one activation may not write one root twice.
     pub fn record_root_state(
         &mut self,
