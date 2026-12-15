@@ -163,6 +163,11 @@ pub struct BatchLookupRequest<'a> {
     pub max_candidates: usize,
     pub max_body_bytes: u64,
     pub max_total_bytes: u64,
+    /// Aggregate retained candidate-body byte cap across the chunk. At least
+    /// the first key is always returned so callers make progress; subsequent
+    /// keys that would exceed this cap are deferred and the returned `Vec` is
+    /// truncated to the contiguous prefix that fit.
+    pub max_batch_bytes: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -274,7 +279,11 @@ pub trait InferenceCache: Send + Sync {
         request: BatchLookupRequest<'_>,
     ) -> Vec<Result<Vec<CacheCandidate>, CacheIoError>> {
         let mut results = Vec::with_capacity(request.lookup_hashes.len());
-        for lookup_hash in request.lookup_hashes {
+        let mut retained_bytes = 0u64;
+        for (index, lookup_hash) in request.lookup_hashes.iter().enumerate() {
+            if index > 0 && retained_bytes >= request.max_batch_bytes {
+                break;
+            }
             let outcome = self
                 .lookup(LookupRequest {
                     scope: request.scope,
@@ -287,6 +296,11 @@ pub trait InferenceCache: Send + Sync {
                     attempted_bytes: Default::default(),
                 })
                 .await;
+            if let Ok(candidates) = &outcome {
+                let bytes: u64 =
+                    candidates.iter().map(|c| c.body.len() as u64).sum();
+                retained_bytes = retained_bytes.saturating_add(bytes);
+            }
             results.push(outcome);
         }
         results
@@ -340,6 +354,29 @@ pub trait InferenceCache: Send + Sync {
     ) -> Result<PruneReport, CacheIoError>;
 
     async fn touch(&self, scope: &CacheScope) -> Result<(), CacheIoError>;
+}
+
+/// Atomically reserve `amount` bytes from `budget`, returning `false` without
+/// modifying `budget` when fewer than `amount` bytes remain.
+fn try_reserve_budget(
+    budget: &std::sync::atomic::AtomicU64,
+    amount: u64,
+) -> bool {
+    let mut current = budget.load(std::sync::atomic::Ordering::Relaxed);
+    loop {
+        if current < amount {
+            return false;
+        }
+        match budget.compare_exchange_weak(
+            current,
+            current - amount,
+            std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,
+        ) {
+            Ok(_) => return true,
+            Err(observed) => current = observed,
+        }
+    }
 }
 
 /// Magic prefix for the scope-level bulk pack file (`<scope>/pack.bin`).
@@ -879,6 +916,8 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
         let mut results: Vec<Result<Vec<CacheCandidate>, CacheIoError>> =
             (0..count).map(|_| Ok(Vec::new())).collect();
         let mut any_hit = false;
+        let mut retained_bytes = 0u64;
+        let mut prefix_len = count;
         let mut fallback_indices = Vec::new();
 
         if let Some(pack) = pack.as_mut() {
@@ -886,12 +925,37 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
                 if !is_hash(hash) {
                     continue;
                 }
-                if let Some(out) = self.take_from_pack(pack, hash, &bounds)
-                    && !out.is_empty()
-                {
-                    any_hit = true;
-                    results[index] = Ok(out);
-                    continue;
+                if let Some(records) = pack.entries.get(hash) {
+                    let limit = bounds
+                        .max_candidates
+                        .min(self.config.max_candidates)
+                        .min(records.len());
+                    let entry_bytes: u64 = records
+                        .iter()
+                        .take(limit)
+                        .filter(|rec| {
+                            self.header_matches(&rec.header, hash, &bounds)
+                                && rec.body.len() as u64 == rec.header.body_len
+                        })
+                        .map(|rec| rec.header.body_len)
+                        .sum();
+                    if index > 0
+                        && retained_bytes.saturating_add(entry_bytes)
+                            > request.max_batch_bytes
+                    {
+                        prefix_len = index;
+                        break;
+                    }
+                    if let Some(out) = self.take_from_pack(pack, hash, &bounds)
+                        && !out.is_empty()
+                    {
+                        any_hit = true;
+                        let bytes: u64 =
+                            out.iter().map(|c| c.body.len() as u64).sum();
+                        retained_bytes = retained_bytes.saturating_add(bytes);
+                        results[index] = Ok(out);
+                        continue;
+                    }
                 }
                 fallback_indices.push(index);
             }
@@ -899,8 +963,14 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
             fallback_indices.extend(0..count);
         }
 
+        fallback_indices.retain(|&index| index < prefix_len);
+
         if !fallback_indices.is_empty() {
             const MAX_CONCURRENCY: usize = 16;
+            let remaining_budget =
+                std::sync::Arc::new(std::sync::atomic::AtomicU64::new(
+                    request.max_batch_bytes.saturating_sub(retained_bytes),
+                ));
             let mut set = tokio::task::JoinSet::new();
             let mut next = 0usize;
             let scope = request.scope.clone();
@@ -912,10 +982,18 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
                 {
                     let index = fallback_indices[next];
                     next += 1;
+                    if index >= prefix_len {
+                        break;
+                    }
                     let hash = request.lookup_hashes[index].clone();
                     let store = self.clone();
                     let scope = scope.clone();
                     let host_impl = std::sync::Arc::clone(&host_impl);
+                    let budget = if index == 0 {
+                        None
+                    } else {
+                        Some(std::sync::Arc::clone(&remaining_budget))
+                    };
                     set.spawn(async move {
                         let task_bounds = LookupBounds {
                             format: bounds.format,
@@ -924,24 +1002,30 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
                             max_body_bytes: bounds.max_body_bytes,
                             max_total_bytes: bounds.max_total_bytes,
                         };
-                        let out = store
-                            .lookup_without_scope_checks(
+                        let outcome = store
+                            .lookup_without_scope_checks_budgeted(
                                 &scope,
                                 &hash,
                                 &task_bounds,
                                 None,
+                                budget.as_deref(),
                             )
                             .await;
-                        (index, out)
+                        (index, outcome)
                     });
                 }
                 if let Some(joined) = set.join_next().await {
                     match joined {
-                        Ok((index, out)) => {
+                        Ok((index, Some(out))) => {
                             if !out.is_empty() {
                                 any_hit = true;
                             }
-                            results[index] = Ok(out);
+                            if index < results.len() {
+                                results[index] = Ok(out);
+                            }
+                        }
+                        Ok((index, None)) => {
+                            prefix_len = prefix_len.min(index);
                         }
                         Err(error) => {
                             tracing::debug!(
@@ -952,6 +1036,7 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
                 }
             }
         }
+        results.truncate(prefix_len.max(1));
         if any_hit {
             self.touch_scope_throttled(request.scope).await;
         }
@@ -965,8 +1050,31 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
         bounds: &LookupBounds<'_>,
         attempted_bytes: Option<&std::sync::atomic::AtomicU64>,
     ) -> Vec<CacheCandidate> {
+        self.lookup_without_scope_checks_budgeted(
+            scope,
+            lookup_hash,
+            bounds,
+            attempted_bytes,
+            None,
+        )
+        .await
+        .unwrap_or_default()
+    }
+
+    /// Per-record lookup that optionally reserves each body's length from a
+    /// shared chunk byte budget before reading the body. Returns `None` when
+    /// the budget cannot accommodate the next candidate body so the caller can
+    /// defer this key to the next chunk without retaining excess bytes.
+    async fn lookup_without_scope_checks_budgeted(
+        &self,
+        scope: &CacheScope,
+        lookup_hash: &str,
+        bounds: &LookupBounds<'_>,
+        attempted_bytes: Option<&std::sync::atomic::AtomicU64>,
+        shared_budget: Option<&std::sync::atomic::AtomicU64>,
+    ) -> Option<Vec<CacheCandidate>> {
         if !is_hash(lookup_hash) {
-            return Vec::new();
+            return Some(Vec::new());
         }
         let index_path = self.index_path(scope, lookup_hash);
         let index_bytes = match read_bounded(
@@ -977,11 +1085,11 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
         .await
         {
             Ok(bytes) => bytes,
-            Err(_) => return Vec::new(),
+            Err(_) => return Some(Vec::new()),
         };
         let index: IndexRecord = match serde_json::from_slice(&index_bytes) {
             Ok(index) => index,
-            Err(_) => return Vec::new(),
+            Err(_) => return Some(Vec::new()),
         };
         let max_candidates = bounds
             .max_candidates
@@ -1017,6 +1125,11 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
             if total.saturating_add(header.body_len) > bounds.max_total_bytes {
                 break;
             }
+            if let Some(budget) = shared_budget
+                && !try_reserve_budget(budget, header.body_len)
+            {
+                return None;
+            }
             if let Some(attempted) = attempted_bytes {
                 attempted.fetch_add(
                     header.body_len,
@@ -1047,7 +1160,7 @@ impl<S: InferenceSys> DiskInferenceCache<S> {
             }
             out.push(CacheCandidate { header, body });
         }
-        out
+        Some(out)
     }
 }
 
@@ -3611,6 +3724,7 @@ mod tests {
                 max_candidates: 4,
                 max_body_bytes: 1 << 20,
                 max_total_bytes: 4 << 20,
+                max_batch_bytes: 4 << 20,
             })
             .await;
         assert_eq!(found.len(), 3);
@@ -3657,6 +3771,7 @@ mod tests {
                 max_candidates: 4,
                 max_body_bytes: 1 << 20,
                 max_total_bytes: 4 << 20,
+                max_batch_bytes: 4 << 20,
             })
             .await;
         assert_eq!(found[0].as_ref().unwrap().len(), 1);
@@ -3822,6 +3937,59 @@ mod tests {
         let report = store.prune(Some(&scope)).await.unwrap();
         assert!(report.records_removed >= 1);
         assert!(!pack_path.exists());
+    }
+
+    #[tokio::test]
+    async fn fallback_lookup_session_respects_shared_chunk_byte_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DiskInferenceCache::new(dir.path());
+        let scope = CacheScope::from_canonical_root(Path::new("/fallback-cap"));
+        let hashes: Vec<String> = (0..4).map(|i| format!("{i:064x}")).collect();
+        let bodies: Vec<Vec<u8>> =
+            (0..4).map(|i| vec![b'a' + i as u8; 1024]).collect();
+        for (hash, body) in hashes.iter().zip(bodies.iter()) {
+            let hd = header(1, "host-1", hash, body);
+            store
+                .publish(publish_req(&scope, hash, &hd, body))
+                .await
+                .unwrap();
+        }
+        assert!(
+            !store.pack_path(&scope).exists(),
+            "test exercises the per-record fallback path"
+        );
+
+        let mut session = store.begin_lookup_session(&scope).await;
+        let mut collected = Vec::new();
+        let mut chunks = 0usize;
+        let mut offset = 0usize;
+        while offset < hashes.len() {
+            let chunk = session
+                .lookup_chunk(BatchLookupRequest {
+                    scope: &scope,
+                    format: 1,
+                    host_impl: "host-1",
+                    lookup_hashes: &hashes[offset..],
+                    max_candidates: 4,
+                    max_body_bytes: 1 << 20,
+                    max_total_bytes: 4 << 20,
+                    // Allows at most one 1 KiB record per chunk (1500 < 2048).
+                    max_batch_bytes: 1500,
+                })
+                .await;
+            assert!(!chunk.is_empty(), "every chunk must make progress");
+            assert!(
+                chunk.len() < hashes.len(),
+                "shared byte limit must bound retained fallback records per chunk"
+            );
+            chunks += 1;
+            offset += chunk.len();
+            for item in chunk {
+                collected.push(item.unwrap().pop().unwrap().body);
+            }
+        }
+        assert!(chunks >= 2, "must split across multiple bounded chunks");
+        assert_eq!(collected, bodies);
     }
 }
 

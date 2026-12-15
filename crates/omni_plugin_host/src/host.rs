@@ -201,6 +201,9 @@ fn next_host_id() -> u64 {
 /// before validating and committing them, bounding peak memory retained before
 /// cache-hit validation.
 const LOOKUP_CHUNK_SIZE: usize = 64;
+/// Maximum aggregate candidate-body bytes retained per lookup chunk before
+/// validating and releasing them.
+const LOOKUP_CHUNK_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 pub struct Host {
     graph: ActivationGraph,
@@ -1120,10 +1123,11 @@ impl Host {
             if let Some(runtime) = &runtime {
                 let mut session =
                     runtime.cache.begin_lookup_session(&runtime.scope).await;
-                for (root_chunk, identity_chunk) in roots
-                    .chunks(LOOKUP_CHUNK_SIZE)
-                    .zip(root_identities.chunks(LOOKUP_CHUNK_SIZE))
-                {
+                let mut offset = 0usize;
+                while offset < roots.len() {
+                    let end = (offset + LOOKUP_CHUNK_SIZE).min(roots.len());
+                    let root_chunk = &roots[offset..end];
+                    let identity_chunk = &root_identities[offset..end];
                     let mut chunk_records = self
                         .cached_records_chunk(
                             runtime,
@@ -1134,9 +1138,13 @@ impl Host {
                             root_chunk,
                         )
                         .await?;
-                    for (root, (identity, records)) in root_chunk
-                        .iter()
-                        .zip(identity_chunk.iter().zip(chunk_records.drain(..)))
+                    let consumed = chunk_records.len();
+                    for (root, (identity, records)) in
+                        root_chunk[..consumed].iter().zip(
+                            identity_chunk[..consumed]
+                                .iter()
+                                .zip(chunk_records.drain(..)),
+                        )
                     {
                         let mut hit = false;
                         if identity.is_some() {
@@ -1205,6 +1213,7 @@ impl Host {
                             live_roots.push(root.clone());
                         }
                     }
+                    offset += consumed;
                 }
             } else {
                 live_roots = roots;
@@ -1570,10 +1579,11 @@ impl Host {
             if let Some(runtime) = &runtime {
                 let mut session =
                     runtime.cache.begin_lookup_session(&runtime.scope).await;
-                for (root_chunk, identity_chunk) in roots
-                    .chunks(LOOKUP_CHUNK_SIZE)
-                    .zip(root_identities.chunks(LOOKUP_CHUNK_SIZE))
-                {
+                let mut offset = 0usize;
+                while offset < roots.len() {
+                    let end = (offset + LOOKUP_CHUNK_SIZE).min(roots.len());
+                    let root_chunk = &roots[offset..end];
+                    let identity_chunk = &root_identities[offset..end];
                     let mut chunk_records = self
                         .cached_records_chunk(
                             runtime,
@@ -1584,9 +1594,13 @@ impl Host {
                             root_chunk,
                         )
                         .await?;
-                    for (root, (identity, records)) in root_chunk
-                        .iter()
-                        .zip(identity_chunk.iter().zip(chunk_records.drain(..)))
+                    let consumed = chunk_records.len();
+                    for (root, (identity, records)) in
+                        root_chunk[..consumed].iter().zip(
+                            identity_chunk[..consumed]
+                                .iter()
+                                .zip(chunk_records.drain(..)),
+                        )
                     {
                         let mut hit = None;
                         if identity.is_some() {
@@ -1653,6 +1667,7 @@ impl Host {
                             live_roots.push(root.clone());
                         }
                     }
+                    offset += consumed;
                 }
             } else {
                 live_roots = roots;
@@ -1855,18 +1870,16 @@ impl Host {
         activation: &str,
         roots: &[AssignedRoot],
     ) -> Result<Vec<Vec<InferenceRecord>>, StageError> {
-        let mut out = vec![Vec::new(); roots.len()];
         let mut indices = Vec::new();
         let mut hashes = Vec::new();
         for (index, identity) in identities.iter().enumerate() {
             if let Some(identity) = identity {
-                self.metrics.inference_lookups += 1;
                 indices.push(index);
                 hashes.push(identity.clone());
             }
         }
         if hashes.is_empty() {
-            return Ok(out);
+            return Ok(vec![Vec::new(); roots.len()]);
         }
         if self.cancellation.is_cancelled() {
             return Err(StageError::Cancelled);
@@ -1875,6 +1888,7 @@ impl Host {
             || !crate::identity::host_build_identity_available()
         {
             for &index in &indices {
+                self.metrics.inference_lookups += 1;
                 self.metrics.inference_misses += 1;
                 self.note_inference_outcome(
                     activation,
@@ -1882,14 +1896,7 @@ impl Host {
                     false,
                 );
             }
-            return Ok(out);
-        }
-        for &index in &indices {
-            runtime.inputs.begin_invocation(
-                activation,
-                hook,
-                Some(&roots[index].root),
-            );
+            return Ok(vec![Vec::new(); roots.len()]);
         }
         let batch_outcomes = session
             .lookup_chunk(omni_cache::inference::BatchLookupRequest {
@@ -1900,15 +1907,24 @@ impl Host {
                 max_candidates: usize::MAX,
                 max_body_bytes: u64::MAX,
                 max_total_bytes: u64::MAX,
+                max_batch_bytes: LOOKUP_CHUNK_MAX_BYTES,
             })
             .await;
         if self.cancellation.is_cancelled() {
             return Err(StageError::Cancelled);
         }
+        let consumed = if batch_outcomes.len() < hashes.len() {
+            indices[batch_outcomes.len()]
+        } else {
+            roots.len()
+        };
+        let mut out = vec![Vec::new(); consumed];
         for ((&index, hash), outcome) in
             indices.iter().zip(hashes.iter()).zip(batch_outcomes)
         {
+            self.metrics.inference_lookups += 1;
             let root = Some(&roots[index].root);
+            runtime.inputs.begin_invocation(activation, hook, root);
             let candidates = match outcome {
                 Ok(candidates) => candidates,
                 Err(error) => {
@@ -2232,10 +2248,11 @@ impl Host {
             if let Some(runtime) = &runtime {
                 let mut session =
                     runtime.cache.begin_lookup_session(&runtime.scope).await;
-                for (root_chunk, identity_chunk) in roots
-                    .chunks(LOOKUP_CHUNK_SIZE)
-                    .zip(root_identities.chunks(LOOKUP_CHUNK_SIZE))
-                {
+                let mut offset = 0usize;
+                while offset < roots.len() {
+                    let end = (offset + LOOKUP_CHUNK_SIZE).min(roots.len());
+                    let root_chunk = &roots[offset..end];
+                    let identity_chunk = &root_identities[offset..end];
                     let mut chunk_records = self
                         .cached_records_chunk(
                             runtime,
@@ -2246,9 +2263,13 @@ impl Host {
                             root_chunk,
                         )
                         .await?;
-                    for (root, (identity, records)) in root_chunk
-                        .iter()
-                        .zip(identity_chunk.iter().zip(chunk_records.drain(..)))
+                    let consumed = chunk_records.len();
+                    for (root, (identity, records)) in
+                        root_chunk[..consumed].iter().zip(
+                            identity_chunk[..consumed]
+                                .iter()
+                                .zip(chunk_records.drain(..)),
+                        )
                     {
                         let mut hit = false;
                         if identity.is_some() {
@@ -2317,6 +2338,7 @@ impl Host {
                             live_roots.push(root.clone());
                         }
                     }
+                    offset += consumed;
                 }
             } else {
                 live_roots = roots;
