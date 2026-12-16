@@ -1369,10 +1369,23 @@ impl PluginDiscoveryRuntime {
         host.run_inference_stage(&assignments)
             .await
             .map_err(|error| host_stage_error(error, inputs))?;
-        host.set_catalog(build_resolution_catalog(roots, host.committed()));
-        host.run_resolution_stage(&assignments)
-            .await
-            .map_err(|error| host_stage_error(error, inputs))?;
+        let needs_resolution = !assignments.is_empty()
+            || workspace.registry.registrations().iter().any(|registration| {
+                registration
+                    .module()
+                    .participation
+                    .as_ref()
+                    .is_some_and(|participation| {
+                        participation.mode
+                            == omni_plugin_configurations::ParticipationMode::ResolutionOnly
+                    })
+            });
+        if needs_resolution {
+            host.set_catalog(build_resolution_catalog(roots, host.committed()));
+            host.run_resolution_stage(&assignments)
+                .await
+                .map_err(|error| host_stage_error(error, inputs))?;
+        }
         #[cfg(test)]
         self.probes.lock().expect("probes").push(PassProbe {
             committed: host.committed().clone(),

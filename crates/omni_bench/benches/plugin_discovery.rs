@@ -255,13 +255,9 @@ struct WasmTier {
 impl WasmTier {
     fn new() -> Self {
         let config = WasmEngineConfig::default();
-        let engine = WasmEngine::new(config.clone()).expect("engine");
+        let engine = WasmEngine::new(config).expect("engine");
         Self {
-            cache: Arc::new(CompiledCache::new(
-                engine,
-                4,
-                config.max_retained_component_bytes as usize,
-            )),
+            cache: Arc::new(CompiledCache::new(engine)),
             bytes: Arc::from(wasm_bytes()),
         }
     }
@@ -325,12 +321,6 @@ impl Warm {
             cache: Arc::clone(&self.cache),
             inputs: self.inputs.clone(),
             scope: self.scope.clone(),
-            max_candidates: 4,
-            max_body_bytes: 1 << 20,
-            max_total_bytes: 4 << 20,
-            max_command_lookup_bytes: 1 << 30,
-            max_provisional_records: 2 * ROOTS,
-            max_provisional_bytes: 1 << 30,
         }
     }
 
@@ -686,7 +676,6 @@ fn b6(c: &mut Criterion) {
                 PluginHook::InferProjects,
                 wasm_request(1),
                 wasm_services(),
-                Duration::from_secs(5),
             ))
             .expect("first invocation")
         });
@@ -739,7 +728,6 @@ fn b7(c: &mut Criterion) {
                         PluginHook::InferProjects,
                         request.clone(),
                         wasm_services(),
-                        Duration::from_secs(5),
                     )
                 });
             },
@@ -758,14 +746,8 @@ fn b7(c: &mut Criterion) {
     ] {
         let request = wasm_request(1);
         group.bench_function(format!("b7_matched_{name}"), |b| {
-            b.to_async(&rt).iter(|| {
-                plugin.invoke(
-                    hook,
-                    request.clone(),
-                    wasm_services(),
-                    Duration::from_secs(5),
-                )
-            });
+            b.to_async(&rt)
+                .iter(|| plugin.invoke(hook, request.clone(), wasm_services()));
         });
     }
     group.finish();

@@ -10,7 +10,6 @@ use omni_configuration_discovery::ConfigurationDiscovery;
 use omni_configurations::{FinalizedProject, InferenceMode};
 use omni_path_utils::{ProjectRootId, WorkspacePath};
 use omni_plugin_configurations::{MarkerDeclaration, MarkerKind};
-use system_traits::FsDirEntry as _;
 use thiserror::Error;
 
 use crate::constants;
@@ -236,6 +235,18 @@ pub(crate) struct RawRootIndex {
     unindexed_explicit_files: Vec<PathBuf>,
 }
 
+#[cfg(feature = "plugin-host")]
+impl RawRootIndex {
+    /// True when at least one discovered root has a selected or unselected
+    /// plugin marker.
+    pub(crate) fn has_any_markers(&self) -> bool {
+        self.groups.iter().any(|group| {
+            !group.marker_hits.is_empty()
+                || !group.unselected_markers.is_empty()
+        })
+    }
+}
+
 #[derive(Debug)]
 struct RawRootGroup {
     root: ProjectRootId,
@@ -263,43 +274,49 @@ fn workspace_path_for(root: &Path, dir: &Path) -> Result<WorkspacePath, ()> {
 }
 
 /// The declared marker names directly in `dir` that the walk did not select.
+///
+/// Probes only the unique declared marker filenames via `fs_symlink_metadata`
+/// instead of listing every entry in `dir`, avoiding `opendir`/`readdir` over
+/// large project directories when no markers matched.
 #[allow(clippy::result_large_err)]
 fn unselected_markers<TSys: ContextSys>(
     dir: &Path,
     selected: &[MarkerHit],
-    declared: &[String],
+    unique_declared: &[&str],
     sys: &TSys,
 ) -> Result<BTreeSet<String>, ContextError> {
-    if declared.is_empty() {
+    if unique_declared.is_empty() {
         return Ok(BTreeSet::new());
     }
-    let entries = sys.fs_read_dir(dir).map_err(|error| {
-        ContextErrorInner::Internal(format!(
-            "could not list `{}` for marker membership: {error}",
-            dir.display()
-        ))
-    })?;
-    let file_name = |path: &Path| {
-        path.file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-    };
-    let selected: BTreeSet<String> = selected
-        .iter()
-        .filter_map(|hit| file_name(&hit.file))
-        .collect();
     let mut unselected = BTreeSet::new();
-    for entry in entries {
-        let entry = entry.map_err(|error| {
-            ContextErrorInner::Internal(format!(
-                "could not read an entry of `{}` for marker membership: {error}",
-                dir.display()
-            ))
-        })?;
-        if let Some(name) = file_name(entry.path().as_ref())
-            && declared.contains(&name)
-            && !selected.contains(&name)
-        {
-            unselected.insert(name);
+    for &name in unique_declared {
+        let already_selected = selected.iter().any(|hit| {
+            hit.file
+                .file_name()
+                .is_some_and(|file_name| file_name == name)
+        });
+        if already_selected {
+            continue;
+        }
+        let path = dir.join(name);
+        match sys.fs_symlink_metadata(&path) {
+            Ok(_) => {
+                unselected.insert(name.to_owned());
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound
+                        | std::io::ErrorKind::InvalidFilename
+                        | std::io::ErrorKind::InvalidInput
+                ) => {}
+            Err(error) => {
+                return Err(ContextErrorInner::Internal(format!(
+                    "could not stat `{}` for marker membership: {error}",
+                    path.display()
+                ))
+                .into());
+            }
         }
     }
     Ok(unselected)
@@ -368,14 +385,25 @@ pub(crate) fn build_root_index<TSys: ContextSys>(
             .push(MarkerHit { file, ..hit });
     }
 
+    let unique_declared: Vec<&str> = declared
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+
     let mut raw = RawRootIndex::default();
     for (dir, (mut explicit_files, mut marker_hits)) in groups {
         marker_hits.sort();
         explicit_files.sort();
         match workspace_path_for(canonical_root_dir, &dir) {
             Ok(path) => {
-                let unselected_markers =
-                    unselected_markers(&dir, &marker_hits, declared, sys)?;
+                let unselected_markers = unselected_markers(
+                    &dir,
+                    &marker_hits,
+                    &unique_declared,
+                    sys,
+                )?;
                 raw.groups.push(RawRootGroup {
                     root: ProjectRootId::new(path),
                     dir,
